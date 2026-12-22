@@ -24,6 +24,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::ask_dock::AskDock;
 use crate::session::{NOT_SENT_LINE, Pending, RETRY, Reply, SENDING};
 use crate::session_link::Queued;
 use crate::shell::Shell;
@@ -41,6 +42,19 @@ pub fn waits_for_machine(why: &str) -> String {
 pub const WAITS_COMPACTION: &str = "Queued · after the compaction";
 pub const WAITS_COMPACTION_FULL: &str = "Sent when the compaction of the conversation is over";
 
+/// The answers the user gave from the card of an ask, which the root has not taken yet: they wait
+/// as a message of the user does.
+#[derive(Clone, PartialEq)]
+pub struct GivenAnswers {
+    pub seq: u64,
+    /// The delivery that holds them, once the daemon said it: what is asked of it names it.
+    pub delivery: Option<String>,
+    pub title: String,
+    pub when: SharedString,
+    pub questions: Vec<flottille_core::question::Question>,
+    pub answers: Vec<flottille_core::question::Answer>,
+}
+
 pub struct QueuedMessages {
     shell: WeakEntity<Shell>,
     /// How it asks its session's machine, given when its session's page is made (#1271).
@@ -48,6 +62,9 @@ pub struct QueuedMessages {
     /// The session's root: the only agent a message waits for.
     session: String,
     messages: Vec<Queued>,
+    answers: Vec<GivenAnswers>,
+    /// Where the card of an ask returns when its answers are taken back.
+    dock: WeakEntity<AskDock>,
     /// The root's conversation is compacted: what waits, waits for that.
     compacting: bool,
     /// The messages sent from the composer while the root worked, not in the queue yet.
@@ -77,6 +94,8 @@ impl QueuedMessages {
             asks: None,
             session,
             messages: Vec::new(),
+            answers: Vec::new(),
+            dock: WeakEntity::new_invalid(),
             compacting: false,
             pending: Vec::new(),
             aliases: HashMap::new(),
@@ -136,6 +155,20 @@ impl QueuedMessages {
             self.aliases
                 .retain(|delivery, _| messages.iter().any(|m| m.delivery == *delivery));
             self.messages = messages;
+            cx.notify();
+        }
+    }
+
+    /// The answers given from the cards of `dock` that wait.
+    pub fn set_answers(
+        &mut self,
+        answers: Vec<GivenAnswers>,
+        dock: WeakEntity<AskDock>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dock = dock;
+        if self.answers != answers {
+            self.answers = answers;
             cx.notify();
         }
     }
@@ -205,6 +238,8 @@ impl QueuedMessages {
         self.asked.remove(delivery);
         if left {
             self.messages.retain(|m| m.delivery != delivery);
+            self.answers
+                .retain(|given| given.delivery.as_deref() != Some(delivery));
         }
         cx.notify();
     }
@@ -220,6 +255,7 @@ fn sending_key(key: u64) -> String {
 enum Entry {
     Waiting(Queued),
     Sending(Pending),
+    Answers(GivenAnswers),
 }
 
 /// What a waiting message's buttons are called.
@@ -240,16 +276,18 @@ pub fn queued_id(delivery: &str) -> ElementId {
 impl Render for QueuedMessages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = cx.background_executor().now();
-        let entries = self
-            .messages
+        let answers = self
+            .answers
             .iter()
-            .map(|m| {
+            .map(|given| (format!("ask-{}", given.seq), Entry::Answers(given.clone())));
+        let entries = answers
+            .chain(self.messages.iter().map(|m| {
                 let key = self.aliases.get(&m.delivery).cloned();
                 (
                     key.unwrap_or_else(|| m.delivery.clone()),
                     Entry::Waiting(m.clone()),
                 )
-            })
+            }))
             .chain(
                 self.pending
                     .iter()
@@ -268,6 +306,7 @@ impl Render for QueuedMessages {
                 let (text, commands, quotes) = match &entry {
                     Entry::Waiting(m) => (m.text.clone(), m.commands.clone(), m.quotes.clone()),
                     Entry::Sending(p) => (p.text.clone(), Vec::new(), p.quotes.clone()),
+                    Entry::Answers(_) => Default::default(),
                 };
                 // The passages it quotes that do not stand in its words (an older window's), each
                 // with its answer, above its own words (#1933); the others are chips where they
@@ -317,6 +356,7 @@ impl Render for QueuedMessages {
                         .map(|name| self.pictures.get(name).cloned())
                         .collect(),
                     Entry::Sending(p) => p.images.iter().cloned().map(Some).collect(),
+                    Entry::Answers(_) => Vec::new(),
                 };
                 let count = pictures.len();
                 let thumbs = (!pictures.is_empty()).then(|| {
@@ -396,7 +436,8 @@ impl Render for QueuedMessages {
                             .test_support()
                             .into_any_element(),
                     ),
-                    Entry::Waiting(_) => {
+                    // A bot reads the answers of a card once its turn ends, as a session does.
+                    Entry::Waiting(_) | Entry::Answers(_) => {
                         let (waits, full) = match self.compacting {
                             true => (WAITS_COMPACTION, WAITS_COMPACTION_FULL),
                             false => (WAITS, WAITS_FULL),
@@ -443,41 +484,69 @@ impl Render for QueuedMessages {
                     said,
                     move |_| line,
                 );
-                let bubble = div()
-                    .id(queued_id(&key))
-                    .max_w(px(540.))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .border_1()
-                    .border_color(p.line2)
-                    .rounded_tl(px(14.))
-                    .rounded_tr(px(14.))
-                    .rounded_bl(px(14.))
-                    .rounded_br(px(4.))
-                    .px(space::MD)
-                    .py(space::SM)
-                    .reads(SharedString::from(said_whole))
-                    .children(thumbs)
-                    .children(quoted)
-                    .when(!text.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id(ElementId::Name(format!("queued-{key}-text").into()))
-                                .max_h(px(60.))
-                                .overflow_hidden()
-                                .text_size(px(13.5))
-                                .text_color(p.mute)
-                                .child(shown)
-                                .test_support(),
-                        )
-                    })
-                    .child(line)
-                    .test_support();
+                let bubble = div().id(queued_id(&key));
+                let bubble = match &entry {
+                    Entry::Answers(given) => bubble
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .child(crate::question_card::answered_card(
+                            &format!("queued-{key}"),
+                            &given.title,
+                            given.when.clone(),
+                            &given.questions,
+                            &given.answers,
+                            window,
+                            cx,
+                        ))
+                        .child(line)
+                        .test_support(),
+                    _ => bubble
+                        .max_w(px(540.))
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .border_1()
+                        .border_color(p.line2)
+                        .rounded_tl(px(14.))
+                        .rounded_tr(px(14.))
+                        .rounded_bl(px(14.))
+                        .rounded_br(px(4.))
+                        .px(space::MD)
+                        .py(space::SM)
+                        .reads(SharedString::from(said_whole))
+                        .children(thumbs)
+                        .children(quoted)
+                        .when(!text.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id(ElementId::Name(format!("queued-{key}-text").into()))
+                                    .max_h(px(60.))
+                                    .overflow_hidden()
+                                    .text_size(px(13.5))
+                                    .text_color(p.mute)
+                                    .child(shown)
+                                    .test_support(),
+                            )
+                        })
+                        .child(line)
+                        .test_support(),
+                };
+                let waiting = match &entry {
+                    Entry::Waiting(message) if !self.at_once => {
+                        Some((message.delivery.clone(), None))
+                    }
+                    Entry::Answers(given) => given
+                        .delivery
+                        .clone()
+                        .map(|delivery| (delivery, Some(given.seq))),
+                    _ => None,
+                };
                 let buttons: Vec<AnyElement> = match &entry {
-                    Entry::Waiting(_) if self.at_once => Vec::new(),
-                    Entry::Waiting(message) => {
-                        let delivery = message.delivery.clone();
+                    Entry::Waiting(_) | Entry::Answers(_) if waiting.is_none() => Vec::new(),
+                    Entry::Waiting(_) | Entry::Answers(_) => {
+                        let (delivery, asked) = waiting.unwrap_or_default();
                         let waiting = self.asked.contains(&delivery);
                         let button = |which: &str, label: &str, glyph: Icon| {
                             Button::quiet(queued_button(&key, which), label.to_owned())
@@ -494,7 +563,18 @@ impl Render for QueuedMessages {
                                 .on_click(on(|this, delivery, cx| this.send_now(delivery, cx)))
                                 .into_any_element(),
                             button("edit", EDIT, Icon::Edit)
-                                .on_click(on(|this, delivery, cx| this.unqueue(delivery, true, cx)))
+                                .on_click({
+                                    let delivery = delivery.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        // Answers go back to their card, words to the composer.
+                                        if let Some(seq) = asked {
+                                            this.dock
+                                                .update(cx, |dock, _| dock.take_back(seq))
+                                                .ok();
+                                        }
+                                        this.unqueue(&delivery, asked.is_none(), cx)
+                                    })
+                                })
                                 .into_any_element(),
                             button("cancel", CANCEL, Icon::Close)
                                 .on_click(on(|this, delivery, cx| {

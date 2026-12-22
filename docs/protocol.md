@@ -2942,7 +2942,8 @@ allowed), at least one of the two. The daemon sends the root one message (a `use
 under it (the options chosen on one line, the words after); a single question without options is
 answered by the words alone, as a message always answered it. It answers that ask alone: the
 root's other asks still wait. The answers are kept with the ask (`agent.answered`, `asked` and
-`answers`), and the window shows them on the ask's card instead of a message of the user. It
+`answers`), and the window shows them as the ask's card, folded to them, where a message of the user
+would be. It
 answers as `agent.send`: `{"agent", "after", "delivery"}`. `refused` when the ask does not wait for
 the user's answer (answered, replaced, never asked of the user), when an answer to it waits or was
 taken already (one withdrawn with `agent.unqueue` does not count, the ask may be answered again), when
@@ -3144,7 +3145,7 @@ does it with `agent_send` (`docs/tools.md`).
 #### `agent.tree`
 
 `{"agent"}`. The whole tree of the agent's root, each agent before its children:
-`{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "extensions", "attention", "asks", "launcher_questions"}]}`.
+`{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "answering", "extensions", "attention", "asks", "launcher_questions"}]}`.
 The sessions an agent of the tree leads (`led_by`, its lasting launches) are its children too,
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
@@ -3168,17 +3169,21 @@ the answer, the oldest first, each `{"seq", "at", "question", "questions"}` (the
 options, masked, as `agent.asked` has them): each asked while the root waits that no message of
 the user written after it, and taken by the root, answered (an answer from an ask's card,
 `agent.answer`, answers that ask alone), and that no replacement or resume of its session came
-after (a message written before a question does not answer it), empty once it ended; `context`, how much of its context the agent used at its last
+after (a message written before a question does not answer it), without the asks the user answered
+from their card, whose answers the root has not taken yet (`answering`), empty once it ended; `context`, how much of its context the agent used at its last
 report (`agent.usage`), in percent, `null` before one and while the window's size is not known;
 `context_tokens`, the tokens its context holds at that report, `null` before one; `queued`, for the root, the messages the
-user wrote to it that wait for it to read them between its turns (an answer to an ask, which waits
-on the ask's card, is not one of them), the oldest first, each
+user wrote to it that wait for it to read them between its turns (an answer to an ask is not one of
+them: `answering` has it), the oldest first, each
 `{"delivery", "text", "images", "pictures", "at"}` (its text masked as it is stored, how many pictures go with
 it and their names, which `agent.image` reads back, when it was written), empty for a child. For a
 message that used commands (`docs/commands.md`), `text` is what the user typed, `commands` the
 names of the commands, in the order of their first use, and `received` what the agent will receive
 for it; one that quoted passages has its `quotes` too (as `agent.send` took them, masked), `text`
-being the user's own words and `received` what the agent will receive. `extensions` is what the extensions active in its project say of it, each under its name
+being the user's own words and `received` what the agent will receive. `answering`, for the root,
+the asks answered from their card (`agent.answer`) whose answers it has not taken, each `{"question", "delivery"}`: they no
+longer wait for the user (`questions`, `needs_user`, the bell), and do again once `agent.unqueue` takes the delivery back; empty for
+a child, absent from a daemon of before. `extensions` is what the extensions active in its project say of it, each under its name
 (`docs/extensions.md`, "Data"), `{}` when none does: Specs' is `{"spec", "title", "status",
 "work"}`, the spec a session it started writes (`work` `writing`) or develops (`developing`).
 `attention` is the most urgent mark of the agent and of everything under it, `null` when none has
@@ -3826,7 +3831,7 @@ bot's conversation.
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question, as plain text | the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first question, as plain text | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
