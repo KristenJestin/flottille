@@ -1678,9 +1678,9 @@ pictures decoded and written off the runtime's threads.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
   window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
-  (a project unfolded, the "Ended" group folded). With them, `"rails": {<bot>: <open>}`: whether
-  each bot's page has its rail open, by the bot's id (open when it is not in it; `docs/bots.md`,
-  "Its rail"). Beside
+  (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
+  `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
+  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -3886,11 +3886,13 @@ tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest fi
 "pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
 "updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
 them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
-"named"}`, `named` as `subscriptions` says it; `docs/bots.md`, "Its tasks");
+"named", "project"?, "kind"?, "key"?}`, `named` as `subscriptions` says it; a watch of a pull
+request or a ticket says what it follows, `kind` `pull` or `ticket` and its `key`, `#12`, `ABC-5`, which
+the window opens; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
-the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
+the days it had not moved when its bot was last woken for it, while it still has not (`Stuck
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,
 drawn from what Flottille knows of it now: its agent's state (`starting`, `working`, `idle`,

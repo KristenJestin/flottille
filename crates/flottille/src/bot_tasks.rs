@@ -559,6 +559,21 @@ pub fn watch_refusal(daemon: &Daemon, bot: &str, tool: &str, args: &Value) -> Op
     }
 }
 
+/// The item a watch follows, as the project's lists name it: a pull request by its number, a
+/// ticket by its key (`#5`, `ABC-12`).
+fn watched_item(
+    watch: &flottille_core::subscription::Subscription,
+) -> Option<(&'static str, String)> {
+    match watch.source.as_str() {
+        "forge" => Some(("pull", format!("#{}", watch.target["number"].as_u64()?))),
+        crate::subscriptions::TICKETS => {
+            Some(("ticket", crate::tickets::reference_of(&watch.target)))
+                .filter(|(_, key)| !key.is_empty())
+        }
+        _ => None,
+    }
+}
+
 /// The task a subscription belongs to, as its call named it (`watch_refusal`): what the
 /// subscription keeps beside its target.
 pub fn watch_label(args: &Value) -> Value {
@@ -762,8 +777,17 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "tickets": task.tickets,
         "watches": watches(daemon, task)
             .iter()
-            .map(|watch| json!({"id": watch.id, "source": watch.source,
-                "named": crate::subscriptions::named(watch)}))
+            .map(|watch| {
+                let mut said = json!({"id": watch.id, "source": watch.source,
+                    "named": crate::subscriptions::named(watch)});
+                // What it follows, which the window opens: the project, the kind and the key.
+                if let Some((kind, key)) = watched_item(watch) {
+                    said["project"] = watch.target["project"].clone();
+                    said["kind"] = json!(kind);
+                    said["key"] = json!(key);
+                }
+                said
+            })
             .collect::<Vec<Value>>(),
         "proof": task.proof,
         "reason": task.reason,
@@ -844,7 +868,7 @@ fn seen_now(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> BTreeMap<Stri
 }
 
 /// How many days the task had not moved when its bot was last woken for it, while it still has
-/// not: what its line says (`stuck for 6 days`). `None` once it moved, or before any wake. Told
+/// not: what its line in the rail says (`Stuck 6 days`). `None` once it moved, or before any wake. Told
 /// at each wake, so that every client says the same count.
 fn stuck_days(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Option<u64> {
     let woken = task.woken_at?;
