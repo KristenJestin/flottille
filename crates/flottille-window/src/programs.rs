@@ -10,6 +10,7 @@ use gpui_design_system::{
     Button, Icon, Palette, Toast, Type, fade, hoverable, icon, palette, presence, presence_of,
     space, tint, tipped, toast,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
