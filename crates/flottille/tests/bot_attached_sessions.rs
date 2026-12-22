@@ -219,6 +219,189 @@ fn a_users_session_attached_to_a_bots_task_reports_to_the_bot_and_not_to_the_use
     assert_eq!(asked[0].data["pilot"], bot.as_str());
 }
 
+/// The questions of the session the user has still to answer, in the bell and on its page alike.
+fn open(user: &User, session: &str) -> Vec<u64> {
+    let tree = user.call("agent.tree", json!({"agent": session})).unwrap();
+    let mut open: Vec<u64> = tree["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["agent"]["id"] == session)
+        .flat_map(|entry| entry["questions"].as_array().cloned().unwrap_or_default())
+        .filter_map(|question| question["seq"].as_u64())
+        .collect();
+    open.sort_unstable();
+    open
+}
+
+fn in_the_bell(user: &User, session: &str) -> usize {
+    user.call("notifications.list", json!({})).unwrap()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["kind"] == "question" && row["session"] == session && row["resolved"] == false
+        })
+        .count()
+}
+
+fn writes(mcp: &Mcp, arguments: Value) -> String {
+    let sent = mcp.call("session_send", arguments);
+    assert!(!sent.error, "{}", sent.text);
+    sent.text
+}
+
+/// The user's session once it asked them `asks` questions, the last in the bell too: the number
+/// of that one.
+fn asks_the_user(user: &User, session: &str, asks: usize) -> u64 {
+    send(user, session, "Ask now.");
+    eventually("the question in the bell", || {
+        open(user, session).len() == asks && in_the_bell(user, session) == asks
+    });
+    *open(user, session).last().unwrap()
+}
+
+#[test]
+fn an_answer_passed_on_closes_the_question_in_the_bell() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    // The user's own session asks them, then the bot takes it.
+    let session = users_session(&user);
+    let asked = asks_the_user(&user, &session, 1);
+    attach(&mcp, task, &session);
+    let read = mcp.call("session_read", json!({"session": session}));
+    assert!(
+        read.text.contains(&format!("Open question #{asked}")),
+        "{}",
+        read.text
+    );
+
+    writes(
+        &mcp,
+        json!({"session": session, "text": "Yes, the timeout too.", "answers": asked}),
+    );
+
+    eventually("no longer in the bell", || {
+        in_the_bell(&user, &session) == 0
+    });
+    assert!(open(&user, &session).is_empty());
+    assert_eq!(shown(&user, &session)["waiting_on_answer"], false);
+
+    // The bot lets the session go, which asks again: what was answered stays so.
+    detach(&mcp, task, &session);
+    let second = asks_the_user(&user, &session, 1);
+    assert_ne!(second, asked);
+}
+
+#[test]
+fn a_message_of_the_bot_s_that_answers_nothing_leaves_the_question_open() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    let session = users_session(&user);
+    let asked = asks_the_user(&user, &session, 1);
+    attach(&mcp, task, &session);
+
+    let said = writes(&mcp, json!({"session": session, "text": "Rebase on dev."}));
+
+    assert!(
+        said.contains(&format!("question #{asked} to the user still waits")),
+        "{said}"
+    );
+    eventually("the message read", || {
+        store(&user)
+            .last_deliveries(&session, 16)
+            .unwrap()
+            .iter()
+            .any(|d| d.kind == "session" && d.state == "sent")
+    });
+    settle();
+    assert_eq!(open(&user, &session), [asked]);
+    assert_eq!(in_the_bell(&user, &session), 1);
+    // A question that waits no more: the words go all the same, and the bot is told.
+    let said = writes(
+        &mcp,
+        json!({"session": session, "text": "Yes, both.", "answers": asked + 1000}),
+    );
+    assert!(said.contains("waited for no answer any more"), "{said}");
+    eventually("the words delivered", || {
+        delivered(&user, &session, "session")
+            .iter()
+            .any(|body| body.contains("Yes, both."))
+    });
+    assert_eq!(open(&user, &session), [asked]);
+}
+
+#[test]
+fn a_question_to_the_user_stays_theirs_once_the_session_asked_its_bot_another() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    let session = users_session(&user);
+    let first = asks_the_user(&user, &session, 1);
+    attach(&mcp, task, &session);
+    let seen = |when: &str| {
+        assert_eq!(open(&user, &session), [first], "its card, {when}");
+        let tree = user.call("agent.tree", json!({"agent": session})).unwrap();
+        assert_eq!(tree["agents"][0]["needs_user"], true, "{when}: {tree}");
+        let read = mcp.call("session_read", json!({"session": session}));
+        assert!(
+            read.text
+                .contains(&format!("Open question #{first}, asked"))
+                && read.text.contains("waits for the user"),
+            "{when}: {}",
+            read.text
+        );
+    };
+
+    send(&user, &session, "Ask now.");
+    eventually("the question to its bot", || {
+        store(&user)
+            .last_agent_events(&session, "agent.asked", 1)
+            .unwrap()[0]
+            .data["to"]
+            == "pilot"
+    });
+    seen("while its bot has one to answer");
+
+    // The bot answers its own.
+    let said = writes(
+        &mcp,
+        json!({"session": session, "text": "Yes, the timeout."}),
+    );
+    assert!(
+        said.contains(&format!("question #{first} to the user")),
+        "{said}"
+    );
+    eventually("the bot's answered", || {
+        !mcp.call("session_read", json!({"session": session}))
+            .text
+            .contains("waits for its pilot")
+    });
+    seen("once its bot answered its own");
+}
+
+#[test]
+fn what_a_bot_wrote_before_it_took_the_session_answers_nothing() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    let session = users_session(&user);
+    let asked = asks_the_user(&user, &session, 1);
+    writes(&mcp, json!({"session": session, "text": "Rebase on dev."}));
+
+    attach(&mcp, task, &session);
+    settle();
+
+    assert_eq!(open(&user, &session), [asked]);
+    assert_eq!(in_the_bell(&user, &session), 1);
+}
+
 #[test]
 fn attaching_it_again_tells_it_nothing_more() {
     let user = user();

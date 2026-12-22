@@ -522,6 +522,17 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_message_says_the_ask_in_sight() {
+        val phone = phone(asks = listOf(ask()))
+        start(phone)
+        open()
+        rule.onNodeWithTag("composer").performTextInput("Yes, squashed")
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(12L), phone.sent.single().seen)
+    }
+
+    @Test
     fun an_ask_the_machine_no_longer_waits_for_says_so_and_folds() {
         val phone = phone(asks = listOf(ask()))
         phone.refusals["answerAsk"] = "that question does not wait for an answer"

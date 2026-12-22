@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use flottille_core::agent::{Agent, AgentState, new_id};
-use flottille_core::approval::{self, Delivery};
+use flottille_core::approval::{self, Delivery, Seen};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
 use flottille_core::protocol::attached::Marker;
@@ -229,7 +229,7 @@ fn taken_of(daemon: &Daemon, ids: &[String]) -> Vec<(String, String)> {
 /// What an agent taking deliveries changes: a delivery other than the reminder starts its count
 /// of quiet turns again, and a message of its parent answers a child's question; a root's waits
 /// until no question of its is left unanswered (`tree::unanswered`): a message of the user
-/// written before a question does not answer it.
+/// answers only the questions whose card was in front of them.
 fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     crate::bot_tell::took(daemon, agent, taken);
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
@@ -245,10 +245,14 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
         (None, true) => found.launched_by.clone(),
         (None, false) => None,
     };
+    // A bot's says which question it answers, whoever leads the session.
     let from_pilot = |id: &str| {
         pilot
             .as_ref()
             .is_some_and(|pilot| crate::tree::written_by(id, pilot))
+            || daemon
+                .read(|store| store.delivery(id))
+                .is_ok_and(|d| d.is_some_and(|d| matches!(d.seen, Seen::Asks(_))))
     };
     // What a compaction gives a new session again is no news: it answers nothing.
     let answering = found.waiting_on_answer
@@ -256,9 +260,30 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
             !flottille_core::prompt::is_replay(id)
                 && (k == "parent" || k == "user" || (k == "session" && from_pilot(id)))
         });
-    let open =
-        |to| crate::tree::unanswered_to(daemon, agent, to).is_ok_and(|open| !open.is_empty());
-    let still = answering && found.parent_here().is_none() && (open("user") || open("pilot"));
+    let open = |without: &[&str]| -> Vec<u64> {
+        ["user", "pilot"]
+            .into_iter()
+            .flat_map(|to| {
+                crate::tree::unanswered_without(daemon, agent, to, without).unwrap_or_default()
+            })
+            .filter_map(|open| open["seq"].as_u64())
+            .collect()
+    };
+    let root = answering && found.parent_here().is_none();
+    let left = if root { open(&[]) } else { Vec::new() };
+    // What this answers of the root's, each with how.
+    let answered: Vec<Value> = match root {
+        true => {
+            let ids: Vec<&str> = taken.iter().map(|(_, id)| id.as_str()).collect();
+            open(&ids)
+                .into_iter()
+                .filter(|seq| !left.contains(seq))
+                .map(|seq| answered_how(daemon, agent, seq, taken))
+                .collect()
+        }
+        false => Vec::new(),
+    };
+    let still = !left.is_empty();
     let change = AgentChange {
         quiet_turns: taken
             .iter()
@@ -270,13 +295,115 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
         ..AgentChange::default()
     };
     if change.quiet_turns.is_some() || answering {
-        let _ = daemon.write(|store| {
-            // Clients read its open questions again.
-            let event = answering.then(|| ("agent.answered", json!({"agent": agent})));
-            let (_, event) = store.change_agent(agent, change, event)?;
-            Ok(((), event))
+        // Clients read its open questions again. While others wait, each answered is named: an
+        // event that names none closes them all for a phone.
+        let events = match (answering, still) {
+            (false, _) => Vec::new(),
+            (true, true) => answered,
+            (true, false) => vec![json!({"agent": agent, "answered": answered})],
+        };
+        let _ = daemon.write_all(|store| {
+            let mut said = Vec::new();
+            let mut events = events.iter();
+            let first = events.next().map(|data| ("agent.answered", data.clone()));
+            said.extend(store.change_agent(agent, change.clone(), first)?.1);
+            for data in events {
+                let event = Some(("agent.answered", data.clone()));
+                let (_, event) = store.change_agent(agent, AgentChange::default(), event)?;
+                said.extend(event);
+            }
+            Ok(((), said))
         });
     }
+}
+
+/// How `taken` answered the ask of `seq`, as `agent.answered` names it: with the answers of its
+/// card, kept when they were given (`why`: said once already), by a `message` of the user's, or
+/// passed on by whoever leads the session.
+fn answered_how(daemon: &Daemon, agent: &str, seq: u64, taken: &[(String, String)]) -> Value {
+    use flottille_core::question::answered_ask;
+    let mut said = json!({"agent": agent, "asked": seq});
+    if taken.iter().any(|(_, id)| answered_ask(id) == Some(seq)) {
+        let given = daemon
+            .read(|store| store.last_agent_events(agent, "agent.answered", 50))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|event| event.data["asked"] == seq && event.data["answers"].is_array());
+        if let Some(given) = given {
+            said["answers"] = given.data["answers"].clone();
+        }
+        said["why"] = json!("taken");
+        return said;
+    }
+    let message = taken
+        .iter()
+        .filter(|(kind, _)| kind == "user")
+        .filter_map(|(_, id)| daemon.read(|store| store.delivery(id)).ok().flatten())
+        .find(|message| match &message.seen {
+            Seen::Before => true,
+            Seen::Unknown => false,
+            Seen::Asks(asks) => asks.contains(&seq),
+        });
+    match message {
+        Some(message) => said["message"] = json!(message.id),
+        None => said["why"] = json!("passed on"),
+    }
+    said
+}
+
+/// What the agent is told beside a message of the user's that leaves questions of its open
+/// (#2219): that they still wait. `None` when `taken` holds no such message.
+fn still_waits(daemon: &Daemon, agent: &Agent, taken: &[Delivery]) -> Option<Delivery> {
+    let message = taken.iter().rfind(|delivery| {
+        delivery.kind == approval::USER
+            && flottille_core::question::answered_ask(&delivery.id).is_none()
+            && !flottille_core::prompt::is_replay(&delivery.id)
+    })?;
+    if !agent.waiting_on_answer || agent.parent_here().is_some() {
+        return None;
+    }
+    let open: Vec<Value> = crate::tree::unanswered(daemon, &agent.id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|open| {
+            let of = |key: &str| open[key].as_u64().unwrap_or_default();
+            !taken.iter().any(|delivery| {
+                delivery.kind == approval::USER
+                    && crate::tree::answers(delivery, of("seq"), of("at"))
+            })
+        })
+        .collect();
+    // Once per prompt: one given back, or of the prompt this one joins, says it already.
+    let said = daemon
+        .read(|store| store.deliveries(&agent.id, "sending"))
+        .unwrap_or_default();
+    if taken
+        .iter()
+        .chain(&said)
+        .any(|delivery| crate::unanswered::is_still(&delivery.id))
+    {
+        return None;
+    }
+    let known = message.seen != Seen::Unknown;
+    let body = crate::unanswered::still_waits(&open, known)?;
+    let id = crate::unanswered::still_id(open[0]["seq"].as_u64()?, &message.id);
+    // As soon as the message it goes with: one sent now takes the prompt alone.
+    let delivery = delivery_of(
+        &agent.id,
+        crate::unanswered::KIND,
+        Some(id.clone()),
+        &Message::plain(&body),
+        &message.urgency,
+        Vec::new(),
+    );
+    daemon
+        .write(|store| Ok(((), store.deliver(&delivery)?)))
+        .ok()?;
+    daemon
+        .read(|store| store.delivery(&id))
+        .ok()
+        .flatten()
+        .filter(|delivery| delivery.state == "queued")
 }
 
 /// Stores a delivery for the agent, masked, then rings it. The id is the idempotency key: a
@@ -382,6 +509,7 @@ fn delivery_of(
                 from: quote.from.clone(),
             })
             .collect(),
+        seen: message.seen.clone(),
         urgency: urgency.to_owned(),
         state: "queued".into(),
         created_at: 0,
@@ -697,6 +825,10 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     }
     daemon.notes.unpin(agent);
     queued.truncate(fitting_images(daemon, agent, before, &queued));
+    if kind.is_none() {
+        let told = still_waits(daemon, &found, &queued);
+        queued.extend(told);
+    }
     let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
     let moved = daemon
         .write(|store| store.move_deliveries(agent, &ids, "queued", "sending", "prompt"))
@@ -984,6 +1116,7 @@ mod tests {
             typed: None,
             commands: Vec::new(),
             quotes: Vec::new(),
+            seen: Default::default(),
         }
     }
 

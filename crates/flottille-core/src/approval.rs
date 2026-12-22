@@ -300,6 +300,24 @@ pub struct Delivery {
     /// `body` holds them as the agent read them, and `typed` the user's own text.
     #[serde(default)]
     pub quotes: Vec<crate::quote::Quote>,
+    /// The asks it answers, as its writer said them.
+    #[serde(default)]
+    pub seen: Seen,
+}
+
+/// The asks of an agent a message to it answers (#2219): kept with the message as it is written,
+/// never worked out later.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seen {
+    /// A message of the user's stored before this was kept: it answers every ask asked before it,
+    /// as it did.
+    Before,
+    /// What the user had in front of them as they wrote it is not known: it answers none by
+    /// itself, and the agent says whether it does.
+    #[default]
+    Unknown,
+    /// Those whose card was in front of the user, or the one a bot said its message answers.
+    Asks(Vec<u64>),
 }
 
 pub const BETWEEN_TURNS: &str = "between-turns";

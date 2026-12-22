@@ -474,7 +474,14 @@ interface Phone {
     fun unfollow()
 
     /** A message of the user, with pictures and the passages it quotes in order, as the window's composer sends it. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
+    suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        quotes: List<Quote> = emptyList(),
+        seen: List<Long> = emptyList(),
+    )
 
     /** A message of the user to the bot [bot] (`bot.send`), as [send] sends one to a session. */
     suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())

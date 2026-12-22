@@ -411,7 +411,14 @@ fn a_root_s_question_marks_its_session_and_rings_the_bell_until_the_user_writes(
     assert_eq!(item.session.as_deref(), Some(id.as_str()));
     assert_eq!(item.detail, "Which database?");
 
-    send(&user, &id, "postgres");
+    // Written with its card in front of the user (#2219).
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let asked = tree["agents"][0]["questions"][0]["seq"].clone();
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "postgres", "seen": [asked]}),
+    )
+    .unwrap();
     until(&shell, cx, "the answer is taken", |cx| {
         shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 0
             && mark_of(&shell, &id, cx) != Some(AgentState::NeedsYou)
