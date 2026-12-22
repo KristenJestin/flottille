@@ -532,9 +532,11 @@ fn a_draft_and_a_message_taken_back_keep_the_places_of_their_chips(cx: &mut Test
         waiting, "I agree with [Quote 1] but not [Quote 2].",
         "the waiting message keeps its chips where they stand"
     );
-    assert!(
-        has(format!("queued-{delivery}-text"), cx),
-        "drawn as its words with their chips"
+    until(
+        &shell,
+        cx,
+        "the waiting message is drawn as its words with their chips",
+        |cx| has(format!("queued-{delivery}-text"), cx),
     );
     assert!(!has(format!("queued-{delivery}-quote-0"), cx));
     page.update(cx, |page, cx| {
@@ -882,12 +884,24 @@ fn removing_a_chip_removes_its_quote_from_what_is_sent(cx: &mut TestAppContext) 
     settle(cx);
     assert_eq!(quoted(&reply, cx).len(), 1, "an undo brings it back");
     assert_eq!(quoted(&reply, cx)[0].text, MINE);
+    // Written after the chip: the agent reads the words in the order they stand.
+    cx.simulate_keystrokes("end");
     type_in(" and restart it", cx);
+    assert_eq!(
+        reply.read_with(cx, |reply, cx| reply.message_text(cx)),
+        "[Quote 1] and restart it"
+    );
     reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
     let expected = format!("[flottille:user]\n> {MINE}\nand restart it");
-    eventually("the one left reaches the agent", || {
-        prompts(&user).contains(&expected)
-    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !prompts(&user).contains(&expected) {
+        assert!(
+            Instant::now() < deadline,
+            "the one left never reached the agent: {:?}",
+            prompts(&user)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[gpui_kit::test]
