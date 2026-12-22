@@ -205,6 +205,50 @@ fn waiting(daemon: &Daemon, due: &Due) -> Vec<Waiting> {
     waiting
 }
 
+/// What an agent reads beside a message of the user's that left the questions `open` waiting
+/// (#2219): that it answers none of them when what the user had in front of them is `known`, else
+/// to say whether it does. `None` when none waits.
+pub fn still_waits(open: &[serde_json::Value], known: bool) -> Option<String> {
+    let text = open.first()?["question"].as_str().unwrap_or_default();
+    let mut text: String = match text.chars().count() > WORDS_CHARS {
+        true => format!("{}…", text.chars().take(WORDS_CHARS).collect::<String>()),
+        false => text.to_owned(),
+    };
+    let number = |open: &serde_json::Value| open["seq"].as_u64().unwrap_or_default();
+    let first = number(&open[0]);
+    if open.len() > 1 {
+        let others: Vec<String> = open[1..]
+            .iter()
+            .map(|open| format!("#{}", number(open)))
+            .collect();
+        text = format!("{text}\n(and {} more: {})", others.len(), others.join(", "));
+    }
+    Some(match known {
+        true => format!(
+            "Your question still waits (#{first}): the user's message does not answer it, and its \
+             answer comes apart: {text}"
+        ),
+        false => format!(
+            "The user wrote this while your question waits (#{first}): {text}\n\nIf it answers it, \
+             go on with it and say so with ask {{\"answered\": {first}}}; else it still waits."
+        ),
+    })
+}
+
+/// What the id of [`still_waits`] holds between the ask and the message.
+const WITH: &str = "-with-";
+
+/// The id of what [`still_waits`] says with the user's message `message`: it names the ask, as a
+/// reminder's does, and is dropped as one once that ask is answered.
+pub fn still_id(seq: u64, message: &str) -> String {
+    format!("{}{WITH}{message}", ask_id(seq))
+}
+
+/// Whether the delivery `id` is what [`still_waits`] says.
+pub fn is_still(id: &str) -> bool {
+    id.starts_with(&format!("{KIND}-ask-")) && id.contains(WITH)
+}
+
 fn ask_id(seq: u64) -> String {
     format!("{KIND}-ask-{seq}")
 }

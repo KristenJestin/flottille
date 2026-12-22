@@ -1,5 +1,7 @@
 package org.flottille.app
 
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
@@ -7,6 +9,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.core.Bot
@@ -28,9 +32,9 @@ import org.robolectric.annotation.Config
 
 /**
  * A bot's rail on the phone (#2124, `docs/bots.md`, "Its rail"): the window's rail as a sheet from
- * the bot's page's header, its open tasks then its agents, each section folded under its heading
- * and its count; a task unfolds to its sessions, one opens its page; nothing of its tasks is above
- * its conversation, and its ⋯ has no Tasks. One test for each scenario of the issue.
+ * the bot's page's header, its open tasks then its agents, each section unfolded under its heading
+ * and its count, all in sight at once (#2251); a task unfolds to its sessions, one opens its page;
+ * nothing of its tasks is above its conversation, and its ⋯ has no Tasks. One test for each scenario of the issue.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
@@ -91,7 +95,7 @@ class BotRailTest {
     }
 
     @Test
-    fun the_rail_is_a_sheet_from_the_header_with_tasks_then_agents_folded_with_their_counts() {
+    fun the_rail_is_a_sheet_from_the_header_with_its_sections_open_and_their_elements_folded() {
         start(phone(page(listOf(export, login, done), listOf(reader, ended))))
         rule.onNodeWithTag("bot-rail-sheet").assertDoesNotExist()
 
@@ -104,11 +108,9 @@ class BotRailTest {
         val tasks = rule.onNodeWithTag("rail-tasks").getBoundsInRoot()
         val agents = rule.onNodeWithTag("rail-agents").getBoundsInRoot()
         assertTrue("$tasks above $agents", tasks.top < agents.top)
-        // Everything folded: the headings alone.
-        rule.onNodeWithTag("rail-tasks-body").assertDoesNotExist()
-        rule.onNodeWithTag("rail-agents-body").assertDoesNotExist()
-
-        tap("rail-agents")
+        // Both unfolded, each task folded under its line.
+        rule.onNodeWithTag("task:3").assertIsDisplayed()
+        rule.onNodeWithTag("task-sessions:3").assertDoesNotExist()
         rule.onNodeWithTag("rail-agent:c1").assertIsDisplayed()
         rule.onNodeWithText("Read the open pull requests", useUnmergedTree = true).assertIsDisplayed()
         // An agent that ended has left the list.
@@ -120,7 +122,6 @@ class BotRailTest {
         val phone = phone(page(listOf(export)))
         start(phone)
         tap("open-rail")
-        tap("rail-tasks")
         rule.onNodeWithTag("task:3").assertIsDisplayed()
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
         // Its ticket and its pull request, each a label of its own.
@@ -143,7 +144,6 @@ class BotRailTest {
     fun the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do_and_done_ones_are_absent() {
         start(phone(page(listOf(login, export, docs, done, colours))))
         tap("open-rail")
-        tap("rail-tasks")
         rule.onNodeWithTag("task-state:4", useUnmergedTree = true).assertTextContains("Waiting for you")
         rule.onNodeWithTag("task-state:5", useUnmergedTree = true).assertTextContains("Stuck 3 days")
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
@@ -180,9 +180,99 @@ class BotRailTest {
         rule.onNodeWithTag("open-rail-agents", useUnmergedTree = true).assertTextContains("1")
         tap("open-rail")
         rule.onNodeWithTag("rail-agents-count", useUnmergedTree = true).assertTextContains("1")
-        tap("rail-agents")
         rule.onNodeWithTag("rail-agent:c1").assertIsDisplayed()
         rule.onNodeWithTag("rail-agent:s1").assertDoesNotExist()
         rule.onNodeWithTag("rail-agent:s2").assertDoesNotExist()
+    }
+
+    private val many = page(
+        (1L..20L).map { Task(it, "Task number $it", "to_do", "To do", open = true) },
+        (1..10).map { Child("a$it", "Agent number $it", "working", "worker", 1, parent = "b1") },
+    )
+
+    @Test
+    fun every_heading_is_in_sight_with_twenty_tasks_and_ten_agents() {
+        start(phone(many))
+        tap("open-rail")
+        val sheet = rule.onNodeWithTag("bot-rail-sheet").getBoundsInRoot()
+        val agents = rule.onNodeWithTag("rail-agents-body").getBoundsInRoot()
+        rule.onNodeWithTag("rail-tasks").assertIsDisplayed()
+        rule.onNodeWithTag("rail-agents").assertIsDisplayed()
+        assertTrue("$agents in $sheet", agents.bottom <= sheet.bottom && agents.bottom - agents.top > 100.dp)
+        // Each scrolls inside.
+        rule.onNodeWithTag("task:20").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("rail-agent:a10").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("rail-tasks").assertIsDisplayed()
+    }
+
+    private fun tall(tag: String) = rule.onNodeWithTag(tag).getBoundsInRoot().let { (it.bottom - it.top).value }
+
+    @Test
+    fun a_short_section_leaves_its_room() {
+        start(phone(many.copy(children = listOf(reader))))
+        tap("open-rail")
+        // The one agent takes its own height; the tasks have all the rest of the sheet.
+        val agents = tall("rail-agents-body")
+        assertEquals(tall("rail-agent:c1"), agents, 1f)
+        assertTrue("${tall("rail-tasks-body")} over $agents", tall("rail-tasks-body") > 4 * agents)
+        tap("rail-agents")
+        rule.onNodeWithTag("rail-agents-body").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_heights_follow_a_task_that_unfolds_frame_by_frame() {
+        val sessions = (1..8).map { TaskSession("server", "t$it", "Session $it", "working", "working") }
+        start(phone(many.copy(tasks = listOf(export.copy(sessions = sessions)))))
+        tap("open-rail")
+        val before = tall("rail-agents-body")
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("task:3").performClick()
+        val heights = mutableListOf(before)
+        repeat(40) {
+            rule.mainClock.advanceTimeByFrame()
+            heights += tall("rail-agents-body")
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        val whole = before - tall("rail-agents-body")
+        // The agents give the room the task takes, a little each frame, and never take it back.
+        assertTrue("$heights", whole > 40f)
+        heights.zipWithNext().forEach { (from, to) ->
+            assertTrue("$from then $to of $heights", to <= from + 1f && from - to < whole * 0.6f)
+        }
+        assertTrue("$heights", heights.distinct().size > 4)
+        assertEquals(before - whole, heights.last(), 1f)
+    }
+
+    @Test
+    fun a_section_folded_stays_so_for_its_bot_after_a_restart_and_another_bot_keeps_its_own() {
+        val phone = phone(page(listOf(export), listOf(reader)))
+        phone.pages["b2"] = page(listOf(login)).copy(agent = "b2", title = "Bo")
+        phone.state.value = phone.state.value.copy(bots = listOf(ada, Bot("server", "b2", "Bo", colour = "#f74f8c", state = "at_rest")))
+        val shown = mutableStateOf(0 to "b1")
+        rule.setContent {
+            // Each number is the app started anew.
+            key(shown.value) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("server", shown.value.second))
+            }
+        }
+        rule.waitForIdle()
+        tap("open-rail")
+        tap("rail-tasks")
+        rule.onNodeWithTag("rail-tasks-body").assertDoesNotExist()
+        rule.onNodeWithTag("rail-tasks-count", useUnmergedTree = true).assertTextContains("1")
+
+        shown.value = 1 to "b2"
+        rule.waitForIdle()
+        tap("open-rail")
+        rule.onNodeWithTag("task:6").assertIsDisplayed()
+
+        shown.value = 2 to "b1"
+        rule.waitForIdle()
+        tap("open-rail")
+        rule.onNodeWithTag("rail-tasks-body").assertDoesNotExist()
+        rule.onNodeWithTag("rail-agent:c1").assertIsDisplayed()
+        tap("rail-tasks")
+        rule.onNodeWithTag("task:3").assertIsDisplayed()
     }
 }

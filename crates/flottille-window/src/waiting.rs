@@ -241,6 +241,62 @@ pub struct Waiting {
     renders: usize,
 }
 
+/// What a removal would lose and what it leaves on this machine, by cause: a small quiet heading
+/// each, the first in red, over lines in the ordinary ink.
+pub(crate) fn losses_block(
+    id: ElementId,
+    groups: &[flottille_protocol::words::LossGroup],
+    p: Palette,
+) -> AnyElement {
+    let text = flottille_protocol::words::losses_text(groups);
+    let mut heading = "";
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for group in groups {
+        if group.heading != heading {
+            let first = heading.is_empty();
+            heading = group.heading;
+            let ink = match heading == flottille_protocol::words::LOST {
+                true => p.fail,
+                false => p.faint,
+            };
+            rows.push(
+                div()
+                    .when(!first, |d| d.pt(space::SM))
+                    .text_size(px(11.))
+                    .medium()
+                    .text_color(ink)
+                    .child(heading)
+                    .into_any_element(),
+            );
+        }
+        if !group.cause.is_empty() {
+            rows.push(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.faint)
+                    .child(group.cause)
+                    .into_any_element(),
+            );
+        }
+        rows.extend(group.lines.iter().map(|line| {
+            div()
+                .text_color(p.text)
+                .child(SharedString::from(line.said.clone()))
+                .into_any_element()
+        }));
+    }
+    div()
+        .id(id)
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .text_size(px(12.))
+        .reads(text)
+        .children(rows)
+        .test_support()
+        .into_any_element()
+}
+
 impl Waiting {
     pub fn new(page: WeakEntity<SessionPage>, cx: &mut Context<Self>) -> Self {
         let status = cx.new(|_| Status::new(AgentState::NeedsYou));
@@ -381,10 +437,18 @@ impl Waiting {
         cx.notify();
     }
 
+    /// The request could not be read whole: its card says why.
+    pub fn unshown(&mut self, key: RequestKey, why: String, cx: &mut Context<Self>) {
+        self.errors
+            .insert(key, format!("It could not be read whole: {why}").into());
+        cx.notify();
+    }
+
     /// Lights a card for a moment, scrolled into sight: the user was sent to it from the
     /// conversation.
     pub fn point_at(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.pointed = Some(key.clone());
+        self.section_open = true;
         // The card is drawn already: the section measures it on the next frame and slides to it.
         self.reveal = Some((key.clone(), Reveal::Card, cx.background_executor().now()));
         self._lit = Some(cx.spawn(async move |this, cx| {
@@ -509,11 +573,33 @@ impl Waiting {
     }
 
     fn answer(&mut self, key: RequestKey, answer: Answer, cx: &mut Context<Self>) {
+        // Its answer is to the words this card shows.
+        let words = self
+            .cards
+            .iter()
+            .find(|card| card.key == key)
+            .and_then(|card| card.words.clone());
+        self.answer_to(key, answer, words, cx);
+    }
+
+    /// The removal `key` allowed with what it would lose, from its confirmation, which showed
+    /// `words`.
+    pub fn discard(&mut self, key: RequestKey, words: Option<String>, cx: &mut Context<Self>) {
+        self.answer_to(key, Answer::Discard, words, cx);
+    }
+
+    fn answer_to(
+        &mut self,
+        key: RequestKey,
+        answer: Answer,
+        words: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.busy.insert(key.clone()) {
             return;
         }
         let steps = match answer {
-            Answer::Once => self.chosen_steps(&key),
+            Answer::Once | Answer::Discard => self.chosen_steps(&key),
             Answer::Deny => None,
         };
         self.errors.remove(&key);
@@ -526,7 +612,7 @@ impl Waiting {
         self.page
             .update(cx, |page, cx| match shares {
                 Some(fields) => page.allow_about(key, fields, cx),
-                None => page.answer(key, answer, steps, cx),
+                None => page.answer(key, answer, steps, words, cx),
             })
             .ok();
         cx.notify();
@@ -610,6 +696,8 @@ impl Waiting {
         // The call; an action, which changes the project, says it in words instead.
         let (line, from_says) = match (card.kind.as_str(), &card.call) {
             ("call", Some(call)) => (Some(call.clone()), false),
+            // The title of a workspace's removal says what it does: the rest is in the details.
+            _ if card.removes_a_workspace() => (None, false),
             _ => (card.says.first().cloned(), true),
         };
         let one_line = |d: gpui_kit::Stateful<gpui_kit::Div>| {
@@ -655,6 +743,19 @@ impl Waiting {
             .text_size(px(12.))
             .text_color(p.mute)
             .children(
+                card.call
+                    .clone()
+                    .filter(|_| card.removes_a_workspace())
+                    .map(|call| {
+                        div()
+                            .id(id("approval-call"))
+                            .mono(11.5)
+                            .reads(call.clone())
+                            .child(SharedString::from(call))
+                            .test_support()
+                    }),
+            )
+            .children(
                 card.says
                     .iter()
                     .enumerate()
@@ -662,6 +763,12 @@ impl Waiting {
                     // A step of the teardown or the setup is a box of the card, not a line of its
                     // details.
                     .filter(|(_, said)| crate::teardown::TeardownBox::of_card(said).is_none())
+                    // Nor are the losses, which the card says.
+                    .filter(|(_, said)| {
+                        said.as_str() != flottille_protocol::words::LOSES
+                            || card.losses().is_empty()
+                    })
+                    .filter(|(_, said)| !card.losses().contains(said))
                     .map(|(i, said)| {
                         div()
                             .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
@@ -772,6 +879,25 @@ impl Waiting {
                             .child(SharedString::from(line))
                             .test_support()
                     }))
+                    // What a removal would lose is read before it is allowed, never in the details:
+                    // its first lines here, all of them in its confirmation.
+                    .children((!card.losses().is_empty()).then(|| {
+                        let groups = flottille_protocol::words::loss_groups(card.losses());
+                        let (shown, _) = flottille_protocol::words::first_losses(&groups);
+                        losses_block(id("approval-losses"), &shown, p)
+                    }))
+                    // What is missing and what gives it are one control: `Show 3 more`.
+                    .children(card.missing.clone().map(|missing| {
+                        let key = key.clone();
+                        div()
+                            .flex()
+                            .child(Button::quiet(id("show-all"), missing).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let key = key.clone();
+                                    this.page.update(cx, |page, _| page.show_request(key)).ok();
+                                },
+                            )))
+                    }))
                     .child(
                         div()
                             .flex()
@@ -864,6 +990,18 @@ impl Waiting {
                     .items_center()
                     .gap(space::SM)
                     .child(div().flex_1().child(toggle))
+                    // Where no Allow ever is: a removal that would lose something is confirmed.
+                    .children((!card.losses().is_empty()).then(|| {
+                        let key = key.clone();
+                        Button::secondary(id("remove"), "Remove…")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let key = key.clone();
+                                this.page
+                                    .update(cx, |page, cx| page.ask_removal(key, cx))
+                                    .ok();
+                            }))
+                    }))
                     .child(button("deny", "Deny", Answer::Deny, false))
                     .child(match card.proposes_a_connection() {
                         // What it would write is read in its dialog before it is accepted, on
@@ -884,6 +1022,7 @@ impl Waiting {
                             .into_any_element(),
                         false => match card.needs.clone() {
                             Some(needs) => self.allow_button(&key, needs, busy, window, cx),
+                            None if !card.losses().is_empty() => div().into_any_element(),
                             None => button("allow", "Allow", Answer::Once, true).into_any_element(),
                         },
                     }),

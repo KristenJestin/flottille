@@ -218,6 +218,77 @@ fn send_there(server: &Machine, session: &str, text: &str) {
         .unwrap();
 }
 
+/// The questions of `session` the user of its machine has still to answer.
+fn open_there(server: &Machine, session: &str) -> Vec<u64> {
+    server
+        .user
+        .call("agent.tree", json!({"agent": session}))
+        .unwrap()["agents"][0]["questions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|question| question["seq"].as_u64())
+        .collect()
+}
+
+#[test]
+fn what_another_machine_says_of_a_bots_answer_is_told_to_the_bot() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server_script(&server);
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Cover the logout");
+    let session = users_session_on(&server);
+    send_there(&server, &session, "Ask now.");
+    eventually("the question", || open_there(&server, &session).len() == 1);
+    let asked = open_there(&server, &session)[0];
+    attached_there(&pc, &server, &mcp, &bot, task, &session);
+    let writes = |arguments: serde_json::Value| {
+        let sent = mcp.call("session_send", arguments);
+        assert!(!sent.error, "{}", sent.text);
+        sent.text
+    };
+    let reads = |text: &str| {
+        eventually("the words there", || {
+            delivered(&server, &session, "session")
+                .iter()
+                .any(|body| body.contains(text))
+        });
+    };
+
+    // An unrelated message, answered as on one machine.
+    let said = writes(json!({"session": session, "text": "Rebase on dev."}));
+    assert!(
+        said.contains(&format!("question #{asked} to the user still waits")),
+        "{said}"
+    );
+    reads("Rebase on dev.");
+    assert_eq!(open_there(&server, &session), [asked]);
+
+    // Kept while that machine is off: told once it took it.
+    crate::remote_deliveries::off(&server);
+    crate::remote_asks::offline(&pc, "server");
+    let said = writes(json!({"session": session, "text": "And run the tests."}));
+    assert!(said.contains("is kept"), "{said}");
+    crate::remote_deliveries::on(&server);
+    pc.wait_for("server");
+    reads("And run the tests.");
+    eventually("the bot told", || {
+        delivered(&pc, &bot, "call-answered")
+            .iter()
+            .any(|body| body.contains(&format!("question #{asked} to the user still waits")))
+    });
+
+    // Said to answer it: closed there.
+    writes(json!({"session": session, "text": "Yes, the timeout too.", "answers": asked}));
+    eventually("closed there", || open_there(&server, &session).is_empty());
+
+    // Said again, too late: the words arrive, and the bot is told.
+    let said = writes(json!({"session": session, "text": "Yes, really.", "answers": asked}));
+    assert!(said.contains("waited for no answer any more"), "{said}");
+    reads("Yes, really.");
+}
+
 #[test]
 fn its_ask_on_another_machine_goes_to_the_bot_through_the_link() {
     let (_hub, pc, server, bot, _, _, session) = taken_there();

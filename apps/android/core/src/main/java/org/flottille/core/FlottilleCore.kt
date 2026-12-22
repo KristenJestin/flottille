@@ -82,8 +82,16 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         core.request(machine, method, params)
 
     /** Allow or Deny for the request `number` of `machine`. */
-    suspend fun answer(machine: String, number: Long, allow: Boolean) =
-        core.answer(machine, number.toULong(), allow)
+    suspend fun answer(machine: String, number: Long, allow: Boolean, words: String? = null) =
+        core.answer(machine, number.toULong(), allow, words)
+
+    /** Allows a removal with what its card says would be lost. */
+    suspend fun allowDiscarding(machine: String, number: Long, words: String) =
+        core.allowDiscarding(machine, number.toULong(), words)
+
+    /** A request whole, as text. */
+    suspend fun wholeRequest(machine: String, number: Long, words: String): String =
+        core.wholeRequest(machine, number.toULong(), words)
 
     /** What a new session in `project` of `machine` can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String) = core.startChoices(machine, project)
@@ -117,8 +125,15 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun older(machine: String, agent: String) = core.older(machine, agent)
 
     /** A message of the user with its pictures, which the core checks before it sends, and the passages it quotes. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =
-        core.send(machine, agent, text, pictures, files, quotes)
+    suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        files: List<AttachedFile>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) = core.send(machine, agent, text, pictures, files, quotes, seen.map { it.toULong() })
 
     /** A message of the user to the bot `bot` (`bot.send`), checked as [send] checks one. */
     suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =

@@ -89,7 +89,10 @@ fn command(user: &User, name: &str) {
 /// A call the gate holds, allowed by the user: the answer the agent is handed for it, an error
 /// when it was not done.
 fn allowed(user: &User, answer: Answer) -> Answer {
-    assert!(!answer.error, "{}", answer.text);
+    // Refused before the user is asked.
+    if answer.error {
+        return answer;
+    }
     let number: u64 = answer
         .text
         .strip_prefix("Waiting for the user's approval, request #")
@@ -877,12 +880,13 @@ fn pr_merge_squash_merges_only_the_workspace_s_own_pull_request_into_its_base() 
     let answer = write(&user, &mcp, merge.clone());
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains("from a fork"), "{}", answer.text);
-    // One into another base.
+    // One into another base: not before the user allowed it (`stacked_base`).
     user.gh_script(pull(false, "release"));
-    let answer = write(&user, &mcp, merge.clone());
-    assert!(answer.error, "{}", answer.text);
+    let answer = mcp.call("forge", merge.clone());
     assert!(
-        answer.text.contains("into release, not main"),
+        answer
+            .text
+            .starts_with("Waiting for the user's approval, request #"),
         "{}",
         answer.text
     );
@@ -1385,28 +1389,27 @@ fn close_asks_to_remove_its_own_workspace_and_main_s_removal_stops_on_unpushed_w
     let mcp = in_main(&user);
     let login = || json!({"name": "login"});
 
-    // api's commit is on no remote: refused, and nothing is touched.
-    let answer = remove(&user, &mcp, login());
-    assert!(answer.error, "{}", answer.text);
-    assert!(
-        answer.text.contains("api has commits on no remote"),
-        "{}",
-        answer.text
-    );
+    // api's commit is on no remote: its card says it, a plain Allow is refused, and nothing is
+    // touched.
+    let kept = |says: &str| {
+        let mut asked = login();
+        asked["action"] = "remove".into();
+        let held = mcp.call("workspace", asked);
+        assert!(!held.error, "{}", held.text);
+        let request = waiting(&user).pop().unwrap();
+        assert!(request["says"].to_string().contains(says), "{request}");
+        let number = json!({"number": request["number"]});
+        let (code, why) = user.call("approval.approve", number.clone()).unwrap_err();
+        assert_eq!(code, "refused", "{why}");
+        user.call("approval.deny", number).unwrap();
+    };
+    kept("api has commits on no remote");
     assert!(workspace.join("api/login.ts").exists());
     user.call("workspace.show", json!({"project": "app", "name": "login"}))
         .unwrap();
     let uncommitted = workspace.join("web/notes.txt");
     std::fs::write(&uncommitted, "notes\n").unwrap();
-    let answer = remove(&user, &mcp, login());
-    assert!(
-        answer.error
-            && answer
-                .text
-                .contains("web/notes.txt holds work that is not committed"),
-        "{}",
-        answer.text
-    );
+    kept("web/notes.txt holds work that is not committed");
     std::fs::remove_file(&uncommitted).unwrap();
 
     // Pushed, with no forge to say it merged: removed, the empty branches deleted, api's kept.
@@ -1652,12 +1655,13 @@ fn bitbucket_pr_merge_squash_merges_only_the_workspace_s_own_pull_request_into_i
     let answer = write(&user, &mcp, merge.clone());
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains("from a fork"), "{}", answer.text);
-    // One into another base.
+    // One into another base: not before the user allowed it (`stacked_base`).
     pulls(json!([cloud_pull(12, "acme/app", "acme/app", "release")]));
-    let answer = write(&user, &mcp, merge.clone());
-    assert!(answer.error, "{}", answer.text);
+    let answer = mcp.call("forge", merge.clone());
     assert!(
-        answer.text.contains("into release, not main"),
+        answer
+            .text
+            .starts_with("Waiting for the user's approval, request #"),
         "{}",
         answer.text
     );

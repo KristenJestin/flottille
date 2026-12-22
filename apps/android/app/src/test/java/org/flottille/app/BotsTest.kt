@@ -287,8 +287,6 @@ class BotsTest {
         rule.waitForIdle()
         rule.onNodeWithTag("open-rail").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("rail-tasks").performClick()
-        rule.waitForIdle()
         rule.onNodeWithText("Add the export", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
         // Its sessions are folded under it; a tap unfolds them, and one opens its page.
@@ -323,8 +321,6 @@ class BotsTest {
         // Done, it leaves the rail.
         rule.onNodeWithTag("open-rail").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("rail-tasks").performClick()
-        rule.waitForIdle()
         rule.onNodeWithTag("task:3").assertDoesNotExist()
     }
 
@@ -355,8 +351,6 @@ class BotsTest {
         start(phone)
         // Its task in its rail, the sheet of its header (#2124).
         rule.onNodeWithTag("open-rail").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("rail-tasks").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("task:3").performClick()
         rule.waitForIdle()

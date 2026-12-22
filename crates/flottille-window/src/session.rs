@@ -251,6 +251,10 @@ pub const NOT_SENT: &str = "The message was not sent";
 /// What a message says under it from the moment it is sent until the daemon records it.
 pub const SENDING: &str = "Sending…";
 
+/// Why the confirmation of a removal is not answered yet.
+const REMOVAL_REWORDED: &str = "The request says something else now: read it before you answer.";
+const REMOVAL_EMPTY: &str = "It says nothing it would lose: answer its card.";
+const REMOVAL_UNREAD: &str = "Not all of it is here: open the rest first.";
 /// What a page says while its follow cannot start again though Flottille answers (#2143).
 pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
@@ -487,6 +491,14 @@ struct Aside {
     decisions: HashMap<u64, String>,
 }
 
+/// The confirmation of a removal that would lose something: what the card said when it opened.
+#[derive(Clone, Debug, PartialEq)]
+struct Removal {
+    key: RequestKey,
+    card: ApprovalCard,
+    open: bool,
+}
+
 /// The links a page reads through: its own, that of the launch of another machine shown in its
 /// place, and that of each launch of its tree on another machine, by its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -617,8 +629,8 @@ pub struct SessionPage {
     reply: Entity<Reply>,
     /// The asks that wait for the user, docked above the composer.
     ask_dock: Entity<crate::ask_dock::AskDock>,
-    /// What the dock may still take of the page.
-    room: crate::ask_dock::Room,
+    /// The conversation over it.
+    talk: Entity<crate::ask_dock::Talk>,
     /// What the user wrote to the root while it worked, waiting under the conversation.
     queued: Entity<QueuedMessages>,
     /// The detail of one run, which follows its output.
@@ -699,6 +711,13 @@ pub struct SessionPage {
     behind: Option<SharedString>,
     /// What of the page could not be read, by the link that read it (#2217).
     unread: BTreeMap<Reader, session_link::Unread>,
+    /// The user came by a dot that says something waits: its card is brought in sight once known.
+    seeking: std::cell::Cell<bool>,
+    /// The confirmation of a removal that would lose something, kept while it fades out.
+    removal: Option<Removal>,
+    removal_scroll: gpui_kit::ScrollHandle,
+    /// The words of each request the user opened whole, by Show all.
+    read_whole: HashMap<RequestKey, String>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -879,7 +898,16 @@ impl SessionPage {
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let shown = opened.id.clone();
         ask_dock.update(cx, |dock, cx| dock.attach(page.clone(), cx));
+        // What changes in the dock is its own to draw; what waits is the page's to say.
+        cx.observe(&ask_dock, |_, dock, cx| {
+            if dock.read(cx).is_stale() {
+                cx.notify();
+            }
+        })
+        .detach();
+        reply.update(cx, |reply, _| reply.dock = ask_dock.downgrade());
         let project = opened.project.clone();
+        let this = page.clone();
         let conversation = cx.new(|cx| {
             ConversationView::new(page, &shown, THE_CONVERSATION.into(), None, project, cx)
         });
@@ -893,6 +921,16 @@ impl SessionPage {
         let needs_you = status.read(cx).state() == AgentState::NeedsYou;
         // A message sent, answered or recorded shows in the conversation, or under it.
         let _reply = cx.observe(&reply, |this, _, cx| this.sync_pending(cx));
+        let says = crate::ask_dock::Says {
+            conversation: conversation.clone(),
+            starting: None,
+            quote_at: None,
+            behind: None,
+            unread: None,
+            checks: None,
+            narrow: layout == Layout::Narrow,
+        };
+        let talk = cx.new(|_| crate::ask_dock::Talk::new(this, ask_dock.clone(), says));
         let mut page = Self {
             shell: shell.clone(),
             machine,
@@ -915,8 +953,8 @@ impl SessionPage {
             rail,
             drawer,
             reply,
-            room: ask_dock.read(cx).cells(),
             ask_dock,
+            talk,
             queued: cx.new(|_| QueuedMessages::new(shell, opened.id.clone()).asking(asks.clone())),
             command_panel,
             run_drawer,
@@ -956,6 +994,10 @@ impl SessionPage {
             resume_error: None,
             behind: None,
             unread: BTreeMap::new(),
+            seeking: std::cell::Cell::new(false),
+            removal: None,
+            removal_scroll: gpui_kit::ScrollHandle::new(),
+            read_whole: HashMap::new(),
             reloading: false,
             arrived: false,
             renders: 0,
@@ -2061,7 +2103,7 @@ impl SessionPage {
     pub fn set_title(&mut self, title: &str, header: &str, cx: &mut Context<Self>) {
         if self.opened.title != title {
             self.opened.title = title.to_owned();
-            self.ask_dock.update(cx, |_, cx| cx.notify());
+            self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
             cx.notify();
         }
         if self.opened.header != header {
@@ -3108,7 +3150,7 @@ impl SessionPage {
                     if aside.agent != agent {
                         aside.agent = agent;
                         self.refresh_conversation(cx);
-                        self.ask_dock.update(cx, |_, cx| cx.notify());
+                        self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                         cx.notify();
                     }
                     return;
@@ -3132,7 +3174,7 @@ impl SessionPage {
                 self.histories += 1;
                 self.read = true;
                 // The dock learns that what waits now waited at the opening.
-                self.ask_dock.update(cx, |_, cx| cx.notify());
+                self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                 for event in &events {
                     self.note_decision(event);
                 }
@@ -3214,6 +3256,9 @@ impl SessionPage {
                 self.requests = requests.into_iter().map(|r| (r.number, r)).collect();
                 // The rail's cards do not wait for the conversation to be read.
                 self.refresh_conversation(cx);
+                // None waits any more: a later one is not what the user came for.
+                self.seeking.set(false);
+                self.follow_removal(cx);
             }
             SessionUpdate::VaultAsks(asks) => {
                 self.vault_asks = asks;
@@ -3570,6 +3615,7 @@ impl SessionPage {
         key: RequestKey,
         answer: Answer,
         steps: Option<Vec<String>>,
+        words: Option<String>,
         _: &mut Context<Self>,
     ) {
         let Some((asks, session)) = self.answering(&key) else {
@@ -3580,6 +3626,7 @@ impl SessionPage {
             number: key.number,
             answer,
             steps,
+            words,
         });
     }
 
@@ -3593,6 +3640,7 @@ impl SessionPage {
         from_step: usize,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3601,6 +3649,7 @@ impl SessionPage {
             number: key.number,
             needs,
             from_step,
+            words,
         });
     }
 
@@ -3613,6 +3662,7 @@ impl SessionPage {
         fields: Vec<(String, String)>,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3620,6 +3670,7 @@ impl SessionPage {
             session,
             number: key.number,
             fields,
+            words,
             aimed: false,
         });
     }
@@ -3695,6 +3746,203 @@ impl SessionPage {
         }
         let key = self.shown_key(number);
         self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
+    }
+
+    /// Brings the first card that waits in sight, now or once it is read.
+    pub fn seek_waiting(&self, cx: &mut Context<Self>) {
+        self.seeking.set(true);
+        self.sight_waiting(cx);
+    }
+
+    fn sight_waiting(&self, cx: &mut Context<Self>) {
+        if !self.seeking.get() {
+            return;
+        }
+        let first = self.waiting(cx).read(cx).cards().first().cloned();
+        if let Some(card) = first {
+            self.seeking.set(false);
+            self.rail.update(cx, |rail, cx| rail.reveal(card.key, cx));
+        }
+    }
+
+    /// Show all on a card that is cut: the request is read whole on its machine.
+    pub fn show_request(&mut self, key: RequestKey) {
+        if let Some((asks, session)) = self.answering(&key) {
+            asks.send(Command::ShowRequest {
+                session,
+                number: key.number,
+            });
+        }
+    }
+
+    /// "Remove…" on the card of a removal that would lose something: its confirmation opens on
+    /// what the card says.
+    pub fn ask_removal(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        if let Some(card) = self.card(&key) {
+            self.removal = Some(Removal {
+                key,
+                card,
+                open: true,
+            });
+            cx.notify();
+        }
+    }
+
+    /// The confirmation closes with its request, answered or gone.
+    fn follow_removal(&mut self, cx: &mut Context<Self>) {
+        let waits = self.removal.as_ref().is_some_and(|removal| {
+            self.card(&removal.key)
+                .is_some_and(|card| card.decision.is_none())
+        });
+        if let Some(removal) = self
+            .removal
+            .as_mut()
+            .filter(|removal| removal.open && !waits)
+        {
+            removal.open = false;
+            cx.notify();
+        }
+    }
+
+    /// Why the confirmation's action waits: the card says something else since it opened, or the
+    /// rest of its list was not opened yet.
+    fn removal_held(&self, removal: &Removal) -> Option<&'static str> {
+        let now = self.card(&removal.key).and_then(|card| card.words);
+        if now != removal.card.words {
+            return Some(REMOVAL_REWORDED);
+        }
+        if flottille_protocol::words::loss_groups(removal.card.losses()).is_empty() {
+            return Some(REMOVAL_EMPTY);
+        }
+        let read = self.read_whole.get(&removal.key);
+        (removal.card.cut && read.is_none_or(|read| Some(read) != removal.card.words.as_ref()))
+            .then_some(REMOVAL_UNREAD)
+    }
+
+    /// The confirmation's "Remove and discard": an answer to the words it shows.
+    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
+        let Some(removal) = self.removal.clone().filter(|removal| removal.open) else {
+            return;
+        };
+        if self.removal_held(&removal).is_some() {
+            return;
+        }
+        if let Some(removal) = &mut self.removal {
+            removal.open = false;
+        }
+        let waiting = self.waiting(cx);
+        // The card answers through the page, which is being updated now.
+        cx.defer(move |cx| {
+            waiting.update(cx, |waiting, cx| {
+                waiting.discard(removal.key, removal.card.words, cx)
+            });
+        });
+        cx.notify();
+    }
+
+    fn removal_dialog(&self, cx: &mut Context<Self>) -> Option<gpui_design_system::Confirm> {
+        let removal = self.removal.clone()?;
+        let p = palette(cx);
+        let held = self.removal_held(&removal);
+        let card = removal.card;
+        let named = card
+            .asked
+            .clone()
+            .unwrap_or_else(|| "Remove the workspace".to_owned());
+        let groups = flottille_protocol::words::loss_groups(card.losses());
+        // What its machine cut is all that is not here; the commits are named in the whole.
+        let cut = self.request(&removal.key).map(|request| &request.cut);
+        let more = cut
+            .and_then(|cut| flottille_protocol::words::show_more(cut, 0))
+            .unwrap_or_else(|| "Show all".to_owned());
+        let (confirm, cancel, whole, again) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
+        let key = removal.key;
+        let shown = key.clone();
+        Some(
+            crate::dialogs::confirm("request-removal", format!("{named}?"), removal.open, cx)
+                .action(flottille_protocol::words::DISCARD)
+                .refused(held.map(SharedString::from))
+                .child(
+                    gpui_design_system::ScrollArea::new(
+                        "request-removal-losses",
+                        &self.removal_scroll,
+                        px(320.),
+                    )
+                    .fading(p.card)
+                    .child(crate::waiting::losses_block(
+                        ElementId::Name("request-removal-lines".into()),
+                        &groups,
+                        p,
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::SM)
+                        .child(Button::quiet("request-removal-all", more).on_click(
+                            move |_, _, cx| {
+                                let key = key.clone();
+                                whole.update(cx, |page, _| page.show_request(key)).ok();
+                            },
+                        ))
+                        .child(presence(
+                            "request-removal-again-block",
+                            held == Some(REMOVAL_REWORDED),
+                            Button::quiet("request-removal-again", "Show what it says now")
+                                .on_click(move |_, _, cx| {
+                                    let key = shown.clone();
+                                    again.update(cx, |page, cx| page.ask_removal(key, cx)).ok();
+                                }),
+                        )),
+                )
+                .on_confirm(move |_, cx| {
+                    confirm.update(cx, |page, cx| page.confirm_removal(cx)).ok();
+                })
+                .on_cancel(move |_, cx| {
+                    cancel
+                        .update(cx, |page, cx| {
+                            if let Some(removal) = &mut page.removal {
+                                removal.open = false;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                }),
+        )
+    }
+
+    /// The request asked by [`SessionPage::show_request`]: shown whole, or why not on its card.
+    pub fn request_shown(
+        &mut self,
+        key: RequestKey,
+        text: Result<(String, Option<String>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match text {
+            Ok((text, words)) => {
+                if let Some(words) = words {
+                    self.read_whole.insert(key.clone(), words);
+                    cx.notify();
+                }
+                let name = format!("Request #{}", key.number);
+                self.text_viewer
+                    .update(cx, |viewer, cx| viewer.show_fitting(&name, &text, cx));
+            }
+            Err(why) => {
+                let waiting = self.waiting(cx);
+                waiting.update(cx, |waiting, cx| waiting.unshown(key, why, cx));
+            }
+        }
+    }
+
+    /// The text a chip or a card opened, large.
+    pub fn text_viewer(&self) -> &Entity<TextViewer> {
+        &self.text_viewer
     }
 
     /// A decision on a request, read from the shown agent's events.
@@ -3973,7 +4221,7 @@ impl SessionPage {
             self.refresh_conversation(cx);
         }
         if asked_changed {
-            self.ask_dock.update(cx, |_, cx| cx.notify());
+            self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
         }
     }
 
@@ -3997,14 +4245,19 @@ impl SessionPage {
                     answers,
                     ..
                 } = &view.model.blocks()[at]
-                    && self.asking(*seq)
+                    && (self.asking(*seq) || self.given_to(*seq).is_some())
+                    // Taken once, then given back by a turn that failed: they are in the
+                    // conversation already, and the agent reads them again.
+                    && !(answers.is_some() && view.model.took_answers(*seq))
                 {
                     waiting.push(crate::ask_dock::Waiting {
                         at,
                         seq: *seq,
                         questions: questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
-                        answered: answers.is_some(),
+                        answers: answers.clone(),
+                        taken_back: crate::question_card::sent_as(&self.opened.id, *seq, cx)
+                            .is_some_and(|sent| view.model.withdrew(&sent)),
                     });
                 }
             }
@@ -4027,7 +4280,8 @@ impl SessionPage {
                         seq: asked.seq,
                         questions: asked.questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
-                        answered: false,
+                        answers: None,
+                        taken_back: false,
                     });
                 }
             }
@@ -4050,6 +4304,54 @@ impl SessionPage {
             title: self.opened.title.clone(),
             read: self.read,
         }
+    }
+
+    /// What stands over the composer, as the page has it now.
+    fn says(&self) -> crate::ask_dock::Says {
+        crate::ask_dock::Says {
+            conversation: self.conversation.clone(),
+            starting: self.starting.clone(),
+            quote_at: self.quote_at,
+            behind: self.behind.clone(),
+            unread: self.unread_line(),
+            checks: crate::extensions::review::waiting_for(&self.tree, &self.shown)
+                .map(SharedString::from),
+            narrow: self.layout == Layout::Narrow,
+        }
+    }
+
+    /// `conversation` with what the page draws over it: a session that starts, and Quote where a
+    /// selection ends (#1933).
+    pub(crate) fn over_conversation(
+        page: WeakEntity<Self>,
+        conversation: Div,
+        starting: Option<Entity<SessionStarting>>,
+        quote_at: Option<gpui_kit::Point<Pixels>>,
+    ) -> Div {
+        let (begun, released, quote) = (page.clone(), page.clone(), page.clone());
+        conversation
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                begun
+                    .update(cx, |page, cx| page.selection_begun(event, window, cx))
+                    .ok();
+            })
+            .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                released
+                    .update(cx, |page, cx| page.selection_released(event, window, cx))
+                    .ok();
+            })
+            .child(quote_hold(page))
+            .children(starting)
+            .child(
+                gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
+                    .leading(Icon::Quote)
+                    .at(quote_at)
+                    .on_click(move |_, window, cx| {
+                        quote
+                            .update(cx, |page, cx| page.quote_offer(window, cx))
+                            .ok();
+                    }),
+            )
     }
 
     /// The dock of the asks that wait.
@@ -4105,6 +4407,40 @@ impl SessionPage {
     fn asking(&self, seq: u64) -> bool {
         self.shown_questions()
             .is_some_and(|questions| questions.iter().any(|q| q.seq == seq))
+    }
+
+    /// The delivery that holds the answers the user gave to the ask of `seq`, while the agent has
+    /// not taken them.
+    fn given_to(&self, seq: u64) -> Option<&str> {
+        let shown = self.tree.iter().find(|a| a.id == self.shown)?;
+        let mut answering = shown.answering.iter();
+        answering
+            .find(|(asked, _)| *asked == seq)
+            .map(|(_, delivery)| delivery.as_str())
+    }
+
+    /// The answers given from the cards of the dock that wait for the agent, as the messages of
+    /// the user that wait show them.
+    fn given_answers(
+        &self,
+        asks: &crate::ask_dock::Asks,
+        cx: &App,
+    ) -> Option<Vec<crate::queued::GivenAnswers>> {
+        let given = asks.waiting.as_ref()?.iter().filter_map(|waiting| {
+            let seq = waiting.seq;
+            Some(crate::queued::GivenAnswers {
+                seq,
+                delivery: self
+                    .given_to(seq)
+                    .map(str::to_owned)
+                    .or_else(|| crate::question_card::sent_as(&asks.session, seq, cx)),
+                title: asks.title.clone(),
+                when: waiting.when.clone(),
+                questions: waiting.questions.clone(),
+                answers: waiting.answers.clone()?,
+            })
+        });
+        Some(given.collect())
     }
 
     /// The questions of the agent shown the user may answer: the root's to the user, or those an
@@ -4164,7 +4500,7 @@ impl SessionPage {
                     if row.read(cx).asking != asking {
                         row.update(cx, |row, cx| row.set_asking(asking, cx));
                         view.card_changed(at, cx);
-                        self.ask_dock.update(cx, |_, cx| cx.notify());
+                        self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                     }
                     continue;
                 }
@@ -4264,6 +4600,7 @@ impl SessionPage {
             waiting.set(cards, cx);
             waiting.set_asks(asks, cx);
         });
+        self.sight_waiting(cx);
     }
 
     /// The sessions and the children this tree started on other machines, those of an agent of
@@ -4437,6 +4774,19 @@ impl SessionPage {
             asker: request.map(|r| self.said_name(&r.agent)),
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
+            missing: request.and_then(|r| {
+                let hidden = match r.tool == "workspace" {
+                    true => {
+                        let lines = flottille_protocol::words::losses(&r.says);
+                        let groups = flottille_protocol::words::loss_groups(lines);
+                        flottille_protocol::words::first_losses(&groups).1
+                    }
+                    false => 0,
+                };
+                flottille_protocol::words::show_more(&r.cut, hidden)
+            }),
+            cut: request.is_some_and(|r| !r.cut.is_null()),
+            words: request.and_then(|r| r.words.clone()),
             shared: self.shared.get(key).copied(),
             decision,
         })
@@ -4472,13 +4822,21 @@ impl Render for SessionPage {
         self.ask_launched_reply(window, cx);
         self.sync_watches(window, cx);
         let asks = self.asks(cx);
-        let room = self.room.take();
-        self.ask_dock.update(cx, |dock, cx| {
-            dock.set_room(room, cx);
-            dock.sync(asks, window, cx)
-        });
+        if let Some(given) = self.given_answers(&asks, cx) {
+            let dock = self.ask_dock.downgrade();
+            self.queued
+                .update(cx, |queued, cx| queued.set_answers(given, dock, cx));
+        }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
+        // Narrower than the composer by a step on each side: it stands on it, apart.
+        let beside = if narrow { space::XL } else { space::XXXL };
+        self.ask_dock
+            .update(cx, |dock, cx| dock.sync(asks, beside, window, cx));
+        let says = self.says();
+        if *self.talk.read(cx).says() != says {
+            self.talk.update(cx, |talk, cx| talk.set(says, cx));
+        }
         let wide = self.layout == Layout::Wide;
         let drawer = self.drawer.clone();
         let place = self.opened.place.clone();
@@ -4801,9 +5159,7 @@ impl Render for SessionPage {
                         move |_| reply.into_any_element(),
                     )),
                 )
-            }))
-            .relative()
-            .child(self.room.watch(crate::ask_dock::Part::Composer));
+            }));
         let column = div()
             .id("session-column")
             .flex_1()
@@ -4812,133 +5168,8 @@ impl Render for SessionPage {
             .relative()
             .flex()
             .flex_col()
-            .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
-            // The conversation gives up its room to the dock first, down to what it keeps: past
-            // that the questions of the card scroll.
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    // A selection that ends offers Quote by its end (#1933).
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))
-                    .child(self.conversation.clone())
-                    .child(quote_hold(cx.entity().downgrade()))
-                    .children(self.starting.clone())
-                    .child(self.room.watch(crate::ask_dock::Part::Conversation))
-                    .child(
-                        gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
-                            .leading(Icon::Quote)
-                            .at(self.quote_at)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.quote_offer(window, cx)),
-                            ),
-                    ),
-            )
-            // A follow that cannot start again says so once, and the line folds away when it
-            // follows again (#2143).
-            .child(presence_of(
-                "session-behind-line",
-                self.behind.clone(),
-                move |said| {
-                    div()
-                        .id("session-behind")
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.fail)
-                        .reads(said.clone())
-                        .child(changing("session-behind-said", said, |said| {
-                            div().child(said).into_any_element()
-                        }))
-                        .test_support()
-                        .into_any_element()
-                },
-            ))
-            // What could not be read is said once, the rest of the page there, and is asked again
-            // from here (#2217).
-            .child(presence_of("session-unread-line", self.unread_line(), {
-                let page = cx.entity().downgrade();
-                move |said| {
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .flex()
-                        .items_center()
-                        .gap(space::MD)
-                        .text_size(px(12.5))
-                        .text_color(p.fail)
-                        .child(
-                            div()
-                                .id("session-unread")
-                                .flex_1()
-                                .min_w_0()
-                                .reads(said.clone())
-                                .child(changing("session-unread-said", said, |said| {
-                                    div().child(said).into_any_element()
-                                }))
-                                .test_support(),
-                        )
-                        .child(Button::quiet("session-unread-again", "Try again").on_click(
-                            move |_, _, cx| {
-                                page.update(cx, |page, _| page.read_parts_again()).ok();
-                            },
-                        ))
-                        .into_any_element()
-                }
-            }))
-            // A review says what it waits for under its steps, and the line folds away with it.
-            .child(presence_of(
-                "session-waiting-checks-line",
-                crate::extensions::review::waiting_for(&self.tree, &self.shown)
-                    .map(SharedString::from),
-                move |said| {
-                    div()
-                        .id("session-waiting-checks")
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.faint)
-                        .reads(said.clone())
-                        // The count changes as checks end: the new words fade in.
-                        .child(changing("session-waiting-checks-said", said, |said| {
-                            div().child(said).into_any_element()
-                        }))
-                        .test_support()
-                        .into_any_element()
-                },
-            ))
-            .child(
-                // Narrower than the composer by a step on each side: it stands on it, apart. The
-                // steps stay in sight above the part that scrolls.
-                div()
-                    .id("ask-dock-frame")
-                    .flex_shrink(1.)
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .max_w(px(780.))
-                    .mx_auto()
-                    .px(if narrow { space::XL } else { space::XXXL })
-                    .child(self.ask_dock.update(cx, |dock, cx| dock.header(cx)))
-                    .child(self.ask_dock.clone())
-                    .test_support(),
-            )
+            .child(div().flex_1().min_h_0().child(self.talk.clone()))
             // A bot's rail holds its tasks and its agents (#2124): the requests it holds for the
             // user wait here, the same cards with Deny and Allow, above its composer.
             .when(self.bot.is_some(), |d| {
@@ -5011,6 +5242,8 @@ impl Render for SessionPage {
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
             .child(crate::run_line::dialog(self.run_line.as_ref(), cx))
+            // Under the viewer Show all opens.
+            .children(self.removal_dialog(cx))
             .child(self.viewer.clone())
             .child(self.text_viewer.clone())
     }
@@ -5102,7 +5335,8 @@ impl SessionPage {
     }
 
     /// A task's card was clicked: the rail opens (the column, or the drawer of a narrower
-    /// window), its Tasks unfold, and the task unfolds and rings there.
+    /// window) and its Tasks unfold, both by the shell, which keeps them for the bot, and the task
+    /// unfolds and rings there.
     pub fn reveal_task(&mut self, task: u64, cx: &mut Context<Self>) {
         if self.bot.is_none() {
             return;
@@ -5112,10 +5346,32 @@ impl SessionPage {
         if self.layout != Layout::Wide {
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
-        self.rail.update(cx, |rail, cx| rail.open_tasks(cx));
         self.bot_tasks
             .update(cx, |tasks, cx| tasks.reveal(task, cx));
         cx.notify();
+    }
+
+    /// The bot whose page this is.
+    pub fn bot_id(&self) -> Option<&str> {
+        self.bot.as_ref().map(|head| head.bot.id.as_str())
+    }
+
+    /// Whether the section `section` of the bot's rail is unfolded, as the user left it for the
+    /// bot; `None` until the window read what the daemon keeps.
+    fn bot_section_open(&self, section: &str, cx: &App) -> Option<bool> {
+        match (self.bot_id(), self.shell.upgrade()) {
+            (Some(bot), Some(shell)) => shell.read(cx).bot_section_open(bot, section),
+            _ => Some(true),
+        }
+    }
+
+    /// The heading of the section `section` of the bot's rail was clicked: kept for the bot.
+    fn set_bot_section(&self, section: &str, open: bool, cx: &mut App) {
+        if let (Some(bot), Some(shell)) = (self.bot_id(), self.shell.upgrade()) {
+            shell.update(cx, |shell, cx| {
+                shell.set_bot_section(bot, section, open, cx)
+            });
+        }
     }
 
     /// The bot whose page this is, when its rail is a column (a wide window), not a drawer.
@@ -6198,6 +6454,18 @@ impl ConversationView {
         -self.list.scroll_px_offset_for_scrollbar().y
     }
 
+    /// Scrolls the conversation by `by`, down when it is positive, as the wheel over it does.
+    pub fn scroll_by(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(by);
+        if by > px(0.) && self.scroll_offset() >= self.list.max_offset_for_scrollbar().y - px(1.) {
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+        // It tells this view in its turn, which is held meanwhile.
+        let to_end = self.to_end.clone();
+        cx.defer(move |cx| to_end.update(cx, |to_end, cx| to_end.scrolled(cx)));
+        cx.notify();
+    }
+
     /// The button back to the end.
     pub fn to_end(&self) -> &Entity<ToEnd> {
         &self.to_end
@@ -6715,7 +6983,7 @@ impl ConversationView {
             self.specials.push(at);
         }
         if matches!(block, Block::Question { .. }) {
-            page.ask_dock.update(cx, |_, cx| cx.notify());
+            page.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
         }
         let when = self.model.at(at);
         if let Some(row) = kept {
@@ -6979,8 +7247,9 @@ impl ConversationView {
                 .card()
                 .is_some_and(|card| card.decision.is_none()),
             Block::Command(card) => card.ending == Ending::Running,
-            // Answered from its card, it stays in sight, folded to its answers.
-            Block::Question { answers, .. } => self.rows[at].read(cx).asking || answers.is_some(),
+            // Answered, it is what the user answered that shows, as a message of theirs.
+            Block::Question { answers, .. } => self.rows[at].read(cx).asking && answers.is_none(),
+            Block::GivenAnswers { answers, .. } => !answers.is_empty(),
             // Waiting for the pilot, which the user may answer first.
             Block::Asked { moved, .. } => !moved && self.rows[at].read(cx).asking,
             // Its line stays in sight once answered too: it is the conversation's one record of
@@ -7895,6 +8164,12 @@ pub struct ApprovalCard {
     pub needs: Option<crate::waiting::Needs>,
     /// The fields of About you an agent proposes for all machines: Allow signs them first.
     pub shares_about: Option<Vec<(String, String)>>,
+    /// The control that gives what is left out of it, which says how much: `Show 3 more`.
+    pub missing: Option<String>,
+    /// Its machine left something out of it: only Show all gives the rest.
+    pub cut: bool,
+    /// The words the card says: its Allow answers these.
+    pub words: Option<String>,
     /// How many files this window shared before it allowed it.
     pub shared: Option<usize>,
     /// `deny`, `once` or `cancelled`, once decided.
@@ -7906,6 +8181,24 @@ impl ApprovalCard {
     /// dialog that shows what it would write.
     pub fn proposes_a_connection(&self) -> bool {
         self.tool == "connections" && self.kind == "action"
+    }
+
+    /// A workspace's removal: its title says it whole.
+    pub fn removes_a_workspace(&self) -> bool {
+        self.tool == "workspace"
+            && self
+                .asked
+                .as_deref()
+                .is_some_and(|asked| asked.starts_with("Remove "))
+    }
+
+    /// What the removal it asks holds that is saved nowhere else, a line each: it is then allowed
+    /// from its confirmation alone.
+    pub fn losses(&self) -> &[String] {
+        match self.tool == "workspace" {
+            true => flottille_protocol::words::losses(&self.says),
+            false => &[],
+        }
     }
 
     /// Why a base card always comes back: a session's first message to another asks a leave,
@@ -11045,7 +11338,21 @@ impl Row {
                 questions,
                 answers,
                 ..
-            } => self.render_question(*seq, questions, answers.as_deref(), window, cx),
+            } => self.render_question(*seq, questions.len(), answers.is_none(), cx),
+            Block::GivenAnswers {
+                seq,
+                questions,
+                answers,
+            } => crate::question_card::answered_card(
+                &format!("ask-{seq}"),
+                &self.title(cx),
+                SharedString::from(self.when.map(clock).unwrap_or_default()),
+                questions,
+                answers,
+                window,
+                cx,
+            )
+            .into_any_element(),
             Block::Asked { moved, .. } => self.render_asked(*moved, cx),
             Block::VaultAsk(ask) => self.render_vault_ask((**ask).clone(), cx),
             Block::ConnectionReview(review) => self.render_connection_review(review.clone(), cx),
@@ -11279,22 +11586,18 @@ impl Row {
     }
 
     /// An ask of the agent to the user: while it waits, one line where it was asked, its card
-    /// being docked above the composer (`ask_dock.rs`), a link that brings the focus there; once
-    /// the agent took the answers given from the card, the card folded to them (an ask answered
-    /// by a message of the user folds away).
+    /// being docked above the composer (`ask_dock.rs`), a link that brings the focus there. Once
+    /// answered it folds away: the answers show as a message of the user.
     fn render_question(
         &mut self,
         seq: u64,
-        questions: &[flottille_core::question::Question],
-        answers: Option<&[flottille_core::question::Answer]>,
-        window: &mut Window,
+        questions: usize,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
         let id = |part: &str| ElementId::Name(format!("row-{}-{part}", self.at).into());
-        let title = self.title(cx);
-        let when = SharedString::from(self.when.map(clock).unwrap_or_default());
-        let asked = match questions.len() {
+        let asked = match questions {
             1 => "Asked you a question".to_owned(),
             n => format!("Asked you {n} questions"),
         };
@@ -11329,17 +11632,9 @@ impl Row {
                 .border_color(mix(p.line, p.wait_line, t))
                 .text_color(mix(p.mute, p.text, t))
         });
-        let answered = answers.map(|answers| {
-            crate::question_card::answered_card(
-                self.at, &title, when, questions, answers, window, cx,
-            )
-        });
         div()
             .id(id("question"))
-            .child(presence(id("question-open"), self.asking, line))
-            .when_some(answered, |d, answered| {
-                d.child(presence(id("question-answered"), !self.asking, answered))
-            })
+            .child(presence(id("question-open"), self.asking && open, line))
             .test_support()
             .into_any_element()
     }
@@ -11992,11 +12287,11 @@ pub struct SessionRail {
     /// open at first (#1690).
     agents_open: bool,
     workspace_open: bool,
-    /// A bot's page's rail: its open tasks, then its agents, each folded at first, and no other
-    /// section (#2124).
+    /// A bot's page's rail: its open tasks, then its agents, and no other section (#2124). Which
+    /// are unfolded is the shell's, which keeps it for the bot (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
-    /// Its Tasks section is open under its heading.
-    tasks_open: bool,
+    /// How far its Tasks are scrolled within their height.
+    tasks_scroll: ScrollHandle,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// The scroll to a task shown from its card, while it moves.
@@ -12110,7 +12405,7 @@ impl SessionRail {
             place_known: false,
             agents_open: true,
             bot: None,
-            tasks_open: false,
+            tasks_scroll: ScrollHandle::new(),
             bot_agent_menus: HashMap::new(),
             scrolling: None,
             workspace_open: true,
@@ -12453,29 +12748,11 @@ impl SessionRail {
         self.renders
     }
 
-    /// Makes it a bot's rail: its tasks, then its agents, both folded at first.
+    /// Makes it a bot's rail: its tasks, then its agents.
     fn set_bot(&mut self, tasks: Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
         self.bot = Some(tasks);
-        self.agents_open = false;
-        self.tasks_open = false;
         cx.notify();
-    }
-
-    /// Unfolds a bot's Tasks, as a click on its heading does.
-    pub fn open_tasks(&mut self, cx: &mut Context<Self>) {
-        if !self.tasks_open {
-            self.tasks_open = true;
-            cx.notify();
-        }
-    }
-
-    /// Unfolds a bot's Agents, as a click on its heading does.
-    pub fn open_agents(&mut self, cx: &mut Context<Self>) {
-        if !self.agents_open {
-            self.agents_open = true;
-            cx.notify();
-        }
     }
 
     /// Whether it is a bot's rail.
@@ -12851,6 +13128,64 @@ fn remote_row(
         named,
     )
     .into_any_element()
+}
+
+/// How far from the edges of its section a task shown from its card stops: what the kit's
+/// `ScrollArea` fades there.
+const SECTION_EDGE: Pixels = px(16.);
+
+/// A section of a bot's rail: its name in what the window keeps, its heading, its list and where
+/// it scrolls.
+struct BotSection<'a> {
+    name: &'static str,
+    heading: &'static str,
+    title: &'static str,
+    count: usize,
+    area: &'static str,
+    scroll: &'a ScrollHandle,
+    list: AnyElement,
+}
+
+impl BotSection<'_> {
+    /// Its heading, a click on which folds it, and its list, unfolded as it is `open`.
+    fn drawn(
+        self,
+        open: bool,
+        page: &WeakEntity<SessionPage>,
+        rail: &WeakEntity<SessionRail>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> crate::rail_layout::Section {
+        let (name, area, scroll) = (self.name, self.area, self.scroll.clone());
+        let (page, rail) = (page.clone(), rail.clone());
+        let unfolded = fade(self.area, open, PANEL, window, cx);
+        let surface = palette(cx).side;
+        crate::rail_layout::Section {
+            heading: gpui_design_system::Group::new(self.heading, self.title, self.count)
+                .kept()
+                .header_height(px(32.))
+                .open(open)
+                .on_toggle(move |open, _, cx| {
+                    page.update(cx, |page, cx| page.set_bot_section(name, open, cx))
+                        .ok();
+                    rail.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .into_any_element(),
+            list: div().opacity(unfolded).child(self.list).into_any_element(),
+            open: unfolded,
+            scroll: self.scroll.clone(),
+            area: Box::new(move |space, height| {
+                div()
+                    .opacity(unfolded)
+                    .child(
+                        gpui_design_system::ScrollArea::new(area, &scroll, height)
+                            .fading(surface)
+                            .child(space),
+                    )
+                    .into_any_element()
+            }),
+        }
+    }
 }
 
 impl Render for SessionRail {
@@ -13776,21 +14111,22 @@ impl Render for SessionRail {
                 cx,
             ));
         }
-        // A bot's rail: its open tasks, then its agents, each counted under its folded heading
-        // (#2124); nothing else of a session's.
+        // A bot's rail: its open tasks, then its agents, each counted by its heading, all in sight
+        // at once (#2124, #2251); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
-            // A task shown from its card: the rail scrolls it into sight once it is drawn, its
+            // A task shown from its card: its section scrolls it into sight once it is drawn, its
             // line a little under the top.
             let now = cx.background_executor().now();
             match tasks.update(cx, |tasks, _| tasks.scroll_target(now)) {
                 Some(Some(line)) => {
-                    let view = self.scroll.bounds();
-                    let margin = px(8.);
-                    let offset = self.scroll.offset();
-                    if line.top() < view.top() + margin || line.bottom() > view.bottom() {
-                        let max = self.scroll.max_offset().y;
+                    let view = self.tasks_scroll.bounds();
+                    // Clear of the fade of either edge.
+                    let margin = SECTION_EDGE;
+                    let offset = self.tasks_scroll.offset();
+                    if line.top() < view.top() + margin || line.bottom() > view.bottom() - margin {
+                        let max = self.tasks_scroll.max_offset().y;
                         let y = (offset.y + (view.top() + margin - line.top())).clamp(-max, px(0.));
-                        // It moves there, on the rail's own easing.
+                        // It moves there, on the window's own easing.
                         let mut motion = Motion::settled(f32::from(offset.y));
                         motion.animate(f32::from(y), PANEL, now, cx.reduce_motion());
                         self.scrolling = Some(motion);
@@ -13801,8 +14137,8 @@ impl Render for SessionRail {
                 None => {}
             }
             if let Some(motion) = &self.scrolling {
-                let offset = self.scroll.offset();
-                self.scroll
+                let offset = self.tasks_scroll.offset();
+                self.tasks_scroll
                     .set_offset(gpui_kit::point(offset.x, px(motion.value(now))));
                 match motion.is_running(now) {
                     true => window.request_animation_frame(),
@@ -13811,84 +14147,78 @@ impl Render for SessionRail {
             }
             let count = tasks.read(cx).tasks().open.len();
             let running = self.bot_agents(cx).len();
-            let tasks = div()
-                .id("rail-tasks")
-                .flex()
-                .flex_col()
-                .pb(space::MD)
-                .child(
-                    gpui_design_system::Group::new(crate::bot_tasks::TASKS_HEADING, "Tasks", count)
-                        .kept()
-                        .header_height(px(32.))
-                        .open(self.tasks_open)
-                        .on_toggle(rail_fold(rail.clone(), |rail: &mut Self, open| {
-                            rail.tasks_open = open
-                        }))
-                        .child(tasks),
-                )
-                .test_support();
+            // Before the tree is read, nothing says that no agent runs.
+            let none = rows.is_empty() && !self.agents.is_empty();
             let agents = div()
-                .id("rail-agents")
+                .id(AGENTS_LIST)
+                .w_full()
                 .flex()
                 .flex_col()
-                .pb(space::MD)
-                .child(
-                    gpui_design_system::Group::new(
-                        crate::bot_tasks::AGENTS_HEADING,
-                        "Agents",
-                        running,
-                    )
-                    .kept()
-                    .header_height(px(32.))
-                    .open(self.agents_open)
-                    .on_toggle(rail_fold(rail.clone(), |rail: &mut Self, open| {
-                        rail.agents_open = open
-                    }))
-                    .child(presence(
-                        "rail-agents-none-shown",
-                        rows.is_empty(),
-                        div()
-                            .id("rail-agents-none")
-                            .px(space::SM)
-                            .py(space::XS)
-                            .text_size(px(12.5))
-                            .text_color(p.faint)
-                            .child(flottille_protocol::words::NO_AGENT)
-                            .test_support(),
-                    ))
-                    .child(
-                        div()
-                            .id(AGENTS_LIST)
-                            .flex()
-                            .flex_col()
-                            .max_h(window.viewport_size().height * AGENTS_SHARE)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.agents_scroll)
-                            .children(rows)
-                            .test_support(),
-                    ),
-                )
+                .child(presence(
+                    "rail-agents-none-shown",
+                    none,
+                    div()
+                        .id("rail-agents-none")
+                        .px(space::SM)
+                        .py(space::XS)
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .child(flottille_protocol::words::NO_AGENT)
+                        .test_support(),
+                ))
+                .children(rows)
                 .test_support();
+            // Until the window read which sections are folded, none is drawn: one the user folded
+            // never shows unfolded first, in a drawer opened at once either.
+            let known = self.page.upgrade().is_none_or(|page| {
+                let page = page.read(cx);
+                page.bot_section_open(crate::bot_tasks::TASKS_SECTION, cx)
+                    .is_some()
+            });
+            let shown = fade("rail-sections-known", known, PANEL, window, cx);
+            if !known {
+                return div().id("rail").size_full().test_support();
+            }
+            use crate::bot_tasks as ids;
+            let sections = [
+                BotSection {
+                    name: ids::TASKS_SECTION,
+                    heading: ids::TASKS_HEADING,
+                    title: "Tasks",
+                    count,
+                    area: ids::TASKS_AREA,
+                    scroll: &self.tasks_scroll,
+                    list: tasks.into_any_element(),
+                },
+                BotSection {
+                    name: ids::AGENTS_SECTION,
+                    heading: ids::AGENTS_HEADING,
+                    title: "Agents",
+                    count: running,
+                    area: ids::AGENTS_AREA,
+                    scroll: &self.agents_scroll,
+                    list: agents.into_any_element(),
+                },
+            ]
+            .map(|section| {
+                let open = self
+                    .page
+                    .upgrade()
+                    .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
+                    .unwrap_or(true);
+                section.drawn(open, &self.page, &rail, window, cx)
+            });
             return div()
                 .id("rail")
                 .size_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("rail-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .px(space::MD)
-                        .pt(space::SM)
-                        .pb(space::LG)
-                        .flex()
-                        .flex_col()
-                        .child(tasks)
-                        .child(agents),
-                )
+                .px(space::MD)
+                .pt(space::SM)
+                .pb(space::LG)
+                .opacity(shown)
+                .child(crate::rail_layout::Sections {
+                    sections: sections.into(),
+                    gap: space::MD,
+                })
                 .test_support();
         }
         // The list scrolls within about half the window's height: it never pushes the sections
@@ -15593,6 +15923,8 @@ pub struct Pending {
     pub since: Option<u64>,
     /// The id its delivery takes, chosen here: its record is known by it whenever it comes.
     pub delivery: String,
+    /// The ask whose card was in front of the user as they sent it (`agent.send`'s `seen`).
+    pub seen: Option<Vec<u64>>,
 }
 
 impl Pending {
@@ -15625,6 +15957,8 @@ pub struct Reply {
     asks: crate::actions::Actions,
     /// It writes to a bot (`bot.send`), not to a session.
     to_bot: bool,
+    /// The dock of its page's asks: the one in front as a message is sent is answered by it.
+    dock: WeakEntity<crate::ask_dock::AskDock>,
     /// The root agent: fixed when the composer is made, the only agent it writes to.
     session: String,
     project: String,
@@ -15772,6 +16106,7 @@ impl Reply {
         let reply = Self {
             asks,
             to_bot: false,
+            dock: WeakEntity::new_invalid(),
             keeping: Keeping::new(DraftKey::Session {
                 machine,
                 agent: session.clone(),
@@ -16789,8 +17124,19 @@ impl Reply {
         }
         let key = self.next_pending;
         self.next_pending += 1;
+        // A bot's questions wait for their card, whatever is written to it. Another machine is told
+        // only once it was seen on a build that takes it: one of before would refuse the message.
+        let seen = (!self.to_bot && crate::machines::front_takes_seen(cx)).then(|| {
+            let shown = self.dock.upgrade().and_then(|dock| {
+                // The card shown, unfolded and not answered yet.
+                let card = dock.read(cx).shown()?.read(cx);
+                (!card.is_folded() && !card.is_sent(cx)).then(|| card.seq())
+            });
+            shown.into_iter().collect()
+        });
         self.pending.push(Pending {
             key,
+            seen,
             text: message,
             quotes,
             images: self.attached.take(cx),
@@ -16842,6 +17188,7 @@ impl Reply {
             to_bot: self.to_bot,
             quotes: pending.quotes.clone(),
             delivery: pending.delivery.clone(),
+            seen: pending.seen.clone(),
         };
         self.asks.send(command);
         cx.notify();
@@ -17449,6 +17796,7 @@ mod tests {
             lasting: false,
             asks: None,
             launcher_questions: Vec::new(),
+            answering: Vec::new(),
             attention: None,
             workspace: None,
             project: String::new(),
@@ -17760,6 +18108,9 @@ mod tests {
             asker: Some("lead".into()),
             needs: None,
             shares_about: None,
+            missing: None,
+            cut: false,
+            words: None,
             shared: None,
             decision: Some("once".into()),
         };

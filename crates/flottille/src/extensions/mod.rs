@@ -3,7 +3,7 @@
 //! daemon that names them, and the frame that keeps their switches, their settings and their
 //! tables.
 
-mod automatic;
+pub(crate) mod automatic;
 mod command;
 mod connections;
 pub(crate) mod guidance;
@@ -1070,13 +1070,14 @@ pub fn hidden(daemon: &Daemon, parent: &str, child: &str) -> bool {
     launched(daemon, child).is_some() && launched(daemon, parent).is_none()
 }
 
-/// Launches an agent of `extension` as a child of `parent` (`tree::launch_for_extension`), on the
+/// Launches an agent of `extension` in `project` as a child of `parent` (`tree::launch_for_extension`), on the
 /// model slot given; `before` records it as the extension's. Refused at the children cap with
 /// `unavailable`, otherwise with `refused`.
 #[allow(clippy::too_many_arguments)]
 pub fn launch(
     daemon: &Arc<Daemon>,
     extension: &'static Extension,
+    project: &str,
     parent: &Agent,
     kind: &'static str,
     title: &str,
@@ -1089,6 +1090,7 @@ pub fn launch(
     crate::tree::launch_for_extension(
         daemon,
         extension.name,
+        project,
         parent,
         kind,
         title,

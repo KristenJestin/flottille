@@ -160,14 +160,6 @@ fn asks(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
         .collect()
 }
 
-/// The row of the conversation that holds the ask `ask`.
-fn question_row(shell: &Entity<Shell>, ask: u64, cx: &mut VisualTestContext) -> usize {
-    blocks(shell, cx)
-        .iter()
-        .position(|block| matches!(block, Block::Question { seq, .. } if *seq == ask))
-        .expect("the ask's row")
-}
-
 /// Sends `text` from the composer of the bot's page.
 fn send(shell: &Entity<Shell>, id: &str, text: &str, cx: &mut VisualTestContext) {
     let reply = shell
@@ -276,18 +268,17 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
             .iter()
             .any(|b| matches!(b, Block::Text { text } if text == "Merging."))
     });
-    let at = question_row(&shell, ask, cx);
     until(&shell, cx, "the card folded to its answered form", |cx| {
         !has(cx, format!("ask-{ask}-question-text"))
-            && has(cx, format!("row-{at}-answered-0"))
+            && has(cx, format!("ask-{ask}-answered-0"))
             && bell_unresolved(&shell, &id, cx) == 0
     });
     assert_eq!(
-        label(cx, format!("row-{at}-answered-0-answer")).as_deref(),
+        label(cx, format!("ask-{ask}-answered-0-answer")).as_deref(),
         Some("Merge")
     );
     assert_eq!(
-        label(cx, format!("row-{at}-answered-1-answer")).as_deref(),
+        label(cx, format!("ask-{ask}-answered-1-answer")).as_deref(),
         Some("CSV")
     );
     let prompts: Vec<String> = user
@@ -304,7 +295,7 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext) {
+fn a_message_in_the_bots_composer_leaves_its_asks_open(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ask twice", 2, cx);
     until(&shell, cx, "both in the bell", |cx| {
@@ -313,9 +304,13 @@ fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext
 
     send(&shell, &id, "Bars, blue", cx);
 
-    until(&shell, cx, "none waits", |cx| {
-        bell_unresolved(&shell, &id, cx) == 0
+    until(&shell, cx, "the message read", |_| {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|r| r["params"]["prompt"].to_string().contains("Bars, blue"))
     });
+    settle(&shell, cx);
+    assert_eq!(bell_unresolved(&shell, &id, cx), 2);
 }
 
 #[gpui_kit::test]
