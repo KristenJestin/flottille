@@ -1141,6 +1141,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
 | `sessions` | A runner's live root sessions, light: each one's id, title, project, state, last exchange, and the session leading it there; 500 at most, a title 200 characters at most, no id twice and no cycle of pilots. Kept by the receiver, in place of the one before ("One list of every machine"). |
 | `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs, as the runner's own window does ("Machines are one"), and its phone says the counts. A machine of before refuses it as a kind it does not know: there the runs stay rows. |
+| `in_front` | The receiver's sessions and bots whose page is in front of the user on the sender (a focused window, and an input there in the last two minutes), by their ids there (#2128, "Machines are one"); 64 at most, every id 1 to 64 letters, digits, dashes or underscores. Sent when it changes (a page opened or left, the focus gained or lost, two minutes with no input and the first input after them, a window closed or silent for 75 seconds), only what is the receiver's, and nothing before one of its pages was in front. Kept by the receiver in memory while the link lasts, and counted there as a page in front in a window of its own: what such a session notifies rings nothing, what such a bot tells is read as it arrives, and what a page said before it came in front is read then (`design.md` §10 and §11). A viewer's is taken and changes nothing, that of a machine that became a viewer since included: a viewer marks nothing read. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link: what that page tells rings there, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
@@ -1512,8 +1513,9 @@ For each repository of the caller's place, before the session starts:
   travels to the other machine with the rest of the uncommitted work, as it would in a commit:
   nothing refuses it nor warns.
 - On the receiving machine the workspace is created from those commits, on the same branch name
-  (with `-2`, `-3` when that name is taken there), prepared by the project's setup, and the
-  uncommitted commit is laid on it as uncommitted changes. A repository the project has there but
+  (with `-2`, `-3` when that name is taken there; a workspace is never named `main`, which names
+  the project folder: a launch from `main` works in `main-2`), prepared by the project's setup, and
+  the uncommitted commit is laid on it as uncommitted changes. A repository the project has there but
   never received, and every repository of a project made for the launch, is cloned from the
   bundle, never from its remote: it has no remote there.
 
@@ -1882,6 +1884,9 @@ recreated.
   words must fit a frame (the core refuses words that do not, saying so; the frame is measured on
   the signed request itself, escapes included). A camera shot over 5 MiB alone is scaled down to
   2000 px and re-encoded, the only way it can be sent.
+  What is attached is **one row** of thumbnails above the field (#2120), each with its ×, its name
+  and its size, that scrolls sideways; it is given only the height the field and Send leave, so both
+  stay in sight above the keyboard whatever the number of pictures.
   What another app hands over is never trusted: a uri the app has no grant for, one that fails or
   one whose extra is of another type is left out (said once), and a picture is refused before it
   is held when it is over 5 MiB and is never sent cut short. A
@@ -3557,9 +3562,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   only while the launch has no workspace there (its sending failed part way and is tried again).
   Workspaces are made one at a time; a branch made meanwhile on the name found free is refused,
   never reused. The workspace is made offline (no fetch of the receiver's own remote), its branch
-  the sender's name or the first of `-2`, `-3`… that no repository of the place has, its name the
-  branch's with every other character a dash, and its base, in each repository, the commit the
-  sender's branch was on (`started from what pc sent`); the snapshot is laid on each worktree as
+  the sender's name or the first of `-2`, `-3`… that no repository of the place has nor is on (one
+  just cloned is on a branch with no commit, which git gives no worktree), its name the
+  branch's with every other character a dash (`-2`, `-3`… when it is taken or is `main`), and its
+  base, in each repository, the commit the sender's branch was on (`started from what pc sent`); the snapshot is laid on each worktree as
   soon as it is made. A worktree that fails fails the place, which its sender may send again.
   Made for a launch, it takes the project's setup, which runs at once when the gate accepted the
   launch and waits, from its first step after the worktrees, while it is held for the user, a start

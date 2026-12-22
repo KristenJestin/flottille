@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 43] = [
+const SERVED: [Definition; 42] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -1025,27 +1025,6 @@ const SERVED: [Definition; 43] = [
         },
     },
     Definition {
-        name: "helper",
-        title: "Start a helper",
-        description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
-            reading many files. It reads only (every write is refused), in the main checkout of \
-            project, a project of your scope (the only one when your scope has one), on your \
-            helper model unless you name one. Answered at once: its report \
-            comes to you as a message, and it ends with it. For anything long or that writes, \
-            launch a session instead.",
-        read_only: false,
-        idempotent: false,
-        destructive: false,
-        schema: || {
-            json!({"type": "object", "properties": {
-                "brief": {"type": "string", "description": "What to read and what to report: the helper knows nothing else."},
-                "project": {"type": "string", "description": "A project of your scope to read in; required unless your scope has only one."},
-                "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
-                "effort": {"type": "string", "description": "An effort of that model."}
-            }, "required": ["brief"], "additionalProperties": false})
-        },
-    },
-    Definition {
         name: "bot_create",
         title: "Create a bot",
         description: "Creates a bot of the user's, as the user does with New bot: in their list, \
@@ -1370,18 +1349,21 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
-/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches"): sessions only, a
-/// led one waking it when its work ends, and `project` a project of its scope, judged in its mode.
+/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
+/// sessions, a led one waking it when its work ends, and its own agents for a short read, with
+/// `project` a project of its scope, judged in its mode.
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
-    title: "Start a session for the user",
+    title: "Start a session or an agent",
     description: "kind (required): led, a real session of the user's that you pilot, in the \
         sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
-        or goes idle without reporting, never at each end of its turns. task (required): the id of the task it serves, which it \
-        is attached to. You start no child: a short read is a helper. Answered at once; never \
-        poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
-        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
-        machines. project: a project of your scope, judged in your mode.",
+        or goes idle without reporting, never at each end of its turns; child, an agent of yours \
+        for a short read, which reads only and whose report comes to you as a message. task \
+        (required for led): the id of the task it serves, which it is attached to. title: its \
+        short name, one line. Answered at once; never poll. The brief is all it knows. \
+        {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
+        \"workspace\": \"login\"} machine: one of project machines. project: a project of your scope, \
+        judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1389,17 +1371,14 @@ pub const BOT_LAUNCH: Definition = Definition {
         let mut schema = (definition("agent_launch")
             .expect("agent_launch is served")
             .schema)();
-        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails."});
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. child: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
         schema["properties"]["new_workspace"]["description"] =
             json!("The name of a new workspace to make for the session. Not with workspace.");
-        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it."});
-        if let Some(required) = schema["required"].as_array_mut() {
-            required.push(json!("task"));
-        }
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led."});
         schema
     },
 };
@@ -1409,9 +1388,14 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
     questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
     ends or fails, never at each end of its turns; one that goes idle without reporting is \
-    reminded once, then wakes you. It never ends with you. task (required): \
-    the id of your task it serves (bot_task add makes one), which it is attached to; a launch \
-    without one is refused. You start no child: a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
+    reminded once, then wakes you. It never ends with you. task (required for led): the id of \
+    your task it serves (bot_task add makes one), which it is attached to; a launch without one \
+    is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
+    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads only \
+    (every write is refused), in main of project, on your helpers' model unless you name model \
+    and effort, counted in the project's children cap; its report comes to you as a message, and \
+    it ends with it; anything long or that writes is a session. A session is judged in your \
+    mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
@@ -1609,7 +1593,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 6] = [
+const BOT_ON_DEMAND: [(&str, &str); 5] = [
     (
         "run",
         "Runs one of the project's tasks or one line, without a shell: shell syntax is refused. \
@@ -1629,11 +1613,6 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
         "fs_edit",
         "Replaces texts in a file of the place read with fs_read: each old text found exactly \
          once, every edit applied or none.",
-    ),
-    (
-        "helper",
-        "Starts a helper that reads only, for a short read; its report comes to you as a \
-         message. {\"brief\": \"...\", \"project\": \"app\"}.",
     ),
     (
         "history",
@@ -2520,9 +2499,9 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
-    // A bot's helper has a worker's tools less its questions: no one answers them.
-    if crate::bots::is_helper(daemon, agent) {
-        crate::bots::helper_tools(provider, &mut tools);
+    // A bot's agent has a worker's tools less its questions: no one answers them.
+    if crate::bots::is_bot_child(daemon, agent) {
+        crate::bots::child_tools(provider, &mut tools);
     }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
@@ -3413,7 +3392,47 @@ pub(crate) async fn played_for(
     .await
 }
 
+/// For the tests of a call whose handling panics, as a defect would: in a test build, when
+/// `FLOTTILLE_TEST_TOOL_PANIC` is `<step> <tool>`, `step` being `judge` or `perform`.
+fn playing_a_panic(step: &str, tool: &str) {
+    if cfg!(debug_assertions)
+        && std::env::var("FLOTTILLE_TEST_TOOL_PANIC").is_ok_and(|at| at == format!("{step} {tool}"))
+    {
+        panic!("a scenario's panic");
+    }
+}
+
+/// `call`, a call of `tool`, or what its agent is told when it panics: its client never waits on
+/// an answer that cannot come. The log names the tool, never what it was asked.
+async fn caught<T>(tool: &str, call: impl Future<Output = T>) -> Result<T, String> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .await
+        .map_err(|_| {
+            eprintln!("flottille daemon: answering {tool} failed: it panicked");
+            format!("Flottille failed while answering {tool}; it may have been done in part")
+        })
+}
+
+/// [`played_through`], answered whatever panics on the way (the gate, the judge, the record).
 async fn played_whole(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    key: Option<&str>,
+    cancelled: CancellationToken,
+) -> Played {
+    // Boxed, as the performing below is: the call's future is deep (`played`).
+    let playing = Box::pin(played_through(daemon, grant, tool, args, key, cancelled));
+    caught(tool, playing).await.unwrap_or_else(|why| Played {
+        text: format!("the call failed: {why}"),
+        error: true,
+        word: "failed",
+        request: None,
+    })
+}
+
+async fn played_through(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
@@ -3939,6 +3958,7 @@ pub async fn judged_off(
     let (daemon, grant, tool, args) =
         (daemon.clone(), grant.clone(), tool.to_owned(), args.clone());
     let judging = move || {
+        playing_a_panic("judge", &tool);
         // For the tests of what changes while a call is judged.
         if cfg!(debug_assertions)
             && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
@@ -4883,9 +4903,15 @@ async fn perform(
     let line = (tool == "run")
         .then(|| args["line"].as_str().map(str::to_owned))
         .flatten();
-    let (outcome, failed) = crate::incidents::watching(perform_watched(
+    // A tool that panics is a call that failed, recorded as one.
+    let performing = Box::pin(perform_watched(
         daemon, grant, tool, args, cancelled, approved, pinned, first, call, reads,
-    ))
+    ));
+    let (outcome, failed) = crate::incidents::watching(async {
+        caught(tool, performing)
+            .await
+            .unwrap_or_else(Outcome::Failed)
+    })
     .await;
     // A call that failed as its outside service failing says what that service's status page
     // says (`docs/tools.md`, "An outside service's incident"): a tool's, or a push the run of
@@ -4927,6 +4953,7 @@ async fn perform_watched(
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
+    playing_a_panic("perform", tool);
     if !matches!(tool, "web" | "tickets" | "forge") {
         return performed_once(
             daemon, grant, tool, args, cancelled, approved, pinned, first, call,
@@ -4988,7 +5015,6 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
-        crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
@@ -5102,7 +5128,10 @@ mod tests {
     #[test]
     fn a_bot_s_agent_launch_and_its_guide_never_offer_handed() {
         let schema = (BOT_LAUNCH.schema)();
-        assert_eq!(schema["properties"]["kind"]["enum"], json!(["led"]));
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["led", "child"])
+        );
         for text in [
             BOT_LAUNCH.description,
             BOT_LAUNCH_WHOLE,
@@ -5314,7 +5343,6 @@ mod tests {
                         | "sessions"
                         | "tell"
                         | "notebook"
-                        | "helper"
                         | "bot_task"
                         | "history"
                         | "bot_create"

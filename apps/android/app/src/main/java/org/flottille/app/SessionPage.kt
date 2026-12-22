@@ -41,7 +41,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,9 +66,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -83,9 +88,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
@@ -269,7 +277,7 @@ fun SessionPage(
     // follows, never after.
     DisposableEffect(key, follows) { onDispose { if (follows) phone.unfollow() } }
 
-    val attached = remember(key) { mutableStateListOf<Picture>().apply { addAll(carried) } }
+    val attached = remember(key) { mutableStateListOf<Attachment>().apply { addAll(carried.map(::Attachment)) } }
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
     val quotes = remember(key) { mutableStateListOf<Quoting>() }
     var quoted by remember(key) { mutableStateOf(0L) }
@@ -1005,12 +1013,21 @@ private fun PictureView(phone: Phone, key: SessionKey, name: String) {
     }
 }
 
-/** A picture's bytes as an image no wider than [width] px, or none when they are no picture. */
+/**
+ * How many times a picture of [wide] by [high] px is reduced to be drawn [width] px wide: by its
+ * height too, so that a very tall one (a whole page's screenshot) does not fill the memory.
+ */
+internal fun reduction(wide: Int, high: Int, width: Int): Int {
+    var sample = 1
+    while (wide / (sample * 2) >= width || high / (sample * 2) >= width * 2) sample *= 2
+    return sample
+}
+
+/** A picture's bytes as an image about [width] px wide, or none when they are no picture. */
 private fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= width) sample *= 2
+    val sample = reduction(bounds.outWidth, bounds.outHeight, width)
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }
 
@@ -1307,7 +1324,7 @@ private fun Composer(
     phone: Phone,
     page: Conversation,
     key: SessionKey,
-    attached: MutableList<Picture>,
+    attached: MutableList<Attachment>,
     quotes: MutableList<Quoting>,
     pictures: PictureSource,
     offline: String?,
@@ -1326,8 +1343,8 @@ private fun Composer(
     fun attach(picked: Pictured) {
         picked.refused?.let(onToast)
         for (picture in picked.pictures) {
-            val why = PictureLimits.refusal(attached, picture)
-            if (why != null) onToast(why) else attached += picture
+            val why = PictureLimits.refusal(attached.map { it.picture }, picture)
+            if (why != null) onToast(why) else attached += Attachment(picture)
         }
     }
 
@@ -1338,16 +1355,18 @@ private fun Composer(
             return
         }
         sending = true
+        // What this message holds: a picture attached while it goes is the next one's.
+        val going = attached.toList()
         scope.launch {
             try {
                 if (toBot) {
-                    phone.sendBot(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                    phone.sendBot(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
                     onSent(text.trim())
                 } else {
-                    phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                    phone.send(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
                 }
                 text = ""
-                attached.clear()
+                attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
                 onToast(refused.why)
@@ -1367,30 +1386,8 @@ private fun Composer(
         ComposerStatus(page.working, waiting)
         // Each passage quoted, a chip that unfolds in, opens on its answer and folds away on ×.
         quotes.toList().forEach { quoting -> androidx.compose.runtime.key(quoting.id) { QuoteChip(quoting, onGone = { quotes.remove(quoting) }) } }
-        // What is attached unfolds in the composer and folds away when it leaves.
-        AnimatedVisibility(
-            visible = attached.isNotEmpty(),
-            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
-                attached.toList().forEachIndexed { index, picture ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(palette.card2, RoundedCornerShape(10.dp))
-                            .testTag("attached:$index")
-                            .padding(start = Space.Sm, top = Space.Xs, bottom = Space.Xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-                    ) {
-                        Thumbnail(picture)
-                        Label("${picture.name.ifEmpty { "picture" }} · ${size(picture.bytes.size)}", style = Type.Label, modifier = Modifier.weight(1f))
-                        IconButton(Icons.Close, "Remove", { attached.removeAt(index) }, modifier = Modifier.testTag("remove:$index"), size = 36.dp)
-                    }
-                }
-            }
-        }
+        // Measured after the field and Send, in what is left: they keep their place on a short screen.
+        AttachmentStrip(attached, onRemove = { attached.remove(it) }, Modifier.weight(1f, fill = false))
         Row(
             Modifier.fillMaxWidth().testTag("composer-bar"),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1497,11 +1494,93 @@ private fun size(bytes: Int): String =
         else -> "%.1f MiB".format(bytes / 1024.0 / 1024.0)
     }
 
-/** A small look at an attached picture; a name alone when the bytes are no picture. */
+/** A picture attached to the message being written: [id] is its own in the strip, [look] its thumbnail once read. */
+class Attachment(val picture: Picture) {
+    val id = ids.incrementAndGet()
+    var look by mutableStateOf<ImageBitmap?>(null)
+
+    private companion object {
+        val ids = AtomicLong()
+    }
+}
+
+/**
+ * What is attached, one row of thumbnails above the field that scrolls sideways (#2120): it unfolds
+ * with the first and folds away with the last; one that joins fades in and is scrolled to, one that
+ * leaves fades out and the others slide.
+ */
 @Composable
-private fun Thumbnail(picture: Picture) {
-    val bitmap = remember(picture) { runCatching { decode(picture.bytes, 96) }.getOrNull() }
-    if (bitmap != null) Image(bitmap, null, Modifier.size(36.dp), contentScale = ContentScale.Crop)
+private fun AttachmentStrip(attached: List<Attachment>, onRemove: (Attachment) -> Unit, modifier: Modifier = Modifier) {
+    // The strip folds away with what it last held.
+    var shown by remember { mutableStateOf(emptyList<Attachment>()) }
+    if (attached.isNotEmpty()) shown = attached.toList()
+    AnimatedVisibility(
+        visible = attached.isNotEmpty(),
+        modifier = modifier,
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        val list = rememberLazyListState()
+        var held by remember { mutableStateOf(0) }
+        LaunchedEffect(shown.size) {
+            val joined = shown.size > held
+            held = shown.size
+            if (joined) list.animateScrollToItem(shown.lastIndex)
+        }
+        LazyRow(
+            Modifier.fillMaxWidth().clipToBounds().testTag("attachments"),
+            state = list,
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        ) {
+            itemsIndexed(shown, key = { _, attachment -> attachment.id }) { index, attachment ->
+                AttachmentTile(
+                    attachment,
+                    index,
+                    onRemove = { onRemove(attachment) },
+                    Modifier.animateItem(
+                        fadeInSpec = Motion.spec(Motion.ENTER),
+                        placementSpec = Motion.spec(Motion.PANEL),
+                        fadeOutSpec = Motion.spec(Motion.HOVER),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** An attached picture: its thumbnail, which fades in once read, with its ×, over its name and its size. */
+@Composable
+private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> Unit, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val picture = attachment.picture
+    LaunchedEffect(attachment) {
+        if (attachment.look == null) {
+            attachment.look = withContext(Dispatchers.Default) { runCatching { decode(picture.bytes, 256) }.getOrNull() }
+        }
+    }
+    val look = attachment.look
+    val alpha by animateFloatAsState(if (look != null) 1f else 0f, Motion.spec(Motion.ENTER), label = "attachment")
+    Column(modifier.width(84.dp).testTag("attached:$index")) {
+        Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(10.dp)).background(palette.card2)) {
+            if (look != null) Image(look, null, Modifier.fillMaxSize().alpha(alpha), contentScale = ContentScale.Crop)
+            IconButton(
+                Icons.Close,
+                "Remove",
+                onRemove,
+                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).testTag("remove:$index"),
+                kind = ButtonKind.Secondary,
+                size = 28.dp,
+            )
+        }
+        BasicText(
+            picture.name.ifEmpty { "picture" },
+            Modifier.padding(top = 2.dp),
+            style = Type.Small.copy(color = palette.text),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        BasicText(size(picture.bytes.size), style = Type.Small.copy(color = palette.faint), maxLines = 1)
+    }
 }
 
 /** The names of the modes, and what each lets the agents do. */

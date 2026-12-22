@@ -239,6 +239,9 @@ pub const METHODS: &[(&str, Class)] = &[
     ("items.refresh", Drive),
     ("run.list", Read),
     ("run.output", Read),
+    // It serves only `run.start`, whose dialog it fills.
+    ("run.check", Drive),
+    ("run.start", Drive),
     ("run.stop", Drive),
     ("run.restart", Drive),
     ("run.dismiss", Drive),
@@ -355,6 +358,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("test.hold", Drive),
     ("test.wait", Drive),
     ("test.deadlock", Drive),
+    ("test.lose_events", Drive),
+    ("test.panic", Drive),
     ("test.advance", Drive),
     ("test.restart", Drive),
     ("test.travel", Drive),

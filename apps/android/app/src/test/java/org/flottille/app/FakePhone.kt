@@ -143,8 +143,12 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         state.value = state.value.copy(conversation = null)
     }
 
+    /** Holds each message on its way until it is completed. */
+    var sending: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
         refuse("send")
+        sending?.await()
         sent += Sent(machine, agent, text, pictures, quotes)
     }
 

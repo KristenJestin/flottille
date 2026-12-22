@@ -40,6 +40,9 @@ pub struct Run {
     /// The workspace a task the user ran runs in (from a session's rail); `None` in the project
     /// folder, and for an agent's run, whose agent says where it is.
     pub workspace: Option<String>,
+    /// A line of the conversation the user ran (`run.start`): the run of its agent, which reads it
+    /// and is told of its end, in the user's own environment (`docs/tools.md`, "Tasks and runs").
+    pub by_user: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

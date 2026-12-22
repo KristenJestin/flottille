@@ -59,6 +59,8 @@ mod window_connections;
 mod window_desktop_notifications;
 #[path = "../window_developer_reports.rs"]
 mod window_developer_reports;
+#[path = "../window_dialog_focus.rs"]
+mod window_dialog_focus;
 #[path = "../window_dialogs_drawn_again.rs"]
 mod window_dialogs_drawn_again;
 #[path = "../window_drafts.rs"]

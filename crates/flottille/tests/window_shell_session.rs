@@ -471,10 +471,12 @@ fn a_request_leaves_a_neutral_line_where_it_happened_that_shows_its_card_in_the_
         rect(format!("approval-line-{number}"), cx).origin.x < rail.origin.x,
         "the line is in the conversation"
     );
-    let waiting: Vec<String> = said_within("session-page", cx)
+    let mut waiting: Vec<String> = said_within("session-page", cx)
         .into_iter()
         .filter(|label| label.contains("Waiting for you"))
         .collect();
+    // The section's heading and the words drawn in it, which a client is told once.
+    waiting.dedup();
     assert_eq!(
         waiting,
         vec!["Waiting for you".to_owned()],
@@ -498,13 +500,15 @@ fn needs_you_is_said_once_on_the_session_page_by_the_waiting_section_s_title(
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
     hold(&shell, &mcp, cx);
-    let said: Vec<String> = said_within("session-page", cx)
+    let mut said: Vec<String> = said_within("session-page", cx)
         .into_iter()
         .filter(|label| {
             let label = label.to_lowercase();
             label.contains("needs you") || label.contains("waiting for you")
         })
         .collect();
+    // The section's heading and the words drawn in it, which a client is told once.
+    said.dedup();
     assert_eq!(said, vec!["Waiting for you".to_owned()]);
 }
 

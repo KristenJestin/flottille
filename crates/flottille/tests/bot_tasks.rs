@@ -252,14 +252,14 @@ fn a_bot_s_launch_without_a_task_is_refused() {
     assert!(answer.text.contains("task"), "{}", answer.text);
     assert!(answer.text.contains("bot_task add"), "{}", answer.text);
     assert!(session.is_none());
-    // Its tool says it takes one.
+    // Its tool says a session takes one: its own agents take none (#2125).
     let listed = mcp.tools();
     let launch = listed
         .iter()
         .find(|tool| tool["name"] == "agent_launch")
         .unwrap();
-    let required = launch["inputSchema"]["required"].as_array().unwrap();
-    assert!(required.contains(&json!("task")), "{launch}");
+    let said = launch["description"].as_str().unwrap();
+    assert!(said.contains("task (required for led)"), "{launch}");
 }
 
 #[test]
