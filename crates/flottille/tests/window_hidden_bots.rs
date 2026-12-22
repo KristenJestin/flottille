@@ -514,3 +514,88 @@ fn a_hidden_default_bot_does_not_open_at_start(cx: &mut TestAppContext) {
     settle(&shell, cx);
     assert_ne!(selected(&shell, cx), Some(Selection::Bot(ada)));
 }
+
+/// What the quick switcher lists under `heading`.
+fn switcher_titles(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    heading: &str,
+) -> Vec<String> {
+    let switcher = shell.read_with(cx, |shell, _| shell.switcher().clone());
+    switcher.read_with(cx, |switcher, _| {
+        switcher
+            .said()
+            .into_iter()
+            .filter(|(said, _)| said == heading)
+            .flat_map(|(_, titles)| titles)
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_bot_hidden_on_this_machine_is_still_found_by_the_quick_switcher_and_its_page_opens(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = made(&user, "Harbourmaster", false);
+    user.call("bot.hide", json!({"bot": id})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot known, its row hidden", |cx| {
+        present(cx, project_id("app"))
+            && shell.read_with(cx, |s, _| s.snapshot().bot(&id).is_some())
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, bot_row_id(&id)));
+
+    cx.simulate_keystrokes("ctrl-k");
+    settle(&shell, cx);
+    cx.simulate_input("harbo");
+    settle(&shell, cx);
+    assert_eq!(switcher_titles(&shell, cx, "Bots"), ["Harbourmaster"]);
+    let switcher = shell.read_with(cx, |shell, _| shell.switcher().clone());
+    assert_eq!(
+        switcher.read_with(cx, |switcher, _| switcher.marked().map(str::to_owned)),
+        Some(flottille_window::shell::switcher::bot_key(&id))
+    );
+    cx.simulate_keystrokes("enter");
+    settle(&shell, cx);
+
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(id.clone())));
+    assert!(present(cx, "bot-header"), "its page is open");
+    assert!(!present(cx, bot_row_id(&id)), "and its row is still hidden");
+}
+
+#[gpui_kit::test]
+fn hiding_or_showing_another_bot_leaves_a_hidden_bot_s_open_page_where_it_is(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    let bea = made(&user, "Bea", false);
+    let cleo = made(&user, "Cleo", false);
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    user.call("bot.hide", json!({"bot": cleo})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "Bea's row", |cx| present(cx, bot_row_id(&bea)));
+    settle(&shell, cx);
+    // Ada's page, opened as a notification or the switcher opens it.
+    shell.update_in(cx, |s, window, cx| s.open_bot(&ada, window, cx));
+    until(&shell, cx, "Ada's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    shell.update_in(cx, |s, window, cx| s.hide_bot(&bea, window, cx));
+    settle(&shell, cx);
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada.clone())));
+    until(&shell, cx, "the daemon keeps Bea hidden", |_| {
+        hidden(&user).len() == 3
+    });
+    settle(&shell, cx);
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada.clone())));
+
+    shell.update_in(cx, |s, window, cx| s.show_bot(&cleo, window, cx));
+    until(&shell, cx, "Cleo's row back", |cx| {
+        present(cx, bot_row_id(&cleo))
+    });
+    settle(&shell, cx);
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada)));
+}
