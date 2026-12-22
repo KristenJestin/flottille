@@ -890,6 +890,15 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
         &json!({"path": ".env"}),
         &json!([]),
     );
+    // Its notification, which the dot of the bot's row is lit by.
+    store_of(&server)
+        .execute(
+            "INSERT INTO notifications (source, at, kind, session, title, excerpt) \
+             VALUES ('request:1', 1797940000000, 'request', ?1, 'Request #1 waits for you', \
+             'Read .env')",
+            [&id],
+        )
+        .unwrap();
     let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
     let row = flottille_window::bots::bot_row_id(&id);
     until(&shell, cx, "its card, lit", |cx| {
