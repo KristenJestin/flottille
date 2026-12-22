@@ -324,11 +324,11 @@ fn the_picker_says_its_provider_needs_signing_in(cx: &mut TestAppContext) {
     assert!(provider_warning(cx).unwrap().contains("run codex login"));
 }
 
-/// A user whose Codex failed its start check, which they allow, with the project `atlas` in a throwaway repository. Its sign-in file is there unless `signed_out`.
+/// A user whose Codex offers a tool they accepted, with the project `atlas` in a throwaway repository. Its sign-in file is there unless `signed_out`.
 fn allowed_codex(signed_out: bool) -> User {
     let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
     user.write_providers(
-        "[claude]\nenabled = false\n[codex]\nenabled = true\nallow_unqualified_version = true\n",
+        "[claude]\nenabled = false\n[codex]\nenabled = true\naccept_tools = [\"shell_of_tomorrow\"]\n",
     );
     let check = json!({"tools": ["shell_of_tomorrow"]});
     if signed_out {

@@ -72,8 +72,8 @@ pub struct Provider {
     pub models: Option<Vec<Model>>,
     /// Its start check runs now (Codex's): what it offers a model is being looked at.
     pub checking: bool,
-    /// Its start check failed: `why` says what it found, and the user can have it made again.
-    pub check_failed: bool,
+    /// What its start check found is known: the user can have it made again.
+    pub checked: bool,
     /// The models were said by another version of its program: shown, but they refuse nothing.
     pub models_outdated: bool,
     /// The daemon is listing its models now: efforts not known yet may come.
@@ -201,7 +201,7 @@ impl Provider {
                     .collect()
             }),
             checking: entry["checking"] == true,
-            check_failed: entry["check"]["passed"] == false,
+            checked: entry["check"].is_object(),
             models_outdated: entry["models_outdated"] == true,
             models_learning: entry["models_learning"] == true,
             images: entry["images"].as_bool(),
@@ -267,9 +267,9 @@ impl Provider {
             && self.api_key.is_none()
     }
 
-    /// Whether the row offers its start check again, on its own line: it failed, and none runs.
+    /// Whether the row offers its start check again, on its own line: one was made, and none runs.
     pub fn offers_check(&self) -> bool {
-        self.enabled && self.check_failed && !self.checking
+        self.enabled && self.checked && !self.checking
     }
 
     /// Whether the row links to how to install its program: it was not found.

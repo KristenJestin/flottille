@@ -570,12 +570,12 @@ fn the_warning_goes_once_the_login_is_found_again() {
 
 #[test]
 fn provider_list_tells_the_kind_of_each_warning() {
-    // A Codex whose start check failed and that the user allows, with no sign-in file, whose
+    // A Codex that offers a tool the user accepted, with no sign-in file, whose
     // listing is refused for no login: three warnings, of two kinds, said in the same order as
     // `warnings`.
     let user = signed_out_codex();
     user.write_providers(
-        "[claude]\nenabled = false\n[codex]\nenabled = true\nallow_unqualified_version = true\n",
+        "[claude]\nenabled = false\n[codex]\nenabled = true\naccept_tools = [\"shell_of_tomorrow\"]\n",
     );
     user.codex_script(json!({"account": Value::Null, "check": {"tools": ["shell_of_tomorrow"]}}));
     assert_eq!(listed(&user, "codex")["ready"], true);

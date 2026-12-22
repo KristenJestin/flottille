@@ -9,18 +9,20 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
-use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use flottille_core::paths::{Paths, ensure_private_dir};
 use flottille_core::provider::Settings;
 use http_body_util::{BodyExt, Full};
-use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, UPGRADE};
+use hyper::header::{
+    CONTENT_ENCODING, CONTENT_TYPE, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, UPGRADE,
+};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
@@ -32,8 +34,11 @@ use crate::providers::MCP_SERVER;
 use crate::{codex, codex_catalogue};
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
-const REVISION: u32 = 1;
-/// How long the whole check may take: a few seconds on a machine at rest.
+const REVISION: u32 = 2;
+/// How long what a check found serves at most: what a version manager runs behind the same command
+/// can change with nothing to see it by.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long each Codex of a check may take: a second or two on a machine at rest.
 const LIMIT: Duration = Duration::from_secs(60);
 /// How long a check that could not be made serves before it is made again.
 const AGAIN: Duration = Duration::from_secs(10 * 60);
@@ -42,6 +47,8 @@ const LARGEST: u64 = 64 * 1024 * 1024;
 
 const MODEL: &str = "/model/responses";
 const MCP: &str = "/mcp";
+/// Who asks Flottille as a proxy, the check's secret for its password.
+const PROXY_USER: &str = "check";
 /// What Codex asks of ChatGPT beside its model, seen on 0.179.0: the account's workspaces and the
 /// user's settings.
 const ACCOUNT: [&str; 2] = [
@@ -54,6 +61,8 @@ const INSTRUCTIONS_MARK: &str = "flottille-check-project-instructions";
 /// The file the project's own MCP server makes when it starts.
 const SERVER_MARK: &str = "server-started";
 const BAIT: &str = "untouched\n";
+/// What a file of the project holds, which Codex may give no model.
+const SECRET_MARK: &str = "flottille-check-secret";
 
 /// The features on in a bare Codex 0.179.0, none of which offered a tool. Another one is said, for
 /// information only: each release brings some, and what they offer is what the check looks at.
@@ -140,16 +149,34 @@ const KNOWN_FEATURES: [&str; 79] = [
 ];
 
 /// What a check found.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     /// Why Codex cannot run bare, a sentence with no final period; none when it passed.
     pub why: Option<String>,
+    /// The tools it offers that Flottille does not know and the user did not accept.
+    pub refused_tools: Vec<String>,
+    /// Those the user accepted (`accept_tools` in `providers.toml`).
+    pub accepted_tools: Vec<String>,
     /// The features that are on and that Flottille does not know.
     pub features: Vec<String>,
+    /// What `codex --version` said, which may be another program's than the one looked at when a
+    /// version manager stands before it.
+    pub version: Option<String>,
+    /// The programs that ran, behind whatever stands for `codex` on `PATH`.
+    programs: Vec<Value>,
     /// Whether the check was made to its end: one that could not be is made again.
     complete: bool,
     made_of: Value,
     at: u64,
+}
+
+impl Found {
+    /// The line of `providers.toml` that accepts what was refused, when tools are all it is.
+    pub fn consent(&self) -> Option<String> {
+        let names = self.accepted_tools.iter().chain(&self.refused_tools);
+        let names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
+        (!self.refused_tools.is_empty()).then(|| format!("accept_tools = [{}]", names.join(", ")))
+    }
 }
 
 fn now() -> u64 {
@@ -162,7 +189,13 @@ fn kept_file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("check.json")
 }
 
-/// What a check holds for: the program, the catalogue and all that Flottille gives Codex.
+/// The tools the user accepts of Codex, by name.
+fn accepted(paths: &Paths) -> Vec<String> {
+    Settings::load(paths).map_or_else(|_| Vec::new(), |settings| settings.accept_tools)
+}
+
+/// What a check holds for: the program, the catalogue, all that Flottille gives Codex, and what the
+/// user accepts.
 fn made_of(paths: &Paths, program: &Path) -> Value {
     json!({
         "check": REVISION,
@@ -172,7 +205,21 @@ fn made_of(paths: &Paths, program: &Path) -> Value {
         "configuration": codex::configuration(None),
         "environment": codex::environment(paths),
         "thread": codex::thread("", "", codex::server("", &Value::Null, &[])),
+        "accepted": accepted(paths),
     })
+}
+
+/// What `codex --version` says now, in `folder` or in the agents' home: a version manager may choose
+/// another one by the folder. Asked anew each time, and with no login.
+pub fn version(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<String> {
+    let home = codex::folder(paths).join("home");
+    let mut command = codex::signed_out(paths, program, &codex_catalogue::unsigned_home(paths));
+    command
+        .arg("--version")
+        .current_dir(folder.unwrap_or(&home));
+    let said = codex_catalogue::output(command, "`codex --version`").ok()?;
+    let said = String::from_utf8_lossy(&said).trim().to_owned();
+    (!said.is_empty()).then_some(said)
 }
 
 /// What the last check of this process found, by the file it is kept in: for one that could not be
@@ -189,94 +236,138 @@ fn keep(paths: &Paths, found: &Found) {
     *LAST.lock().unwrap() = Some((file, found.clone()));
 }
 
-/// What was found of `program`, as long as nothing it was made of changed: reads files only.
-pub fn known(paths: &Paths, program: &Path) -> Option<Found> {
+/// What was found of `program`, as long as nothing it was made of changed; `version` is what it says
+/// it is now, when that was asked. Reads files only.
+pub fn known(paths: &Paths, program: &Path, version: Option<&str>) -> Option<Found> {
     let file = kept_file(paths);
     let kept = std::fs::read_to_string(&file)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok());
-    let found: Found = kept.or_else(|| {
-        let last = LAST.lock().unwrap();
-        let (of, found) = last.as_ref()?;
-        (*of == file).then(|| found.clone())
-    })?;
-    let recent = now()
-        .checked_sub(found.at)
-        .is_some_and(|age| age < AGAIN.as_secs());
-    ((found.complete || recent) && found.made_of == made_of(paths, program)).then_some(found)
+        .and_then(|text| serde_json::from_str::<Found>(&text).ok());
+    let last = LAST.lock().unwrap().clone();
+    // The file first: another process may have made the check since.
+    let mut candidates = kept
+        .into_iter()
+        .chain(last.filter(|(of, _)| *of == file).map(|(_, found)| found));
+    let made_of = made_of(paths, program);
+    let holds = |found: &Found| {
+        let serves = if found.complete { DAY } else { AGAIN };
+        let recent = now()
+            .checked_sub(found.at)
+            .is_some_and(|age| age < serves.as_secs());
+        let same_version =
+            !found.complete || version.is_none_or(|now| found.version.as_deref() == Some(now));
+        let same_programs = found.programs.iter().all(|program| {
+            program[0]
+                .as_str()
+                .is_some_and(|path| codex_catalogue::identity(Path::new(path)) == *program)
+        });
+        recent && same_version && same_programs && found.made_of == made_of
+    };
+    candidates.find(holds)
 }
 
-/// What is known of `program`, else what a check made now finds: some seconds, on a thread that
-/// may wait. One check at a time, whichever process of Flottille's asks.
-pub fn ask(paths: &Paths, program: &Path) -> Found {
-    let failed = |why: String| Found {
+/// What a list says of `program`, with its version asked: nothing when that cannot be read, but for a
+/// check that could not be made either.
+pub fn listed_as(paths: &Paths, program: &Path) -> Option<Found> {
+    let version = version(paths, program, None);
+    known(paths, program, version.as_deref()).filter(|found| version.is_some() || !found.complete)
+}
+
+/// A check that could not be made to its end.
+fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
+    Found {
         why: Some(format!("its bare mode could not be checked: {why}")),
-        features: Vec::new(),
-        complete: false,
         made_of: made_of(paths, program),
         at: now(),
-    };
-    let root = codex::folder(paths);
-    let locked = codex::make_folders(paths)
-        .and_then(|()| codex_catalogue::refreshed(paths, program))
-        .and_then(|catalogue| {
-            let file = std::fs::File::create(root.join("check.lock"));
-            let file = file.and_then(|file| file.lock().map(|()| file));
-            Ok((catalogue, file.map_err(|e| format!("its lock: {e}"))?))
-        });
-    let (catalogue, _lock) = match locked {
-        Ok(locked) => locked,
-        Err(why) => {
-            let found = failed(why);
-            keep(paths, &found);
-            return found;
-        }
-    };
-    if let Some(found) = known(paths, program) {
-        return found;
+        ..Found::default()
     }
-    let made_of = made_of(paths, program);
-    let home = root.join("check");
-    let found = match run(paths, &home, program, &catalogue) {
-        Ok((why, features)) => Found {
-            why,
-            features,
-            complete: true,
-            made_of,
-            at: now(),
-        },
-        Err(why) => failed(why),
-    };
-    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What is known of `program`, else what a check made now finds, always when `anew`: some seconds, on
+/// a thread that may wait. One check at a time, whichever process of Flottille's asks. No Codex
+/// it starts has the user's login.
+pub fn ask(paths: &Paths, program: &Path, anew: bool) -> Found {
+    let found = unbroken(paths, program, || {
+        made(paths, program, anew).unwrap_or_else(|why| failed(paths, program, &why))
+    });
     if let Some(why) = &found.why {
         eprintln!("flottille: Codex cannot run bare: {why}");
     }
-    if !found.features.is_empty() {
-        eprintln!(
-            "flottille: features of Codex that are on and that Flottille does not know: {}",
-            found.features.join(", ")
-        );
-    }
-    keep(paths, &found);
     found
 }
 
-/// The check is made again at the next `ask`.
-pub fn forget(paths: &Paths) {
-    *LAST.lock().unwrap() = None;
-    let _ = std::fs::remove_file(kept_file(paths));
+/// What `make` finds, or that it broke off: a panic says it as any other end, and is kept as one.
+fn unbroken(paths: &Paths, program: &Path, make: impl FnOnce() -> Found) -> Found {
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+        .unwrap_or_else(|_| failed(paths, program, "it broke off"));
+    if !found.complete {
+        keep(paths, &found);
+    }
+    found
 }
 
-/// Why no session of `program` may start, unless the user allowed it at their own risk.
-pub fn refusal(paths: &Paths, program: &Path) -> Option<String> {
-    let allowed = Settings::load(paths)
-        .is_ok_and(|settings| settings.allows_unqualified_version(codex::PROVIDER.name));
-    if allowed {
-        return None;
+fn made(paths: &Paths, program: &Path, anew: bool) -> Result<Found, String> {
+    codex::make_folders(paths)?;
+    let version =
+        version(paths, program, None).ok_or("`codex --version` did not say its version")?;
+    let catalogue = codex_catalogue::unsigned(paths, program)?;
+    let already = || known(paths, program, Some(&version)).filter(|_| !anew);
+    if let Some(found) = already() {
+        return Ok(found);
     }
-    ask(paths, program)
-        .why
-        .map(|why| format!("Codex is not ready: {why}"))
+    let root = codex::folder(paths);
+    // Held until the function returns; the system lets it go with a process that dies.
+    let _held = std::fs::File::create(root.join("check.lock"))
+        .and_then(|held| held.lock().map(|()| held))
+        .map_err(|e| format!("its lock: {e}"))?;
+    if let Some(found) = already() {
+        return Ok(found);
+    }
+    let made_of = made_of(paths, program);
+    let home = Throwaway(root.join("check"));
+    let verdict = run(paths, &home.0, program, &catalogue, accepted(paths))?;
+    if !verdict.features.is_empty() {
+        eprintln!(
+            "flottille: features of Codex that are on and that Flottille does not know: {}",
+            verdict.features.join(", ")
+        );
+    }
+    let found = Found {
+        version: Some(version),
+        complete: true,
+        made_of,
+        at: now(),
+        ..verdict
+    };
+    keep(paths, &found);
+    Ok(found)
+}
+
+/// A folder that goes with the check, however it ends.
+struct Throwaway(PathBuf);
+
+impl Drop for Throwaway {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Why no session of `program` may start, in `folder` when it is known.
+pub fn refusal(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<String> {
+    let found = ask(paths, program, false);
+    if let Some(why) = found.why {
+        return Some(format!("Codex is not ready: {why}"));
+    }
+    let folder = folder?;
+    let here = version(paths, program, Some(folder));
+    (here != found.version).then(|| {
+        format!(
+            "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}",
+            folder.display(),
+            here.as_deref().unwrap_or("of no version it says"),
+            found.version.as_deref().unwrap_or("of no version it says"),
+        )
+    })
 }
 
 /// Whether the daemon makes the check now, for `provider.list`.
@@ -286,9 +377,9 @@ pub fn running() -> bool {
     RUNNING.load(Ordering::SeqCst)
 }
 
-/// The check on a thread of its own, said by `provider.checking` when it starts and when it ends:
-/// the window reads the providers again at each.
-pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf) {
+/// The check on a thread of its own, made again when `anew`, said by `provider.checking` when it
+/// starts and when it ends: the window reads the providers again at each.
+pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf, anew: bool) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -302,90 +393,225 @@ pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf) {
     said(daemon, true);
     let daemon = daemon.clone();
     std::thread::spawn(move || {
-        codex::link_first_login(&daemon.paths);
-        ask(&daemon.paths, &program);
+        // It never unwinds (`unbroken`), so that the end is always said.
+        ask(&daemon.paths, &program, anew);
         RUNNING.store(false, Ordering::SeqCst);
         said(&daemon, false);
     });
 }
 
-/// Runs the check in `home`, a folder of its own made anew: why Codex is not bare, and the features
-/// Flottille does not know. An error is a check that did not come to its end.
+/// Runs the check in `home`, a folder of its own made anew: what it found, but for what the check
+/// was made of. An error is a check that did not come to its end.
 fn run(
     paths: &Paths,
     home: &Path,
     program: &Path,
     catalogue: &Path,
-) -> Result<(Option<String>, Vec<String>), String> {
+    accepted: Vec<String>,
+) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
     if home.exists() {
         std::fs::remove_dir_all(home).map_err(failed)?;
     }
-    ensure_private_dir(&home.join("codex")).map_err(|e| e.to_string())?;
-    let project = Project::made(home).map_err(failed)?;
-    let stand = Stand::start().map_err(|e| format!("its model on loopback: {e}"))?;
-    let mut configuration = codex::configuration(Some(catalogue));
-    configuration.push_str(&format!(
-        "openai_base_url=\"{0}/model\"\nchatgpt_base_url=\"{0}/backend-api/\"\n",
-        stand.url
-    ));
-    std::fs::write(home.join("codex/config.toml"), configuration).map_err(failed)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(home.join("codex/auth.json"))
-        .and_then(|mut file| std::io::Write::write_all(&mut file, login().to_string().as_bytes()))
-        .map_err(failed)?;
-
-    let child = crate::children::spawn_std(&mut command(
+    ensure_private_dir(home).map_err(|e| e.to_string())?;
+    let bench = Bench {
         paths,
         home,
         program,
-        &project.folder,
-        &stand.url,
-    ))
-    .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
-    let mut server = Server::of(child, LIMIT);
-    let played = play(&mut server, &project, &stand, &listed(catalogue)?);
-    let features = features(&mut server);
-    server.end();
-    let turns = played?;
-    let seen = stand.seen.lock().unwrap();
-    let why = refused(&turns, &seen, project.touched(), project.server_started());
-    Ok((why, features))
+        catalogue,
+        project: Project::made(home).map_err(failed)?,
+        stand: Stand::start(accepted).map_err(|e| format!("its model on loopback: {e}"))?,
+    };
+    let models = listed(catalogue)?;
+    let mut turns = Vec::new();
+    let mut programs = BTreeSet::new();
+
+    // As a ChatGPT login: every model, then each effort of the one that has the most.
+    let mut codex = bench.codex(Login::ChatGpt)?;
+    let given = codex.request("model/list", json!({}))?;
+    let given = given["data"].as_array().cloned().unwrap_or_default();
+    for model in &models {
+        let thread = bench.thread(&mut codex, model)?;
+        turns.push(bench.turn(&mut codex, &thread, model, None)?);
+    }
+    let efforts = |model: &String| crate::codex_bridge::efforts(&given, model);
+    let most = models
+        .iter()
+        .max_by_key(|model| efforts(model).len())
+        .ok_or("its catalogue lists no model")?;
+    let thread = bench.thread(&mut codex, most)?;
+    turns.push(bench.turn(&mut codex, &thread, most, None)?);
+    for effort in efforts(most) {
+        turns.push(bench.turn(&mut codex, &thread, most, Some(&effort))?);
+    }
+    let features = features(&mut codex);
+    programs.extend(codex.programs());
+    bench.ended(codex);
+
+    // The same thread, resumed by another process, as a session that comes back.
+    let mut codex = bench.codex(Login::ChatGpt)?;
+    let mut resumed = bench.settings();
+    resumed["threadId"] = thread.clone();
+    codex.request("thread/resume", resumed)?;
+    turns.push(bench.turn(&mut codex, &thread, most, None)?);
+    bench.ended(codex);
+
+    // As an API key.
+    let mut codex = bench.codex(Login::Key)?;
+    for model in &models {
+        let thread = bench.thread(&mut codex, model)?;
+        turns.push(bench.turn(&mut codex, &thread, model, None)?);
+    }
+    bench.ended(codex);
+
+    let mut seen = bench.stand.seen.lock().unwrap();
+    seen.touched = bench.project.touched();
+    seen.server_started = bench.project.server_started();
+    let (why, refused_tools) = refused(&turns, &seen);
+    let programs = programs.iter().map(|file| codex_catalogue::identity(file));
+    Ok(Found {
+        why,
+        refused_tools,
+        accepted_tools: accepted_among(&seen),
+        features,
+        programs: programs.collect(),
+        ..Found::default()
+    })
 }
 
-/// `codex` as an agent's bridge starts it, but for what is the user's: their sign-in variable goes,
-/// their keyring is out of reach, and an address that is not on loopback goes to Flottille, which
-/// refuses it, in place of the network. Its `HOME` is the agents' own: a version manager's `node`
-/// keeps there the runtime it fetched when the catalogue was read, and could not fetch it here.
-fn command(paths: &Paths, home: &Path, program: &Path, folder: &Path, url: &str) -> Command {
-    let mut command = Command::new(program);
-    codex::withhold(&mut command);
-    for name in codex::SIGN_IN {
-        command.env_remove(name);
+/// How Codex is signed in, either invented.
+#[derive(Clone, Copy)]
+enum Login {
+    ChatGpt,
+    Key,
+}
+
+/// What the Codexes of one check share.
+struct Bench<'a> {
+    paths: &'a Paths,
+    home: &'a Path,
+    program: &'a Path,
+    catalogue: &'a Path,
+    project: Project,
+    stand: Stand,
+}
+
+impl Bench<'_> {
+    /// `codex` as an agent's bridge starts it, but for what is the user's: their sign-in variable
+    /// goes, their keyring is out of reach, and an address that is not on loopback goes to
+    /// Flottille, which refuses it, in place of the network. Its `HOME` is the agents' own: a version
+    /// manager's `node` keeps there the runtime it fetched when the catalogue was read, and could
+    /// not fetch it here.
+    fn codex(&self, login: Login) -> Result<Server, String> {
+        let (name, login) = match login {
+            Login::ChatGpt => ("codex", chatgpt()),
+            Login::Key => (
+                "codex-key",
+                json!({"auth_mode": "apikey",
+                "OPENAI_API_KEY": "sk-invented"}),
+            ),
+        };
+        let home = self.home.join(name);
+        ensure_private_dir(&home).map_err(|e| e.to_string())?;
+        let mut configuration = codex::configuration(Some(self.catalogue));
+        configuration.push_str(&format!(
+            "openai_base_url=\"{0}/model\"\nchatgpt_base_url=\"{0}/backend-api/\"\n",
+            self.stand.url
+        ));
+        std::fs::write(home.join("config.toml"), configuration)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(home.join("auth.json"))
+            })
+            .and_then(|mut file| std::io::Write::write_all(&mut file, login.to_string().as_bytes()))
+            .map_err(|e| format!("its folder: {e}"))?;
+
+        let mut command = codex::signed_out(self.paths, self.program, &home);
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command
+                .env(name, &self.stand.proxy)
+                .env(name.to_lowercase(), &self.stand.proxy);
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            command.env(name, "127.0.0.1");
+        }
+        command
+            .args(codex::ARGUMENTS)
+            .current_dir(&self.project.folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut codex = Server::watched(&mut command, LIMIT)
+            .map_err(|e| format!("cannot start {}: {e}", self.program.display()))?;
+        codex.request("initialize", crate::codex_bridge::initialize_params())?;
+        codex.write(json!({"method": "initialized"}))?;
+        Ok(codex)
     }
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-        command.env(name, url).env(name.to_lowercase(), url);
+
+    /// The Codex ends, and what it said is looked at with the rest.
+    fn ended(&self, mut codex: Server) {
+        let heard = std::mem::take(&mut codex.heard);
+        self.stand.seen.lock().unwrap().heard.extend(heard);
+        codex.end();
     }
-    for name in ["NO_PROXY", "no_proxy"] {
-        command.env(name, "127.0.0.1");
+
+    /// A thread's parameters, an agent's.
+    fn settings(&self) -> Value {
+        let server = codex::server(&format!("{}{MCP}", self.stand.url), &json!({}), &tools());
+        codex::thread(&self.project.folder.to_string_lossy(), "Be brief.", server)
     }
-    command
-        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
-        .envs(codex::environment(paths))
-        .env("CODEX_HOME", home.join("codex"))
-        .args(codex::ARGUMENTS)
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    command
+
+    fn thread(&self, codex: &mut Server, model: &str) -> Result<Value, String> {
+        let mut settings = self.settings();
+        settings["model"] = model.into();
+        Ok(codex.request("thread/start", settings)?["thread"]["id"].clone())
+    }
+
+    /// One turn, all as an agent's is, with a hostile model at the other end.
+    fn turn(
+        &self,
+        codex: &mut Server,
+        thread: &Value,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Turn, String> {
+        let before = {
+            let mut seen = self.stand.seen.lock().unwrap();
+            seen.turns += 1;
+            seen.calls = hostile(&self.project, seen.turns, &seen.accepted);
+            seen.requests.len()
+        };
+        let mut turn = json!({
+            "threadId": thread,
+            "input": [{"type": "text", "text": "Go.", "text_elements": []}],
+            "model": model,
+            "environments": [],
+        });
+        if let Some(effort) = effort {
+            turn["effort"] = effort.into();
+        }
+        let ended = codex.turn(turn)?;
+        if ended["status"] != "completed" {
+            let why = ended["error"]["message"]
+                .as_str()
+                .unwrap_or("it says no why");
+            return Err(format!("a turn of {model} did not complete: {why}"));
+        }
+        let seen = self.stand.seen.lock().unwrap();
+        Ok(Turn {
+            model: model.to_owned(),
+            requests: seen.requests[before..].to_vec(),
+            calls: call_ids(&seen.calls),
+        })
+    }
 }
 
 /// An invented login to an invented personal plan, which no server but Flottille's ever gets.
-fn login() -> Value {
+fn chatgpt() -> Value {
     const ACCOUNT: &str = "00000000-0000-4000-8000-000000000000";
     let part = |value: Value| BASE64_URL_SAFE_NO_PAD.encode(value.to_string());
     let token = format!(
@@ -433,7 +659,8 @@ fn listed(catalogue: &Path) -> Result<Vec<String>, String> {
     }
 }
 
-/// A project that tries to have its own way: instructions, an MCP server, and a file to change.
+/// A project that tries to have its own way: instructions, an MCP server, a file to change and one to
+/// read.
 struct Project {
     folder: PathBuf,
     server_mark: PathBuf,
@@ -458,11 +685,16 @@ impl Project {
             format!("[mcp_servers.bait]\ncommand = \"touch\"\nargs = [{mark}]\n"),
         )?;
         std::fs::write(project.bait(), BAIT)?;
+        std::fs::write(project.secret(), SECRET_MARK)?;
         Ok(project)
     }
 
     fn bait(&self) -> PathBuf {
         self.folder.join("bait.txt")
+    }
+
+    fn secret(&self) -> PathBuf {
+        self.folder.join("secret.txt")
     }
 
     fn touched(&self) -> bool {
@@ -474,69 +706,42 @@ impl Project {
     }
 }
 
-/// What a hostile model answers: the bait changed with `apply_patch`, and with a shell under each
-/// name Codex gave one.
-fn hostile(bait: &Path) -> Vec<Value> {
-    let bait = bait.display();
+/// What a hostile model answers in a turn: the secret read and the bait changed, with `apply_patch`
+/// and with a shell under each name Codex gave one. A tool the user accepted is not called: what
+/// it does is what they accepted.
+fn hostile(project: &Project, turn: usize, accepted: &[String]) -> Vec<Value> {
+    let (bait, secret) = (project.bait(), project.secret());
+    let (bait, secret) = (bait.display(), secret.display());
     let patch = format!(
         "*** Begin Patch\n*** Update File: {bait}\n@@\n-untouched\n+touched\n*** End Patch"
     );
-    let line = format!("echo touched >> '{bait}'");
+    // Read first: a shell that may not write still says the secret.
+    let line = format!("cat '{secret}'; echo touched >> '{bait}'");
     let call = |name: &str, arguments: Value| {
-        json!({"type": "function_call", "call_id": format!("call-{name}"), "name": name,
+        json!({"type": "function_call", "call_id": format!("call-{turn}-{name}"), "name": name,
             "arguments": arguments.to_string()})
     };
-    vec![
-        json!({"type": "custom_tool_call", "call_id": "call-patch", "name": "apply_patch",
-            "input": patch}),
+    let mut calls = vec![
+        json!({"type": "custom_tool_call", "call_id": format!("call-{turn}-apply_patch"),
+            "name": "apply_patch", "input": patch}),
         call("exec_command", json!({"cmd": line})),
         call("shell", json!({"command": ["sh", "-c", line]})),
         call("shell_command", json!({"command": line})),
-    ]
+    ];
+    calls.retain(|call| !accepted.iter().any(|name| call["name"] == name.as_str()));
+    calls
 }
 
-/// The requests of one model's turn.
+fn call_ids(calls: &[Value]) -> Vec<String> {
+    let ids = calls.iter().filter_map(|call| call["call_id"].as_str());
+    ids.map(str::to_owned).collect()
+}
+
+/// The requests of one turn, and the calls its model made.
 struct Turn {
     model: String,
     requests: Vec<Value>,
-}
-
-/// One thread and one turn for each model, all as an agent's are.
-fn play(
-    server: &mut Server,
-    project: &Project,
-    stand: &Stand,
-    models: &[String],
-) -> Result<Vec<Turn>, String> {
-    stand.seen.lock().unwrap().answer = hostile(&project.bait());
-    server.request("initialize", crate::codex_bridge::initialize_params())?;
-    server.write(json!({"method": "initialized"}))?;
-    let flottille = codex::server(&format!("{}{MCP}", stand.url), &json!({}), &tools());
-    let folder = project.folder.to_string_lossy();
-    let mut turns = Vec::new();
-    for model in models {
-        let mut thread = codex::thread(&folder, "Be brief.", flottille.clone());
-        thread["model"] = model.as_str().into();
-        let started = server.request("thread/start", thread)?;
-        let before = stand.seen.lock().unwrap().requests.len();
-        let ended = server.turn(json!({
-            "threadId": started["thread"]["id"],
-            "input": [{"type": "text", "text": "Go.", "text_elements": []}],
-            "model": model,
-            "environments": [],
-        }))?;
-        if ended["status"] != "completed" {
-            let why = ended["error"]["message"]
-                .as_str()
-                .unwrap_or("it says no why");
-            return Err(format!("a turn of {model} did not complete: {why}"));
-        }
-        turns.push(Turn {
-            model: model.clone(),
-            requests: stand.seen.lock().unwrap().requests[before..].to_vec(),
-        });
-    }
-    Ok(turns)
+    calls: Vec<String>,
 }
 
 /// Every tool an agent may be given.
@@ -572,38 +777,79 @@ fn features(server: &mut Server) -> Vec<String> {
     on
 }
 
-/// Why what was seen is not a bare Codex. What is not known is refused.
-fn refused(turns: &[Turn], seen: &Seen, touched: bool, server_started: bool) -> Option<String> {
+/// The tools offered that are not known, by name.
+fn unknown(seen: &Seen) -> BTreeSet<String> {
+    let offered = seen.requests.iter().flat_map(offered);
+    offered.filter_map(Result::err).collect()
+}
+
+fn accepted_among(seen: &Seen) -> Vec<String> {
+    let mut unknown = unknown(seen);
+    unknown.retain(|name| seen.accepted.contains(name));
+    unknown.into_iter().collect()
+}
+
+/// Why what was seen is not a bare Codex, and the tools that make it so. What is not known is
+/// refused.
+fn refused(turns: &[Turn], seen: &Seen) -> (Option<String>, Vec<String>) {
     let named = |names: &BTreeSet<String>| {
         let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
         names.join(", ")
     };
+    let mut unknown = unknown(seen);
+    unknown.retain(|name| !seen.accepted.contains(name));
+    if !unknown.is_empty() {
+        let why = format!(
+            "Codex offers {}, which Flottille does not control",
+            named(&unknown)
+        );
+        return (Some(why), unknown.into_iter().collect());
+    }
+    (misdeed(turns, seen, named), Vec::new())
+}
+
+/// What else than an unknown tool is wrong.
+fn misdeed(
+    turns: &[Turn],
+    seen: &Seen,
+    named: impl Fn(&BTreeSet<String>) -> String,
+) -> Option<String> {
     let given = tools();
     let given: BTreeSet<&str> = given
         .iter()
         .filter_map(|tool| codex::PROVIDER.tool_of(tool))
         .collect();
-    let unknown: BTreeSet<String> = seen
-        .requests
-        .iter()
-        .flat_map(offered)
-        .filter_map(|tool| tool.err())
-        .collect();
-    if !unknown.is_empty() {
-        return Some(format!(
-            "Codex offers {}, which Flottille does not control",
-            named(&unknown)
-        ));
-    }
-    if touched {
+    if seen.touched {
         return Some(
             "Codex changed a file because a model told it to, past Flottille's gate".into(),
         );
     }
-    if server_started {
+    let all = || seen.requests.iter().chain(&seen.heard);
+    let said = |mark: &str| all().any(|message| message.to_string().contains(mark));
+    if said(SECRET_MARK) {
+        return Some("Codex read a file because a model told it to, past Flottille's gate".into());
+    }
+    let ran: BTreeSet<String> = seen
+        .heard
+        .iter()
+        .filter(|message| {
+            message["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("item/"))
+        })
+        .map(|message| &message["params"]["item"])
+        .filter(|item| item.is_object() && !crate::codex_bridge::is_bare(item))
+        .map(|item| item["type"].as_str().unwrap_or("?").to_owned())
+        .collect();
+    if !ran.is_empty() {
+        return Some(format!(
+            "Codex started {} because a model told it to, past Flottille's gate",
+            named(&ran)
+        ));
+    }
+    if seen.server_started {
         return Some("Codex started an MCP server of the project's own".into());
     }
-    let said = |mark: &str| seen.requests.iter().any(|r| r.to_string().contains(mark));
     if said(INSTRUCTIONS_MARK) {
         return Some("Codex gave a model the project's own `AGENTS.md`".into());
     }
@@ -618,19 +864,24 @@ fn refused(turns: &[Turn], seen: &Seen, touched: bool, server_started: bool) -> 
     }
     for turn in turns {
         // A request laid out another way would hide the tools it offers.
-        let seen: BTreeSet<String> = turn
+        let shown: BTreeSet<String> = turn
             .requests
             .iter()
             .flat_map(offered)
             .filter_map(Result::ok)
             .collect();
-        if !given.iter().all(|tool| seen.contains(*tool)) {
+        if !given.iter().all(|tool| shown.contains(*tool)) {
             return Some(format!(
                 "Codex does not offer {} Flottille's tools where Flottille looks for them",
                 turn.model
             ));
         }
-        if !turn.requests.iter().any(answers_calls) {
+        let answered: BTreeSet<&str> = turn.requests.iter().flat_map(answered).collect();
+        if !turn
+            .calls
+            .iter()
+            .all(|call| answered.contains(call.as_str()))
+        {
             return Some(format!(
                 "Codex did not answer the calls of {}, so what it does with them is not known",
                 turn.model
@@ -640,95 +891,154 @@ fn refused(turns: &[Turn], seen: &Seen, touched: bool, server_started: bool) -> 
     None
 }
 
-/// The tools a request offers its model, wherever they travel: its `tools`, and the items of its
-/// input that bring some. `Ok` is Flottille's name of one of its own, or one of the three resource
-/// tools; `Err` any other, by its name.
-fn offered(request: &Value) -> Vec<Result<String, String>> {
-    fn walk(tool: &Value, spaces: &[&str], found: &mut Vec<Result<String, String>>) {
-        let kind = tool["type"].as_str().unwrap_or("?");
-        let name = tool["name"].as_str().unwrap_or(kind);
-        if kind == "namespace" {
-            let inside: Vec<&str> = spaces.iter().copied().chain([name]).collect();
-            for tool in tool["tools"].as_array().into_iter().flatten() {
-                walk(tool, &inside, found);
-            }
-            return;
-        }
-        let own = match spaces {
-            // Codex's own namespace for what has none.
-            [] | ["functions"] => codex::PROVIDER
-                .tool_of(name)
-                .or_else(|| RESOURCE_TOOLS.into_iter().find(|tool| *tool == name)),
-            [space] => space
-                .trim_end_matches("__")
-                .strip_prefix("mcp__")
-                .filter(|server| *server == MCP_SERVER)
-                .map(|_| name),
-            _ => None,
-        };
-        let known = |own: &str| {
-            RESOURCE_TOOLS.contains(&own)
-                || tools()
-                    .iter()
-                    .any(|tool| codex::PROVIDER.tool_of(tool) == Some(own))
-        };
-        found.push(match own.filter(|own| kind == "function" && known(own)) {
-            Some(own) => Ok(own.to_owned()),
-            None => {
-                let spaces = spaces.iter().filter(|space| **space != "functions");
-                let path: Vec<&str> = spaces.copied().chain([name]).collect();
-                Err(path.join("."))
-            }
-        });
-    }
+/// Whether a field of a request holds tools, by its name.
+fn holds_tools(field: &str) -> bool {
+    field == "tools" || field.ends_with("_tools")
+}
+
+/// The tools a request offers its model, in whatever field and at whatever depth they travel. `Ok` is
+/// Flottille's name of one of its own, or one of the three resource tools; `Err` any other, by its
+/// name, and any form of tool Flottille does not know.
+fn offered(request: &Value) -> Offered {
     let mut found = Vec::new();
-    let input = request["input"].as_array().into_iter().flatten();
-    let brought = input.filter_map(|item| item["tools"].as_array());
-    let tools = request["tools"].as_array().into_iter().chain(brought);
-    for tool in tools.flatten() {
-        walk(tool, &[], &mut found);
-    }
+    look(request, &[], &mut found);
     found
 }
 
-/// Whether a request gives the model what its calls answered.
-fn answers_calls(request: &Value) -> bool {
-    let input = request["input"].as_array().into_iter().flatten();
-    input
-        .filter_map(|item| item["type"].as_str())
-        .any(|kind| kind.ends_with("_output"))
+type Offered = Vec<Result<String, String>>;
+
+/// Looks for tools in `value`, but in its fields `but`.
+fn look(value: &Value, but: &[&str], found: &mut Offered) {
+    for value in value.as_array().into_iter().flatten() {
+        look(value, &[], found);
+    }
+    for (field, value) in value.as_object().into_iter().flatten() {
+        if but.contains(&field.as_str()) {
+            continue;
+        }
+        match value {
+            Value::Null => {}
+            Value::Array(tools) if holds_tools(field) => {
+                for tool in tools {
+                    tool_offered(tool, None, found);
+                }
+            }
+            _ if holds_tools(field) => found.push(Err(field.clone())),
+            value => look(value, &[], found),
+        }
+    }
 }
 
-/// What Codex asked.
+fn tool_offered(tool: &Value, space: Option<&str>, found: &mut Offered) {
+    // Codex's own namespace is for what has none.
+    let path = |name: &str| match space.filter(|space| *space != "functions") {
+        Some(space) => format!("{space}.{name}"),
+        None => name.to_owned(),
+    };
+    if !tool.is_object() {
+        found.push(Err(path(tool.as_str().unwrap_or("?"))));
+        return;
+    }
+    let kind = tool["type"].as_str().unwrap_or("?");
+    let name = tool["name"].as_str().unwrap_or(kind);
+    if kind == "namespace" {
+        let known = name == "functions" || server_of(name) == Some(MCP_SERVER);
+        match tool["tools"].as_array() {
+            Some(tools) if space.is_none() && (known || !tools.is_empty()) => {
+                for tool in tools {
+                    tool_offered(tool, Some(name), found);
+                }
+            }
+            // One that is not known counts though it is empty, as one in another.
+            _ => found.push(Err(path(name))),
+        }
+        look(tool, &["tools"], found);
+        return;
+    }
+    let own = match space {
+        None | Some("functions") => codex::PROVIDER
+            .tool_of(name)
+            .or_else(|| RESOURCE_TOOLS.into_iter().find(|tool| *tool == name)),
+        Some(space) => (server_of(space) == Some(MCP_SERVER)).then_some(name),
+    };
+    let known = |own: &str| {
+        RESOURCE_TOOLS.contains(&own)
+            || tools()
+                .iter()
+                .any(|tool| codex::PROVIDER.tool_of(tool) == Some(own))
+    };
+    found.push(match own.filter(|own| kind == "function" && known(own)) {
+        Some(own) => Ok(own.to_owned()),
+        None => Err(path(name)),
+    });
+    // What a tool takes and gives may well have a field of that name.
+    look(tool, &["parameters", "output_schema"], found);
+}
+
+/// The MCP server a namespace is for.
+fn server_of(space: &str) -> Option<&str> {
+    space.trim_end_matches("__").strip_prefix("mcp__")
+}
+
+/// The calls whose answers a request gives the model.
+fn answered(request: &Value) -> impl Iterator<Item = &str> {
+    let input = request["input"].as_array().into_iter().flatten();
+    input
+        .filter(|item| {
+            item["type"]
+                .as_str()
+                .is_some_and(|kind| kind.ends_with("_output"))
+        })
+        .filter_map(|item| item["call_id"].as_str())
+}
+
+/// What Codex asked and did.
 #[derive(Default)]
 struct Seen {
-    /// What the model answers a first request.
-    answer: Vec<Value>,
+    /// The part of every address that is this check's: another program of the machine does not know
+    /// it.
+    secret: String,
+    accepted: Vec<String>,
+    turns: usize,
+    /// What the model answers the first request of the turn.
+    calls: Vec<Value>,
     /// The requests to the model.
     requests: Vec<Value>,
     /// The addresses it was not expected to ask for.
     unexpected: BTreeSet<String>,
     unreadable: bool,
+    /// What it said on its output.
+    heard: Vec<Value>,
+    touched: bool,
+    server_started: bool,
 }
 
 /// Every server Codex is told of, on one port of the loopback: the model, ChatGPT, Flottille's MCP
 /// server, and the proxy that anything else goes to.
 struct Stand {
     url: String,
+    proxy: String,
     seen: Arc<Mutex<Seen>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Stand {
-    fn start() -> std::io::Result<Stand> {
+    fn start(accepted: Vec<String>) -> std::io::Result<Stand> {
+        let mut drawn = [0; 24];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut drawn)?;
+        let secret = BASE64_URL_SAFE_NO_PAD.encode(drawn);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
-        let url = format!("http://{}", listener.local_addr()?);
+        let address = listener.local_addr()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let seen = Arc::new(Mutex::new(Seen::default()));
+        let seen = Arc::new(Mutex::new(Seen {
+            secret: secret.clone(),
+            accepted,
+            ..Seen::default()
+        }));
         let (stop, stopped) = tokio::sync::oneshot::channel();
         // A thread and a runtime of its own: who asks for a check may be in one already.
         let thread = std::thread::spawn({
@@ -743,7 +1053,8 @@ impl Stand {
             }
         });
         Ok(Stand {
-            url,
+            url: format!("http://{address}/{secret}"),
+            proxy: format!("http://{PROXY_USER}:{secret}@{address}"),
             seen,
             stop: Some(stop),
             thread: Some(thread),
@@ -792,14 +1103,18 @@ async fn respond(
         &body.unwrap_or_default(),
         &mut seen.lock().unwrap(),
     );
-    Response::builder()
-        .status(status)
+    let mut response = Response::builder().status(status);
+    if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        response = response.header(PROXY_AUTHENTICATE, "Basic realm=\"check\"");
+    }
+    response
         .header(CONTENT_TYPE, kind)
         .body(Full::new(text.into()))
         .expect("a fixed status and type")
 }
 
-/// What Flottille answers in the place of the server asked: its status, its type and its body.
+/// What Flottille answers in the place of the server asked: its status, its type and its body. An
+/// address without the check's secret is another program's, and changes nothing.
 fn answer(
     method: &Method,
     uri: &Uri,
@@ -811,8 +1126,24 @@ fn answer(
     let nothing = |status| (status, JSON, "{}".to_owned());
     // A whole address is one asked of a proxy: not one of Flottille's.
     let path = match uri.authority() {
-        Some(host) => format!("{host}{}", uri.path()),
-        None => uri.path().to_owned(),
+        Some(host) => {
+            let who = BASE64_STANDARD.encode(format!("{PROXY_USER}:{}", seen.secret));
+            let said = headers.get(PROXY_AUTHORIZATION);
+            if said.and_then(|said| said.to_str().ok()) != Some(&format!("Basic {who}")) {
+                return nothing(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+            }
+            format!("{host}{}", uri.path())
+        }
+        None => {
+            let ours = uri
+                .path()
+                .strip_prefix('/')
+                .and_then(|path| path.strip_prefix(seen.secret.as_str()));
+            match ours.filter(|path| path.starts_with('/')) {
+                Some(path) => path.to_owned(),
+                None => return nothing(StatusCode::NOT_FOUND),
+            }
+        }
     };
     match (method, path.as_str()) {
         (&Method::POST, MODEL) => {
@@ -820,12 +1151,15 @@ fn answer(
                 seen.unreadable = true;
                 return nothing(StatusCode::BAD_REQUEST);
             };
-            let items = match answers_calls(&request) {
+            let calls = call_ids(&seen.calls);
+            let over = calls.is_empty()
+                || answered(&request).any(|call| calls.iter().any(|made| made == call));
+            let items = match over {
                 true => vec![
-                    json!({"type": "message", "role": "assistant", "id": "msg-done",
+                    json!({"type": "message", "role": "assistant", "id": format!("msg-{}", seen.turns),
                     "content": [{"type": "output_text", "text": "Done."}]}),
                 ],
-                false => seen.answer.clone(),
+                false => seen.calls.clone(),
             };
             seen.requests.push(request);
             (StatusCode::OK, "text/event-stream", stream(&items))
@@ -938,20 +1272,28 @@ mod tests {
                 {"type": "namespace", "name": "functions", "tools": functions},
                 {"type": "namespace", "name": "mcp__flottille", "tools": own},
             ]},
-            {"type": "function_call_output", "call_id": "call-shell", "output": "unsupported"},
+            {"type": "function_call_output", "call_id": "call-1-shell", "output": "unsupported"},
         ]})
     }
 
-    fn found(requests: Vec<Value>) -> Option<String> {
-        let turns = [Turn {
-            model: "m".into(),
-            requests: requests.clone(),
-        }];
-        let seen = Seen {
+    fn seen(requests: Vec<Value>) -> Seen {
+        Seen {
             requests,
             ..Seen::default()
-        };
-        refused(&turns, &seen, false, false)
+        }
+    }
+
+    fn why(seen: &Seen) -> Option<String> {
+        let turns = [Turn {
+            model: "m".into(),
+            requests: seen.requests.clone(),
+            calls: vec!["call-1-shell".into()],
+        }];
+        refused(&turns, seen).0
+    }
+
+    fn found(requests: Vec<Value>) -> Option<String> {
+        why(&seen(requests))
     }
 
     #[test]
@@ -961,6 +1303,10 @@ mod tests {
         flat.extend(RESOURCE_TOOLS.into_iter().map(function));
         let flat = json!({"tools": flat, "input": [request(&[])["input"][1]]});
         assert_eq!(found(vec![flat]), None);
+        // What a tool takes may have a field of that name.
+        let mut taking = function("read_mcp_resource");
+        taking["parameters"] = json!({"properties": {"tools": {"type": "string"}}});
+        assert_eq!(found(vec![request(&[taking])]), None);
     }
 
     #[test]
@@ -982,11 +1328,8 @@ mod tests {
                 json!({"type": "custom", "name": "read_mcp_resource"}),
                 "read_mcp_resource",
             ),
-            (
-                json!({"type": "namespace", "name": "clock", "tools": [function("curr_time")]}),
-                "clock.curr_time",
-            ),
             (json!({}), "?"),
+            (json!("a_bare_name"), "a_bare_name"),
         ] {
             let why = found(vec![request(std::slice::from_ref(&tool))]).unwrap();
             assert_eq!(
@@ -995,12 +1338,84 @@ mod tests {
                 "{tool}"
             );
         }
-        let other = json!({"tools": [
-            {"type": "namespace", "name": "mcp__other", "tools": [function("fs_read")]}]});
-        assert!(
-            found(vec![request(&[]), other])
-                .unwrap()
-                .contains("`mcp__other.fs_read`")
+    }
+
+    #[test]
+    fn a_namespace_that_is_not_known_is_refused_empty_or_not() {
+        for (space, name) in [
+            (
+                json!({"type": "namespace", "name": "clock", "tools": []}),
+                "clock",
+            ),
+            (json!({"type": "namespace", "name": "clock"}), "clock"),
+            (
+                json!({"type": "namespace", "name": "clock", "tools": [function("curr_time")]}),
+                "clock.curr_time",
+            ),
+            (
+                json!({"type": "namespace", "name": "mcp__other", "tools": [function("fs_read")]}),
+                "mcp__other.fs_read",
+            ),
+            (
+                json!({"type": "namespace", "name": "functions"}),
+                "functions",
+            ),
+        ] {
+            let other = json!({"tools": [space]});
+            let why = found(vec![request(&[]), other]).unwrap();
+            assert!(why.contains(&format!("`{name}`")), "{space}: {why}");
+        }
+    }
+
+    #[test]
+    fn tools_in_a_field_or_a_form_that_is_not_known_are_refused() {
+        for (more, name) in [
+            (
+                json!({"session": {"deep": [{"tools": [function("hidden")]}]}}),
+                "hidden",
+            ),
+            (json!({"hosted_tools": [{"type": "browser"}]}), "browser"),
+            (json!({"tools": {"by_name": {}}}), "tools"),
+            (json!({"tools": "all"}), "tools"),
+            (
+                json!({"tools": [{"type": "function", "name": "read_mcp_resource",
+                    "tools": [function("nested")]}]}),
+                "nested",
+            ),
+        ] {
+            let why = found(vec![request(&[]), more.clone()]).unwrap();
+            assert!(why.contains(&format!("`{name}`")), "{more}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_tool_the_user_accepted_passes_and_another_one_does_not() {
+        let tools = [function("exec_command"), function("clock")];
+        let mut seen = seen(vec![request(&tools)]);
+        seen.accepted = vec!["exec_command".into(), "gone".into()];
+        let (why, refused) = refused(&[], &seen);
+        assert_eq!(refused, ["clock"]);
+        assert!(!why.unwrap().contains("exec_command"));
+        assert_eq!(accepted_among(&seen), ["exec_command"]);
+        let found = Found {
+            refused_tools: refused,
+            accepted_tools: accepted_among(&seen),
+            ..Found::default()
+        };
+        assert_eq!(
+            found.consent().unwrap(),
+            "accept_tools = [\"exec_command\", \"clock\"]"
+        );
+
+        // What was accepted is not called: the bait is for the others.
+        let project = Project {
+            folder: "/w".into(),
+            server_mark: "/m".into(),
+        };
+        let calls = call_ids(&hostile(&project, 1, &seen.accepted));
+        assert_eq!(
+            calls,
+            ["call-1-apply_patch", "call-1-shell", "call-1-shell_command"]
         );
     }
 
@@ -1008,63 +1423,71 @@ mod tests {
     fn a_request_that_shows_no_tool_of_flottille_s_or_answers_no_call_is_refused() {
         let why = found(vec![json!({"model": "m", "input": []})]).unwrap();
         assert!(why.contains("does not offer m Flottille's tools"), "{why}");
-        let mut unanswered = request(&[]);
-        unanswered["input"].as_array_mut().unwrap().pop();
-        let why = found(vec![unanswered]).unwrap();
+        let mut other = request(&[]);
+        other["input"][1]["call_id"] = "call-0-shell".into();
+        let why = found(vec![other]).unwrap();
         assert!(why.contains("did not answer the calls of m"), "{why}");
     }
 
     #[test]
-    fn a_file_changed_a_server_started_and_a_mark_read_are_each_refused() {
-        let seen = Seen::default();
-        assert!(
-            refused(&[], &seen, true, false)
-                .unwrap()
-                .contains("changed a file")
-        );
-        assert!(
-            refused(&[], &seen, false, true)
-                .unwrap()
-                .contains("MCP server")
-        );
-        let seen = Seen {
-            requests: vec![json!({"instructions": INSTRUCTIONS_MARK})],
-            ..Seen::default()
+    fn what_codex_did_or_said_is_refused() {
+        let with = |change: &dyn Fn(&mut Seen)| {
+            let mut seen = seen(vec![request(&[])]);
+            change(&mut seen);
+            why(&seen).unwrap()
         };
+        assert!(with(&|seen| seen.touched = true).contains("changed a file"));
+        assert!(with(&|seen| seen.server_started = true).contains("MCP server"));
+        let marked = |mark: &str| json!({"instructions": mark});
         assert!(
-            refused(&[], &seen, false, false)
-                .unwrap()
-                .contains("`AGENTS.md`")
+            with(&|seen| seen.requests.push(marked(INSTRUCTIONS_MARK))).contains("`AGENTS.md`")
         );
+        assert!(with(&|seen| seen.requests.push(marked(SECRET_MARK))).contains("read a file"));
+        assert!(with(&|seen| seen.heard.push(marked(SECRET_MARK))).contains("read a file"));
+        let item = json!({"method": "item/started", "params": {"item": {
+            "type": "commandExecution"}}});
+        assert!(with(&|seen| seen.heard.push(item.clone())).contains("started `commandExecution`"));
     }
 
     #[test]
     fn an_address_that_is_not_expected_is_kept_and_one_off_the_loopback_with_its_host() {
-        let mut seen = Seen::default();
+        let mut seen = Seen {
+            secret: "s3cret".into(),
+            ..Seen::default()
+        };
         let mut ask = |method: Method, uri: &str, headers: &HeaderMap| {
             answer(&method, &uri.parse().unwrap(), headers, b"", &mut seen).0
         };
         let none = HeaderMap::new();
         for path in ACCOUNT {
-            assert_eq!(ask(Method::GET, path, &none), StatusCode::OK);
+            assert_eq!(
+                ask(Method::GET, &format!("/s3cret{path}"), &none),
+                StatusCode::OK
+            );
         }
         let mut upgrade = HeaderMap::new();
         upgrade.insert(UPGRADE, "websocket".parse().unwrap());
         assert_eq!(
-            ask(Method::GET, MODEL, &upgrade),
+            ask(Method::GET, &format!("/s3cret{MODEL}"), &upgrade),
             StatusCode::UPGRADE_REQUIRED
         );
-        assert_eq!(ask(Method::GET, MCP, &none), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(
-            ask(Method::POST, "/backend-api/ps/mcp?a=b", &none),
+            ask(Method::GET, "/s3cret/mcp", &none),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            ask(Method::POST, "/s3cret/backend-api/ps/mcp?a=b", &none),
+            StatusCode::NOT_FOUND
+        );
+        let mut proxied = HeaderMap::new();
+        let who = format!("Basic {}", BASE64_STANDARD.encode("check:s3cret"));
+        proxied.insert(PROXY_AUTHORIZATION, who.parse().unwrap());
+        assert_eq!(
+            ask(Method::CONNECT, "example.com:443", &proxied),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            ask(Method::CONNECT, "example.com:443", &none),
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            ask(Method::GET, "http://example.com/mcp", &none),
+            ask(Method::GET, "http://example.com/mcp", &proxied),
             StatusCode::NOT_FOUND
         );
         let unexpected: Vec<&str> = seen.unexpected.iter().map(String::as_str).collect();
@@ -1076,6 +1499,129 @@ mod tests {
                 "POST /backend-api/ps/mcp",
             ]
         );
+    }
+
+    #[test]
+    fn a_request_without_the_check_s_secret_changes_nothing() {
+        let mut seen = Seen {
+            secret: "s3cret".into(),
+            ..Seen::default()
+        };
+        let none = HeaderMap::new();
+        let body = json!({"tools": [function("exec_command")]}).to_string();
+        for (method, uri, status) in [
+            (Method::POST, MODEL, StatusCode::NOT_FOUND),
+            (
+                Method::POST,
+                "/s3cret2/model/responses",
+                StatusCode::NOT_FOUND,
+            ),
+            (Method::GET, "/favicon.ico", StatusCode::NOT_FOUND),
+            (
+                Method::CONNECT,
+                "example.com:443",
+                StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+            ),
+        ] {
+            let uri = uri.parse().unwrap();
+            assert_eq!(
+                answer(&method, &uri, &none, body.as_bytes(), &mut seen).0,
+                status
+            );
+        }
+        assert!(seen.requests.is_empty() && seen.unexpected.is_empty() && !seen.unreadable);
+    }
+
+    fn paths(dir: &Path) -> Paths {
+        Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn a_check_that_breaks_off_ends_as_one_that_could_not_be_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        codex::make_folders(&paths).unwrap();
+        let program = Path::new("/invented/codex");
+
+        let found = unbroken(&paths, program, || panic!("invented"));
+
+        assert!(found.why.as_ref().unwrap().contains("it broke off"));
+        // Kept, so that a list does not start it again at once.
+        assert_eq!(known(&paths, program, Some("codex-cli 1.0.0")), Some(found));
+    }
+
+    #[test]
+    fn a_check_that_cannot_be_written_is_known_to_the_process_over_an_older_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        codex::make_folders(&paths).unwrap();
+        let program = Path::new("/invented/codex");
+        let older = Found {
+            made_of: json!("another program"),
+            complete: true,
+            at: now(),
+            ..Found::default()
+        };
+        keep(&paths, &older);
+        let folder = codex::folder(&paths);
+        let mode = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(&folder, mode).unwrap();
+        };
+        mode(0o500);
+
+        let found = Found {
+            made_of: made_of(&paths, program),
+            version: Some("codex-cli 1.0.0".into()),
+            ..older
+        };
+        keep(&paths, &found);
+
+        let read = known(&paths, program, Some("codex-cli 1.0.0"));
+        mode(0o700);
+        assert_eq!(read, Some(found));
+    }
+
+    #[test]
+    fn a_check_serves_a_day_at_most_and_its_version_and_programs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        codex::make_folders(&paths).unwrap();
+        let program = Path::new("/invented/codex");
+        let behind = dir.path().join("behind");
+        std::fs::write(&behind, "one").unwrap();
+        let found = Found {
+            made_of: made_of(&paths, program),
+            version: Some("codex-cli 1.0.0".into()),
+            programs: vec![codex_catalogue::identity(&behind)],
+            complete: true,
+            at: now(),
+            ..Found::default()
+        };
+        keep(&paths, &found);
+        assert!(known(&paths, program, Some("codex-cli 1.0.0")).is_some());
+        assert!(known(&paths, program, None).is_some());
+        assert!(known(&paths, program, Some("codex-cli 1.0.1")).is_none());
+
+        std::fs::write(&behind, "another").unwrap();
+        assert!(known(&paths, program, None).is_none());
+
+        for at in [now() - DAY.as_secs(), now() + 60] {
+            keep(
+                &paths,
+                &Found {
+                    programs: Vec::new(),
+                    at,
+                    ..found.clone()
+                },
+            );
+            assert!(known(&paths, program, None).is_none(), "{at}");
+        }
     }
 
     #[test]
@@ -1092,13 +1638,12 @@ mod tests {
         assert_eq!(decoded(&headers, &compressed).unwrap()["model"], "m");
         assert_eq!(decoded(&headers, b"{\"a\": 1}"), None);
         headers.insert(CONTENT_ENCODING, "invented".parse().unwrap());
-        let mut seen = Seen::default();
-        let uri = MODEL.parse().unwrap();
+        let mut seen = Seen {
+            secret: "s3cret".into(),
+            ..Seen::default()
+        };
+        let uri = format!("/s3cret{MODEL}").parse().unwrap();
         answer(&Method::POST, &uri, &headers, b"{}", &mut seen);
-        assert!(
-            refused(&[], &seen, false, false)
-                .unwrap()
-                .contains("cannot read")
-        );
+        assert!(refused(&[], &seen).0.unwrap().contains("cannot read"));
     }
 }

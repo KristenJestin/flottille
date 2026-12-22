@@ -37,13 +37,69 @@ pub fn file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("models.json")
 }
 
+/// The `CODEX_HOME` of a Codex that has no login: it never holds one.
+pub fn unsigned_home(paths: &Paths) -> PathBuf {
+    codex::folder(paths).join("unsigned")
+}
+
+/// The edited catalogue there is, for the start check, which gives no Codex the user's login: with
+/// none of this program's yet, the one it ships, until an agent that starts has the server's read
+/// (`refreshed`).
+pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
+    let file = file(paths);
+    let stamp = stamp(paths);
+    let made_of = json!([identity(program), bare()]);
+    let fits = || {
+        let last: Option<Value> = std::fs::read_to_string(&stamp)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        file.exists() && last.is_some_and(|last| last["made_of"] == made_of)
+    };
+    if fits() {
+        return Ok(file);
+    }
+    let _held = lock(paths)?;
+    if fits() {
+        return Ok(file);
+    }
+    let home = unsigned_home(paths);
+    ensure_private_dir(&home).map_err(|e| e.to_string())?;
+    codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
+    let mut command = codex::signed_out(paths, program, &home);
+    command
+        .args(["debug", "models", "--bundled"])
+        .current_dir(codex::folder(paths).join("home"));
+    let said = "`codex debug models --bundled`";
+    let mut catalogue = output(command, said)
+        .and_then(|bytes| parsed(&bytes, said))
+        .map_err(|error| format!("cannot read Codex's model catalogue: {error}"))?;
+    strip(&mut catalogue);
+    codex::replace(&file, &catalogue.to_string())?;
+    // As old as can be: the next agent reads the server's.
+    let read = json!({"made_of": made_of, "login": null, "at": 0, "reached": false,
+        "served": false});
+    codex::replace(&stamp, &read.to_string())?;
+    Ok(file)
+}
+
+fn stamp(paths: &Paths) -> PathBuf {
+    codex::folder(paths).join("models-read.json")
+}
+
+/// Held until it is dropped; the system lets it go with a process that dies.
+fn lock(paths: &Paths) -> Result<std::fs::File, String> {
+    let lock = codex::folder(paths).join("models.lock");
+    std::fs::File::create(&lock)
+        .and_then(|held| held.lock().map(|()| held))
+        .map_err(|e| format!("cannot lock {}: {e}", lock.display()))
+}
+
 /// The file of the edited catalogue, read again from `program` first when it or the login changed,
 /// or the copy is old. A reading that fails keeps the last copy; with none at all, Codex cannot
 /// run bare. One process reads at a time: the others wait for it, and use what it read.
 pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
-    let root = codex::folder(paths);
     let file = file(paths);
-    let stamp = root.join("models-read.json");
+    let stamp = stamp(paths);
     let made_of = json!([identity(program), bare()]);
     // Before the reading: a login that changes meanwhile has the catalogue read again.
     let login = login(paths);
@@ -67,11 +123,7 @@ pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     if recent(&last()) {
         return Ok(file);
     }
-    let lock = root.join("models.lock");
-    // Held until the function returns; the system lets it go with a process that dies.
-    let _held = std::fs::File::create(&lock)
-        .and_then(|held| held.lock().map(|()| held))
-        .map_err(|e| format!("cannot lock {}: {e}", lock.display()))?;
+    let _held = lock(paths)?;
     let last = last();
     if recent(&last) {
         return Ok(file);
@@ -166,31 +218,39 @@ fn ask(paths: &Paths, program: &Path, args: &[&str]) -> Result<Value, String> {
         .args(args)
         .envs(codex::environment(paths))
         .env("CODEX_HOME", &home)
-        .current_dir(root.join("home"))
+        .current_dir(root.join("home"));
+    let said = format!("`codex {}`", args.join(" "));
+    parsed(&output(command, &said)?, &said)
+}
+
+/// What a `codex` that ends by itself prints, its whole process group ended with it.
+pub fn output(mut command: Command, said: &str) -> Result<Vec<u8>, String> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let said = format!("`codex {}`", args.join(" "));
-    let mut child = crate::children::spawn_std(&mut command).map_err(|e| format!("{said}: {e}"))?;
-    let mut stdout = child.stdout.take().expect("piped");
+    let mut group =
+        crate::children::Group::spawn(&mut command).map_err(|e| format!("{said}: {e}"))?;
+    let mut stdout = group.child().stdout.take().expect("piped");
     let (sender, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let read = stdout.read_to_end(&mut bytes);
         let _ = sender.send(read.map(|_| bytes));
     });
-    let output = output.recv_timeout(LIMIT);
-    if output.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().map_err(|e| format!("{said}: {e}"))?;
     let bytes = output
+        .recv_timeout(LIMIT)
         .map_err(|_| format!("{said} did not end in time"))?
         .map_err(|e| format!("{said}: {e}"))?;
+    let status = group.end(LIMIT).map_err(|e| format!("{said}: {e}"))?;
     if !status.success() {
         return Err(format!("{said} failed ({status})"));
     }
-    serde_json::from_slice::<Value>(&bytes)
+    Ok(bytes)
+}
+
+fn parsed(bytes: &[u8], said: &str) -> Result<Value, String> {
+    serde_json::from_slice::<Value>(bytes)
         .ok()
         .filter(|catalogue| {
             catalogue["models"]

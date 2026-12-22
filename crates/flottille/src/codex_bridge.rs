@@ -330,8 +330,11 @@ impl Bridge {
             )
         })?;
         let (paths, codex) = (self.paths.clone(), program.clone());
+        let folder = PathBuf::from(cwd);
         self.preparing = Some(Preparing {
-            ready: crate::timings::spawn_blocking(move || codex::prepare(&paths, &codex)),
+            ready: crate::timings::spawn_blocking(move || {
+                codex::prepare(&paths, &codex, Some(&folder))
+            }),
             program,
             cwd: cwd.to_owned(),
             opening: Opening {
@@ -1104,38 +1107,51 @@ pub fn list_models(
 
 /// A `codex app-server` started bare for a few requests of the daemon's, with a time limit.
 pub struct Server {
-    child: std::process::Child,
+    group: crate::children::Group,
     stdin: Option<std::process::ChildStdin>,
     answers: std::sync::mpsc::Receiver<Value>,
     /// The switches of its bare mode it said it ignores.
     pub ignored: codex::Ignored,
     /// How many requests it was sent.
     sent: u64,
+    /// All it said, for the start check (`watched`).
+    pub heard: Vec<Value>,
+    watched: bool,
     deadline: std::time::Instant,
 }
 
 impl Server {
     fn start(program: &std::path::Path, paths: &Paths, limit: Duration) -> Result<Server, String> {
-        codex::prepare(paths, program)?;
+        codex::prepare(paths, program, None)?;
         let mut command = std::process::Command::new(program);
         codex::withhold(&mut command);
-        let child = command
+        command
             .args(codex::ARGUMENTS)
             .envs(codex::environment(paths))
             .current_dir(codex::folder(paths).join("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
-        Ok(Server::of(child, limit))
+            .stderr(Stdio::null());
+        Server::spawn(&mut command, limit)
+            .map_err(|e| format!("cannot start {}: {e}", program.display()))
     }
 
-    /// The app server running as `child`, its input and its output piped.
-    pub fn of(mut child: std::process::Child, limit: Duration) -> Server {
+    /// The app server `command` starts, all it says kept.
+    pub fn watched(
+        command: &mut std::process::Command,
+        limit: Duration,
+    ) -> std::io::Result<Server> {
+        let mut server = Server::spawn(command, limit)?;
+        server.watched = true;
+        Ok(server)
+    }
+
+    /// The app server `command` starts, its input and its output piped.
+    fn spawn(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Server> {
         use std::io::BufRead;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
+        let mut group = crate::children::Group::spawn(command)?;
+        let stdin = group.child().stdin.take().expect("piped");
+        let stdout = group.child().stdout.take().expect("piped");
         let (lines, answers) = std::sync::mpsc::channel::<Value>();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout).lines() {
@@ -1147,14 +1163,16 @@ impl Server {
                 }
             }
         });
-        Server {
-            child,
+        Ok(Server {
+            group,
             stdin: Some(stdin),
             answers,
             ignored: codex::Ignored::default(),
             sent: 0,
+            heard: Vec::new(),
+            watched: false,
             deadline: std::time::Instant::now() + limit,
-        }
+        })
     }
 
     pub fn write(&mut self, message: Value) -> Result<(), String> {
@@ -1182,6 +1200,9 @@ impl Server {
         })?;
         if message["method"] == "configWarning" {
             self.ignored.add(codex::Ignored::of(&message["params"]));
+        }
+        if self.watched {
+            self.heard.push(message.clone());
         }
         Ok(message)
     }
@@ -1223,17 +1244,15 @@ impl Server {
         }
     }
 
+    /// The program files that run behind it.
+    pub fn programs(&self) -> Vec<PathBuf> {
+        self.group.programs()
+    }
+
     /// Its input closed, `codex` ends by itself; one that does not is killed.
     pub fn end(mut self) {
         drop(self.stdin.take());
-        for _ in 0..20 {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.group.end(Duration::from_secs(2));
     }
 }
 
@@ -1244,7 +1263,7 @@ pub fn initialize_params() -> Value {
 
 /// An item of a bare thread: the prompt, a reply or a thought, a call of Flottille's server, the
 /// two resource lists Codex names as its own server's, or a compaction.
-fn is_bare(item: &Value) -> bool {
+pub fn is_bare(item: &Value) -> bool {
     let kind = item["type"].as_str().unwrap_or("?");
     if kind != "mcpToolCall" {
         return BARE_ITEMS.contains(&kind);
@@ -1385,7 +1404,7 @@ fn model_values(models: &[Value]) -> Vec<String> {
 }
 
 /// The reasoning efforts a model offers, those Flottille knows.
-fn efforts(models: &[Value], model: &str) -> Vec<String> {
+pub fn efforts(models: &[Value], model: &str) -> Vec<String> {
     models
         .iter()
         .find(|m| m["model"] == model)

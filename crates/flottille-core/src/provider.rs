@@ -14,10 +14,13 @@ pub const NAMES: [&str; 3] = ["claude", "opencode", "codex"];
 /// Enabled when the file says nothing of them: the provider Flottille always had.
 const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 
-/// The providers whose bare mode is not known to hold on any program the user installs: OpenCode's
-/// holds on the version it was qualified on, Codex's when its start check passes. Another one is
+/// The providers whose bare mode holds only on the version it was qualified on: another one is
 /// refused unless the user allows it (`allow_unqualified_version`).
-pub const QUALIFIED_ONLY: [&str; 2] = ["opencode", "codex"];
+pub const QUALIFIED_ONLY: [&str; 1] = ["opencode"];
+
+/// The provider whose bare mode is known by its start check, whatever its version: the user names
+/// the tools they accept of it (`accept_tools`).
+const CHECKED: &str = "codex";
 
 pub use flottille_protocol::models::{OWN_CHOICE, listed_model, resolved_model};
 
@@ -92,6 +95,10 @@ pub fn middle_effort<S: AsRef<str>>(levels: &[S]) -> Option<&S> {
 pub struct Settings {
     enabled: BTreeMap<&'static str, bool>,
     unqualified: Vec<&'static str>,
+    /// The tools of its own Codex may offer, by name (`accept_tools` under `[codex]`).
+    pub accept_tools: Vec<String>,
+    /// `allow_unqualified_version` is set for Codex, where it no longer counts.
+    pub old_codex_consent: bool,
     /// The Auto judge (`[judge]`): the one the user chose, or the one Flottille picked for them
     /// (`picked`); none while neither, or when the user chose none.
     pub judge: Option<Judge>,
@@ -210,6 +217,7 @@ impl Judge {
 struct Entry {
     enabled: Option<bool>,
     allow_unqualified_version: Option<bool>,
+    accept_tools: Option<Vec<String>>,
     account: Option<String>,
     accounts: Option<Vec<Account>>,
     removed_folders: Option<Vec<std::path::PathBuf>>,
@@ -223,6 +231,8 @@ impl Default for Settings {
                 .map(|name| (*name, ENABLED_BY_DEFAULT.contains(name)))
                 .collect(),
             unqualified: Vec::new(),
+            accept_tools: Vec::new(),
+            old_codex_consent: false,
             judge: None,
             judge_set: false,
             judge_from_all: false,
@@ -392,7 +402,17 @@ impl Settings {
                 settings.removed_folders = entry.removed_folders.unwrap_or_default();
                 settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
             }
-            if let Some(allow) = entry.allow_unqualified_version {
+            if let Some(tools) = entry.accept_tools {
+                if *known != CHECKED {
+                    return Err(refuse(format!(
+                        "{name}.accept_tools: only Codex is checked by the tools it offers"
+                    )));
+                }
+                settings.accept_tools = tools;
+            }
+            if *known == CHECKED {
+                settings.old_codex_consent = entry.allow_unqualified_version == Some(true);
+            } else if let Some(allow) = entry.allow_unqualified_version {
                 if !QUALIFIED_ONLY.contains(known) {
                     let whose: Vec<String> = QUALIFIED_ONLY
                         .iter()
@@ -692,8 +712,29 @@ mod tests {
         let claude = Settings::parse("[claude]\nallow_unqualified_version = true\n").unwrap_err();
         assert_eq!(
             claude,
-            "providers.toml: claude.allow_unqualified_version: only opencode's and codex's \
-             versions are checked before their agents start"
+            "providers.toml: claude.allow_unqualified_version: only opencode's versions are \
+             checked before their agents start"
+        );
+    }
+
+    #[test]
+    fn the_tools_accepted_of_codex_are_named_and_its_old_consent_only_noted() {
+        let settings = Settings::parse(
+            "[codex]\nallow_unqualified_version = true\naccept_tools = [\"clock.now\"]\n",
+        )
+        .unwrap();
+        assert_eq!(settings.accept_tools, ["clock.now"]);
+        assert!(settings.old_codex_consent);
+        assert!(!settings.allows_unqualified_version("codex"));
+        assert!(
+            !Settings::parse("[codex]\nenabled = true\n")
+                .unwrap()
+                .old_codex_consent
+        );
+        let other = Settings::parse("[opencode]\naccept_tools = []\n").unwrap_err();
+        assert!(
+            other.contains("opencode.accept_tools: only Codex"),
+            "{other}"
         );
     }
 

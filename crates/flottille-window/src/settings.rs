@@ -3265,7 +3265,7 @@ impl SettingsPage {
             ),
             div(),
         );
-        // What failed is looked at again, its sign-in with it: one Check again on the row.
+        // What it offers is looked at again, its sign-in with it: one Check again on the row.
         let again = presence(
             format!("provider-check-{}-block", provider.name),
             provider.offers_check(),

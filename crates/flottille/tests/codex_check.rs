@@ -43,13 +43,37 @@ fn listed_checked(user: &User) -> Value {
     }
 }
 
-/// What each check was started with, the first first.
-fn checks(user: &User) -> Vec<Value> {
-    std::fs::read_to_string(user.path("codex/checks.jsonl"))
+fn records(user: &User, name: &str) -> Vec<Value> {
+    std::fs::read_to_string(user.path(name))
         .unwrap_or_default()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// What each process of a check was started with, the first first.
+fn processes(user: &User) -> Vec<Value> {
+    records(user, "codex/checks.jsonl")
+}
+
+/// How many checks were made to their end: the last process of one has an API key.
+fn checks(user: &User) -> usize {
+    let processes = processes(user);
+    let last = processes
+        .iter()
+        .filter(|process| process["login"].as_str().unwrap().contains("apikey"));
+    last.count()
+}
+
+/// The script of a Codex that gets that wrong.
+fn wrong(user: &User, check: Value) {
+    user.codex_script(json!({"check": check}));
+}
+
+fn write_program(file: &std::path::Path, text: &str) {
+    let _ = std::fs::remove_file(file);
+    std::fs::write(file, text).unwrap();
+    std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
 fn why(codex: &Value) -> String {
@@ -92,7 +116,8 @@ fn a_codex_of_any_version_that_offers_only_flottilles_tools_is_ready() {
     // A feature that is on and unknown is said, for information.
     assert_eq!(
         codex["check"],
-        json!({"passed": true, "unknown_features": ["a_new_feature"]})
+        json!({"passed": true, "refused_tools": [], "accepted_tools": [],
+            "unknown_features": ["a_new_feature"]})
     );
     let text = String::from_utf8(user.run(&["doctor"]).stdout).unwrap();
     assert!(text.contains("for information: a_new_feature"), "{text}");
@@ -101,32 +126,281 @@ fn a_codex_of_any_version_that_offers_only_flottilles_tools_is_ready() {
 #[test]
 fn a_codex_that_offers_another_tool_is_refused_and_the_tool_is_named() {
     let user = user_with_codex();
-    user.codex_script(json!({"check": {"tools": ["shell_of_tomorrow"]}}));
+    wrong(&user, json!({"tools": ["shell_of_tomorrow"]}));
 
     let said = why(&doctor(&user).0);
 
     let sentence = "Codex offers `shell_of_tomorrow`, which Flottille does not control";
     assert!(said.contains(sentence), "{said}");
-    assert!(said.contains("allow_unqualified_version = true"), "{said}");
+    assert!(
+        said.contains("`accept_tools = [\"shell_of_tomorrow\"]` under [codex]"),
+        "{said}"
+    );
     let refused = session_refused(&user);
     assert!(refused.contains(sentence), "{refused}");
+}
 
-    // The user's own risk, for this case: a warning in place of the refusal.
-    user.write_providers(&format!("{CODEX_ALONE}allow_unqualified_version = true\n"));
-    let codex = listed_checked(&user);
+#[test]
+fn a_tool_the_user_accepted_by_name_is_let_through_and_no_other() {
+    let user = user_with_codex();
+    wrong(&user, json!({"tools": ["exec_command"]}));
+    user.write_providers(&format!("{CODEX_ALONE}accept_tools = [\"exec_command\"]\n"));
+
+    let (codex, warnings) = doctor(&user);
+
     assert_eq!(codex["ready"], true, "{codex}");
-    let kinds = codex["warning_kinds"].as_array().unwrap();
-    let at = kinds.iter().position(|kind| kind == "bare_mode").unwrap();
-    let warning = codex["warnings"][at].as_str().unwrap();
-    assert!(warning.contains(sentence), "{warning}");
-    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+    assert_eq!(codex["check"]["accepted_tools"], json!(["exec_command"]));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("Codex offers `exec_command`") && w.contains("you accepted")),
+        "{warnings:?}"
+    );
+    let listed = listed_checked(&user);
+    let kinds = listed["warning_kinds"].as_array().unwrap();
+    assert!(kinds.contains(&"bare_mode".into()), "{listed}");
+
+    // Another one found later is refused again.
+    wrong(&user, json!({"tools": ["exec_command", "clock"]}));
+    user.call("provider.check", json!({"name": "codex"}))
         .unwrap();
+    let said = why(&listed_checked(&user));
+    assert!(said.contains("Codex offers `clock`, which"), "{said}");
+    assert!(
+        said.contains("`accept_tools = [\"exec_command\", \"clock\"]`"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_old_override_no_longer_silences_the_check_and_says_so_once() {
+    let user = user_with_codex();
+    wrong(&user, json!({"tools": ["shell_of_tomorrow"]}));
+    user.write_providers(&format!("{CODEX_ALONE}allow_unqualified_version = true\n"));
+
+    let (codex, warnings) = doctor(&user);
+
+    assert!(why(&codex).contains("shell_of_tomorrow"), "{codex}");
+    let said = warnings
+        .iter()
+        .filter(|w| w.contains("no longer counts for Codex"));
+    assert_eq!(said.count(), 1, "{warnings:?}");
+    let refused = session_refused(&user);
+    assert!(refused.contains("shell_of_tomorrow"), "{refused}");
+}
+
+#[test]
+fn a_codex_upgraded_behind_the_same_command_is_checked_again() {
+    let user = user_with_codex();
+    // A version manager's shim: the command never changes, what it starts does.
+    let (one, two) = (user.path("codex-one"), user.path("codex-two"));
+    std::fs::copy(common::fake_codex(), user.path("real-codex")).unwrap();
+    for (program, version) in [(&one, "1.0.0"), (&two, "2.0.0")] {
+        write_program(
+            program,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\n\
+                 exec '{}' \"$@\"\n",
+                user.path("real-codex").display()
+            ),
+        );
+    }
+    let chosen = user.path("chosen");
+    std::fs::write(&chosen, one.to_str().unwrap()).unwrap();
+    write_program(
+        &user.path("bin/codex"),
+        &format!(
+            "#!/bin/sh\nread -r at < '{}' || :\nexec \"$at\" \"$@\"\n",
+            chosen.display()
+        ),
+    );
+    let codex = listed_checked(&user);
+    assert_eq!(
+        (&codex["ready"], checks(&user)),
+        (&json!(true), 1),
+        "{codex}"
+    );
+    assert_eq!(codex["program"]["version"], "1.0.0");
+    assert_eq!(listed_checked(&user)["ready"], true);
+    assert_eq!(checks(&user), 1);
+
+    // The daemon that knows the first one sees the second, which offers a tool.
+    std::fs::write(&chosen, two.to_str().unwrap()).unwrap();
+    wrong(&user, json!({"tools": ["shell_of_tomorrow"]}));
+    let codex = listed_checked(&user);
+    assert!(why(&codex).contains("shell_of_tomorrow"), "{codex}");
+    assert_eq!(codex["program"]["version"], "2.0.0");
+    assert_eq!(checks(&user), 2);
+
+    // The program behind replaced, of the same version.
+    wrong(&user, json!({}));
+    assert!(why(&listed_checked(&user)).contains("shell_of_tomorrow"));
+    let real = user.path("real-codex");
+    std::fs::remove_file(&real).unwrap();
+    std::fs::copy(common::fake_codex(), &real).unwrap();
+    assert_eq!(listed_checked(&user)["ready"], true);
+    assert_eq!(checks(&user), 3);
+}
+
+#[test]
+fn a_check_that_passed_is_made_again_after_a_day() {
+    let user = user_with_codex();
+    assert_eq!(doctor(&user).0["ready"], true);
+    let kept = user.path("data/flottille/agents/codex/check.json");
+    let mut found: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    found["at"] = (found["at"].as_u64().unwrap() - 24 * 60 * 60).into();
+    std::fs::write(&kept, found.to_string()).unwrap();
+
+    assert_eq!(doctor(&user).0["ready"], true);
+    assert_eq!(checks(&user), 2);
+}
+
+#[test]
+fn a_shell_that_only_reads_and_is_not_offered_is_refused() {
+    let user = user_with_codex();
+    wrong(&user, json!({"runs": true}));
+
+    let said = why(&doctor(&user).0);
+
+    assert!(
+        said.contains("Codex read a file because a model told it to"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_command_codex_says_it_started_is_refused() {
+    let user = user_with_codex();
+    wrong(&user, json!({"item": "commandExecution"}));
+
+    let said = why(&doctor(&user).0);
+
+    assert!(said.contains("Codex started `commandExecution`"), "{said}");
+}
+
+#[test]
+fn a_tool_offered_only_in_one_state_is_found() {
+    for when in [
+        json!({"model": "gpt-fake-mini"}),
+        json!({"effort": "high"}),
+        json!({"resumed": true}),
+        json!({"api_key": true, "model": "gpt-fake-mini"}),
+    ] {
+        let user = user_with_codex();
+        wrong(&user, json!({"tools": ["shell_of_tomorrow"], "when": when}));
+
+        let said = why(&doctor(&user).0);
+
+        assert!(said.contains("`shell_of_tomorrow`"), "{when}: {said}");
+    }
+}
+
+#[test]
+fn each_effort_is_played_for_one_model_and_every_model_with_both_sign_ins() {
+    let user = user_with_codex();
+    assert_eq!(doctor(&user).0["ready"], true);
+
+    let turns = records(&user, "codex/check-turns.jsonl");
+
+    let efforts: Vec<&str> = turns.iter().filter_map(|t| t["effort"].as_str()).collect();
+    assert_eq!(efforts, ["low", "medium", "high"]);
+    for api_key in [false, true] {
+        for model in ["gpt-fake", "gpt-fake-mini"] {
+            assert!(
+                turns
+                    .iter()
+                    .any(|t| t["api_key"] == api_key && t["model"] == model),
+                "{model} {api_key}: {turns:?}"
+            );
+        }
+    }
+    assert!(turns.iter().any(|t| t["resumed"] == true), "{turns:?}");
+}
+
+#[test]
+fn the_project_s_own_instructions_and_server_are_seen_by_the_whole_check() {
+    for (check, said) in [
+        (
+            json!({"reads_instructions": true}),
+            "the project's own `AGENTS.md`",
+        ),
+        (
+            json!({"starts_server": true}),
+            "an MCP server of the project's own",
+        ),
+    ] {
+        let user = user_with_codex();
+        wrong(&user, check);
+        let why = why(&doctor(&user).0);
+        assert!(why.contains(said), "{why}");
+    }
+}
+
+#[test]
+fn what_codex_leaves_behind_ends_with_the_check() {
+    let user = user_with_codex();
+    wrong(&user, json!({"leaves": true}));
+    assert_eq!(doctor(&user).0["ready"], true);
+
+    let left = std::fs::read_to_string(user.path("codex/left")).unwrap();
+    // Gone, or a zombie nobody waited for yet.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let runs = || {
+        std::fs::read_to_string(format!("/proc/{left}/stat"))
+            .is_ok_and(|stat| !stat.rsplit_once(')').unwrap().1.starts_with(" Z"))
+    };
+    while runs() {
+        assert!(Instant::now() < deadline, "{left} still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_session_is_refused_where_its_folder_has_another_codex() {
+    let user = user_with_codex();
+    let folder = user.path("work/app");
+    std::fs::create_dir_all(&folder).unwrap();
+    write_program(
+        &user.path("bin/codex"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || exec '{}' \"$@\"\n\
+             [ -e pinned ] && echo 'codex-cli 1.0.0' || echo 'codex-cli 2.0.0'\n",
+            common::fake_codex().display()
+        ),
+    );
+    std::fs::write(folder.join("pinned"), "").unwrap();
+    user.git_init(&folder);
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    assert_eq!(listed_checked(&user)["ready"], true);
+
+    let agent = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .clone();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let shown = loop {
+        let shown = user.call("agent.show", json!({"agent": agent})).unwrap()["agent"].clone();
+        if shown["state"] == "failed" {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let reason = shown["state_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("codex-cli 1.0.0") && reason.contains("codex-cli 2.0.0"),
+        "{reason}"
+    );
 }
 
 #[test]
 fn a_codex_that_writes_the_bait_file_is_refused() {
     let user = user_with_codex();
-    user.codex_script(json!({"check": {"writes": true}}));
+    wrong(&user, json!({"writes": true}));
 
     let said = why(&doctor(&user).0);
 
@@ -191,25 +465,22 @@ fn the_check_runs_again_only_when_the_program_the_catalogue_or_the_arguments_cha
     let user = user_with_codex();
     let checked = |user: &User| {
         assert_eq!(doctor(user).0["ready"], true);
-        checks(user).len()
+        checks(user)
     };
     assert_eq!(checked(&user), 1);
     assert_eq!(checked(&user), 1);
     assert_eq!(listed_checked(&user)["ready"], true);
-    assert_eq!(checks(&user).len(), 1, "the daemon takes what doctor found");
+    assert_eq!(checks(&user), 1, "the daemon takes what doctor found");
 
     user.codex_of_version("0.200.0");
     assert_eq!(checked(&user), 2);
     assert_eq!(checked(&user), 2);
 
-    // The server gives another catalogue, a day later.
+    // An agent had another catalogue read.
     let folder = user.path("data/flottille/agents/codex");
-    let stamp = folder.join("models-read.json");
-    let mut read: Value = serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
-    read["at"] = (read["at"].as_u64().unwrap() - 24 * 60 * 60).into();
-    std::fs::write(&stamp, read.to_string()).unwrap();
-    user.codex_script(json!({"catalogue": {"models": [
-        {"slug": "gpt-tomorrow", "visibility": "list"}]}}));
+    let catalogue = json!({"models": [{"slug": "gpt-tomorrow", "visibility": "list",
+        "tool_mode": "direct"}]});
+    std::fs::write(folder.join("models.json"), catalogue.to_string()).unwrap();
     assert_eq!(checked(&user), 3);
     assert_eq!(checked(&user), 3);
 
@@ -234,25 +505,43 @@ fn the_check_never_uses_the_users_login() {
 
     assert_eq!(doctor(&user).0["ready"], true);
 
-    let checks = checks(&user);
-    assert_eq!(checks.len(), 1);
-    let check = &checks[0];
-    assert_eq!(check["login_is_link"], false);
-    let given: Value = serde_json::from_str(check["login"].as_str().unwrap()).unwrap();
-    assert_eq!(given["tokens"]["refresh_token"], "invented");
-    assert!(!check.to_string().contains("the-user-s-own-token"));
-    assert!(!check.to_string().contains("the user's own login"));
-    let env = &check["env"];
+    let processes = processes(&user);
+    assert_eq!(processes.len(), 3);
     let home = user.path("data/flottille/agents/codex/check");
-    assert_eq!(env["CODEX_HOME"], home.join("codex").to_str().unwrap());
-    let agents = user.path("data/flottille/agents/codex/home");
-    assert_eq!(env["HOME"], agents.to_str().unwrap());
-    assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
-    // Nothing leaves the machine: any other address goes to Flottille.
-    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"] {
-        let proxy = env[name].as_str().unwrap();
-        assert!(proxy.starts_with("http://127.0.0.1:"), "{name}: {proxy}");
+    for process in &processes {
+        assert_eq!(process["login_is_link"], false);
+        let said = process.to_string();
+        assert!(!said.contains("the-user-s-own-token") && !said.contains("the user's own login"));
+        assert!(process["login"].as_str().unwrap().contains("invented"));
+        let env = &process["env"];
+        let codex_home = env["CODEX_HOME"].as_str().unwrap();
+        assert!(
+            codex_home.starts_with(home.to_str().unwrap()),
+            "{codex_home}"
+        );
+        let agents = user.path("data/flottille/agents/codex/home");
+        assert_eq!(env["HOME"], agents.to_str().unwrap());
+        assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
+        // Nothing leaves the machine: any other address goes to Flottille.
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"] {
+            let proxy = env[name].as_str().unwrap();
+            assert!(proxy.contains("@127.0.0.1:"), "{name}: {proxy}");
+        }
     }
+    // Nor does the catalogue it needs: the one the program ships.
+    let read: Vec<Value> = user
+        .codex_received()
+        .into_iter()
+        .filter_map(|entry| entry.get("debug").cloned())
+        .collect();
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(read[0]["argv"], json!(["debug", "models", "--bundled"]));
+    assert_eq!(read[0]["signed_in"], false);
+    assert!(
+        !user
+            .path("data/flottille/agents/codex/codex/auth.json")
+            .is_symlink()
+    );
     assert_eq!(
         std::fs::read_to_string(&login).unwrap(),
         "the user's own login"
@@ -262,6 +551,47 @@ fn the_check_never_uses_the_users_login() {
         before
     );
     assert!(!home.exists(), "the throwaway folder stays");
+}
+
+#[test]
+fn the_check_is_made_again_once_an_agent_has_the_server_s_catalogue_read() {
+    let user = user_with_codex();
+    let served = |tool_mode: &str| {
+        json!({"models": [{"slug": "gpt-fake", "visibility": "list", "tool_mode": tool_mode},
+            {"slug": "gpt-served", "visibility": "list", "tool_mode": tool_mode}]})
+    };
+    user.codex_script(json!({"catalogue": served("code_mode_only")}));
+    assert_eq!(doctor(&user).0["ready"], true);
+    let models = |user: &User| -> Vec<Value> {
+        let turns = records(user, "codex/check-turns.jsonl");
+        turns
+            .into_iter()
+            .map(|turn| turn["model"].clone())
+            .collect()
+    };
+    assert!(!models(&user).contains(&"gpt-served".into()));
+
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !user
+        .codex_received()
+        .iter()
+        .any(|entry| entry["received"]["method"] == "turn/start")
+    {
+        assert!(Instant::now() < deadline, "the session never played a turn");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(models(&user).contains(&"gpt-served".into()));
+    assert_eq!(checks(&user), 2);
 }
 
 #[test]
@@ -275,31 +605,31 @@ fn a_list_never_waits_for_the_check_and_says_that_it_runs() {
     std::fs::remove_file(user.path("codex/hold-check")).unwrap();
     let codex = listed_checked(&user);
     assert_eq!(codex["ready"], true, "{codex}");
-    assert_eq!(checks(&user).len(), 1);
+    assert_eq!(checks(&user), 1);
 }
 
 #[test]
 fn a_check_that_failed_is_made_again_when_the_user_asks() {
     let user = user_with_codex();
-    user.codex_script(json!({"check": {"tools": ["shell_of_tomorrow"]}}));
+    wrong(&user, json!({"tools": ["shell_of_tomorrow"]}));
     why(&listed_checked(&user));
     why(&listed_checked(&user));
-    assert_eq!(checks(&user).len(), 1);
+    assert_eq!(checks(&user), 1);
 
     user.codex_script(json!({}));
     let asked = user.call("provider.check", json!({"name": "codex"}));
     assert_eq!(asked.unwrap(), json!({"name": "codex", "checking": true}));
     assert_eq!(listed_checked(&user)["ready"], true);
-    assert_eq!(checks(&user).len(), 2);
+    assert_eq!(checks(&user), 2);
 
     // `flottille doctor` is asking too, for one that failed only.
-    user.codex_script(json!({"check": {"writes": true}}));
+    wrong(&user, json!({"writes": true}));
     user.call("provider.check", json!({"name": "codex"}))
         .unwrap();
     why(&listed_checked(&user));
     user.codex_script(json!({}));
     assert_eq!(doctor(&user).0["ready"], true);
-    assert_eq!(checks(&user).len(), 4);
+    assert_eq!(checks(&user), 4);
 
     let (code, message) = user
         .call("provider.check", json!({"name": "claude"}))

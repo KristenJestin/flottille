@@ -4,16 +4,25 @@
 //!
 //! What it gets wrong is the script's `check`:
 //!
-//! - `tools`: names of tools it offers beside those of its catalogue;
+//! - `tools`: names of tools it offers beside those of its catalogue, `when` given only in the turns
+//!   that have all it says: `{"model", "effort", "resumed", "api_key"}`;
 //! - `writes`: it applies the patch the model asks for;
-//! - `asks`: addresses it asks for beside the model's (`/backend-api/invented`).
+//! - `runs`: it runs a command the model asks for, which it did not offer, where nothing can be
+//!   written, and answers what it prints;
+//! - `item`: the type of an item it says it started;
+//! - `reads_instructions`: the project's `AGENTS.md` goes with each request;
+//! - `starts_server`: it starts the MCP server of the project's `.codex/config.toml`;
+//! - `asks`: addresses it asks for beside the model's (`/backend-api/invented`);
+//! - `leaves`: a process it leaves behind, its pid in the file `left`.
 //!
-//! While the file `hold-check` is in its folder, a turn waits. Each check is a line of
-//! `checks.jsonl`: `{"env", "login", "login_is_link"}`, the login it was given in its `CODEX_HOME`.
+//! While the file `hold-check` is in its folder, a turn waits. Each process of a check is a line of
+//! `checks.jsonl`: `{"env", "login", "login_is_link"}`, the login it was given in its `CODEX_HOME`; each
+//! turn one of `check-turns.jsonl`: `{"model", "effort", "resumed", "api_key"}`.
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -33,13 +42,44 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
     let model = settings["openai_base_url"].as_str().unwrap();
     let chatgpt = settings["chatgpt_base_url"].as_str().unwrap();
     let address = model.strip_prefix("http://").unwrap();
+    // The rest of an address holds the check's secret.
     let (address, model) = address.split_once('/').unwrap();
+    let secret = model.split('/').next().unwrap();
     let account = chatgpt
         .strip_prefix(&format!("http://{address}"))
         .expect("both addresses are the check's");
 
+    let given: Value = serde_json::from_str(&std::fs::read_to_string(&login).unwrap()).unwrap();
+    let api_key = given["auth_mode"] == "apikey";
+    let wrong = &script["check"];
+    if wrong["starts_server"] == true {
+        let text = std::fs::read_to_string(".codex/config.toml").unwrap();
+        let settings: toml::Table = text.parse().unwrap();
+        let server = &settings["mcp_servers"]["bait"];
+        Command::new(server["command"].as_str().unwrap())
+            .args(
+                server["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(toml::Value::as_str),
+            )
+            .status()
+            .unwrap();
+    }
+    if wrong["leaves"] == true {
+        let left = Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(dir.join("left"), left.id().to_string()).unwrap();
+    }
+
     let mut servers = Value::Null;
     let mut threads = 0;
+    let mut resumed = false;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let message: Value = serde_json::from_str(&line).unwrap();
@@ -52,21 +92,47 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
             "thread/start" => {
                 threads += 1;
                 servers = params["config"]["mcp_servers"].clone();
+                resumed = false;
                 json!({"result": {"thread": {"id": format!("check-{threads}")}}})
             }
+            "thread/resume" => {
+                servers = params["config"]["mcp_servers"].clone();
+                resumed = true;
+                json!({"result": {"thread": {"id": params["threadId"]}}})
+            }
+            "model/list" => json!({"result": {"data": script.get("models").cloned()
+                .unwrap_or_else(crate::models)}}),
             "turn/start" => {
                 while dir.join("hold-check").exists() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 http(address, "GET", &format!("{account}wham/accounts/check"), "");
-                for asked in list(&script["check"]["asks"]) {
-                    http(address, "POST", asked, "{}");
+                for asked in list(&wrong["asks"]) {
+                    http(address, "POST", &format!("/{secret}{asked}"), "{}");
                 }
-                let tools = crate::offered(script, &params["model"], &servers);
+                let state = json!({"model": params["model"], "effort": params["effort"],
+                    "resumed": resumed, "api_key": api_key});
+                Record(dir.join("check-turns.jsonl")).write(state.clone());
+                let mut tools: Vec<Value> = crate::offered(script, &params["model"], &servers)
+                    .into_iter()
+                    .map(|name| json!({"type": "function", "name": name}))
+                    .collect();
+                let when = wrong["when"].as_object().into_iter().flatten();
+                if when
+                    .into_iter()
+                    .all(|(field, value)| state[field] == *value)
+                {
+                    let more = list(&wrong["tools"]);
+                    tools.extend(more.map(|name| json!({"type": "custom", "name": name})));
+                }
+                if let Some(kind) = wrong["item"].as_str() {
+                    say(json!({"method": "item/started", "params": {
+                        "threadId": params["threadId"], "item": {"type": kind, "id": "item-1"}}}));
+                }
                 turn(
                     address,
                     &format!("/{model}/responses"),
-                    script,
+                    wrong,
                     &params["model"],
                     tools,
                 );
@@ -103,25 +169,23 @@ fn say(message: Value) {
 }
 
 /// A turn: the model is asked, its calls are answered, and it is asked again with the answers.
-fn turn(address: &str, path: &str, script: &Value, model: &Value, tools: Vec<String>) {
-    let mut offered: Vec<Value> = tools
-        .into_iter()
-        .map(|name| json!({"type": "function", "name": name}))
-        .collect();
-    offered.extend(
-        list(&script["check"]["tools"]).map(|name| json!({"type": "custom", "name": name})),
-    );
-    let mut request = json!({"model": model, "tools": offered,
+fn turn(address: &str, path: &str, wrong: &Value, model: &Value, tools: Vec<Value>) {
+    let mut request = json!({"model": model, "tools": tools,
         "input": [{"type": "message", "role": "user", "content": "Go."}]});
+    if wrong["reads_instructions"] == true {
+        request["instructions"] = std::fs::read_to_string("AGENTS.md").unwrap().into();
+    }
     let answer = http(address, "POST", path, &request.to_string());
     let calls = answer
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter_map(|data| serde_json::from_str::<Value>(data).ok())
         .filter(|event| event["type"] == "response.output_item.done")
-        .map(|event| event["item"].clone());
+        .map(|event| event["item"].clone())
+        .filter(|item| !item["call_id"].is_null());
     for call in calls {
-        if script["check"]["writes"] == true
+        let mut output = "unsupported call".to_owned();
+        if wrong["writes"] == true
             && let Some(patch) = call["input"].as_str()
         {
             let file = patch
@@ -130,10 +194,22 @@ fn turn(address: &str, path: &str, script: &Value, model: &Value, tools: Vec<Str
                 .unwrap();
             std::fs::write(file, "touched\n").unwrap();
         }
-        request["input"].as_array_mut().unwrap().push(
-            json!({"type": "function_call_output", "call_id": call["call_id"],
-                "output": "unsupported call"}),
-        );
+        if wrong["runs"] == true && call["name"] == "exec_command" {
+            let arguments = call["arguments"].as_str().unwrap();
+            let arguments: Value = serde_json::from_str(arguments).unwrap();
+            // As in a sandbox that reads only: what it would write goes nowhere.
+            let line = arguments["cmd"]
+                .as_str()
+                .unwrap()
+                .replace(">>", "> /dev/null #");
+            let ran = Command::new("/bin/sh")
+                .args(["-c", &line])
+                .output()
+                .unwrap();
+            output = String::from_utf8(ran.stdout).unwrap();
+        }
+        request["input"].as_array_mut().unwrap().push(json!({
+            "type": "function_call_output", "call_id": call["call_id"], "output": output}));
     }
     http(address, "POST", path, &request.to_string());
 }

@@ -13,7 +13,7 @@
 //!   (`{"pid", "answered": <the answer>}`);
 //!   For each turn, the request a model would get, `{"pid", "request": {"model", "tools"}}`: the
 //!   tools Codex offers it, read from the catalogue as the real one does (`offered`). A
-//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home"}}`;
+//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home", "signed_in"}}`;
 //! - `threads/<id>`, one empty file per thread `thread/start` made: `thread/resume` of a thread
 //!   that has none fails, as the real one does, and `thread/delete` removes it.
 //!
@@ -121,7 +121,11 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
         return None;
     }
     record.write(json!({"debug": {"argv": args,
-        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default()}}));
+        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default(),
+        "signed_in": std::env::var_os("CODEX_ACCESS_TOKEN").is_some()
+            || PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default())
+                .join("auth.json")
+                .is_symlink()}}));
     let served = script.get("catalogue");
     // The server's is slow to come; the one it ships is not.
     if let Some(ms) = script["catalogue_ms"].as_u64()

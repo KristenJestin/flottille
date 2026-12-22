@@ -132,19 +132,6 @@ fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
     Ok(Vec::new())
 }
 
-/// The user's login linked for the first reading of the catalogue, when no agent has started yet:
-/// a link already there is the daemon's to change.
-pub fn link_first_login(paths: &Paths) {
-    let link = folder(paths).join("codex/auth.json");
-    if let Some(login) = login_file()
-        && ensure_private_dir(&folder(paths).join("codex")).is_ok()
-        && std::fs::symlink_metadata(&link).is_err()
-    {
-        // Without it, Codex gives the catalogue it ships.
-        let _ = link_login(&link, &login);
-    }
-}
-
 /// `link` names `login`. A file that is not a link is a login made there, and stays.
 pub fn link_login(link: &Path, login: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(link) {
@@ -285,16 +272,17 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
 
 /// Before each start of `codex app-server`: its folders, the catalogue without its own tools and
 /// the configuration that names it, whatever Codex wrote there since. Refused unless the program
-/// was found bare with exactly these (`codex_check.rs`).
-pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
+/// was found bare with exactly these, and is the same one in `folder`, a session's
+/// (`codex_check.rs`).
+pub fn prepare(paths: &Paths, program: &Path, folder: Option<&Path>) -> Result<(), String> {
     make_folders(paths)?;
-    let root = folder(paths);
+    let root = self::folder(paths);
     let catalogue = crate::codex_catalogue::refreshed(paths, program)?;
     replace(
         &root.join("codex/config.toml"),
         &configuration(Some(&catalogue)),
     )?;
-    match crate::codex_check::refusal(paths, program) {
+    match crate::codex_check::refusal(paths, program, folder) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -424,6 +412,21 @@ pub fn withhold(command: &mut std::process::Command) {
             command.env_remove(name);
         }
     }
+}
+
+/// `program` as an agent's, but with none of the user's sign-ins: not their variable, nor their
+/// keyring, and `home` for its `CODEX_HOME`.
+pub fn signed_out(paths: &Paths, program: &Path, home: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    withhold(&mut command);
+    for name in SIGN_IN {
+        command.env_remove(name);
+    }
+    command
+        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        .envs(environment(paths))
+        .env("CODEX_HOME", home);
+    command
 }
 
 /// The variables set on `codex`: Flottille's own Codex folder and an empty home, so that none of

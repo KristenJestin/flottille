@@ -296,7 +296,8 @@ pub enum WarningKind {
     SignIn,
     /// Switches of its bare mode its program ignores.
     Switches,
-    /// Its bare mode was found not to hold, and the user runs it anyway.
+    /// A tool its program offers past its bare mode, which the user accepted, or a consent that no
+    /// longer counts.
     BareMode,
 }
 
@@ -324,9 +325,10 @@ pub struct Check {
     pub version_read: bool,
     /// What its start check found, for Codex: `None` when not looked at, or not known yet.
     pub found: Option<codex_check::Found>,
-    /// The user allows a program whose bare mode is not known to hold (`allow_unqualified_version`):
-    /// a version other than the qualified one, or a start check that failed.
+    /// The user allows a version other than the qualified one (`allow_unqualified_version`).
     pub unqualified_allowed: bool,
+    /// The user allowed it for Codex, where it no longer counts.
+    pub old_consent: bool,
     pub login: Option<PathBuf>,
     pub login_present: bool,
     /// The sign-in variable found set, by name.
@@ -346,7 +348,10 @@ impl Check {
         let overridden = overridden(provider);
         let program = find_program(provider.program);
         // A test override stands for the program: it is never asked its version.
-        let read = match (&program, look != Version::Skip && overridden.is_none()) {
+        // Codex's is asked anew with its start check, below: it may be a version manager's to choose.
+        let by_check = provider.name == codex::PROVIDER.name && settings.enabled(provider.name);
+        let asked = look != Version::Skip && overridden.is_none() && !by_check;
+        let read = match (&program, asked) {
             (Some(program), true) => {
                 version_of(program, matches!(look, Version::Listed | Version::Ask))
             }
@@ -375,6 +380,7 @@ impl Check {
             version_read,
             found: None,
             unqualified_allowed: settings.allows_unqualified_version(provider.name),
+            old_consent: provider.name == codex::PROVIDER.name && settings.old_codex_consent,
             login,
             login_present,
             api_key,
@@ -384,12 +390,14 @@ impl Check {
             && let Some(program) = check.to_find()
         {
             check.found = match look {
-                Version::Ask => {
-                    codex::link_first_login(paths);
-                    Some(codex_check::ask(paths, program))
-                }
-                _ => codex_check::known(paths, program),
+                Version::Ask => Some(codex_check::ask(paths, program, false)),
+                Version::Listed => codex_check::listed_as(paths, program),
+                _ => codex_check::known(paths, program, None),
             };
+            check.version = check
+                .found
+                .as_ref()
+                .and_then(|found| first_version(found.version.as_deref()?));
         }
         check
     }
@@ -448,8 +456,16 @@ impl Check {
                 ),
             });
         }
-        if let Some(why) = self.not_bare().filter(|_| !self.unqualified_allowed) {
-            return Some(format!("is not ready: {why} ({allow})"));
+        if let Some(why) = self.not_bare() {
+            let consent = self.found.as_ref().and_then(codex_check::Found::consent);
+            return Some(match consent {
+                Some(consent) => format!(
+                    "is not ready: {why} (`{consent}` under [{}] in providers.toml accepts it, at \
+                     the user's own risk)",
+                    provider.name
+                ),
+                None => format!("is not ready: {why}"),
+            });
         }
         // A missing login is never a refusal: the provider may be signed in where the daemon
         // cannot look (the macOS Keychain, a cloud's own credentials), or need no sign-in.
@@ -497,10 +513,24 @@ impl Check {
                 ),
             ));
         }
-        if let Some(why) = self.not_bare().filter(|_| self.unqualified_allowed) {
+        let accepted = self.found.iter().flat_map(|found| &found.accepted_tools);
+        let accepted: Vec<String> = accepted.map(|name| format!("`{name}`")).collect();
+        if !accepted.is_empty() {
             warnings.push((
                 WarningKind::BareMode,
-                format!("{why}, and its agents run anyway, as providers.toml allows"),
+                format!(
+                    "Codex offers {}, which Flottille does not control and you accepted \
+                     (`accept_tools` in providers.toml)",
+                    accepted.join(", ")
+                ),
+            ));
+        }
+        if self.enabled && self.old_consent {
+            warnings.push((
+                WarningKind::BareMode,
+                "`allow_unqualified_version` no longer counts for Codex: `accept_tools` under \
+                 [codex] in providers.toml names the tools you accept"
+                    .into(),
             ));
         }
         if self.enabled
@@ -551,7 +581,8 @@ impl Check {
             },
             "override": self.overridden,
             "check": self.found.as_ref().map(|found| {
-                json!({"passed": found.why.is_none(), "unknown_features": found.features})
+                json!({"passed": found.why.is_none(), "refused_tools": found.refused_tools,
+                    "accepted_tools": found.accepted_tools, "unknown_features": found.features})
             }),
         })
     }
@@ -574,8 +605,8 @@ pub fn doctor(paths: &Paths) -> Value {
     };
     // The user looks at what is wrong: a check that failed is made again.
     for check in checks(paths, &settings, Version::Known) {
-        if check.not_bare().is_some() {
-            codex_check::forget(paths);
+        if let Some(program) = check.to_find().filter(|_| check.not_bare().is_some()) {
+            codex_check::ask(paths, program, true);
         }
     }
     let checks = checks(paths, &settings, Version::Ask);
@@ -1528,10 +1559,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 })
             })?;
             // One that runs already is as recent.
-            if !codex_check::running() {
-                codex_check::forget(&daemon.paths);
-                codex_check::in_background(&daemon, program.to_owned());
-            }
+            codex_check::in_background(&daemon, program.to_owned(), true);
             Ok(json!({"name": provider.name, "checking": true}))
         }
         "provider.set_judge" => {
@@ -2309,7 +2337,7 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             let mut entry = check.to_json();
             let to_find = check.to_find();
             if let Some(program) = to_find.filter(|_| check.found.is_none()) {
-                codex_check::in_background(daemon, program.to_owned());
+                codex_check::in_background(daemon, program.to_owned(), false);
             }
             entry["checking"] = json!(to_find.is_some() && codex_check::running());
             let mut warnings = check.warnings_of_kind();
