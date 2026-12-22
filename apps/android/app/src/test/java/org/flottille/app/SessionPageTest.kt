@@ -377,6 +377,41 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_picture_attached_while_a_message_goes_is_kept_for_the_next_one() {
+        val phone = phone()
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        phone.sending = held
+        pictures.gallery = listOf(Picture("image/png", byteArrayOf(1), "first.png"))
+        start(phone)
+        open()
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertTrue("it is on its way", phone.sent.isEmpty())
+
+        pictures.gallery = listOf(Picture("image/png", byteArrayOf(2), "second.png"))
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        held.complete(Unit)
+        rule.waitForIdle()
+        assertEquals(listOf("first.png"), phone.sent.single().pictures.map { it.name })
+        rule.onNodeWithText("second.png").assertIsDisplayed()
+        rule.onNodeWithText("first.png").assertDoesNotExist()
+
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("second.png"), phone.sent[1].pictures.map { it.name })
+    }
+
+    @Test
+    fun a_very_tall_picture_is_reduced_by_its_height_too() {
+        assertEquals("a photo, by its width", 8, reduction(4000, 3000, 256))
+        assertEquals("a screen, by its width", 4, reduction(1080, 2400, 256))
+        // A page's whole screenshot: 1080 by 24000 kept 25 MB for a thumbnail.
+        assertEquals("by its height", 32, reduction(1080, 24000, 256))
+        assertEquals("a small one as it is", 1, reduction(100, 100, 256))
+    }
+
+    @Test
     fun a_picture_over_the_window_s_limits_is_refused_in_the_composer() {
         val phone = phone()
         pictures.gallery = listOf(

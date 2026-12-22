@@ -20,15 +20,16 @@ use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
-    Badge, Button, Icon, Listing, Piece, ScrollStrip, Skeleton, Toast, Token, TokenEvent,
-    TokenField, TokenLook, enter, fade, hoverable, icon, palette, presence, space, toast,
+    Badge, Button, Icon, Listing, Piece, ScrollStrip, Skeleton, StripHandle, Toast, Token,
+    TokenEvent, TokenField, TokenLook, enter, fade, hoverable, icon, palette, presence, space,
+    tipped, toast,
 };
 use gpui_kit::Action as _;
 use gpui_kit::base::input::Paste;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _, Window, div, px,
 };
 
@@ -62,6 +63,35 @@ fn extension(format: gpui_kit::ImageFormat) -> &'static str {
         Webp => "webp",
         _ => "png",
     }
+}
+
+/// The place of a tile in the strip, as wide as it and the gap after it: from nothing as it joins
+/// (`shown`, 0 to 1) and back to nothing as it leaves, what is in it keeping its own width.
+fn slot(shown: f32, tile: impl IntoElement) -> Div {
+    div()
+        .flex_none()
+        .w(px(68. * shown))
+        .opacity(shown)
+        .when(shown < 1.0, |d| d.overflow_hidden())
+        .child(
+            div()
+                .w(px(68.))
+                .pt(space::SM)
+                .pr(space::MD)
+                .pb(space::SM)
+                .child(tile),
+        )
+}
+
+/// A line under a thumbnail, cut to its width.
+fn caption(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text.into())
 }
 
 /// The number of a thumbnail, its chip's in the text, as the kit's badge: a new number fades in
@@ -142,7 +172,7 @@ pub struct Attachments {
     /// Whether the agent takes images; `None` until it is known.
     takes: Option<bool>,
     /// The thumbnails, which unfold as a picture is attached and fold away as it leaves.
-    thumbs: Listing<Arc<gpui_kit::Image>>,
+    thumbs: Listing<(Arc<gpui_kit::Image>, String)>,
     /// The big pictures being scaled down off the window's thread, each held by a skeleton in
     /// the strip until its thumbnail is ready.
     scaling: Vec<u64>,
@@ -151,11 +181,11 @@ pub struct Attachments {
     /// The number each thumbnail last showed, by its key: one that folds away keeps it.
     numbers: std::collections::HashMap<String, usize>,
     /// Where the strip is scrolled.
-    scroll: ScrollHandle,
+    scroll: StripHandle,
     /// The tile the strip brings into sight, by its key, and the count of such requests.
     reveal: (u64, String),
-    /// The pictures ever scaled down when the strip was last drawn: more, and one just came.
-    scaled_seen: u64,
+    /// The tiles the strip drew last, by their keys: another one just joined.
+    drawn: std::collections::HashSet<String>,
     /// The focus of each thumbnail, by its key, and the one that had it when last drawn.
     focuses: std::collections::HashMap<String, FocusHandle>,
     focused: Option<String>,
@@ -452,10 +482,7 @@ impl Attachments {
                     .filter(|span| tokens::picture_of(span.token().id()).is_some())
                     .count()
             };
-            let token = Token::new(
-                tokens::picture_id(id),
-                tokens::picture_look(before + 1, &attached.name, Some(attached.image.bytes.len())),
-            );
+            let token = Token::new(tokens::picture_id(id), tokens::picture_look(before + 1));
             field.update(cx, |field, cx| field.insert(token, window, cx).ok());
         }
     }
@@ -505,9 +532,7 @@ impl Attachments {
                 };
                 let at = tokens::picture_of(&token.id)
                     .and_then(|id| self.images.iter().position(|a| a.id == id))?;
-                let attached = &self.images[at];
-                let look =
-                    tokens::picture_look(at + 1, &attached.name, Some(attached.image.bytes.len()));
+                let look = tokens::picture_look(at + 1);
                 (look != token.look).then_some((token.id, look))
             })
             .collect();
@@ -670,11 +695,7 @@ impl Attachments {
                 attached.name = found.name.clone();
                 Some(Token::new(
                     tokens::picture_id(id),
-                    tokens::picture_look(
-                        found.number,
-                        &found.name,
-                        Some(attached.image.bytes.len()),
-                    ),
+                    tokens::picture_look(found.number),
                 ))
             },
         );
@@ -877,11 +898,13 @@ impl Attachments {
         let attached = self.pictures();
         let now = cx.background_executor().now();
         self.thumbs.sync(
-            attached.iter().map(|i| (thumb_key(i), i.clone())),
+            self.images
+                .iter()
+                .map(|a| (thumb_key(&a.image), (a.image.clone(), a.name.clone()))),
             now,
             cx.reduce_motion(),
         );
-        let listed: Vec<(String, Arc<gpui_kit::Image>, bool)> = self
+        let listed: Vec<(String, (Arc<gpui_kit::Image>, String), bool)> = self
             .thumbs
             .rows()
             .map(|row| {
@@ -910,7 +933,7 @@ impl Attachments {
                 .any(|(listed, _, gone)| listed == key && !gone)
         });
         for (key, _, gone) in &listed {
-            if !gone && !self.numbers.contains_key(key) {
+            if !gone && !self.drawn.contains(key) {
                 self.reveal(key);
             }
             if !gone && !self.focuses.contains_key(key) {
@@ -918,10 +941,20 @@ impl Attachments {
                 self.focuses.insert(key.clone(), focus);
             }
         }
-        if self.scaled != std::mem::replace(&mut self.scaled_seen, self.scaled)
-            && let Some(id) = self.scaling.last()
-        {
-            self.reveal(&format!("scaling-{id}"));
+        for (key, gone) in &places {
+            if !gone && !self.drawn.contains(key) {
+                self.reveal(key);
+            }
+        }
+        // A tile that just joined is drawn with no width first, and unfolds from the next frame.
+        let tiles = listed.iter().map(|(key, ..)| key);
+        let drawn = tiles
+            .chain(places.iter().map(|(key, _)| key))
+            .cloned()
+            .collect();
+        let before = std::mem::replace(&mut self.drawn, drawn);
+        if self.drawn.iter().any(|key| !before.contains(key)) {
+            window.request_animation_frame();
         }
         let focused = self
             .focuses
@@ -950,7 +983,7 @@ impl Attachments {
         let mut live = 0;
         let thumbs: Vec<AnyElement> = listed
             .into_iter()
-            .map(|(key, image, gone)| {
+            .map(|(key, (image, name), gone)| {
                 let at = live;
                 let id = match gone {
                     true => ElementId::Name(format!("attachment-leaving-{key}").into()),
@@ -959,7 +992,7 @@ impl Attachments {
                 live += usize::from(!gone);
                 let shown = fade(
                     ElementId::Name(format!("attachment-shown-{key}").into()),
-                    !gone,
+                    !gone && before.contains(&key),
                     PANEL,
                     window,
                     cx,
@@ -975,6 +1008,24 @@ impl Attachments {
                     };
                     number(ElementId::Name(id.into()), &key, shown)
                 });
+                let bytes = image.bytes.len();
+                let focus = self.focuses.get(&key).cloned();
+                // The focus of a thumbnail removed: the next one's, or the field's.
+                let next = stops
+                    .get(at + 1)
+                    .or_else(|| at.checked_sub(1).and_then(|before| stops.get(before)))
+                    .cloned();
+                let field = field.clone();
+                let leave = move |window: &mut Window, cx: &mut App| {
+                    let next = next.clone().or_else(|| {
+                        let field = field.as_ref()?.read(cx);
+                        Some(field.input().focus_handle(cx))
+                    });
+                    if let Some(next) = next {
+                        window.focus(&next, cx);
+                    }
+                };
+                let (left, had) = (leave.clone(), focus.clone());
                 let thumb = div()
                     .id(id)
                     .relative()
@@ -1006,6 +1057,7 @@ impl Attachments {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
+                                .role(Role::Button)
                                 .aria_label("Remove the picture")
                                 // The field keeps the focus, as under the thumbnail's own press.
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -1014,7 +1066,12 @@ impl Attachments {
                                 // Removing is not opening: the click stays with the button.
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    detach(this, at, window, cx)
+                                    let focused =
+                                        had.as_ref().is_some_and(|had| had.is_focused(window));
+                                    detach(this, at, window, cx);
+                                    if focused {
+                                        left(window, cx);
+                                    }
                                 })),
                             // An icon does not inherit the ink: it is drawn here, in the ink this frame.
                             move |d, t| {
@@ -1026,11 +1083,8 @@ impl Attachments {
                             },
                         ))
                     });
-                let thumb = if gone {
-                    thumb.test_support().into_any_element()
-                } else {
+                let thumb = if let Some(focus) = focus.filter(|_| !gone) {
                     let (viewer, attached) = (viewer.clone(), attached.clone());
-                    let focus = self.focuses[&key].clone();
                     let ring = fade(
                         ElementId::Name(format!("attachment-focus-{key}").into()),
                         focus.is_focused(window),
@@ -1038,14 +1092,10 @@ impl Attachments {
                         window,
                         cx,
                     );
-                    let next = stops
-                        .get(at + 1)
-                        .or_else(|| at.checked_sub(1).and_then(|before| stops.get(before)))
-                        .cloned();
-                    let field = field.clone();
                     // A click opens it large; its border fades in on the hover.
                     hoverable(
                         thumb
+                            .role(Role::Button)
                             .aria_label(SharedString::from(format!("Open image {}", at + 1)))
                             .track_focus(&focus)
                             // A press opens it and leaves the focus in the field: only the keys
@@ -1061,13 +1111,7 @@ impl Attachments {
                                     {
                                         cx.stop_propagation();
                                         detach(this, at, window, cx);
-                                        let next = next.clone().or_else(|| {
-                                            let field = field.as_ref()?.read(cx);
-                                            Some(field.input().focus_handle(cx))
-                                        });
-                                        if let Some(next) = next {
-                                            window.focus(&next, cx);
-                                        }
+                                        leave(window, cx);
                                     }
                                 },
                             ))
@@ -1081,17 +1125,26 @@ impl Attachments {
                         },
                     )
                     .into_any_element()
+                } else {
+                    thumb.test_support().into_any_element()
                 };
-                // The slot is as wide as the picture and the gap after it, narrowing as it leaves.
-                let slot = div()
-                    .flex_none()
-                    .w(px(68. * shown))
-                    .pt(space::SM)
-                    .pr(space::MD)
-                    .pb(space::SM)
-                    .opacity(shown)
-                    .when(shown < 1.0, |d| d.overflow_hidden())
-                    .child(thumb);
+                // Its name and its size, which its chip does not say; whole in the tooltip.
+                let said = format!("{name} · {}", tokens::size(bytes));
+                let tile = div()
+                    .id(ElementId::Name(
+                        match gone {
+                            true => format!("attachment-leaving-tile-{key}"),
+                            false => format!("attachment-tile-{at}"),
+                        }
+                        .into(),
+                    ))
+                    .w(px(56.))
+                    .text_color(p.mute)
+                    .child(thumb)
+                    .child(caption(name).mt(space::XS))
+                    .child(caption(tokens::size(bytes)));
+                let tile = tipped(tile, said, 56., window, cx);
+                let slot = slot(shown, tile);
                 enter(
                     ElementId::Name(format!("attachment-enter-{key}").into()),
                     0,
@@ -1113,20 +1166,12 @@ impl Attachments {
                 held += usize::from(!gone);
                 let shown = fade(
                     ElementId::Name(format!("attachment-scaling-shown-{key}").into()),
-                    !gone,
+                    !gone && before.contains(&key),
                     PANEL,
                     window,
                     cx,
                 );
-                let slot = div()
-                    .flex_none()
-                    .w(px(68. * shown))
-                    .pt(space::SM)
-                    .pr(space::MD)
-                    .pb(space::SM)
-                    .opacity(shown)
-                    .when(shown < 1.0, |d| d.overflow_hidden())
-                    .child(Skeleton::new(id).w(px(56.)).h(px(56.)));
+                let slot = slot(shown, Skeleton::new(id).w(px(56.)).h(px(56.)));
                 enter(
                     ElementId::Name(format!("attachment-scaling-enter-{key}").into()),
                     0,
@@ -1135,7 +1180,8 @@ impl Attachments {
                 .into_any_element()
             })
             .collect();
-        let mut strip = ScrollStrip::new("attachments-strip", &self.scroll);
+        let mut strip =
+            ScrollStrip::new("attachments-strip", &self.scroll).role(Role::Group, "Attachments");
         if let Some(at) = shown_at {
             strip = strip.reveal(self.reveal.0, at);
         }

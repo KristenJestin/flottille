@@ -16,7 +16,7 @@ use gpui_design_system::omarchy::Environment;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Image, ImageFormat, Pixels, ScrollDelta, TestAppContext,
+    AppContext as _, Bounds, Entity, Image, ImageFormat, Pixels, Role, ScrollDelta, TestAppContext,
     VisualTestContext, point, px, size,
 };
 use serde_json::json;
@@ -177,6 +177,9 @@ fn twenty_attachments_are_one_row_and_the_field_and_send_stay_in_sight(cx: &mut 
         for at in 0..count {
             assert_eq!(bounds(&format!("attachment-{at}"), cx).top(), row, "{at}");
         }
+        // Their chips say `Image 12` and no more: they fill a few lines of the field, not ten.
+        let field = bounds("reply-field", cx).size.height;
+        assert!(field <= px(120.), "{count} take {field:?} of the field");
         let (strip, field) = (bounds("attachments", cx), bounds("reply-field", cx));
         assert!(strip.bottom() <= field.top(), "above the field");
         assert!(field.bottom() <= px(HEIGHT), "the field is in sight");
@@ -298,4 +301,136 @@ fn the_last_attachment_removed_by_the_keys_gives_the_focus_back_to_the_field(
     cx.simulate_input("typed at once");
     let text = reply.read_with(cx, |reply, cx| reply.field().read(cx).value().to_string());
     assert!(text.contains("typed at once"), "{text:?}");
+}
+
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.press(key, cx));
+    settle(cx);
+}
+
+fn click(id: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click(id.to_owned(), cx));
+    settle(cx);
+}
+
+fn picture_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.try_find("picture-modal").is_some())
+}
+
+fn text(reply: &Entity<Reply>, cx: &mut VisualTestContext) -> String {
+    reply.read_with(cx, |reply, cx| reply.field().read(cx).value().to_string())
+}
+
+#[gpui_kit::test]
+fn closing_the_large_picture_gives_the_focus_back_to_what_had_it(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 3, cx);
+    settle(cx);
+    click("reply-field", cx);
+
+    // From the keys: the thumbnail it was opened from.
+    press("shift-tab", cx);
+    press("enter", cx);
+    assert!(picture_open(cx));
+    press("escape", cx);
+    assert!(!picture_open(cx));
+    // Delete is that thumbnail's: it has the focus again.
+    let before = reply.read_with(cx, |reply, _| reply.attachments());
+    press("delete", cx);
+    let after = reply.read_with(cx, |reply, _| reply.attachments());
+    assert_eq!(after.len(), 2, "Enter then Escape");
+    assert!(after.iter().zip(&before).all(|(a, b)| Arc::ptr_eq(a, b)));
+
+    // From the mouse: the field, whose text goes on.
+    click("reply-field", cx);
+    click("attachment-0", cx);
+    assert!(picture_open(cx));
+    press("escape", cx);
+    assert!(!picture_open(cx));
+    cx.simulate_input("typed at once");
+    assert!(text(&reply, cx).contains("typed at once"));
+}
+
+#[gpui_kit::test]
+fn the_focus_of_a_thumbnail_removed_by_its_button_goes_to_its_neighbour(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 2, cx);
+    settle(cx);
+    click("reply-field", cx);
+    press("shift-tab", cx);
+    click("attachment-remove-1", cx);
+    assert_eq!(attached(&reply, cx), 1);
+    // Delete is the neighbour's: it has the focus.
+    press("delete", cx);
+    assert_eq!(attached(&reply, cx), 0, "the one before the last");
+    cx.simulate_input("typed at once");
+    assert!(text(&reply, cx).contains("typed at once"), "then the field");
+}
+
+#[gpui_kit::test]
+fn a_new_thumbnail_unfolds_from_nothing_and_the_ones_after_it_slide(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 2, cx);
+    settle(cx);
+    let (first, second) = (
+        bounds("attachment-0", cx).left(),
+        bounds("attachment-1", cx).left(),
+    );
+    // The caret before both chips: the new picture is the first, the others go after it.
+    click("reply-field", cx);
+    press("ctrl-home", cx);
+    attach(&reply, 1, cx);
+    let mut lefts = Vec::new();
+    for _ in 0..40 {
+        frame(cx);
+        if cx.update(|window, _| window.try_find("attachment-2").is_some()) {
+            lefts.push(bounds("attachment-1", cx).left());
+        }
+    }
+    settle(cx);
+    assert_eq!(bounds("attachment-1", cx).left(), second);
+    assert!(
+        lefts.first().is_some_and(|&left| left < first + px(20.)),
+        "from nothing: {lefts:?}"
+    );
+    assert!(
+        lefts.iter().any(|&left| first < left && left < second),
+        "what is after it slides: {first:?} to {second:?} by {lefts:?}"
+    );
+    assert!(lefts.windows(2).all(|pair| pair[0] <= pair[1]), "{lefts:?}");
+}
+
+#[gpui_kit::test]
+fn a_thumbnail_says_its_role_and_its_name_and_its_size_under_it_and_in_its_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 1, cx);
+    settle(cx);
+    for (id, name) in [
+        ("attachment-0", "Open image 1"),
+        ("attachment-remove-0", "Remove the picture"),
+    ] {
+        let (role, label) = cx.update(|window, _| {
+            let found = window.find(id);
+            (found.role(), found.label().map(str::to_owned))
+        });
+        assert_eq!(role, Some(Role::Button), "{id}");
+        assert_eq!(label.as_deref(), Some(name));
+    }
+    let (thumb, tile) = (bounds("attachment-0", cx), bounds("attachment-tile-0", cx));
+    assert!(
+        tile.size.height > thumb.size.height + px(20.),
+        "two lines under it"
+    );
+    cx.update(|window, cx| window.hover("attachment-0", cx));
+    settle(cx);
+    assert!(
+        cx.update(|window, _| window.try_find("attachment-tile-0-tooltip").is_some()),
+        "its tooltip"
+    );
 }

@@ -1014,12 +1014,21 @@ private fun PictureView(phone: Phone, key: SessionKey, name: String) {
     }
 }
 
-/** A picture's bytes as an image no wider than [width] px, or none when they are no picture. */
+/**
+ * How many times a picture of [wide] by [high] px is reduced to be drawn [width] px wide: by its
+ * height too, so that a very tall one (a whole page's screenshot) does not fill the memory.
+ */
+internal fun reduction(wide: Int, high: Int, width: Int): Int {
+    var sample = 1
+    while (wide / (sample * 2) >= width || high / (sample * 2) >= width * 2) sample *= 2
+    return sample
+}
+
+/** A picture's bytes as an image about [width] px wide, or none when they are no picture. */
 private fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= width) sample *= 2
+    val sample = reduction(bounds.outWidth, bounds.outHeight, width)
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }
 
@@ -1347,16 +1356,18 @@ private fun Composer(
             return
         }
         sending = true
+        // What this message holds: a picture attached while it goes is the next one's.
+        val going = attached.toList()
         scope.launch {
             try {
                 if (toBot) {
-                    phone.sendBot(key.machine, key.agent, text.trim(), attached.map { it.picture }, kept.map { it.quote() })
+                    phone.sendBot(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
                     onSent(text.trim())
                 } else {
-                    phone.send(key.machine, key.agent, text.trim(), attached.map { it.picture }, kept.map { it.quote() })
+                    phone.send(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
                 }
                 text = ""
-                attached.clear()
+                attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
                 onToast(refused.why)
