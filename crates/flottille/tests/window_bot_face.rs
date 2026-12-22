@@ -2,7 +2,7 @@
 //! Flottille's palette or any colour picked in the custom swatch (#2064), drawn by the window's own face, whose expression follows the bot's state:
 //! awake at rest, busy in a turn (thinking while it streams a thought), asking while a question
 //! waits, offline. Still in the
-//! sidebar's rows, at 28 px, at 40 px on its page's header; chosen in New bot and in its settings;
+//! sidebar's rows, at 36 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
 //! real daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway
 //! repository. No window opens on a screen.
@@ -181,7 +181,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
-    assert_eq!(side(cx, row_face_id(&id)), 28.0, "28 px in its row");
+    assert_eq!(side(cx, row_face_id(&id)), 36.0, "36 px in its row");
     assert_eq!(
         side(cx, page_face_id(&id)),
         40.0,
@@ -205,6 +205,100 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, purple), "{face:?} in purple: {drawn:?}");
     }
+}
+
+/// The left, the top, the width and the height of `id`.
+fn place(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> (f32, f32, f32, f32) {
+    let id = id.into();
+    cx.update(|window, _| {
+        let b = window.try_find(id.clone());
+        let b = b.unwrap_or_else(|| panic!("no {id:?}")).bounds();
+        (
+            f32::from(b.origin.x),
+            f32::from(b.origin.y),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+        )
+    })
+}
+
+/// A PNG of 8 by 8 pixels, in base64.
+fn png() -> String {
+    use base64::Engine as _;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 90]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+
+#[gpui_kit::test]
+fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mut TestAppContext) {
+    let user = user();
+    // The first is the default bot, whose row is the chosen one.
+    let mut ids = vec![made(&user, "Ada", "cloud", "teal", true)];
+    for (name, look, picture) in [
+        (
+            "Grace",
+            json!({"icon": {"name": "bell", "colour": "orange"}}),
+            None,
+        ),
+        ("Linus", json!({"picture": true}), Some(png())),
+    ] {
+        let mut asked = json!({"name": name, "look": look});
+        if let Some(picture) = picture {
+            asked["picture"] = json!(picture);
+        }
+        let made = user.call("bot.create", asked).unwrap();
+        ids.push(made["bot"]["id"].as_str().unwrap().to_owned());
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the three rows", |cx| {
+        ids.iter()
+            .all(|id| present(cx, flottille_window::bots::bot_row_id(id)))
+    });
+    settle(&shell, cx);
+
+    for id in &ids {
+        let row = place(cx, flottille_window::bots::bot_row_id(id));
+        let avatar = place(cx, flottille_window::bots::bot_row_avatar_id(id));
+        assert_eq!(row.3, 40., "the row keeps its height");
+        assert_eq!((avatar.2, avatar.3), (36., 36.));
+        let inset = [
+            avatar.0 - row.0,
+            avatar.1 - row.1,
+            row.1 + row.3 - avatar.1 - avatar.3,
+        ];
+        assert_eq!(inset, [2.; 3], "as much left of it, above and below");
+        // The title keeps the row's gap after it.
+        let title = place(cx, format!("bot-row-{id}-title"));
+        assert_eq!(title.0 - avatar.0 - avatar.2, 7., "the title's gap");
+    }
+}
+
+#[gpui_kit::test]
+fn a_narrow_sidebar_cuts_the_title_before_the_face(cx: &mut TestAppContext) {
+    let user = user();
+    let name = "The keeper of every export and import";
+    let id = made(&user, name, "pill", "blue", false);
+    let (shell, cx) = window(&user, cx);
+    // The narrower of the two sidebars.
+    cx.simulate_resize(size(px(1000.), px(900.)));
+    until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.layout()),
+        flottille_window::shell::Layout::Medium
+    );
+
+    let row = place(cx, flottille_window::bots::bot_row_id(&id));
+    let face = place(cx, row_face_id(&id));
+    let title = place(cx, format!("bot-row-{id}-title"));
+    assert_eq!((face.2, face.3), (36., 36.), "the face is whole");
+    assert!(
+        title.0 + title.2 <= row.0 + row.2,
+        "the title is cut within the row: {title:?} in {row:?}"
+    );
 }
 
 #[gpui_kit::test]

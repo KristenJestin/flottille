@@ -655,7 +655,7 @@ Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by
 it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
 
 Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
-shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
+shown: in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a
 session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
 following, and changes, each face at its own times (its blinks and glances are seeded by its
 id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
@@ -732,9 +732,10 @@ what waits for it waits there; it comes back by itself with its machine.
 - A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
   (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
   not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
-  first comes. One row per bot, two lines: its avatar at 28 px (a face tuned for that size), its
-  name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
-  none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
+  first comes. One row per bot, two lines: its avatar at 36 px (a face tuned for that size; the
+  row stays 40 px high, with 2 px above, below and left of the avatar), its name, then how many of
+  the sessions it launched are open (`2 sessions`; the line folds away at none), its mark on the
+  right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
 - **Its machine** (#2101): a bot of another machine says so on its row as a project's row of
   another machine does, the machine's mark (its icon in its colour, its badge, its name and state

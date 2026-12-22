@@ -69,7 +69,9 @@ this order:
   6 wobble, 7 clench, 8 settle) and its parameters; **`mouth.<expression>.outline`**: its band.
 - **`change.<from>.<to>`**: how long a change between two expressions lasts.
 - **`detail.<size>`**: each size's tuning (`mini`, `tiny`, `small`, `medium`, `large`): `eye spread
-  weight gain lid glint glint2 mouth mouth_wave`.
+  weight gain lid glint glint2 mouth mouth_wave`. The sidebar's row (36 px) is the window's alone
+  and has no line: its tuning is seven ninths of the way from `small` (22 px) to `medium` (40 px),
+  without the second glint.
 
 ### `s` and `d`: the scenarios
 
