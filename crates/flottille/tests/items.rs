@@ -156,11 +156,11 @@ fn advance(user: &User, ms: u64) {
     user.call("test.advance", json!({"ms": ms})).unwrap();
 }
 
-/// How many times the fake `gh` listed the pull requests.
-fn pull_lists(user: &User) -> usize {
+/// How many rounds asked the fake `gh` whether the pull requests changed.
+fn pull_rounds(user: &User) -> usize {
     calls(user.gh_received())
         .iter()
-        .filter(|c| c.starts_with("pr list"))
+        .filter(|c| c.starts_with("api repos/acme/api/pulls?"))
         .count()
 }
 
@@ -695,14 +695,14 @@ fn a_connected_window_makes_a_round_every_minute_and_none_every_five_both_from_t
     user.gh_script(json!({"pulls": {"acme/api": {"feature-1": pull(1, "x", "OPEN", OLD)}}}));
     declare(&user, github(), Value::Null);
     advance(&user, 0);
-    eventually("the first round", || pull_lists(&user) == 1);
+    eventually("the first round", || pull_rounds(&user) == 1);
 
     // No window: a round every 7 minutes.
     advance(&user, 2 * 60_000 + 1000);
     std::thread::sleep(Duration::from_millis(1000));
-    assert_eq!(pull_lists(&user), 1);
+    assert_eq!(pull_rounds(&user), 1);
     advance(&user, 5 * 60_000);
-    eventually("a round 7 minutes on", || pull_lists(&user) == 2);
+    eventually("a round 7 minutes on", || pull_rounds(&user) == 2);
 
     // A window connected: every 2 minutes.
     let mut window = UnixStream::connect(user.path("runtime/flottille/daemon.sock")).unwrap();
@@ -718,7 +718,7 @@ fn a_connected_window_makes_a_round_every_minute_and_none_every_five_both_from_t
         .unwrap();
     assert!(answer.contains("\"result\""), "{answer}");
     advance(&user, 2 * 60_000 + 1000);
-    eventually("a round 2 minutes on", || pull_lists(&user) == 3);
+    eventually("a round 2 minutes on", || pull_rounds(&user) == 3);
     drop(window);
 }
 

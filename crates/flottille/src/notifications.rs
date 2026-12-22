@@ -52,6 +52,8 @@ const EVENTS: &[&str] = &[
     "routine.ran",
     "incident.opened",
     "incident.resolved",
+    "forge.limited",
+    "forge.limit_over",
 ];
 
 #[derive(Default, Deserialize)]
@@ -796,6 +798,29 @@ fn note(
                 data["name"].as_str().unwrap_or_default()
             ),
             notification::excerpt(data["incident"]["excerpt"].as_str().unwrap_or_default()),
+        )?,
+        // A forge's limit: told once, resolved at its reset.
+        "forge.limited" => {
+            let source = format!("{}{}", crate::forge::budget::SOURCE, data["since"]);
+            let title = data["title"].as_str().unwrap_or_default();
+            // The same notice says another time, or comes back: its row, not a second one.
+            match daemon.read(|store| store.renew_notification(&source, title))? {
+                Some(id) => vec![id],
+                None => add(
+                    daemon,
+                    event,
+                    "limit",
+                    source,
+                    None,
+                    title,
+                    "What was read last is shown meanwhile",
+                )?,
+            }
+        }
+        "forge.limit_over" => resolve(
+            daemon,
+            &format!("{}{}", crate::forge::budget::SOURCE, data["since"]),
+            event.at,
         )?,
         "incident.resolved" => resolve(
             daemon,

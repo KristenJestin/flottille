@@ -92,13 +92,19 @@ The daemon did not stop (it did not answer daemon.stop within 30 s): it was ende
 ### `flottille status`
 
 The daemon's version, uptime and counts of agents: running, waiting for you (a request you hold,
-or a root's question you have not answered), failed. `--json` prints `daemon.status`.
+or a root's question you have not answered), failed. Then the calls made to GitHub, this hour of the
+clock and in a day, by whom, with those GitHub did not count, and until when its limit is reached
+while it is ([`forges.md`](forges.md), "GitHub's limit"); nothing when none was made. `--json`
+prints `daemon.status`.
 
 ```
 $ flottille status
 Flottille 0.1.0 (local, f21246dfb458)
 Daemon: pid 2638022, up 5s
 Agents: 0 running, 1 waiting for you, 0 failed
+GitHub: 61 calls this hour (54 free), 940 in a day
+  tools: 240 in a day (162 free)
+  workspaces: 700 in a day (640 free)
 ```
 
 ### `flottille watch`

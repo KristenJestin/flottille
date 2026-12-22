@@ -701,6 +701,10 @@ fn announce(daemon: &Daemon, program: Program, host: Option<&str>, state: &str, 
     LIST_CHANGES.fetch_add(1, Ordering::SeqCst);
     if matches!(state, "signed_in" | "signed_out") {
         crate::providers::forget_limits(daemon, program.name(), None);
+        // The account GitHub counts for, and what it may read, may be another's now.
+        if program == Program::Gh {
+            crate::forge::shared::another_account();
+        }
     }
     let mut data = json!({"program": program.name(), "host": host, "state": state});
     if let Some(why) = why {

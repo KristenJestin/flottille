@@ -249,7 +249,7 @@ pub fn label(kind: &str) -> &'static str {
 /// A kind no setting names (an extension's) is its own and has the default.
 pub fn kind_of(row_kind: &str) -> &str {
     match row_kind {
-        "unchecked" | "put_back" | "dropped" => "daemon",
+        "unchecked" | "put_back" | "dropped" | "limit" => "daemon",
         // What a bot tells the user is a result, as a session's report is.
         "told" => "report",
         other => other,
@@ -663,7 +663,7 @@ mod tests {
         for kind in ["pull_request", "ticket", "paused", "vault", "routine", "x"] {
             assert_eq!(settings.level(kind, None), Level::Centre, "{kind}");
         }
-        for row in ["unchecked", "put_back", "dropped"] {
+        for row in ["unchecked", "put_back", "dropped", "limit"] {
             assert_eq!(settings.level(row, None), Level::Centre, "{row}");
         }
         assert!(settings.sounds("report"));
