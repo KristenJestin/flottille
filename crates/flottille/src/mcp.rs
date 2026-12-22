@@ -365,7 +365,7 @@ const SERVED: [Definition; 44] = [
                 "workspace": {"type": "string", "description": "Yours when left out; in main, name it."},
                 "project": {"type": "string", "description": "A bot's: another project of its scope, acted on as in its main checkout."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one; all of the place's when left out (list, show); the only one is taken without being named."},
-                "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's."},
+                "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's. merge finds your branch's by itself; name it only when Bitbucket's newest 50 do not hold it."},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
                 "branch": {"type": "string", "description": "list: its source branch. pipelines, runs, run: the branch to read or run on; left out, your workspace's, in main the project folder's, which a run says; with a pull request of your own in main, name its branch."},
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
@@ -382,7 +382,7 @@ const SERVED: [Definition; 44] = [
                 "reviewers_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: reviewers to take off."},
                 "labels_add": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to put on (GitHub only)."},
                 "labels_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to take off (GitHub only)."},
-                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
+                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request (out of the project's base rule, the user is asked). It must exist on the remote."},
                 "comment": {"type": "string", "description": "close, reopen: posted on the pull request first."},
                 "verdict": {"type": "string", "enum": crate::forge::REVIEW_VERDICTS, "description": "review: comment, approve or request_changes; the last two wait for the user in every mode."},
                 "comments": {"type": "array", "description": "review: comments on lines of the diff.", "items": {"type": "object", "properties": {
@@ -3767,7 +3767,7 @@ async fn played_through(
         // before the user is asked anything.
         match crate::actions::prepared(daemon, grant, tool, &args).await {
             Err(refused) => refused,
-            Ok(says) => {
+            Ok(mut says) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
                 // An exception's request covers what Flottille read when it was asked.
                 let decided = match &asking {
@@ -3781,8 +3781,19 @@ async fn played_through(
                     _ => decided,
                 };
                 verdict = Some(decided.word());
-                match decided {
-                    gate::Verdict::Allow => match stale(daemon, grant, tool) {
+                // What a pull request's merge or move acts on is read before anyone is asked.
+                let (refused, decided) = match decided {
+                    gate::Verdict::Ask(mut ask) if tool == "forge" => {
+                        let place = &grant.place;
+                        let read =
+                            crate::forge::read_before(daemon, place, &args, &mut ask, &mut says);
+                        (Box::pin(read).await.err(), gate::Verdict::Ask(ask))
+                    }
+                    decided => (None, decided),
+                };
+                match (refused, decided) {
+                    (Some(refused), _) => refused,
+                    (None, gate::Verdict::Allow) => match stale(daemon, grant, tool) {
                         Some(refused) => refused,
                         None => {
                             perform(
@@ -3800,8 +3811,8 @@ async fn played_through(
                             .await
                         }
                     },
-                    gate::Verdict::Deny(why) => Outcome::Refused(why),
-                    gate::Verdict::Ask(mut ask) => {
+                    (None, gate::Verdict::Deny(why)) => Outcome::Refused(why),
+                    (None, gate::Verdict::Ask(mut ask)) => {
                         if removes_a_workspace(tool, &args) && crate::actions::removal_loses(&says)
                         {
                             losing(&mut ask);
@@ -5213,7 +5224,7 @@ async fn performed_once(
             let outcome = runs::run_status(daemon, &grant.agent, args).await;
             read_there(daemon, grant, outcome)
         }
-        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
+        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args, pinned).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         crate::bots::SESSIONS => crate::bots::sessions(daemon, grant, args),

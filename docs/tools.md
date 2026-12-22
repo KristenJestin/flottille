@@ -1153,7 +1153,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   publish [--undo]` for the draft, labels refused (`refused: Bitbucket has no labels on pull
   requests`), and a `base` on Cloud only, through the API (`bkt api … --method PUT` with the new
   destination, after its branch was checked to exist); Data Center is refused for `base`, `bkt`
-  having no way to move a destination there. The steps are not one write: when a later one fails
+  having no way to move a destination there, unless the pull request is on it already. The base of
+  the workspace follows that of its own pull request (`docs/forges.md`, "A workspace's base").
+  The steps are not one write: when a later one fails
   (`gh pr ready` after `gh pr edit`, `bkt pr publish` or the destination after `bkt pr edit`),
   the answer says the failure and which earlier command had already changed the pull request.
   `draft` is for `create` and `edit` (on `merge` it is refused at once). A comment is `gh pr comment`, `bkt pr comment
@@ -1260,7 +1262,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
 
 `list`, `show`, `subscribe`, `unsubscribe`, `pipelines`, `runs`, `run_view`, `run_logs` and `follow_run` go
 through the gate like every call, which allows them in every mode; `create`, `comment`, `reply`,
-`resolve`, `edit`, `merge`, `checks`, `close`, `reopen`, `run`, `stop` and `step` are to judge, a merge that waives the checks base, and so is a `review` with the verdict `approve` or `request_changes`, in Full too (`review` with `comment` is to judge). **What a write asks is on the card**: besides its title and body, its reviewers (`Its reviewers, besides the project's: …`), labels, `It adds the reviewers: …`, `It removes the labels: …`, `It moves it onto the base release`, `It marks it ready for review`, `It makes it a draft`, `It deletes the branch when the pull request is merged`, and for a merge `It deletes the source branch on the forge after the merge` (with `(the project's setting Delete the branch after merging)` when that is why). A write is done only once the repository's remote is checked to lead where its forge is declared. **What a
+`resolve`, `edit`, `merge`, `checks`, `close`, `reopen`, `run`, `stop` and `step` are to judge, a merge that waives the checks base, as is an `edit` or a `merge` that takes the workspace's base out of the repository's base rule (`docs/forges.md`, "A workspace's base"), and so is a `review` with the verdict `approve` or `request_changes`, in Full too (`review` with `comment` is to judge). **What a write asks is on the card**: besides its title and body, its reviewers (`Its reviewers, besides the project's: …`), labels, `It adds the reviewers: …`, `It removes the labels: …`, `It moves it onto the base release`, `It marks it ready for review`, `It makes it a draft`, `It deletes the branch when the pull request is merged`, and for a merge `It deletes the source branch on the forge after the merge` (with `(the project's setting Delete the branch after merging)` when that is why). A write is done only once the repository's remote is checked to lead where its forge is declared. **What a
 write posts is shown whole**: its request says `Its title: …`, `Its body: …` and `Its message: …` in full (the
 arguments recorded are cut at 500 characters), and the judge is given them whole. A title or a
 body longer than the 8,000 characters the judge is given whole is refused (`refused: the body is
