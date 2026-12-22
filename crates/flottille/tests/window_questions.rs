@@ -3112,3 +3112,106 @@ fn the_hint_reads_next_then_answer(cx: &mut TestAppContext) {
     assert_eq!(label(does, cx).as_deref(), Some("Answer"));
     at_rest(cx);
 }
+
+/// Writes `text` in the composer and sends it, as the user does.
+fn compose(page: &Entity<SessionPage>, text: &str, cx: &mut VisualTestContext) {
+    focus_composer(page, cx);
+    cx.simulate_input(text);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+/// Whether the agent was given a prompt that holds `text`.
+fn read(user: &User, text: &str) -> bool {
+    user.received_requests("session/prompt")
+        .iter()
+        .any(|r| r["params"]["prompt"].to_string().contains(text))
+}
+
+/// The window on a session whose one ask waits, its card docked: the session, the row and the
+/// number of the ask.
+fn picking<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (
+    String,
+    Entity<Shell>,
+    Entity<SessionPage>,
+    u64,
+    &'a mut VisualTestContext,
+) {
+    let id = session(user, "full", "pick one");
+    eventually("its turn ended", || {
+        read(user, "pick one") && state_of(user, &id) == "idle"
+    });
+    let (shell, page, cx) = open_session(user, &id, cx);
+    until(&shell, cx, "the docked card", |cx| {
+        questions(&page, cx)
+            .first()
+            .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    });
+    settle(cx);
+    let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
+    (id, shell, page, ask, cx)
+}
+
+#[gpui_kit::test]
+fn a_message_sent_with_the_card_in_front_closes_it(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, page, ask, cx) = picking(&user, cx);
+
+    compose(&page, "Drop it", cx);
+
+    until(&shell, cx, "the card folds away", |cx| {
+        settle(cx);
+        read(&user, "Drop it")
+            && !has(format!("ask-{ask}-question-text"), cx)
+            && bell_of(&shell, &id, cx).is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn a_message_sent_with_the_card_folded_leaves_the_question_open(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, page, ask, cx) = picking(&user, cx);
+    cx.update(|window, cx| window.click(format!("ask-{ask}-question-fold"), cx));
+    settle(cx);
+
+    compose(&page, "Drop it", cx);
+
+    until(&shell, cx, "the answer to the message", |cx| {
+        state_of(&user, &id) == "idle"
+            && blocks(&page, cx)
+                .iter()
+                .any(|b| matches!(b, Block::Text { text } if text == "Dropped."))
+    });
+    // What the daemon would have said of the question since has come too.
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(25));
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        settle(cx);
+    }
+    assert!(has(format!("ask-{ask}-question-text"), cx), "it waits");
+    assert_eq!(bell_of(&shell, &id, cx).len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_cross_of_a_card_closes_the_question_without_an_answer(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, _, ask, cx) = picking(&user, cx);
+    assert_eq!(
+        label(format!("ask-{ask}-question-close"), cx).as_deref(),
+        Some("Close without an answer")
+    );
+
+    cx.update(|window, cx| window.click(format!("ask-{ask}-question-close"), cx));
+
+    until(&shell, cx, "the card folds away", |cx| {
+        settle(cx);
+        read(&user, "Closed without an answer")
+            && !has(format!("ask-{ask}-question-text"), cx)
+            && bell_of(&shell, &id, cx).is_empty()
+    });
+    at_rest(cx);
+}

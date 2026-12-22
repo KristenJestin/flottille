@@ -95,6 +95,7 @@ fn send_and_follow(
             compact: None,
             quotes: Vec::new(),
             delivery: None,
+            seen: None,
         })?,
     )?;
     follow(
@@ -143,6 +144,7 @@ fn refuse(client: &mut Client, agent: &str) -> Result<()> {
             compact: None,
             quotes: Vec::new(),
             delivery: None,
+            seen: None,
         })?,
     ) {
         Err(error) => Err(error),

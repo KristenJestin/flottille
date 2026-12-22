@@ -1938,6 +1938,39 @@ async fn leaving_the_page_stops_following_it() {
     place.served.stop().await;
 }
 
+/// #2219: the phone says which ask's card was in sight, and a machine of before takes the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_says_the_ask_in_sight() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let send = || {
+        phone.send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            "Postgres.".to_owned(),
+            vec![],
+            vec![],
+            vec![],
+            vec![7],
+        )
+    };
+    send().await.unwrap();
+    let sent = place.runner.taken("agent.send");
+    assert_eq!(params_of(&sent[0])["seen"], json!([7]));
+
+    place.runner.refuse_as(
+        "agent.send",
+        "invalid-params",
+        "unknown field `seen`, expected one of `agent`, `message`",
+    );
+    // Refused both times by this one; the second is sent without it.
+    send().await.unwrap_err();
+    let sent = place.runner.taken("agent.send");
+    assert_eq!(sent.len(), 3);
+    assert!(params_of(&sent[2])["seen"].is_null());
+    place.served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_with_a_picture_is_sent() {
     let place = Place::new().await;
@@ -1951,6 +1984,7 @@ async fn a_message_with_a_picture_is_sent() {
                 mime: "image/png".to_owned(),
                 data: png(),
             }],
+            vec![],
             vec![],
             vec![],
         )
@@ -1982,6 +2016,7 @@ async fn a_message_with_a_picture_is_sent() {
             }],
             vec![],
             vec![],
+            vec![],
         )
         .await
         .unwrap();
@@ -2010,6 +2045,7 @@ async fn a_message_with_quotes_sends_each_with_its_answer_and_where_it_was_writt
                 quote("Run the migration first", "done", 4),
                 quote("Then the tests", "", 6),
             ],
+            vec![],
         )
         .await
         .unwrap();
@@ -2045,6 +2081,7 @@ async fn a_quote_alone_is_a_message() {
                 agent: "a1".to_owned(),
                 seq: 4,
             }],
+            vec![],
         )
         .await
         .unwrap();
@@ -2059,6 +2096,7 @@ async fn a_quote_alone_is_a_message() {
             "server".to_owned(),
             "a1".to_owned(),
             "hello".to_owned(),
+            vec![],
             vec![],
             vec![],
             vec![],
@@ -2090,6 +2128,7 @@ async fn a_message_with_a_file_is_sent_with_its_name() {
                 data: png(),
             }],
             files,
+            vec![],
             vec![],
         )
     };
@@ -2159,6 +2198,7 @@ async fn the_window_s_limits_on_pictures_hold_before_anything_is_sent() {
             pictures,
             vec![],
             vec![],
+            vec![],
         )
     };
     let picture = |mime: &str, size: usize| Picture {
@@ -2195,6 +2235,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/jpeg".to_owned(),
                 data: photo.clone(),
             }],
+            vec![],
             vec![],
             vec![],
         )
@@ -2239,6 +2280,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/png".to_owned(),
                 data: png(),
             }],
+            vec![],
             vec![],
             vec![],
         )
@@ -2546,6 +2588,7 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
             vec![],
             vec![],
             vec![],
+            vec![],
         )
         .await
         .unwrap_err()
@@ -2561,6 +2604,7 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
             "server".to_owned(),
             "a1".to_owned(),
             "hello".to_owned(),
+            vec![],
             vec![],
             vec![],
             vec![],
@@ -2704,6 +2748,7 @@ async fn a_viewer_s_writes_are_refused_by_the_machine() {
                     server.clone(),
                     agent.clone(),
                     "hi".into(),
+                    vec![],
                     vec![],
                     vec![],
                     vec![],

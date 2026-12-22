@@ -44,7 +44,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     var leaves = 0
 
     /** What the session page asked of the core, in order. */
-    data class Sent(val machine: String, val agent: String, val text: String, val pictures: List<Picture>, val quotes: List<Quote> = emptyList())
+    data class Sent(val machine: String, val agent: String, val text: String, val pictures: List<Picture>, val quotes: List<Quote> = emptyList(), val seen: List<Long> = emptyList())
 
     data class AskAnswered(val machine: String, val agent: String, val asked: Long, val replies: List<Reply>)
 
@@ -146,10 +146,17 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** Holds each message on its way until it is completed. */
     var sending: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
+    override suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) {
         refuse("send")
         sending?.await()
-        sent += Sent(machine, agent, text, pictures, quotes)
+        sent += Sent(machine, agent, text, pictures, quotes, seen)
     }
 
     /** What the bot's page sent its bot (`bot.send`), in order. */

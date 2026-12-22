@@ -237,8 +237,14 @@ fn a_question_answered_is_resolved_and_read() {
     assert_eq!(row["excerpt"], "Which database?", "{row}");
     assert_eq!(row["resolved"], false, "{row}");
 
-    user.call("agent.send", json!({"agent": id, "message": "Postgres."}))
-        .unwrap();
+    let asked = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"][0]["questions"][0]
+        ["seq"]
+        .clone();
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": asked, "answers": [{"text": "Postgres."}]}),
+    )
+    .unwrap();
 
     eventually("the question resolved", || {
         rows(&user, json!({}))
