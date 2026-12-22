@@ -3244,7 +3244,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   sending machine (`dropped`), as a message kept 30 days is.
 - `session_read` and `agent_status` of a session or child the caller started on another machine
   answer as on one machine: the same pages, `last`, `since`, `until`, `cursor` and cuts, the same
-  refusals (`agent_status` of a led session is refused, `session_read` of a child too). That
+  refusals (`agent_status` of a led session is refused, `session_read` of a child too, but a bot's of its own agent). That
   machine answers them by the same tools as a read of a session the caller did not start, for the
   caller stood in for, which reads the session it started without a leave and its child as its
   parent; the answer is masked again on the caller's machine and cut there too, as every answer

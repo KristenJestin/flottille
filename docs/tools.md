@@ -2119,7 +2119,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 | `agent_send {agent_id, message, model?, effort?}` | A message to a child, urgent: on its next tool result in a turn, a new turn otherwise. It answers the child's question. With `model` or `effort` it also changes the child's, as `agent.options` does for the user (`docs/agents.md`, "The options"): checked as at `agent_launch` (a model or an effort its provider is known not to offer is refused, naming those it offers, and nothing is sent), then set between its turns, before its next prompt. The provider never changes. |
 | `agent_status {agent_id?, action? status \| conversation, detail? short \| full, after?}` | `action status` (the default): one line per child (or for the one named): what it does (in a turn, `running \`<line>\` for 12 min`, `waiting for approval #3`, `waiting on the provider`, idle, reported, ended or failed with why), the time since its last sign of activity, its context use. For all the children it stops there (`detail short`) and says how to get more; for the one named, or with `detail full`, each also has its last three messages. `action conversation` (with `agent_id`; `after` pages): a page of the child's conversation, oldest first, one line per event that says something (`#<n> sent: …`, `said: …` for a whole reply, its streamed pieces joined and masked, two messages apart, `tool call: …`, a tool served and its outcome, a turn's end, a replacement, a report), each line of 2,000 characters at most (a longer reply goes on, whole, on the next lines), the page under 30,000; it ends with the `after` to pass for the next page. |
 | `agent_stop {agent_id}` | Stops the child and its own children, deepest first; what was queued for them is superseded; their runs are stopped. Their workspaces stay. `agent_id` may also name a session of the caller's project, by its id or its title: one it started as `led` is its own to end, judged as any call in the tree's mode; any other (one it handed, or one it did not start) is held for the user every time, in every mode, Full included ("Sessions that talk to each other", "Ending another session"). |
-| `report {text}` | The caller is done. At most 10,000 characters, so that it rides whole on its parent's results; a longer one is refused, asking for fewer words and a file that holds the details. A child's report goes to its parent at once (`child-report`, with its workspace, its branch and the last commit of each repository), and the child ends when its turn does (or two minutes later, if its turn goes on). A root's report is shown to the user (`agent.reported`) and the root stays. |
+| `report {text}` | The caller is done. At most 10,000 characters, so that it rides whole on its parent's results; a longer one is refused, asking for fewer words and a file that holds the details. A child's report goes to its parent at once (`child-report`, with its workspace, its branch and the last commit of each repository), and the child ends when its turn does (or two minutes later, if its turn goes on). A root's report is shown to the user (`agent.reported`) and the root stays; that of a session an agent leads reaches that agent whole, in the wake of the end of its turn ("Following a session", below). The answer says where it went: `Your report went to your parent`, `to Ada` (the bot that leads the session, by its name), `to your pilot`, or `to the user`. |
 | `routine_result {summary, nothing?, goes_on?, items?, body?}` (a routine's session) | The result of a routine's run (`docs/design.md` §5.10), given once, as its last action: `summary` one line of at most 300 characters, masked; `nothing: true` when there is nothing to say (kept in the routine's history, never rung; it lists no item); `goes_on: true` when its work goes on (a branch opened): the session then stays open as any session, refused in a read-only routine. Without `goes_on` the session ends with that turn. **`items`**, when the result is a list (tickets to review, pull requests waiting, failing tests), at most 200, in the order the user should read them: `id` (stable from one run to the next, a ticket's key; compared by it, unique in the list), `title`, and optionally `link` (a web address, `http` or `https`, with no user name in it: the window opens it with the system's handler and never fetches it), `text` (one sentence, 300 characters at most), `tags` (up to 8 short labels of 40 characters: `blocks 3`, `urgent`) and `group` (a heading). Each text is one line with no control or invisible character (a bidirectional override, a zero-width space, U+2028; the summary and the body too, which keeps its line breaks) and is masked, as every stored text; a result that breaks one of these is refused, saying which item and why, and the run stays open for a corrected call. `body` is markdown (20,000 characters at most) shown beside the items. Each item comes back from `routine.show` marked **new** when the routine's last result did not list its id (the first result has no last: every item is new), with the ids that **left** since it (`docs/protocol.md`, "The routine methods"), and the next run is given the last result's items, ids and titles (the first 100, each cut at 120 characters), in a block of data after the prompt (`routine-last-items`, nothing in it can close it), so that its prompt can ask what changed since. Only a session a routine started has it: it is added to that session's tools when it is made; any other caller is refused. |
 | `tell {text}` (a bot) | The bot's message to the user (`docs/bots.md`, "What the user sees"): the only way it speaks to them. The text, masked, is a message of the bot's in its conversation (`agent.told`), rendered as Markdown whole, with its notification; the rest of its turns is its work. Answered at once, allowed in every mode: it is the bot's own conversation. Only a bot has it, added to its tools; any other caller is refused. |
 | `notebook {action: read \| write, text?}` (a bot) | The bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state. `write` replaces the whole text, masked, at most 8,000 characters counted once masked (the size its answer gives); a longer one is refused with its size and the cap, and the text kept is unchanged. `read` gives the text as it is now. A write changes nothing of the bot's context: the notebook is given back, after the cache boundary, only when its process starts (a restart, a compaction's new session). Only a bot has it, added to its tools; any other caller is refused. |
@@ -2304,6 +2304,14 @@ id), says why (`it asked you a question with ask`, `it reported`, `the turn fail
 plain turn, or, for the end of the session, `ended: <why>` or `failed: <why>`), says when the turn
 followed the user's own message to the session, and holds the session's last message, masked and
 cut at 2,000 characters, the cut said (`[cut: N more characters; session_read reads the rest]`).
+**Its reports come first, whole** (#2218): each one no wake said yet (`Its report:`, 10,000
+characters at most each, as `report` takes them), 40,000 characters of them at most in all, the cut
+said the same way, masked of the secrets of the session's place too, also when the turn asked or failed, and also with the end of a session stopped
+in the turn of its report. A report of a turn that ends without a wake (one cancelled to take a
+delivery) is said by the next one, `agent.reports_said` marking how far they were said. When the
+session had not read all its lead wrote to it with `session_send` as it reported, the wake says
+which it answers: the last message it had read, and those it had not (`When it reported, it had not
+read yet, so do not take as answered:`), 10 of them at most, each cut at 200 characters.
 The questions it asked its pilot that still wait and no wake said yet come before that last message
 (`Its question to you (#12):`, the number of its `agent.asked` event), masked and cut the same way,
 4,000 characters of them at most in all, those past it counted (`[2 more questions; session_read
@@ -2614,7 +2622,8 @@ a page at a time, never all of it at once.
   other, the first read is held for the user's leave for the pair, in every mode, Full included,
   never judged (`Let the session "A" … of project app read and write to the session "X" … of
   project kit …`), and allowed once for every later read and message. A child is refused before
-  anything is asked (its parent reads it with `agent_status`, action `conversation`), and so is a
+  anything is asked (its parent reads it with `agent_status`, action `conversation`; a bot, which has
+  no `agent_status`, reads its own agents with `session_read`), and so is a
   name that
   is the id or the title of no session of the project. **The caller's own session** is read with no `session` (an agent is never told
   its own id, and the mode changes while it runs, so the opening instructions could not carry it):
@@ -2629,8 +2638,9 @@ a page at a time, never all of it at once.
   `2026-10-31T14:05:09Z`): the user's messages to that session, as they were delivered to it (its
   first message once, not again for a replacement), and the replies of its agent, their pieces
   joined, and the messages other agents wrote to it with `session_send`, each framed as its
-  writer's (several bots on one session each read the others'). Its tool calls, its thoughts and
-  Flottille's deliveries (reports, answers to requests, reminders) are left out.
+  writer's (several bots on one session each read the others'), and its own reports (`said by that
+  session's agent, in its report`), each whole. Its tool calls, its thoughts and
+  Flottille's deliveries (its children's reports, answers to requests, reminders) are left out.
 - **Its open questions**: the questions the session asked with `ask` that wait for the answer, of
   the user or of its pilot, said before its messages, whatever the page, from the moment each is
   asked (its turn may still run): the oldest first, each with when it was asked and whose answer
@@ -2649,7 +2659,9 @@ a page at a time, never all of it at once.
   so). A page holds 30,000 characters at most, counted as they are shown, escaped, so that it
   always ends with its cursor under the result limit; each message holds its first 4,000, masked
   whole of the secrets of both sessions' places before it is cut (a longer one says how much was
-  cut). The cursor is given alone (with `last` at
+  cut, and gives under it the cursor that reads the rest, by parts of a page: `(5000 more
+  characters of this message: session_read {…})`); a report is shown whole, unless its escaping
+  makes it longer than half a page. The cursor is given alone (with `last` at
   most): it carries the dates, names the event the page stopped at, and so stays where it was as
   new messages come; the agent passes it back as it was given, and one it did not get is refused.
 - **Framed as data**: the page opens with `The conversation of the session <name>, another session
