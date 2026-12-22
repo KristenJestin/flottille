@@ -2940,18 +2940,20 @@ names. `refused` while a message of the agent's names it, `not-found` for a name
 
 #### `agent.file`
 
-`{"agent", "shown"?, "name"?, "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
-wrote in its message, named by `shown`, the number of the `agent.link_shown`,
-`agent.picture_shown` or `agent.path_shown` event that showed it,
-never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
-`data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
-link's frame) of the file from `offset` (0 by
-default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension; any document for a path written
-in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
-longer the file shown (a link, a folder made a link, another file at its path, a file with
-several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
+`{"agent", "shown"?, "name"?, "offset"?, "length"?}`. A chunk of a file the agent showed (`web`
+`show_link`), of a picture written in its message, or of a file whose path it wrote in its message,
+named by `shown`, the number of the `agent.link_shown`, `agent.picture_shown` or `agent.path_shown`
+event that showed it, never by a path (`docs/remote.md`, "A file an agent showed"):
+`{"mime", "size", "offset", "data"}`, `data` at most 512 KiB (`length`, 512 KiB by default and at
+most, so that a chunk in base64 fits a link's frame) of the file from `offset` (0 by default), in
+base64; nothing past its end. `mime` is a picture's or a video's by its extension, else
+`application/octet-stream`. `not-found` when `shown` is no file the agent showed (a folder, an
+address); `refused` when a picture of a message is no picture by its extension, when a read of
+the session refuses its path in every mode where it leads now (a login, Flottille's keys), when it
+is a file of secrets or of a repository's own folder (`.env`, `.git`: kept on its machine), when
+it is larger than 2 GiB, or when it is no longer a document at the path shown (a link, a folder
+made a link, a folder, a program, a file with several hard links); a document edited since is
+sent as it is now. The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
 at once with a sentence starting `busy:`: ask again.
 

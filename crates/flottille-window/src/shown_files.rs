@@ -107,6 +107,8 @@ struct Served {
     key: String,
     /// The name it is shown under, which its copy ends with.
     name: String,
+    /// The anchor its copy opens at, when it is a page.
+    fragment: Option<String>,
 }
 
 impl Served {
@@ -121,6 +123,7 @@ impl Served {
             agent: link.agent.clone(),
             key: link.seq.to_string(),
             name: name.to_owned(),
+            fragment: link.fragment.clone(),
         }
     }
 }
@@ -287,12 +290,7 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
 /// desktop would run is not opened.
 pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
     let name = copy_name(named);
-    let kind = Path::new(&name)
-        .extension()
-        .map(|kind| kind.to_string_lossy().to_lowercase())
-        .filter(|kind| flottille_core::shown::RUN_EXTENSIONS.contains(&kind.as_str()));
-    if let Some(kind) = kind {
-        let why = format!("a .{kind} file is one a desktop runs, and opening it would run it");
+    if let Some(why) = flottille_core::shown::runs_by_name(Path::new(&name)) {
         return crate::tunnels::failed(&why, cx);
     }
     let served = Served {
@@ -300,6 +298,7 @@ pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
         agent: agent.to_owned(),
         key: file.split('.').next().unwrap_or_default().to_owned(),
         name,
+        fragment: None,
     };
     open_served(served, cx, |_| {});
 }
@@ -343,7 +342,11 @@ fn open_served(served: Served, cx: &mut App, opened: impl FnOnce(&mut App) + 'st
             return;
         }
         Claim::Open => {
-            shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+            shell
+                .update(cx, |shell, _| {
+                    shell.open_local_at(&path, served.fragment.as_deref())
+                })
+                .ok();
             opened(cx);
             return;
         }
@@ -371,7 +374,11 @@ fn open_served(served: Served, cx: &mut App, opened: impl FnOnce(&mut App) + 'st
             }
         };
         copies.lock().unwrap().begun(&path);
-        shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+        shell
+            .update(cx, |shell, _| {
+                shell.open_local_at(&path, served.fragment.as_deref())
+            })
+            .ok();
         cx.update(opened);
         match executor.spawn(async move { rest(begun, &served) }).await {
             Ok(()) => copies.lock().unwrap().complete(&path),

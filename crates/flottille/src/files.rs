@@ -302,6 +302,12 @@ impl Context<'_> {
         }
     }
 
+    /// The path a read of `named` opens, decided as `fs_read` decides it (`show_link` shows
+    /// nothing a read would not open).
+    pub(crate) fn read_path(&self, named: &str) -> Result<Resolved, Outcome> {
+        self.path(None, named, false)
+    }
+
     /// Why the gate would now hold a path outside the place for the user, if it would.
     fn base_now(&self, path: &Resolved) -> Option<String> {
         let own = self.own();

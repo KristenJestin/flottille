@@ -2220,8 +2220,8 @@ fn opens(program: &str) -> Option<String> {
         format!(
             "refused: {program} opens things on the user's desktop, which a run has no session \
              of: nothing would show. To put a link in front of the user, call web with \
-             {{\"action\": \"show_link\", \"url\": \"https://…\"}} (or \"path\" for a file of \
-             your place): the window offers it with an Open button, and the user's click opens it"
+             {{\"action\": \"show_link\", \"url\": \"https://…\"}} (or \"path\" for a file or \
+             a folder): the window offers it with an Open button, and the user's click opens it"
         )
     })
 }

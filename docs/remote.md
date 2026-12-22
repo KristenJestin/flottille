@@ -893,32 +893,39 @@ to update rather than refuse each other's frames without saying why.
   a frame ("Pictures sent to another machine"), and so does any other file attached to a message
   (`agent.send {files}`, #2132).
 - **A link or a file an agent shows** (`web` `show_link`) belongs to its machine: a `localhost`
-  address of another machine opens through a tunnel ("Tunnels"); a picture or a video of another
-  machine is sent by that machine ("A file an agent showed"); any other file of another machine is
-  shown with its machine and path, and never opened here (a file of another machine is not on this
-  one).
+  address of another machine opens through a tunnel ("Tunnels"); any file of another machine is
+  sent by that machine and opened here as a copy ("A file an agent showed"), as a path of its
+  message is (#2137); a folder of it, and the folder of a program of it, open in that machine's
+  folder picker. One route opens a line of a card, its toast and a link of a message alike.
 
 ### A file an agent showed
 
-A picture or a video an agent showed (`web` `show_link`, a file of its machine), or a picture it
-wrote in its message (`docs/tools.md`, "A picture in the message"), is displayed on any device
-(#1150, #1733): the client asks the session's machine for it over the link, and the machine sends
-it in chunks. A picture written in a message is read so by every window, the session's own machine
+A file an agent showed (`web` `show_link`, a file of its machine, #2137), or a picture or a path
+it wrote in its message (`docs/tools.md`, "A picture in the message", "A path in the message"), is
+displayed or opened on any device (#1150, #1733): the client asks the session's machine for it
+over the link, and the machine sends it in chunks. A picture written in a message is read so by every window, the session's own machine
 too.
 
 - **Only a file the session showed is served**, named by the session and the number of the
   `agent.link_shown`, `agent.picture_shown` or `agent.path_shown` event that showed it (`agent.file {agent, shown, offset?, length?}`,
   `protocol.md`), never by a path: the method takes none. The event must be that session's, say a
-  file, and the file must be a picture or a video by its extension (`.png`, `.jpg`, `.jpeg`,
-  `.gif`, `.webp`; `.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`), or any document of its place
-  whose path it wrote in its message (`docs/tools.md`, "A path in the message", #1932): an HTML
-  file is sent as it is, its sibling files (its CSS, its pictures) not fetched. It is opened again at each
-  chunk on the checks Open makes (no link followed, a regular file, no execute bit), and the file
-  opened must be the very path recorded when it was shown (`/proc/self/fd`): a folder of its path
-  made a link since leads elsewhere and is refused. It must also be the very file: the device and
-  inode recorded at show time are compared at each chunk (another file put at the path is
-  refused), and a file with more than one hard link is refused, since another name of it may be
-  outside the place.
+  file, and the file must be a picture by its extension (`.png`, `.jpg`, `.jpeg`, `.gif`,
+  `.webp`) for a picture written in a message, or any document a session showed with `show_link`
+  or wrote the path of in its message (`docs/tools.md`, "A path in the message", #1932, #2137),
+  a picture or a video sent with its type (`.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`), any
+  other as bytes: an HTML file is sent as it is, its sibling files (its CSS, its pictures) not
+  fetched. **What stays on its machine**, whatever event showed it: a file of secrets or of a
+  repository's own folder (`.env`, `.env.*`, anything through `.git`: `kept on its machine: it
+  holds secrets`, which the card says), and what a read refuses in every mode (a login,
+  Flottille's keys, `gate::forbidden`), decided where the path leads now, once per file before its
+  first chunk. It needs no session: a finished one whose workspace is gone still serves what it
+  showed elsewhere. It is opened again at each chunk on the checks Open makes (no link followed, a
+  regular file, no execute bit), and the file opened must be at the very path recorded when it was
+  shown (`/proc/self/fd`): a folder of its path made a link since leads elsewhere and is refused.
+  **A document edited since it was shown is sent as it is now** (#2137), on every machine as on
+  its own: the path is judged again, the inode no longer decides; a link, a program or a folder
+  put in its place is refused. A file with more than one hard link is refused, since another name
+  of it may be outside the place.
 - **A file the user attached to a message** (#2132) is served the same way, named by its agent and
   the name its marker says (`agent.file {agent, name}`): a click on its chip opens a copy on the
   machine of the window, as on the session's own.

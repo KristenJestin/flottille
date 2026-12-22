@@ -3203,8 +3203,8 @@ async fn the_page_lists_the_runs_that_have_an_address_and_the_links_shown() {
         .unwrap();
     let view = phone.view();
     let page = the_page(&view);
-    // Only the run with an address, and the link of the web as an entry of its own (the step that
-    // showed it is not drawn, the file of the machine is not on the phone).
+    // Only the run with an address, and each link as an entry of its own (the step that showed it
+    // is not drawn): the link of the web, and the file of the machine, whose card opens its copy.
     assert_eq!(
         page.runs,
         [flottille_mobile::RunView {
@@ -3224,7 +3224,13 @@ async fn the_page_lists_the_runs_that_have_an_address_and_the_links_shown() {
             )
         })
         .collect();
-    assert_eq!(links, [("link", "The app", "http://localhost:5173/")]);
+    assert_eq!(
+        links,
+        [
+            ("link", "The app", "http://localhost:5173/"),
+            ("link", "report.html", "/w/report.html")
+        ]
+    );
     // The run ends: it is no longer on the page.
     runner.emit(
         "run.ended",
@@ -4909,7 +4915,120 @@ async fn a_path_written_in_a_message_is_a_link_of_its_entry() {
             shown,
             name: "report.html".to_owned(),
             folder: false,
+            program: false,
+            refused: String::new(),
         }]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_an_agent_showed_is_a_card_that_opens_its_copy() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let shown = runner.emit(
+        "agent.link_shown",
+        json!({"agent": "a1", "kind": "file", "target": "/w/out/notes.md", "title": "Notes",
+            "host": null, "shown": "out/notes.md", "dev": 1, "ino": 2}),
+    );
+    let folder = runner.emit(
+        "agent.link_shown",
+        json!({"agent": "a1", "kind": "folder", "target": "/w/out", "title": null,
+            "host": null, "shown": "out", "dev": 1, "ino": 3}),
+    );
+    runner.show(a1("auto", "idle"), None);
+    runner.answer(
+        "agent.tree",
+        tree_of(json!([{"agent": a1("auto", "idle"), "doing": "idle",
+        "waiting_on": null, "needs_user": false, "questions": []}])),
+    );
+    let (phone, _taken) = place.linked().await;
+    phone
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    let view = phone.view();
+    let page = the_page(&view);
+    let cards: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "link")
+        .collect();
+    assert_eq!(cards.len(), 2, "{:?}", page.entries);
+    assert_eq!(cards[0].text, "Notes");
+    assert_eq!(
+        cards[0].files,
+        [flottille_mobile::FileLink {
+            src: "/w/out/notes.md".to_owned(),
+            shown,
+            name: "notes.md".to_owned(),
+            folder: false,
+            program: false,
+            refused: String::new(),
+        }]
+    );
+    assert_eq!(cards[1].text, "out");
+    assert_eq!(cards[1].files[0].shown, folder);
+    assert!(cards[1].files[0].folder);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.emit(
+        "agent.message",
+        json!({"agent": "a1", "text": "See [the brief](/w/brief.md) and [the tool](/w/tool)."}),
+    );
+    let refused = runner.emit(
+        "agent.path_shown",
+        json!({"agent": "a1", "src": "/w/brief.md", "sources": ["/w/brief.md"],
+            "refused": "/w/brief.md is outside what this agent may show", "line": null}),
+    );
+    let program = runner.emit(
+        "agent.path_shown",
+        json!({"agent": "a1", "src": "/w/tool", "sources": ["/w/tool"], "kind": "file",
+            "target": "/w/tool", "shown": "tool", "program": true, "line": null}),
+    );
+    runner.show(a1("auto", "idle"), None);
+    runner.answer(
+        "agent.tree",
+        tree_of(json!([{"agent": a1("auto", "idle"), "doing": "idle",
+        "waiting_on": null, "needs_user": false, "questions": []}])),
+    );
+    let (phone, _taken) = place.linked().await;
+    phone
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    let view = phone.view();
+    let page = the_page(&view);
+    let reply = page
+        .entries
+        .iter()
+        .find(|entry| entry.kind == "agent")
+        .expect("the reply is an entry");
+    assert_eq!(
+        reply.files,
+        [
+            flottille_mobile::FileLink {
+                src: "/w/brief.md".to_owned(),
+                shown: refused,
+                name: "file".to_owned(),
+                folder: false,
+                program: false,
+                refused: "/w/brief.md is outside what this agent may show".to_owned(),
+            },
+            flottille_mobile::FileLink {
+                src: "/w/tool".to_owned(),
+                shown: program,
+                name: "tool".to_owned(),
+                folder: false,
+                program: true,
+                refused: String::new(),
+            }
+        ]
     );
     place.served.stop().await;
 }

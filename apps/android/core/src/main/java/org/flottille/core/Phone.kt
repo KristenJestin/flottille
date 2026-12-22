@@ -71,7 +71,16 @@ data class Entry(
  * A path of a file or a folder a message writes ([src], as written), which the machine of the session
  * serves with [Phone.file], named by the event [shown] that said it; [name] is the copy's.
  */
-data class FileLink(val src: String, val shown: Long, val name: String, val folder: Boolean)
+data class FileLink(
+    val src: String,
+    val shown: Long,
+    val name: String,
+    val folder: Boolean,
+    /** A file a desktop would run: never copied to the phone, nor opened. */
+    val program: Boolean = false,
+    /** Why a Markdown link to it opens nothing, which a tap says; empty when it opens. */
+    val refused: String = "",
+)
 
 /** A command of the session that runs and reports an address: [url] opens through a tunnel. */
 data class Run(val run: String, val line: String, val url: String)

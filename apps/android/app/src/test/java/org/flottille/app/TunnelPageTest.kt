@@ -328,9 +328,16 @@ class TunnelPageTest {
     @Test
     fun a_path_of_a_message_opens_the_copy_its_machine_sends() {
         val text = "The report: /w/out/report.html now."
+        val linked = "Or see [the report](/w/out/report.html) again."
         val link = FileLink("/w/out/report.html", 7, "report.html", false)
-        val phone = phone(runs = emptyList(), entries = listOf(Entry(1, "agent", text, files = listOf(link))))
+        // The same file shown with `show_link`: its card's Open goes where the path goes.
+        val card = Entry(3, "link", "Report", emptyList(), "/w/out/report.html", files = listOf(FileLink("/w/out/report.html", 3, "report.html", false)))
+        val phone = phone(
+            runs = emptyList(),
+            entries = listOf(Entry(1, "agent", text, files = listOf(link)), Entry(2, "agent", linked, files = listOf(link)), card),
+        )
         phone.fileBytes[7] = "<h1>report</h1>".toByteArray()
+        phone.fileBytes[3] = "<h1>report</h1>".toByteArray()
         start(phone, SystemTunnelHost(rule.activity))
         tapLink(text, "report.html")
         rule.waitForIdle()
@@ -343,12 +350,45 @@ class TunnelPageTest {
         assertTrue(started!!.dataString!!.startsWith("content://"))
         assertTrue(started.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         assertTrue(phone.opened.isEmpty())
+
+        // A Markdown link to the same file opens the same copy.
+        tapLink("Or see the report again.", "report")
+        rule.waitForIdle()
+        assertEquals(Intent.ACTION_VIEW, shadowOf(rule.activity).nextStartedActivity?.action)
+
+        // The card of the file shown: its own copy, opened the same way.
+        rule.onNodeWithTag("link-open:3").performClick()
+        rule.waitForIdle()
+        assertTrue("${phone.copied}", phone.copied.last().endsWith("/files/3-report.html"))
+        assertEquals(Intent.ACTION_VIEW, shadowOf(rule.activity).nextStartedActivity?.action)
+        assertTrue(phone.opened.isEmpty())
     }
 
     @Test
     fun a_path_its_machine_did_not_say_stays_text() {
         val phone = startWithTheSystem("See /w/missing.md here.")
         tapLink("See /w/missing.md here.", "missing")
+        assertNull(shadowOf(rule.activity).nextStartedActivity)
+        assertTrue(phone.copied.isEmpty())
+    }
+
+    @Test
+    fun a_markdown_link_its_machine_refused_says_why_on_a_tap() {
+        val text = "See [the brief](/w/brief.md) first."
+        val link = FileLink("/w/brief.md", 9, "", false, refused = "/w/brief.md is outside what this agent may show")
+        val phone = phone(runs = emptyList(), entries = listOf(Entry(1, "agent", text, files = listOf(link))))
+        start(phone, SystemTunnelHost(rule.activity))
+        tapLink("See the brief first.", "brief")
+        says("toast", "Not opened: /w/brief.md is outside what this agent may show")
+        assertNull(shadowOf(rule.activity).nextStartedActivity)
+        assertTrue(phone.copied.isEmpty())
+    }
+
+    @Test
+    fun a_markdown_link_to_a_path_its_machine_did_not_say_says_why() {
+        val phone = startWithTheSystem("See [the notes](/w/notes.md) here.")
+        tapLink("See the notes here.", "notes")
+        says("toast", "Not opened: /w/notes.md is no file this agent showed")
         assertNull(shadowOf(rule.activity).nextStartedActivity)
         assertTrue(phone.copied.isEmpty())
     }
