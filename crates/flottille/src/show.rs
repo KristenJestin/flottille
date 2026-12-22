@@ -687,18 +687,54 @@ pub fn paths_for(daemon: &Arc<Daemon>, grant: &Grant, named: &[String]) -> Vec<V
         .collect()
 }
 
+/// The main checkout and every workspace of the agent's project, or of each project of a bot's
+/// scope.
+fn project_places(daemon: &Daemon, grant: &Grant) -> Vec<Place> {
+    let mut projects = crate::bots::projects_covered(daemon, &grant.agent);
+    if !projects.iter().any(|p| p.name == grant.place.project)
+        && let Ok(own) = crate::projects::load_project(daemon, &grant.place.project)
+    {
+        projects.push(own);
+    }
+    let mut places = Vec::new();
+    for project in projects {
+        let workspaces = daemon
+            .read(|store| store.workspaces(Some(&project.name)))
+            .unwrap_or_default();
+        places.push(Place::main(&project, project.folder.clone()));
+        places.extend(
+            workspaces
+                .iter()
+                .map(|workspace| Place::of_workspace(workspace, workspace.folder.clone())),
+        );
+    }
+    places
+}
+
+/// The values of the files of secrets of the places of `grant` the file at `target` is in: what a
+/// copy kept of it is masked of.
+pub fn secrets_around(daemon: &Daemon, grant: &Grant, target: &Path) -> Vec<String> {
+    project_places(daemon, grant)
+        .iter()
+        .filter(|place| {
+            target.starts_with(&place.root)
+                || std::fs::canonicalize(&place.root).is_ok_and(|root| target.starts_with(root))
+        })
+        .flat_map(Place::secret_values)
+        .collect()
+}
+
 /// The folders a path written in a message may lead into with no word of the gate, as #1932 set
 /// them: the session's own folder, its project's, and every workspace of the project, each as
-/// written and where it really leads, read once for the whole message.
+/// written and where it really leads, read once for the whole message. A bot has those of each
+/// project of its scope, as a session of that project has them (#2224).
 fn message_roots(daemon: &Daemon, grant: &Grant) -> Vec<PathBuf> {
     let mut roots = vec![grant.place.root.clone()];
-    if let Ok(project) = crate::projects::load_project(daemon, &grant.place.project) {
-        roots.push(project.folder.clone());
-    }
-    let workspaces = daemon
-        .read(|store| store.workspaces(Some(&grant.place.project)))
-        .unwrap_or_default();
-    roots.extend(workspaces.into_iter().map(|workspace| workspace.folder));
+    roots.extend(
+        project_places(daemon, grant)
+            .into_iter()
+            .map(|place| place.root),
+    );
     let real: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| std::fs::canonicalize(root).ok())

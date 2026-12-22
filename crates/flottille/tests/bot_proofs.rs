@@ -147,7 +147,8 @@ fn a_file_of_its_scope_proves_a_task_and_is_kept_as_it_was() {
     std::fs::remove_file(&logo).unwrap();
     assert_eq!(kept(&user, &bot, &done), "<svg>one</svg>");
 
-    // Reopened, it has no proof.
+    // Reopened, it has no proof, and the copy goes.
+    let shown = done["proof_file"]["shown"].clone();
     let again = mcp.call("bot_task", json!({"action": "reopen", "task": id}));
     assert!(!again.error, "{}", again.text);
     let open = task(&user, &bot);
@@ -155,6 +156,105 @@ fn a_file_of_its_scope_proves_a_task_and_is_kept_as_it_was() {
         open["proof"].is_null() && open["proof_file"].is_null(),
         "{open}"
     );
+    let gone = user.call("agent.file", json!({"agent": bot, "shown": shown}));
+    assert!(gone.is_err(), "{gone:?}");
+}
+
+#[test]
+fn a_proof_replaced_leaves_no_copy_of_the_former() {
+    let user = user();
+    let (bot, mcp, id) = bot(&user, "ask");
+    let given = |proof: &str| {
+        let answer = mcp.call(
+            "bot_task",
+            json!({"action": "update", "task": id, "proof": proof}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+        task(&user, &bot)
+    };
+    let gone = |former: &Value| {
+        let shown = &former["proof_file"]["shown"];
+        user.call("agent.file", json!({"agent": bot, "shown": shown}))
+            .is_err()
+    };
+    let readme = user.path("work/app/README.md").display().to_string();
+
+    let first = given(&readme);
+    let second = given(&readme);
+    assert!(gone(&first));
+    assert_eq!(kept(&user, &bot, &second), "app\n");
+    given("https://forge.example/app/pull/7");
+    assert!(gone(&second));
+}
+
+#[test]
+fn a_file_of_a_session_s_workspace_proves_a_task() {
+    let user = user();
+    let made = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "logo", "offline": true}),
+        )
+        .unwrap();
+    let folder = made["folder"].as_str().unwrap_or_else(|| panic!("{made}"));
+    let logo = PathBuf::from(folder).join("logo.svg");
+    std::fs::write(&logo, "<svg>drawn</svg>").unwrap();
+    let (bot, mcp, id) = bot(&user, "ask");
+
+    let answer = done(&mcp, id, logo.to_str().unwrap());
+
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(kept(&user, &bot, &task(&user, &bot)), "<svg>drawn</svg>");
+}
+
+#[test]
+fn the_text_of_a_file_is_kept_masked_and_a_binary_as_it_is() {
+    use base64::Engine as _;
+    let user = user();
+    let app = user.path("work/app");
+    // Invented values: one shaped as a token, one the project's file of secrets holds.
+    let token = format!("ghp_{}", "InventedValue1".repeat(3));
+    std::fs::write(app.join(".env"), "DB_PASSWORD=invented-pass-42\n").unwrap();
+    std::fs::write(
+        app.join("check.log"),
+        format!("signed in with {token} and invented-pass-42\nall is well\n"),
+    )
+    .unwrap();
+    let mut binary = b"\x89PNG\xff\x00".to_vec();
+    binary.extend(token.as_bytes());
+    std::fs::write(app.join("shot.png"), &binary).unwrap();
+    let (bot, mcp, id) = bot(&user, "ask");
+    let given = |name: &str| {
+        let answer = mcp.call(
+            "bot_task",
+            json!({"action": "update", "task": id, "proof": app.join(name)}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+        task(&user, &bot)
+    };
+
+    let text = kept(&user, &bot, &given("check.log"));
+    assert!(text.contains("all is well"), "{text}");
+    assert!(!text.contains(&token), "{text}");
+    assert!(!text.contains("invented-pass-42"), "{text}");
+
+    let shown = given("shot.png")["proof_file"]["shown"].clone();
+    let answer = user
+        .call("agent.file", json!({"agent": bot, "shown": shown}))
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(answer["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes, binary);
+}
+
+#[test]
+fn a_file_named_by_a_relative_path_is_asked_for_by_its_full_one() {
+    let user = user();
+    let (_, mcp, id) = bot(&user, "ask");
+    let answer = done(&mcp, id, "README.md");
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("by its full path"), "{}", answer.text);
 }
 
 #[test]
@@ -168,10 +268,7 @@ fn a_file_outside_its_scope_is_refused() {
 
     for (proof, why) in [
         (other.join("logo.svg"), "outside what this agent may show"),
-        (
-            user.path("work/app/.env"),
-            "outside what this agent may show",
-        ),
+        (user.path("work/app/.env"), "a file of secrets"),
         (user.path("work/app/docs"), "is a folder"),
         (user.path("work/app/none.svg"), "it is not a file"),
     ] {

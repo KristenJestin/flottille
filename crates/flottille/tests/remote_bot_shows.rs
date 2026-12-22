@@ -11,7 +11,7 @@ use crate::remote_bot_reads::{machines, played, site};
 use crate::remote_bot_scope::{bot, no_request, passed};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::{off, script};
-use crate::remote_launch::{Machine, done, eventually, refused};
+use crate::remote_launch::{Machine, done, eventually, id_in, refused};
 
 use flottille_core::store::Store;
 use serde_json::{Value, json};
@@ -353,8 +353,17 @@ fn a_file_of_another_machine_proves_a_task_and_is_kept_here() {
     let (_hub, pc, server) = machines();
     let logo = site(&server).join("logo.svg");
     std::fs::write(&logo, "<svg>one</svg>").unwrap();
+    // An invented value, shaped as a token.
+    let token = format!("ghp_{}", "InventedValue1".repeat(3));
+    let log = site(&server).join("check.log");
+    std::fs::write(&log, format!("signed in with {token}\n")).unwrap();
     let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
-    passed(&mcp.call("fs_read", json!({"project": "site", "path": "logo.svg"})));
+    passed(&mcp.call("fs_list", json!({"project": "site", "path": "."})));
+    let said = proved(&pc, &ada, &mcp, log.to_str().unwrap());
+    let kept = json!({"seq": said["proof_file"]["shown"]});
+    let text = String::from_utf8(file(&pc, &ada, &kept).unwrap()).unwrap();
+    assert!(text.starts_with("signed in with "), "{text}");
+    assert!(!text.contains(&token), "{text}");
 
     let done = proved(&pc, &ada, &mcp, logo.to_str().unwrap());
 
@@ -420,4 +429,41 @@ fn a_report_and_a_run_of_another_machine_prove_a_task_as_those_of_this_one() {
         "{}",
         answer.text
     );
+}
+
+#[test]
+fn what_a_bot_s_agent_did_on_another_machine_proves_a_task() {
+    let (_hub, pc, server) = machines();
+    script(
+        &server,
+        json!([{"when": "Read the README and say what is missing.", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The licence is missing."}}},
+            {"say": "Done."}]}]),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "project": "site", "title": "Read the README",
+            "brief": "Read the README and say what is missing."}),
+    );
+    let agent = id_in(passed(&answer));
+    eventually("the agent's report", || {
+        !events(&server, &agent, "agent.reported").is_empty()
+    });
+
+    let done = proved(&pc, &ada, &mcp, &agent);
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    assert_eq!(file(&pc, &ada, &kept).unwrap(), b"The licence is missing.");
+
+    // Its agents only read; what it ran there itself is its own as well.
+    let ran = mcp.call(
+        "run",
+        json!({"project": "site", "line": "echo the site answers"}),
+    );
+    let run = passed(&ran)
+        .split_once("run ")
+        .and_then(|(_, rest)| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {}", ran.text));
+    let done = proved(&pc, &ada, &mcp, run);
+    assert_eq!(done["proof"], "Run of «echo the site answers», exit code 0");
 }

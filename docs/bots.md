@@ -332,14 +332,16 @@ task, but a note, a memory or a routine.
   `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
   puts it back in the list.
 - **Its proof** (#2224) is one of four, given as `proof`: **a link** (a merged pull request, a green
-  run, a closed ticket); **a file** by its path, checked as a path of the bot's message is
-  (`docs/tools.md`, "A path in the message"), so by the very check its reads go through: what a read
-  would be asked for is refused, a proof asking nobody, and passes in Full; **the report of a
+  run, a closed ticket); **a file** by its full path, checked as a path of the bot's message is
+  (`docs/tools.md`, "A path in the message"): in the main checkout or any workspace of a project of
+  its scope, as for a session of that project; anywhere else by the very check its reads go through,
+  what a read would be asked for being refused, since a proof asks nobody, and passing in Full; **the report of a
   session** of its scope or of an agent of its, by the session's id, the last one it made; or **a
   run that ended with exit code 0**, by its id, its own, its agents' or that of a session of its
   scope. What is no link is **kept as it was** when it was given, 20 MiB at most, as a file of the
   bot's folder (the file, the report's text, the run's line and what Flottille keeps of its output),
-  which goes with the bot: it opens whatever became of the file or the session since. It is said by
+  a text masked as all that is stored is, which goes with the bot, or once the proof is replaced or
+  the task reopened: it opens whatever became of the file or the session since. It is said by
   `bot.task_proof` and served by `agent.file`, on every device by the one way. **Machines are one**:
   a file the bot read on another machine is copied from there, and a report or a run is asked of
   the machine that has it, which checks the bot's scope by the same code (`docs/remote.md`).

@@ -33,7 +33,7 @@ pub const STALE: &str = "task-stale";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 const NO_PROOF: &str = "refused: a task is done only with its proof: the link of what proves it (a \
-    merged pull request, a green run, a closed ticket), the path of a file you may read, the id of \
+    merged pull request, a green run, a closed ticket), the full path of a file you may read, the id of \
     a session that reported, or the id of a run that ended well: give it as proof, then say done";
 const NO_REASON: &str = "refused: a task is dropped only with its reason, one line the user reads \
     in your conversation: give it as reason";
@@ -294,10 +294,22 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             Err(error) => return Outcome::Failed(error),
         }
     }
+    let given = task.proof_file.clone();
     let task = match keep(daemon, task, (asked.action != Action::Add).then_some(&was)) {
         Ok(task) => task,
-        Err(error) => return Outcome::Failed(error),
+        Err(error) => {
+            if let Some(given) = given.filter(|given| was.proof_file.as_ref() != Some(given)) {
+                crate::bot_proofs::forget(daemon, bot, &given);
+            }
+            return Outcome::Failed(error);
+        }
     };
+    // Its former proof, replaced or taken off as it was reopened.
+    if let Some(former) = &was.proof_file
+        && task.proof_file.as_ref() != Some(former)
+    {
+        crate::bot_proofs::forget(daemon, bot, former);
+    }
     for session in task.sessions.iter().filter(|id| !was.sessions.contains(id)) {
         lead(daemon, bot, &task.title, session);
     }

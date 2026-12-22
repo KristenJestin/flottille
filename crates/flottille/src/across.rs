@@ -5050,6 +5050,7 @@ pub(crate) async fn proof_there(
             &json!({"id": id}),
         );
         match asked_there(daemon, &name, call).await {
+            Ok(answer) if answer["later"].is_string() => silent.push(name),
             Ok(answer) => {
                 if let Some(found) = crate::bot_proofs::told(&answer) {
                     return found;

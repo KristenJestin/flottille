@@ -60,6 +60,11 @@ async fn file(daemon: &Arc<Daemon>, grant: &Grant, given: &str) -> Result<Eviden
         true => why,
         false => format!("refused: {why}"),
     };
+    if !given.starts_with('/') && !given.starts_with("~/") {
+        return Err(format!(
+            "refused: {given}: a file that proves a task is named by its full path"
+        ));
+    }
     let found = {
         let (daemon, grant, given) = (daemon.clone(), grant.clone(), given.to_owned());
         crate::timings::spawn_blocking(move || crate::show::path_given(&daemon, &grant, &given))
@@ -71,6 +76,12 @@ async fn file(daemon: &Arc<Daemon>, grant: &Grant, given: &str) -> Result<Eviden
     let bytes = crate::show::whole(daemon, &grant.agent, &found, most)
         .await
         .map_err(refused)?;
+    let bytes = {
+        let (daemon, grant, found) = (daemon.clone(), grant.clone(), found.clone());
+        crate::timings::spawn_blocking(move || masked(&daemon, &grant, &found, bytes))
+            .await
+            .map_err(|error| error.to_string())?
+    };
     let name = std::path::Path::new(found["target"].as_str().unwrap_or_default())
         .file_name()
         .and_then(|name| name.to_str())
@@ -81,6 +92,25 @@ async fn file(daemon: &Arc<Daemon>, grant: &Grant, given: &str) -> Result<Eviden
         name,
         bytes,
     })
+}
+
+/// The bytes of the file `found` as they are kept: a text masked as all that is stored is, anything
+/// else as it came. A PDF may be made of text alone, which masking would break.
+fn masked(daemon: &Daemon, grant: &Grant, found: &Value, bytes: Vec<u8>) -> Vec<u8> {
+    if crate::attached::is_pdf(&bytes) {
+        return bytes;
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => return error.into_bytes(),
+    };
+    let mut values = grant.place.secret_values();
+    // The path of a file of another machine says nothing of this one's.
+    if !found["there"].is_object() {
+        let target = std::path::Path::new(found["target"].as_str().unwrap_or_default());
+        values.extend(crate::show::secrets_around(daemon, grant, target));
+    }
+    flottille_core::secrets::mask_also(&text, &std::env::vars_os().collect(), &values).into_bytes()
 }
 
 /// What the session or the run `id` of this machine proves for the caller of `grant`, a bot or its
@@ -140,8 +170,8 @@ fn here(daemon: &Daemon, grant: &Grant, id: &str) -> Option<Result<Evidence, Str
     }))
 }
 
-/// Whether what the agent `id` did is the bot's to see: its own, its agents', or that of a
-/// session of the user's in its scope.
+/// Whether what the agent `id` did is the bot's to see: its own, its agents' (one it started from
+/// another machine has its stand-in here for parent), or that of a session of the user's in its scope.
 fn seen(daemon: &Daemon, grant: &Grant, id: &str) -> bool {
     let root = crate::tree::root_of(daemon, id);
     root == grant.agent
@@ -150,8 +180,9 @@ fn seen(daemon: &Daemon, grant: &Grant, id: &str) -> bool {
             .ok()
             .flatten()
             .is_some_and(|root| {
-                crate::bots::covers(daemon, &grant.agent, &root.project)
-                    && crate::tree::users_session(daemon, &root)
+                crate::across::parent_of(daemon, &root).as_ref() == Some(&grant.agent)
+                    || crate::bots::covers(daemon, &grant.agent, &root.project)
+                        && crate::tree::users_session(daemon, &root)
             })
 }
 
@@ -204,4 +235,18 @@ pub fn keep(
         name: found.name,
     };
     Ok((found.said, Some(file)))
+}
+
+/// The copy kept of a proof the task of `bot` no longer has goes.
+pub fn forget(daemon: &Daemon, bot: &str, file: &ProofFile) {
+    let event = daemon
+        .read(|store| store.agent_events(bot, file.shown.saturating_sub(1), 1))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|event| event.seq == file.shown && event.name == KEPT);
+    if let Some(name) = event.as_ref().and_then(|event| event.data["name"].as_str())
+        && attached::is_file_name(name)
+    {
+        let _ = std::fs::remove_file(daemon.paths.images(bot).join(name));
+    }
 }

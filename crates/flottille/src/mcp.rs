@@ -966,10 +966,10 @@ const SERVED: [Definition; 42] = [
         title: "Your tasks",
         description: "Your tracking of the work, which the user sees and never manages. add a task \
             per subject the user names (title; to_do). update moves its state and adds a pull or a \
-            ticket (remove takes one off). done only with proof: a link, a file's path, the id of \
-            a session that reported or of a run that ended well; dropped only with reason, one \
-            line. attach adds sessions, which work for you until detach or the task ends; one \
-            launched with task is attached. reopen puts one done or dropped back.",
+            ticket (remove takes one off). done only with proof: a link, a file's full path, the \
+            id of a session that reported or a run that ended well; dropped only with reason, \
+            one line. attach adds sessions, which work for you until detach or the task ends; \
+            one launched with task is attached. reopen puts one done or dropped back.",
         read_only: false,
         idempotent: false,
         destructive: false,

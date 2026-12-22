@@ -231,7 +231,7 @@ fn readable(extension: &str, bytes: Vec<u8>) -> Result<String, Vec<u8>> {
     }
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
