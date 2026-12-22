@@ -207,6 +207,50 @@ fn a_bot_starts_no_review_in_a_project_whose_agents_start_none() {
     assert!(reviews(&user, &ada).is_empty());
 }
 
+#[test]
+fn a_pull_request_of_the_same_number_of_two_projects_is_reviewed_in_each() {
+    let user = forge_user();
+    pulled(&user);
+    // `kit` is another project on the same forge, with its own #7.
+    let kit = user.path("work/kit");
+    user.git(
+        &user.path("work"),
+        &[
+            "clone",
+            "--quiet",
+            user.path("remotes/app.git").to_str().unwrap(),
+            "kit",
+        ],
+    );
+    user.git(
+        &kit,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call("project.add", json!({"folder": kit, "name": "kit"}))
+        .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "kit",
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}]}),
+    )
+    .unwrap();
+    let (ada, mcp) = bot(&user, json!(["app", "kit"]));
+
+    for project in ["app", "kit"] {
+        passed(&mcp.call(
+            "review",
+            json!({"action": "start", "pull_request": 7, "project": project}),
+        ));
+    }
+
+    let mut projects: Vec<String> = reviews(&user, &ada)
+        .iter()
+        .map(|review| review["project"].as_str().unwrap().to_owned())
+        .collect();
+    projects.sort();
+    assert_eq!(projects, ["app", "kit"]);
+}
+
 // The vault.
 
 fn entry(user: &User, name: &str, project: Option<&str>) {
@@ -408,6 +452,160 @@ fn a_git_line_that_makes_no_commit_loads_no_commit_check() {
         "{}",
         commit.text
     );
+}
+
+#[test]
+fn a_push_of_a_bot_that_names_its_git_dir_is_checked_or_asks_for_its_project() {
+    for (scope, refusal) in [
+        (json!(["app"]), "app says no"),
+        (
+            json!(["app", "kit"]),
+            "give run its project, one of app, kit",
+        ),
+    ] {
+        let user = user();
+        checked(&user, "app");
+        let folder = user.path("work/app");
+        let remote = user.path("remotes/app.git");
+        user.git(
+            &user.path(""),
+            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        );
+        user.git(
+            &folder,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        user.git(
+            &folder,
+            &["commit", "--quiet", "--allow-empty", "-m", "a bad change"],
+        );
+        let (_, mcp) = bot(&user, scope);
+        let push = |more: Value| {
+            let mut args = json!({"line": format!(
+                "git --git-dir={} push origin HEAD:refs/heads/main", folder.join(".git").display()
+            )});
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            mcp.call("run", args)
+        };
+
+        let pushed = push(json!({}));
+        assert!(refused(&pushed).contains(refusal), "{}", pushed.text);
+        // Its project named, it is checked as that project's.
+        let named = push(json!({"project": "app"}));
+        assert!(refused(&named).contains("app says no"), "{}", named.text);
+        assert!(user.git_output(&remote, &["for-each-ref"]).is_empty());
+    }
+}
+
+#[test]
+fn a_variable_of_git_s_before_a_line_that_makes_no_commit_is_not_refused() {
+    let user = user();
+    let folder = workspace(&user, "app");
+    checked(&user, "app");
+    let (_, mcp) = bot(&user, json!(["app", "kit"]));
+
+    // Neither is among the commands known to commit nothing.
+    for command in ["count-objects", "diff"] {
+        let answer = mcp.call(
+            "run",
+            json!({"line": format!("env GIT_OPTIONAL_LOCKS=0 git -C {} {command}", folder.display())}),
+        );
+        passed(&answer);
+    }
+}
+
+#[test]
+fn a_project_out_of_the_scope_whose_file_cannot_be_read_blocks_no_commit() {
+    let user = user();
+    project(&user, "site");
+    let file = user.project_file("site");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("not a project's file\n{text}")).unwrap();
+    // A repository of no project.
+    let notes = user.path("notes");
+    user.git_init(&notes);
+    let (_, mcp) = bot(&user, json!(["app", "kit"]));
+
+    passed(&git_in(&mcp, &notes, "commit --allow-empty -m first"));
+
+    assert_eq!(last(&user, &notes), "first");
+}
+
+// A task's run in a project.
+
+/// The task `dev`, a server, and `build`, which restarts it, in the project `name`.
+fn tasks(user: &User, name: &str) {
+    let file = user.project_file(name);
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(
+        "\n[tasks.dev]\nline = \"sleep 300\"\nserve = true\n\n[tasks.build]\n\
+         line = \"git status\"\nthen = { restart = [\"dev\"] }\n",
+    );
+    std::fs::write(&file, text).unwrap();
+}
+
+/// The runs of `dev` that go on: each one's project and id.
+fn servers(user: &User) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = ["app", "kit"]
+        .iter()
+        .flat_map(|name| {
+            user.call("run.list", json!({"project": name})).unwrap()["commands"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .filter(|run| run["name"] == "dev" && run["state"] == "running")
+        .map(|run| {
+            (
+                run["project"].as_str().unwrap().to_owned(),
+                run["run"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_served_task_of_two_projects_is_one_server_in_each() {
+    let user = user();
+    tasks(&user, "app");
+    tasks(&user, "kit");
+    let (_, mcp) = bot(&user, json!(["app", "kit"]));
+
+    for project in ["app", "kit", "kit"] {
+        passed(&mcp.call("run", json!({"task": "dev", "project": project})));
+    }
+
+    let projects: Vec<String> = servers(&user).into_iter().map(|(of, _)| of).collect();
+    assert_eq!(projects, ["app", "kit"]);
+}
+
+#[test]
+fn a_run_of_a_bot_in_a_project_is_started_again_there() {
+    let user = user();
+    tasks(&user, "kit");
+    let (_, mcp) = bot(&user, json!(["app", "kit"]));
+    passed(&mcp.call("run", json!({"task": "dev", "project": "kit"})));
+    let first = servers(&user);
+
+    // The user's "run again".
+    let again = user
+        .call("run.restart", json!({"run": first[0].1}))
+        .unwrap()["run"]
+        .clone();
+    assert_eq!(again["project"], "kit");
+    let second = servers(&user);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].1, again["run"].as_str().unwrap());
+    // A task that restarts it.
+    let built = mcp.call("run", json!({"task": "build", "project": "kit"}));
+    assert!(passed(&built).contains("Restarted dev"), "{}", built.text);
+    let third = servers(&user);
+    assert_eq!(third.len(), 1, "{third:?}");
+    assert_ne!(third[0].1, second[0].1);
 }
 
 // Every tool of a bot.

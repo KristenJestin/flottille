@@ -1252,7 +1252,7 @@ pub async fn checked_in(
     from: &Path,
     words: &[String],
 ) -> Result<Vec<CheckedIn>, String> {
-    use crate::message_checks::{makes_no_commit, pushes};
+    use crate::message_checks::{commits_after_all, makes_no_commit, pushes};
     let mut found: Vec<CheckedIn> = Vec::new();
     let gits: Vec<_> = crate::gate::gits(own, from, words)
         .into_iter()
@@ -1276,8 +1276,13 @@ pub async fn checked_in(
     let scope = scope_of(daemon, bot).unwrap_or(Scope::All);
     let env = crate::runs::environment(daemon, own, ".").map_err(unread)?;
     for git in gits {
-        // Its folder says nothing of a commit another program or a variable leads elsewhere.
-        let astray = !pushes(&git) && crate::commit_checks::doubt(&git).is_some();
+        // Its folder says nothing of a commit or a push another program, an option or a variable
+        // leads elsewhere.
+        let astray = match pushes(&git) {
+            true => crate::commit_checks::pushes_elsewhere(&git),
+            false if !commits_after_all(&git, &env).await => continue,
+            false => crate::commit_checks::doubt(&git).is_some(),
+        };
         let at = real(&git.folder);
         let within = |at: &Path| {
             loaded
@@ -1319,13 +1324,18 @@ pub async fn checked_in(
                 .map(|project| crate::place::Place::main(project, project.folder.clone()))
         });
         let Some(place) = place else {
-            // It may be the project whose file cannot be read, whose checks would not run.
-            if let Some(invalid) = loaded.invalid.first() {
+            // It may be the project of its scope whose file cannot be read, whose checks would not
+            // run.
+            if let Some(invalid) = loaded
+                .invalid
+                .iter()
+                .find(|invalid| scope.covers(&invalid.name))
+            {
                 return Err(unread(invalid.to_string()));
             }
             if astray {
                 return Err(format!(
-                    "refused: Flottille cannot tell which project this git line commits in, so \
+                    "refused: Flottille cannot tell which project this git line works in, so \
                      its checks cannot run: give run its project, one of {}; {NOTHING}",
                     projects_in(daemon, &scope).join(", ")
                 ));

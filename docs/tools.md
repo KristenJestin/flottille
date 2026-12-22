@@ -2744,11 +2744,13 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   they name none. A bot has no change of its own: `review {start}` alone is refused. `run` with
   `project` runs in that project's main checkout, a `task` always in a project; a line that names
   none stays in the bot's own folder. `run_status` takes `project` (and `machine`) for a run of
-  another machine, whose answer says so.
+  another machine, as its answer and every later message of it say. A run started again runs in the
+  project it ran in, and a server of the same task is one in each project. A review asked of
+  another machine runs on the bot's provider, or that machine's own when it lacks it.
 - **A git line of a bot is checked as its project's**: the message checks, the commit checks and
   the branch format are those of the project whose workspace or checkout git works in (a worktree
   made elsewhere is its repository's), run there; else of the only project of the scope; none in a
-  folder of no project. A commit whose folder cannot be told (`--git-dir`, `xargs git`) is refused
+  folder of no project. A commit or a push whose folder cannot be told (`--git-dir`, `xargs git`) is refused
   while the scope has several, asking for `project`.
 - **`fs_read`, `fs_list` and `search` take `project` too** (#2130, `docs/bots.md`, "Reading is
   not work"), or a full path in a project of the scope (`~` is the home; of nested projects, the

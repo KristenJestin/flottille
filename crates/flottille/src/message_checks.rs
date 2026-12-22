@@ -152,6 +152,23 @@ pub(crate) fn pushes(git: &gate::Git) -> bool {
     command_of(git) == Some("push")
 }
 
+/// Whether a git command that may commit, its alias read as the checks read it, makes none after
+/// all: a command of git's this file does not know. `env` is the run's.
+pub(crate) async fn commits_after_all(git: &gate::Git, env: &Env) -> bool {
+    if git.hidden {
+        return true;
+    }
+    match unaliased(git.words.clone(), &git.folder, env).await {
+        Ok(words) => {
+            words != git.words
+                || command_of(git).is_some_and(|command| {
+                    ["commit", "merge", "commit-tree", "revert"].contains(&command)
+                })
+        }
+        Err(_) => true,
+    }
+}
+
 /// Each git command the line `words`, run in `from`, runs that may make a commit.
 pub(crate) fn committing(place: &Place, from: &Path, words: &[String]) -> Vec<gate::Git> {
     let mut gits = gate::gits(place, from, words);

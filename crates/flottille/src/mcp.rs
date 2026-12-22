@@ -5080,6 +5080,19 @@ async fn perform_watched(
     outcome
 }
 
+/// The answer of a run as its agent reads it: a bot of another machine follows it here.
+fn read_there(daemon: &Daemon, grant: &Grant, outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Done(text) => Outcome::Done(crate::across::run_said(
+            daemon,
+            &grant.agent,
+            &grant.place.project,
+            text,
+        )),
+        other => other,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn performed_once(
     daemon: &Arc<Daemon>,
@@ -5100,7 +5113,7 @@ async fn performed_once(
         // An accepted request's `first` is the words the user read (`approvals`).
         "connections" => crate::extensions::family_call(daemon, args, first, &grant.place).await,
         "run" => {
-            runs::run(
+            let outcome = runs::run(
                 daemon,
                 &grant.agent,
                 &grant.place,
@@ -5109,9 +5122,13 @@ async fn performed_once(
                 first,
                 cancelled,
             )
-            .await
+            .await;
+            read_there(daemon, grant, outcome)
         }
-        "run_status" => runs::run_status(daemon, &grant.agent, args).await,
+        "run_status" => {
+            let outcome = runs::run_status(daemon, &grant.agent, args).await;
+            read_there(daemon, grant, outcome)
+        }
         "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),

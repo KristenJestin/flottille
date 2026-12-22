@@ -847,6 +847,7 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
         daemon,
         &project,
         session,
+        &session.provider,
         Launch {
             workspace: workspace_name,
             round,
@@ -881,6 +882,7 @@ fn launch_pilot(
     daemon: &Arc<Daemon>,
     project: &flottille_core::project::Project,
     session: &Agent,
+    provider: &str,
     launch: Launch,
 ) -> std::result::Result<Value, Failure> {
     let Launch {
@@ -895,7 +897,7 @@ fn launch_pilot(
         pull,
     } = launch;
     let instructions = instructions_of(daemon, "pilot", None)?;
-    let slot = slot(daemon, project, session, "pilot")?;
+    let slot = slot(daemon, project, provider, "pilot")?;
     let title = match &pull {
         Some(pull) => format!("Review of pull request #{}", pull.number),
         None => format!("Review, round {round}"),
@@ -975,11 +977,11 @@ fn launch_pilot(
 }
 
 /// The review of a pull request the caller asked for, or why not: said before any agent starts.
-/// `project` is the caller's, or the one a bot named. The pull request is read on its forge and
+/// `project` is the caller's, or the one a bot named, `provider` that of a bot of another machine. The pull request is read on its forge and
 /// fetched into a place of its own; the findings go to the caller, and nothing is posted.
 async fn start_pull(
     daemon: &Arc<Daemon>,
-    project: &str,
+    (project, provider): (&str, Option<&str>),
     caller: &Agent,
     number: u64,
     repository: Option<&str>,
@@ -1004,7 +1006,8 @@ async fn start_pull(
             caller.id
         )));
     }
-    let Some(_starting) = Starting::take(&format!("{}#{number}", caller.id)) else {
+    let Some(_starting) = Starting::take(&format!("{}/{}#{number}", caller.id, project.name))
+    else {
         return Err(Failure::refused(format!(
             "a review of pull request #{number} runs already: its findings come as a delivery"
         )));
@@ -1024,6 +1027,7 @@ async fn start_pull(
     }
     if of_pull_requests(daemon)?.iter().any(|review| {
         review.state == "running"
+            && review.project == project.name
             && review.pull.as_ref().is_some_and(|pull| {
                 pull.number == number && repository.is_none_or(|path| path == pull.repository)
             })
@@ -1032,6 +1036,10 @@ async fn start_pull(
             "a review of pull request #{number} runs already: its findings come as a delivery"
         )));
     }
+    let provider = match crate::across::is_stand_in(&caller.id) {
+        true => provider_there(daemon, &project, provider)?,
+        false => caller.provider.clone(),
+    };
     let prepared = pull_request::prepare(daemon, &project, number, repository, from).await?;
     let (folder, place) = (
         PathBuf::from(&prepared.pull.folder),
@@ -1054,6 +1062,7 @@ async fn start_pull(
                 daemon,
                 &project,
                 caller,
+                &provider,
                 Launch {
                     workspace: String::new(),
                     round: 1,
@@ -1072,6 +1081,27 @@ async fn start_pull(
         pull_request::remove(&folder, &place).await;
     }
     started
+}
+
+/// The provider of a review asked by a bot of another machine: the bot's, `asked`, when this
+/// machine has it ready, else this machine's for the project.
+fn provider_there(
+    daemon: &Daemon,
+    project: &flottille_core::project::Project,
+    asked: Option<&str>,
+) -> std::result::Result<String, Failure> {
+    let choose = |provider: Option<&str>| {
+        let asked = providers::Asked {
+            provider: provider.map(str::to_owned),
+            model: None,
+            effort: None,
+        };
+        providers::choose(daemon, project, asked).map(|(provider, _)| provider.name.to_owned())
+    };
+    match asked.map(|asked| choose(Some(asked))) {
+        Some(Ok(provider)) => Ok(provider),
+        _ => choose(None),
+    }
 }
 
 async fn git_line(folder: &std::path::Path, args: &[&str]) -> Option<String> {
@@ -1133,12 +1163,12 @@ pub async fn close_left_at_start(daemon: &Daemon) {
 }
 
 /// The model an agent of the review runs on: its slot in the project or in Review's tab, else
-/// the session's provider, on its strongest model (a size smaller for the verifier) once it said
+/// the session's provider (`own`), on its strongest model (a size smaller for the verifier) once it said
 /// what it offers. The pilot runs as the strongest.
 fn slot(
     daemon: &Daemon,
     project: &flottille_core::project::Project,
-    session: &Agent,
+    own: &str,
     pass: &str,
 ) -> std::result::Result<providers::Asked, Failure> {
     if pass != "pilot" {
@@ -1160,25 +1190,13 @@ fn slot(
             });
         }
     }
-    // A bot of another machine says no provider: this one's for the project is taken.
-    let own = match crate::across::is_stand_in(&session.id) {
-        true => {
-            let any = providers::Asked {
-                provider: None,
-                model: None,
-                effort: None,
-            };
-            providers::choose(daemon, project, any)?.0.name.to_owned()
-        }
-        false => session.provider.clone(),
-    };
-    let provider = providers::get(&own);
+    let provider = providers::get(own);
     let model = provider.and_then(|provider| match pass {
         VERIFIER => smaller(daemon, provider),
         _ => strongest(daemon, provider),
     });
     Ok(providers::Asked {
-        provider: Some(own),
+        provider: Some(own.to_owned()),
         model,
         effort: None,
     })
@@ -1671,6 +1689,9 @@ struct ToolCall {
     /// With `pull_request`: a commit of it, the review reading what comes after.
     #[serde(default)]
     from: Option<String>,
+    /// With `pull_request`, said by the machine of a bot of another: the bot's provider.
+    #[serde(default)]
+    provider: Option<String>,
     #[serde(default)]
     pass: Option<String>,
     #[serde(default)]
@@ -1749,7 +1770,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
                 let number = asked.pull_request.unwrap_or_default();
                 start_pull(
                     &daemon,
-                    &grant.place.project,
+                    (&grant.place.project, asked.provider.as_deref()),
                     &caller,
                     number,
                     asked.repository.as_deref(),
@@ -1913,7 +1934,12 @@ async fn run_pass(
     if let Some(brief) = brief.filter(|brief| !brief.trim().is_empty()) {
         text.push_str(&format!("\n\nFrom the pilot of the review:\n\n{brief}"));
     }
-    let slot = slot(daemon, &project, &session, &pass).map_err(|failure| failure.message)?;
+    // A bot of another machine has none of its own here: its pilot runs on the one it asked.
+    let own = match crate::across::is_stand_in(&session.id) {
+        true => &pilot.provider,
+        false => &session.provider,
+    };
+    let slot = slot(daemon, &project, own, &pass).map_err(|failure| failure.message)?;
     let child = super::launch(
         daemon,
         &EXTENSION,

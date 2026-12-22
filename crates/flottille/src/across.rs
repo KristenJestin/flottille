@@ -5462,18 +5462,26 @@ pub(crate) async fn forward_in_project(
     if let Some(args) = args.as_object_mut() {
         args.remove("machine");
     }
-    let outcome = older_project(forward_to(daemon, grant, tool, &args, aim).await, name);
-    match outcome {
-        // The run is that machine's: its id is read there.
-        Outcome::Done(text) if matches!(tool, "run" | "run_status") => {
-            Outcome::Done(run_there(&text, project, name))
-        }
-        other => other,
+    // A review runs on its bot's provider: that machine knows none of it.
+    if tool == REVIEW
+        && let Ok(Some(caller)) = daemon.read(|store| store.agent(&grant.agent))
+    {
+        args["provider"] = json!(caller.provider);
+    }
+    older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+}
+
+/// What `agent` is told of a run of its in the project `project` of this machine, `text`: a bot of
+/// another machine reads it here, so each `run_status` it is told names both.
+pub(crate) fn run_said(daemon: &Daemon, agent: &str, project: &str, text: String) -> String {
+    match own_name(daemon) {
+        Some(own) if is_stand_in(agent) && !project.is_empty() => run_there(&text, project, &own),
+        _ => text,
     }
 }
 
-/// The answer `text` of a run on the machine `name`, in its project `project`, each `run_status` it
-/// says how to call naming both; a cut result, kept here, is read here.
+/// What is said of a run on the machine `name`, in its project `project`, each `run_status` it
+/// says how to call naming both; a cut result, kept on its bot's machine, is read there.
 fn run_there(text: &str, project: &str, name: &str) -> String {
     const CALL: &str = "run_status {\"run\": \"";
     let mut said = String::new();
@@ -5498,6 +5506,7 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
     match outcome {
         Outcome::Refused(text) | Outcome::Failed(text)
             if text.contains("unknown field `project`")
+                || text.contains("unknown field `provider`")
                 || text.contains("unknown field `launch`")
                 || text.contains("unknown field `in_project`")
                 // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.

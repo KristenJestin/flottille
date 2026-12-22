@@ -632,17 +632,23 @@ pub async fn run(
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    if serve
-        && let Some(going) = daemon
-            .mcp
-            .runs
-            .runs
-            .lock()
-            .unwrap()
-            .values()
-            .find(|g| g.run.agent.as_deref() == Some(agent) && g.run.name == name)
-            .cloned()
-    {
+    // Read before it is described, which takes the same lock: held across it, the daemon waits
+    // on itself for ever.
+    let joined = daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .find(|g| {
+            // A bot has a server of the same name in each project.
+            g.run.agent.as_deref() == Some(agent)
+                && g.run.project == place.project
+                && g.run.name == name
+        })
+        .cloned();
+    if serve && let Some(going) = joined {
         if notify {
             notify_when_ready(daemon, &going);
         }
@@ -2195,9 +2201,13 @@ fn mark_ready(daemon: &Arc<Daemon>, going: &Going) {
             agent,
             "command-ready",
             Some(id),
-            &format!(
-                "run {}: {name} is ready{again}{at} (read it with run_status {{\"run\": \"{}\"}}).",
-                run.id, run.id
+            &there(
+                daemon,
+                run,
+                format!(
+                    "run {}: {name} is ready{again}{at} (read it with run_status {{\"run\": \"{}\"}}).",
+                    run.id, run.id
+                ),
             ),
             approval::URGENT,
         );
@@ -2235,10 +2245,14 @@ fn mark_down(daemon: &Arc<Daemon>, going: &Going, why: &str) {
                 run.id,
                 going.turns.fetch_add(1, Ordering::SeqCst)
             )),
-            &format!(
-                "run {id}: {name} stopped answering{at} (it still runs): {why}. Its last lines: \
-                 run_status {{\"run\": \"{id}\"}}",
-                id = run.id
+            &there(
+                daemon,
+                run,
+                format!(
+                    "run {id}: {name} stopped answering{at} (it still runs): {why}. Its last \
+                     lines: run_status {{\"run\": \"{id}\"}}",
+                    id = run.id
+                ),
             ),
             approval::URGENT,
         );
@@ -2448,7 +2462,7 @@ fn tell_end(daemon: &Arc<Daemon>, going: &Going, end: End, output: &str, missed:
         && !going.untold.load(Ordering::SeqCst)
         && let Some(agent) = &run.agent
     {
-        let body = ended_text(daemon, going, end, output, missed);
+        let body = there(daemon, run, ended_text(daemon, going, end, output, missed));
         deliveries::deliver(
             daemon,
             agent,
@@ -2751,7 +2765,7 @@ async fn restart(
 ) -> Result<(Run, Option<String>), String> {
     let _restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
-    // A bot's run is of no project.
+    // A bot's run may be of no project.
     let project = match old.project.is_empty() && old.agent.is_some() {
         true => None,
         false => Some(projects::load_project(daemon, &old.project).map_err(|f| f.message)?),
@@ -2767,7 +2781,13 @@ async fn restart(
         .as_ref()
         .map(|agent| crate::mcp::grant_of(daemon, agent))
     {
-        Some(Ok(grant)) => grant.place,
+        // A bot has no project of its own: what it ran in one runs again there.
+        Some(Ok(grant)) => match &project {
+            Some(project) if grant.place.project.is_empty() => {
+                Place::main(project, project.folder.clone())
+            }
+            _ => grant.place,
+        },
         // Nobody asked for it at the daemon's start: an ended agent's place that is gone never
         // becomes the project's main folder.
         Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => return Err(why),
@@ -3019,6 +3039,7 @@ async fn restart(
             old.line,
             old.id
         );
+        let body = there(daemon, old, body);
         // Its own id: the first run's end may already have been delivered, or a second restart
         // of it told.
         deliveries::deliver(
@@ -4339,6 +4360,7 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
             run.id,
             time_said(run.ended_at.unwrap_or(run.started_at)),
         );
+        let body = there(&daemon, &run, body);
         deliveries::deliver(
             &daemon,
             &owner.id,
@@ -4350,10 +4372,31 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
     }
 }
 
-/// The call of `run` that starts the run again: its task with its values, or its line.
+/// What the agent of `run` is told of it, `text`: a bot of another machine reads it on this one.
+fn there(daemon: &Daemon, run: &Run, text: String) -> String {
+    match &run.agent {
+        Some(agent) => crate::across::run_said(daemon, agent, &run.project, text),
+        None => text,
+    }
+}
+
+/// The call of `run` that starts the run again: its task with its values, or its line, in the
+/// project a bot named, on this machine when the bot is another's.
 fn run_again(daemon: &Daemon, run: &Run) -> String {
+    let mut said = String::new();
+    if let Some(agent) = &run.agent
+        && !run.project.is_empty()
+    {
+        let away = crate::across::is_stand_in(agent);
+        if away || crate::bots::is_bot(daemon, agent) {
+            said.push_str(&format!(", \"project\": {}", json!(run.project)));
+        }
+        if away && let Some(own) = crate::across::own_name(daemon) {
+            said.push_str(&format!(", \"machine\": {}", json!(own)));
+        }
+    }
     let Some(name) = &run.name else {
-        return format!("{{\"line\": {}}}", json!(run.line));
+        return format!("{{\"line\": {}{said}}}", json!(run.line));
     };
     let params: Map<String, Value> = daemon
         .read(|store| store.run_params(&run.id))
@@ -4367,9 +4410,9 @@ fn run_again(daemon: &Daemon, run: &Run) -> String {
         .map(|(key, value)| format!("{}: {value}", json!(key)))
         .collect();
     match values.is_empty() {
-        true => format!("{{\"task\": {}}}", json!(name)),
+        true => format!("{{\"task\": {}{said}}}", json!(name)),
         false => format!(
-            "{{\"task\": {}, \"params\": {{{}}}}}",
+            "{{\"task\": {}, \"params\": {{{}}}{said}}}",
             json!(name),
             values.join(", ")
         ),
