@@ -1436,3 +1436,37 @@ fn a_child_whose_login_expired_waits_for_the_user_before_its_parent_s_messages_g
     .unwrap();
     prompted(&user, &["try again please"]);
 }
+
+#[test]
+fn a_parent_s_denial_leaves_a_child_whose_login_expired_waiting_for_the_user() {
+    let user = user();
+    let (lead_id, lead) = lead(&user);
+    let child = launch(&lead, "signed out", "read the settings");
+    let worker = titled(&user, "signed out");
+    eventually("the child's first turn", || state(&user, &child) == "idle");
+    let number = held(worker.call("fs_read", json!({"path": ".env"})));
+    ok(lead.call(
+        "agent_send",
+        json!({"agent_id": child, "message": "LOGIN-GOES now"}),
+    ));
+    eventually("the child's login line", || {
+        show(&user, &child)["agent"]["state_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("login expired"))
+    });
+
+    ok(lead.call(
+        "approval_answer",
+        json!({"request_id": number, "decision": "deny", "why": "not needed for this task"}),
+    ));
+
+    // Long enough for a process to start and take a prompt, were one started.
+    std::thread::sleep(Duration::from_millis(1500));
+    never_prompted(&user, "not needed for this task");
+    user.call(
+        "agent.send",
+        json!({"agent": lead_id, "message": "signed in again"}),
+    )
+    .unwrap();
+    prompted(&user, &["not needed for this task"]);
+}

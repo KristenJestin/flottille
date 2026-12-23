@@ -1324,6 +1324,10 @@ fn store_answer_with(
         return;
     }
     deliveries::ring(daemon, &request.agent);
+    // The user's own answer: a parent's denial leaves a session signed out waiting for them.
+    if request.held_by == approval::USER && request.decision.is_some() {
+        crate::agents::wake_the_signed_out(daemon, &request.agent);
+    }
 }
 
 /// At start: a request allowed whose answer was never stored was being performed by a daemon

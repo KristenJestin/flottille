@@ -5,6 +5,7 @@
 use crate::common;
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use serde_json::{Value, json};
 
 /// What Claude Code 2.1.325 says with no login, as the bridge fails the prompt with it (seen on a
@@ -295,6 +296,51 @@ fn a_waiting_message_sent_now_wakes_a_session_that_was_signed_out() {
     let events = events_until(&user, &id, released, &["agent.turn_ended", "agent.failed"]);
     assert_eq!(events.last().unwrap()["data"]["stop_reason"], "end_turn");
     assert_eq!(show(&user, &id)["state_reason"], Value::Null);
+}
+
+/// A session signed out with a request held, which the user answers with `method` once signed in
+/// again: the agent takes the answer, `said`, with nothing more from them.
+fn answered_after_the_sign_in(method: &str, said: &str) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "check", "error": EXPIRED, "times": 1}]}));
+    project(&user);
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, &["agent.turn_ended", "agent.failed"]);
+    let (url, authorization) = server_of(&user, 0);
+    let note = user.path("elsewhere/note.txt");
+    let held = Mcp::initialize(&url, &authorization).call(
+        "fs_write",
+        json!({"path": note.to_str().unwrap(), "content": "written\n"}),
+    );
+    assert!(held.text.contains("request #"), "{}", held.text);
+    let request = user.call("approval.list", json!({})).unwrap()["requests"][0].clone();
+    let sent = user
+        .call("agent.send", json!({"agent": id, "message": "check"}))
+        .unwrap();
+    let after = sent["after"].as_u64().unwrap();
+    let events = events_until(&user, &id, after, &["agent.released", "agent.failed"]);
+    let released = events.last().unwrap()["seq"].as_u64().unwrap();
+    assert_eq!(show(&user, &id)["state_reason"], LOGIN_LINE);
+
+    user.call(method, json!({"number": request["number"]}))
+        .unwrap();
+
+    let events = events_until(&user, &id, released, &["agent.turn_ended", "agent.failed"]);
+    assert_eq!(events.last().unwrap()["data"]["stop_reason"], "end_turn");
+    let prompts = user.received_requests("session/prompt");
+    let last = prompts.last().unwrap()["params"]["prompt"].to_string();
+    assert!(last.contains(said), "{last}");
+    assert_eq!(show(&user, &id)["state_reason"], Value::Null);
+}
+
+#[test]
+fn a_request_allowed_wakes_a_session_that_was_signed_out() {
+    answered_after_the_sign_in("approval.approve", "was approved by the user");
+}
+
+#[test]
+fn a_request_denied_wakes_a_session_that_was_signed_out() {
+    answered_after_the_sign_in("approval.deny", "was refused by the user");
 }
 
 /// What the session's state line says when Codex's login is gone.

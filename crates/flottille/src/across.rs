@@ -2063,6 +2063,7 @@ fn delivered(
     }
     stored(daemon, &deliver, id)?;
     if decided {
+        crate::agents::wake_the_signed_out(daemon, &deliver.agent);
         let state = match deliver.ended {
             true => "refused",
             false => "started",
@@ -7680,6 +7681,7 @@ fn delivered_answer(
         pictures,
     )
     .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    crate::agents::wake_the_signed_out(daemon, &deliver.agent);
     Ok(json!({}))
 }
 

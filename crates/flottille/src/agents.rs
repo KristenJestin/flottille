@@ -1987,9 +1987,9 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
 }
 
 /// Whether the agent's login is gone (`turn_failures`): what is queued for it waits, started on
-/// nothing, until the user writes to it, answers it or writes to its root
-/// (`wake_the_signed_out`). A process would
-/// only fail the same way, and a parent writing back at once would loop.
+/// nothing, until the user writes to it, answers it (a question, a request held for them) or
+/// writes to its root (`wake_the_signed_out`). A process would only fail the same way, and a
+/// parent writing back at once would loop.
 fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
     daemon
         .read(|store| store.agent(id))
@@ -2006,15 +2006,16 @@ fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
 
 /// The user gave `id` their words, a message or the answer to a question: what every way to do so
 /// owes the session, once they are stored.
-fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
+pub(crate) fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
     crate::subscriptions::user_wrote(daemon, id);
     wake_the_signed_out(daemon, id);
     crate::incidents::user_wrote(daemon, id);
 }
 
-/// The user wrote to `root`: they may have signed in again. It and the agents of its tree that
-/// wait on a login gone lose that line and are rung, to take what waits for them.
-fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
+/// The user wrote to `root`, or answered a request it made: they may have signed in again. It and
+/// the agents of its tree that wait on a login gone lose that line and are rung, to take what
+/// waits for them.
+pub(crate) fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
     let tree = daemon
         .read(|store| store.agent(root))
         .ok()
