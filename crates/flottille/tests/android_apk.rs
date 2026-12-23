@@ -325,7 +325,19 @@ fn the_version_code_always_rises() {
 
 #[test]
 fn a_version_the_code_cannot_hold_fails_the_build() {
-    for version in ["0.4.100", "0.100.0", "not-a-version", "0.4"] {
+    // Past 2999 builds of one version, two would share a code and a phone refuse the second: the
+    // release build of a beta, a line's candidate and a next version stop before it.
+    assert!(code("0.4.1-beta.2998") < code("0.4.1-beta.2999"));
+    assert!(code("0.4.1-beta.2999") < code("0.4.1-rc.1"));
+    for version in [
+        "0.4.100",
+        "0.100.0",
+        "not-a-version",
+        "0.4",
+        "0.4.1-beta.3000",
+        "0.4.1-rc.3000",
+        "0.5.0-next.3000",
+    ] {
         let output = Command::new("bash")
             .arg(tool("apps/android/version-code.sh"))
             .arg(version)
@@ -334,4 +346,57 @@ fn a_version_the_code_cannot_hold_fails_the_build() {
         assert!(!output.status.success(), "{version} is refused");
         assert!(output.stdout.is_empty(), "{version}: no code is printed");
     }
+}
+
+#[test]
+fn an_apk_signed_with_another_key_is_never_published() {
+    // The print of the certificate every published APK carries. A phone installs no update of
+    // another key, and one that is out can only be uninstalled, its pairing with it.
+    let print = "2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed";
+    let sign = job(".github/workflows/ci.yml", "android-sign");
+    let signing = step(&sign, "Sign the APK");
+    assert!(
+        signing.contains(&format!("CERTIFICATE_SHA256: {print}")),
+        "{signing}"
+    );
+    let check = signing
+        .find("grep -q \"certificate SHA-256 digest: $CERTIFICATE_SHA256$\"")
+        .unwrap_or_else(|| panic!("the print is compared: {signing}"));
+    let signed = signing.find("sign --v4-signing-enabled").unwrap();
+    assert!(signed < check, "{signing}");
+    assert!(signing[check..].contains("exit 1"), "{signing}");
+}
+
+#[test]
+fn a_release_is_where_an_installed_app_looks_for_it() {
+    // What `Update.kt` holds, in every phone that has the app: the release publishes it so.
+    let app = read("apps/android/app/src/main/java/org/flottille/app/Update.kt");
+    for held in [
+        "https://api.github.com/repos/KristenJestin/flottille/releases?per_page=100",
+        "\"v$version\"",
+        "\"flottille-$version.apk\"",
+    ] {
+        assert!(app.contains(held), "the app holds {held}");
+    }
+    // The name of the APK: made unsigned under it, signed under it, attached as it is.
+    let built = read("apps/android/apk.sh");
+    assert!(built.contains("flottille-$version-unsigned.apk"), "{built}");
+    let sign = job(".github/workflows/ci.yml", "android-sign");
+    assert!(
+        sign.contains("signed=signed/${name%-unsigned.apk}.apk"),
+        "{sign}"
+    );
+    let publish = job(".github/workflows/ci.yml", "publish");
+    assert!(publish.contains("android/flottille-*.apk"), "{publish}");
+    // The tag: `v` and the version.
+    let build = job(".github/workflows/ci.yml", "build");
+    assert!(build.contains("tag=\"v$version\""), "{build}");
+}
+
+#[test]
+fn the_app_asks_to_install_its_own_update_and_says_why() {
+    let manifest = read("apps/android/app/src/main/AndroidManifest.xml");
+    let asked = "android.permission.REQUEST_INSTALL_PACKAGES";
+    assert_eq!(manifest.matches(asked).count(), 1, "{manifest}");
+    assert!(read("docs/remote.md").contains("REQUEST_INSTALL_PACKAGES"));
 }

@@ -810,6 +810,9 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The print of the release key's certificate, which every published APK carries: a phone
+          # installs no update signed with another key.
+          CERTIFICATE_SHA256: 2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed
         run: |
           shopt -s nullglob
           apks=(unsigned/flottille-*-unsigned.apk)
@@ -829,7 +832,11 @@ jobs:
             signed=signed/${name%-unsigned.apk}.apk
             "$apksigner" sign --v4-signing-enabled false --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$signed" "$unsigned"
-            "$apksigner" verify "$signed"
+            certificates=$("$apksigner" verify --print-certs "$signed")
+            if ! grep -q "certificate SHA-256 digest: $CERTIFICATE_SHA256$" <<< "$certificates"; then
+              echo "::error::$signed is signed with another key than the installed apps': no phone could install this update (docs/releases.md, \"The version\")."
+              exit 1
+            fi
           done
           echo "::notice::signed with the release key."
       - uses: actions/upload-artifact@v4
