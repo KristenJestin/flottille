@@ -872,6 +872,14 @@ fn github_input(name: &str, input: &Yaml) -> String {
     }
 }
 
+/// The commit a run is for, by its short hash; nothing when the forge said none.
+fn at(hash: &Value) -> String {
+    match hash.as_str().filter(|hash| !hash.is_empty()) {
+        Some(hash) => format!(" at {}", hash.chars().take(7).collect::<String>()),
+        None => String::new(),
+    }
+}
+
 /// A state as words: `IN_PROGRESS` is `in progress`.
 fn worded(state: &str) -> String {
     state.to_lowercase().replace('_', " ")
@@ -930,6 +938,7 @@ async fn bitbucket_runs(
             if let Some(on) = bitbucket::pipeline_branch(p) {
                 line.push_str(&format!(", on {on}"));
             }
+            line.push_str(&at(&p["target"]["commit"]["hash"]));
             if p["build_number"]
                 .as_u64()
                 .is_some_and(|n| mine.contains(&n))
@@ -1018,10 +1027,16 @@ async fn bitbucket_view(forge: &Forge, context: &str, run: u64, path: &str) -> O
     let Forge::Bitbucket { owner, name, .. } = forge else {
         unreachable!("a Bitbucket repository")
     };
-    let on = match seen["pipeline"]["target"]["ref_name"].as_str() {
+    // `bkt pipeline view` says neither the branch nor the commit: the API's own page does.
+    let page = match seen["pipeline"]["uuid"].as_str() {
+        Some(uuid) => page_of(forge, context, uuid).await,
+        None => None,
+    };
+    let pipeline = page.as_ref().unwrap_or(&seen["pipeline"]);
+    let on = match bitbucket::pipeline_branch(pipeline) {
         Some(on) => format!(" on {on}"),
         None => String::new(),
-    };
+    } + &at(&pipeline["target"]["commit"]["hash"]);
     Outcome::Done(super::masked(&format!(
         "The steps of the run #{run} of {}{on}, https://bitbucket.org/{owner}/{name}/pipelines/results/{run}:\n{}\n\
          Read a step's log with forge {{\"action\": \"run_logs\", \"repository\": {}, \"run\": \
@@ -1244,16 +1259,23 @@ fn started_elsewhere(run: &str, slug: &str, asked: &str, on: &str, stopped: Outc
 async fn number_of(forge: &Forge, context: &str, said: &str) -> Option<u64> {
     let uuid = said
         .split_whitespace()
-        .find(|word| word.starts_with('{') && word.ends_with('}') && word.len() > 2)
-        .filter(|uuid| {
-            uuid.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "{}-".contains(c))
-        })?;
+        .find(|word| word.starts_with('{') && word.ends_with('}') && word.len() > 2)?;
+    page_of(forge, context, uuid).await?["build_number"].as_u64()
+}
+
+/// The pipeline `uuid` as Bitbucket's API gives it; none when the read failed. Only what a uuid is
+/// made of goes to the command line.
+async fn page_of(forge: &Forge, context: &str, uuid: &str) -> Option<Value> {
     let path = format!("{}/pipelines/{uuid}", bitbucket::cloud_repository(forge));
-    bitbucket::json(&["api", &path, "--context", context])
-        .await
-        .ok()?["build_number"]
-        .as_u64()
+    let named = uuid
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "{}-".contains(c));
+    match named {
+        true => bitbucket::json(&["api", &path, "--context", context])
+            .await
+            .ok(),
+        false => None,
+    }
 }
 
 /// `stop` on Bitbucket: the run's uuid, from `bkt pipeline view`, then the API's `stopPipeline`.
@@ -1294,8 +1316,8 @@ async fn github_runs(forge: &Forge, branch: Option<&str>, mine: &[u64]) -> Outco
         "--limit",
         &limit,
         "--json",
-        "databaseId,workflowName,status,conclusion,event,headBranch,createdAt,startedAt,\
-         updatedAt,url",
+        "databaseId,workflowName,status,conclusion,event,headBranch,headSha,createdAt,\
+         startedAt,updatedAt,url",
     ]);
     let runs = match gh_json(&args).await {
         Ok(runs) => runs,
@@ -1329,6 +1351,7 @@ async fn github_runs(forge: &Forge, branch: Option<&str>, mine: &[u64]) -> Outco
             if let Some(on) = run["headBranch"].as_str() {
                 line.push_str(&format!(", on {on}"));
             }
+            line.push_str(&at(&run["headSha"]));
             if run["databaseId"]
                 .as_u64()
                 .is_some_and(|n| mine.contains(&n))
@@ -1354,7 +1377,7 @@ async fn github_seen(forge: &Forge, run: u64) -> Result<Value, String> {
         "-R",
         &forge.gh_repository(),
         "--json",
-        "databaseId,workflowName,status,conclusion,headBranch,url,jobs",
+        "databaseId,workflowName,status,conclusion,headBranch,headSha,url,jobs",
     ])
     .await
 }
@@ -1389,7 +1412,7 @@ async fn github_view(forge: &Forge, run: u64, path: &str) -> Outcome {
     let on = match seen["headBranch"].as_str() {
         Some(on) => format!(" on {on}"),
         None => String::new(),
-    };
+    } + &at(&seen["headSha"]);
     Outcome::Done(super::masked(&format!(
         "The run {run} of {}, {}{on}: {}  {}\n{}\nRead a job's log with forge {{\"action\": \
          \"run_logs\", \"repository\": {}, \"run\": {run}, \"step\": <its name>}}.",

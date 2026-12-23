@@ -3245,6 +3245,93 @@ fn forge_list_answers_from_the_store_with_its_age_without_calling_gh() {
 }
 
 #[test]
+fn forge_list_fresh_reads_a_github_repository_again() {
+    let user = User::with_fake_agent()
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    fixture(&user);
+    let opened = |title: &str| one_pull_request(&user, stored_pull(title, "2026-10-01T10:00:00Z"));
+    opened("Add the login page");
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    // A workflow changed the repository since the last round.
+    opened("Opened by a workflow");
+    let (_, mcp) = agent_in(&user, None);
+
+    let kept = mcp.call("forge", json!({"action": "list", "repository": "api"}));
+    let fresh = mcp.call(
+        "forge",
+        json!({"action": "list", "repository": "api", "fresh": true}),
+    );
+
+    assert!(kept.text.contains("Add the login page"), "{}", kept.text);
+    assert!(
+        kept.text
+            .contains("s ago; \"fresh\": true reads it again):"),
+        "{}",
+        kept.text
+    );
+    assert!(!fresh.error, "{}", fresh.text);
+    assert!(
+        fresh.text.contains("Opened by a workflow"),
+        "{}",
+        fresh.text
+    );
+    assert!(!fresh.text.contains(" ago"), "{}", fresh.text);
+}
+
+#[test]
+fn forge_list_fresh_reads_a_bitbucket_repository_again() {
+    let user = User::with_fake_agent()
+        .with_fake_bkt()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    bitbucket_fixture(&user);
+    let mut known = cloud_pull(12, "app/login", "OPEN");
+    known["updated_on"] = "2026-10-01T10:00:00+00:00".into();
+    let page = "/repositories/acme/api/pullrequests";
+    let mut script = json!({
+        "contexts": contexts(),
+        "pulls": {"acme/api": [known]},
+        "checks": {"acme/api": {"12": []}},
+        "api": {
+            page: {"values": [known]},
+            format!("{page}/12"): {"participants": []},
+            format!("{page}/12/comments"): {"values": []},
+            format!("{page}/12/diffstat"): {"values": []}
+        }
+    });
+    user.bkt_script(script.clone());
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    // A pipeline opened one since the last round.
+    script["pulls"]["acme/api"] = json!([known, cloud_pull(14, "app/bump", "OPEN")]);
+    user.bkt_script(script);
+    let (_, mcp) = agent_in(&user, None);
+
+    let kept = mcp.call("forge", json!({"action": "list", "repository": "api"}));
+    let fresh = mcp.call(
+        "forge",
+        json!({"action": "list", "repository": "api", "fresh": true}),
+    );
+
+    assert!(kept.text.contains("- #12 open"), "{}", kept.text);
+    assert!(!kept.text.contains("#14"), "{}", kept.text);
+    assert!(
+        kept.text
+            .contains("s ago; \"fresh\": true reads it again):"),
+        "{}",
+        kept.text
+    );
+    assert!(!fresh.error, "{}", fresh.text);
+    assert!(
+        fresh.text.contains("- #14 open, app/bump into main"),
+        "{}",
+        fresh.text
+    );
+    assert!(!fresh.text.contains(" ago"), "{}", fresh.text);
+}
+
+#[test]
 fn forge_show_reads_live_and_the_store_is_updated() {
     let user = User::with_fake_agent()
         .with_fake_gh()
