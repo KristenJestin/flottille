@@ -7,9 +7,13 @@ use crate::common;
 use crate::remote_asks::offline;
 use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, machines_with, passed};
+use crate::remote_bot_writes::{
+    asked, cut_the_next_call, hold_the_next_write, is_held, release as let_write, store,
+    waiting_no_time,
+};
 use crate::remote_deliveries::{off, on, prompts_with, release, script};
 use crate::remote_launch::{
-    Machine, a_while, allowing, eventually, id_in, prompted, refused, server_user,
+    Machine, a_while, allowing, done, eventually, id_in, prompted, refused, server_user,
 };
 
 use common::mcp::{Mcp, server_of};
@@ -355,4 +359,60 @@ fn an_agent_on_another_machine_written_to_for_another_bot_keeps_the_bound() {
     }
     a_while();
     assert_eq!(modes(), ["full", "ask"]);
+}
+
+#[test]
+fn a_launch_found_again_keeps_the_bound_it_was_made_under() {
+    let (_hub, pc, server) = machines();
+    script(
+        &pc,
+        json!([{"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]}]),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (id, hers) = grace(&server);
+    server
+        .user
+        .call("bot.set", json!({"bot": id, "mode": "auto"}))
+        .unwrap();
+    lists(&hers, "Ada · pc · at rest");
+    pc.wait_for_offer("server", 12);
+    passed(&hers.call(
+        "bot_send",
+        json!({"bot": "Ada", "text": "Hold on: and mine."}),
+    ));
+    prompted(&pc, "and mine.");
+    eventually("her turn", || pc.agent(&ada)["state"] == "working");
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+
+    let launch = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "machine": "server", "project": "app", "title": "For Grace",
+            "brief": "Read at length."}),
+    );
+    let text = done(&launch);
+    assert!(text.contains("was cut before it answered"), "{text}");
+    eventually("the launch under way", || is_held(&server));
+    // The turn is over, and Ada in Full again, by the time the launch is found.
+    release(&pc);
+    eventually("the turn's end", || pc.agent(&ada)["state"] == "idle");
+    let_write(&server);
+
+    let known = || store(&pc).children_elsewhere().unwrap();
+    eventually("the launch found", || asked(&pc) == 0 && known().len() == 1);
+    let (found, _) = known().remove(0);
+    assert_eq!(found.asked["lent"]["mode"], "auto", "{found:?}");
+    let child = found.agent.unwrap();
+    for mode in ["ask", "full"] {
+        pc.user
+            .call("bot.set", json!({"bot": ada, "mode": mode}))
+            .unwrap();
+        let bound = if mode == "ask" { "ask" } else { "auto" };
+        eventually("the mode followed", || {
+            server.agent(&child)["gate_mode"] == bound
+        });
+    }
+    a_while();
+    assert_eq!(server.agent(&child)["gate_mode"], "auto");
 }
