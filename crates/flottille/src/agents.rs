@@ -1381,15 +1381,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             .as_ref()
             .map(|launched| (launched.extension, launched.kind)),
     );
-    // An extension's agent reads the change, not the rules it brings: the files of its place and
-    // the project's own rules are left out, and the extension gives what it must read (a review's
-    // standards read from the base branch).
-    let (files, skills, mut rules) = match &new.launched {
-        Some(_) => (
-            Vec::new(),
-            Vec::new(),
-            crate::rules::effective(&daemon.paths, project),
-        ),
+    // An extension's agent reads the change, not the rules it brings: the files of its place are
+    // left out, and the extension gives what it must read (a review's, the files of the base
+    // branch). What the user wrote for the project's agents reaches it as any other.
+    let rules = crate::rules::effective(&daemon.paths, project);
+    let (files, skills) = match &new.launched {
+        Some(_) => (Vec::new(), Vec::new()),
         None => (
             roles::project_files(&project.folder, &repositories),
             project
@@ -1397,12 +1394,8 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
                 .iter()
                 .map(|(name, skill)| (name.clone(), skill.description.clone()))
                 .collect(),
-            crate::rules::effective(&daemon.paths, project),
         ),
     };
-    if new.launched.is_some() {
-        rules.own.clear();
-    }
     // A session a bot launched works for the bot, which keeps About you: it talks to the user.
     let for_bot = new
         .launched_by
@@ -2392,6 +2385,15 @@ fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
         approval::BETWEEN_TURNS,
     );
     true
+}
+
+/// Whether the agent has ended or failed: nothing it asked for starts any more.
+pub(crate) fn has_ended(daemon: &Daemon, id: &str) -> bool {
+    daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| agent.state.is_final())
 }
 
 /// The user's words in the agent's last prompt, the turn its death cut.

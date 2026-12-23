@@ -122,6 +122,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("spec.amendment", Drive),
     ("spec.draft", Drive),
     ("review.start", Drive),
+    ("review.stop", Drive),
     ("review.list", Read),
     ("review.finding", Drive),
     ("review.show", Read),

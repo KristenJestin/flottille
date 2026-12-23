@@ -169,6 +169,9 @@ pub enum Command {
     Review {
         /// The session, by its id
         session: String,
+        /// Stop the review that runs instead: its checks and their commands
+        #[arg(long)]
+        stop: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1068,6 +1071,12 @@ pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String
 /// (`docs/extensions.md`, "Open questions", 1).
 pub fn hidden(daemon: &Daemon, parent: &str, child: &str) -> bool {
     launched(daemon, child).is_some() && launched(daemon, parent).is_none()
+}
+
+/// How `caller` stops `agent`, an extension's agent its `agent_stop` does not reach, with a tool it
+/// has: `None` for any other agent, and for one that is not the caller's to stop.
+pub fn stops_with(daemon: &Daemon, caller: &Agent, agent: &str) -> Option<String> {
+    review::stops_with(daemon, caller, agent)
 }
 
 /// Launches an agent of `extension` in `project` as a child of `parent` (`tree::launch_for_extension`), on the

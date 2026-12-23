@@ -2310,10 +2310,11 @@ fn closes(call: &Call) -> bool {
         })
 }
 
-/// The tool a pilot's machine calls to start the review of a session it leads on another machine.
+/// The tool a pilot's machine calls to start or stop the review of a session it leads on another
+/// machine.
 const REVIEW: &str = "review";
 
-/// `review {start, agent}` of `lead` aimed at `id`, a session it leads on another machine: sent
+/// `review {start, agent}` or `{stop, agent}` (`action`) of `lead` aimed at `id`, a session it leads on another machine: sent
 /// there and judged there, as the same call of a pilot of that machine; its findings go to that
 /// session, and `lead` is told of them as of a session it leads here. `None` when it leads no
 /// such session.
@@ -2322,6 +2323,7 @@ pub(crate) async fn review_led(
     grant: &Grant,
     lead: &Agent,
     id: &str,
+    action: &str,
 ) -> Option<Outcome> {
     if daemon
         .read(|store| store.agent(id))
@@ -2352,7 +2354,7 @@ pub(crate) async fn review_led(
         // Nothing comes back from a review that was refused: the lead calls again.
         woken: false,
     };
-    let args = json!({"action": "start", "agent": id});
+    let args = json!({"action": action, "agent": id});
     Some(older_review(
         forward_to(daemon, grant, REVIEW, &args, aim).await,
         &name,
@@ -2369,6 +2371,13 @@ fn older_review(outcome: Outcome, name: &str) -> Outcome {
             Outcome::Refused(format!(
                 "refused: {name} needs updating to review a session it runs for you: update \
                  {name}, then call again"
+            ))
+        }
+        // One of before a review could be stopped (0.7.2) knows no such action.
+        Outcome::Refused(text) if text.contains("review takes the actions start, not") => {
+            Outcome::Refused(format!(
+                "refused: {name} needs updating to stop a review it runs for you: update {name}, \
+                 then call again"
             ))
         }
         other => other,
@@ -6930,7 +6939,11 @@ pub(crate) async fn forward_in_project(
     {
         args["provider"] = json!(caller.provider);
     }
-    older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+    let outcome = older_project(forward_to(daemon, grant, tool, &args, aim).await, name);
+    match tool {
+        REVIEW => older_review(outcome, name),
+        _ => outcome,
+    }
 }
 
 /// What `agent` is told of a run of its in the project `project` of this machine, `text`: a bot of
@@ -7803,6 +7816,16 @@ mod tests {
         );
         assert!(read.contains("call again if it is still wanted"), "{read}");
         assert!(!read.contains("may have been done"), "{read}");
+    }
+
+    #[test]
+    fn a_machine_of_before_the_stop_of_a_review_is_told_to_be_updated() {
+        let said = "refused: review takes the actions start, not \"stop\"".to_owned();
+
+        let told = text_of(older_review(Outcome::Refused(said), "server"));
+
+        assert!(told.contains("update server"), "{told}");
+        assert!(told.contains("stop a review"), "{told}");
     }
 
     #[test]
