@@ -189,3 +189,44 @@ fn removing_a_bot_forgets_that_this_machine_hid_it() {
     user.call("bot.remove", json!({"bot": ada})).unwrap();
     assert!(hidden_json(&user).is_empty());
 }
+
+/// A program follows the user's choice (#2322): each change of the list says it whole, once, and
+/// `bot list --json` marks every bot.
+#[test]
+fn hiding_a_bot_is_said_and_listed() {
+    let user = User::with_fake_agent();
+    let ada = bot(&user, "Ada");
+    let bea = bot(&user, "Bea");
+    let marks = || {
+        let output = user.run(&["bot", "list", "--json"]);
+        let listed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        [&ada, &bea].map(|id| {
+            let bots = listed["bots"].as_array().unwrap();
+            bots.iter().find(|bot| bot["id"] == id.as_str()).unwrap()["hidden"].clone()
+        })
+    };
+    assert_eq!(marks(), [json!(false), json!(false)]);
+    let watch = user.watch(&["--hello"]);
+    assert_eq!(watch.next_event()["name"], "watch.started");
+    let said = || {
+        let seen = watch.until(|event| event["name"] == "bot.hidden_changed");
+        seen.last().unwrap()["data"].clone()
+    };
+
+    assert!(user.run(&["bot", "hide", "Ada"]).status.success());
+    assert_eq!(said(), json!({"hidden": [ada]}));
+    assert_eq!(marks(), [json!(true), json!(false)]);
+
+    // Hidden twice is hidden once: the next one said is Bea's.
+    assert!(user.run(&["bot", "hide", "Ada"]).status.success());
+    assert!(user.run(&["bot", "hide", "Bea"]).status.success());
+    assert_eq!(said(), json!({"hidden": [ada, bea]}));
+
+    assert!(user.run(&["bot", "unhide", "Ada"]).status.success());
+    assert_eq!(said(), json!({"hidden": [bea]}));
+    assert_eq!(marks(), [json!(false), json!(true)]);
+
+    // One that is removed leaves the list.
+    user.call("bot.remove", json!({"bot": bea})).unwrap();
+    assert_eq!(said(), json!({"hidden": []}));
+}

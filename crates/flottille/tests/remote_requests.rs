@@ -454,6 +454,36 @@ fn a_client_started_by_an_agent_is_still_refused_with_machine() {
     assert!(!server.log().contains(SERVED), "{}", server.log());
 }
 
+/// The same options on another machine's events (#2322): the line says that machine's number, once
+/// for the whole watch, and what ends it is this machine's daemon, which carries it.
+#[test]
+fn a_watch_of_another_machine_says_from_where_it_listens_and_starts_no_daemon() {
+    use std::io::BufRead;
+    let (_hub, pc, server) = pc_and_server(User::new());
+    server.user.status();
+    let mut watch = pc
+        .user
+        .command(&["--machine", "server", "watch", "--hello", "--no-start"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(watch.stdout.take().unwrap()).lines();
+    let hello: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(hello["name"], "watch.started");
+    assert!(hello["data"]["seq"].is_u64(), "{hello}");
+
+    assert!(pc.user.run(&["daemon", "stop"]).status.success());
+
+    let mut code = None;
+    eventually("the watch to end", || {
+        code = watch.try_wait().unwrap().map(|status| status.code());
+        code.is_some()
+    });
+    assert_eq!(code, Some(Some(3)));
+    assert!(!pc.user.path("runtime/flottille/daemon.sock").exists());
+}
+
 /// What a machine's log says when a watch it served for a device ends.
 const WATCH_ENDED: &str = "the watch asked by pc ended";
 

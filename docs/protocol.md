@@ -4106,7 +4106,9 @@ record is made at once, at rest: no process runs until it has something to answe
 
 `{}` → `{"bots": [...], "more"}`: this machine's bots, then those other machines listed, each with
 its machine, `offline` while that machine is not linked; the first that fit in one answer ("What one
-answer holds").
+answer holds"). Each has `hidden` too, `true` or `false`: whether the machine that answers hides it
+(`bot.hide`), whichever machine it runs on. `bot.hidden_changed` says each change of it; a bot in
+another answer or an event has no `hidden`.
 
 #### `bot.show`
 
@@ -4178,7 +4180,8 @@ not looked up: one of another machine not reached for now is hidden or shown all
 twice is hiding once; `bot.hidden` (`{}`) answers the same list. The three are of the machine alone
 (`Local`): the bot is left as it is, nothing is sent to its machine, and a device that follows over
 a link reads and changes none of it. A window reads it when it opens (`window.get`, `hidden_bots`)
-and asks the daemon at each change it makes.
+and asks the daemon at each change it makes. A change of the list is said by `bot.hidden_changed`
+(`docs/events.md`), and `bot.list` marks each bot (`hidden`), for a program that follows the bots.
 
 ### The routine methods
 

@@ -1453,8 +1453,9 @@ fn moves_offer(name: &str) -> bool {
                 | "agent.plan"
         ))
         || name.starts_with("approval.")
-        // A bot made, changed, removed, or its state: its light row on the other machines.
-        || name.starts_with("bot.")
+        // A bot made, changed, removed, or its state: its light row on the other machines, which
+        // are told nothing of those this one hides.
+        || (name.starts_with("bot.") && name != "bot.hidden_changed")
         || name.starts_with("project.")
         || name.starts_with("provider.")
         // A run that starts, ends or is opened changes what the routines hold.

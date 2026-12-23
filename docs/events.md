@@ -760,6 +760,13 @@ creates"), its first: `{"by", "line"}`, the creator's name and the line that say
 
 `{"bot"}`: the bot, its conversation and its settings are gone.
 
+### `bot.hidden_changed`
+
+`{"hidden": [<id>]}`: which bots this machine hides changed (`bot.hide`, `bot.unhide`, or the
+removal of a hidden one): the ids of them all, in the order they were hidden, as `bot.hidden` answers
+them. Hiding a bot that is hidden already says nothing. It is this machine's view alone: the bots
+are as they were, on every machine.
+
 ### `routine.changed`
 
 A routine was added, edited, paused, resumed, delayed or removed, or a run of it started

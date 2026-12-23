@@ -15,6 +15,8 @@ mod appearance;
 mod apt_install;
 #[path = "../cli_open.rs"]
 mod cli_open;
+#[path = "../cli_watch.rs"]
+mod cli_watch;
 #[path = "../commands.rs"]
 mod commands;
 #[path = "../commit_message.rs"]

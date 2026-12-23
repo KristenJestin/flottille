@@ -24,7 +24,13 @@ through [`flottille mcp`](#the-pilot-door).
   they print a short text for a person.
 - **Exit code**: 0 when the command did what it was asked, 1 when it did not. The reason is one
   sentence on the standard error, `flottille: <sentence>`: the sentence of the daemon's refusal
-  when it refused. Nothing was done then.
+  when it refused. Nothing was done then. 2 when the command line itself is not understood, 3 with
+  `--no-start` when no daemon runs.
+- **`--no-start`**, on every command that talks to the daemon: start none. When none runs, or the one
+  that runs is finishing before it goes, the command says so on the standard error (`flottille: no
+  daemon is running, and --no-start starts none`) and ends with exit code 3. A daemon that starts, or
+  migrates its store, is waited for as without it. With `--machine` it is this machine's daemon, which
+  carries the request. `flottille daemon` is the daemon itself and refuses it.
 - **`--machine <name>`** (or `FLOTTILLE_MACHINE`), on every command: drive the user's machine of
   that name (`docs/remote.md`, "Requests from another machine's clients"). Each request is signed
   with this device's key and carried by this machine's daemon; the answers and the events come
@@ -127,12 +133,44 @@ workspace too: while it runs, the daemon reads its pull requests again about onc
 that drops or a machine that goes off does not end it: it says so once, and resumes after the
 last event it printed when the machine is back, and `--forge` goes with the watch's own stream,
 which that machine ends when the watch ends: a watch interrupted ends there too, at once.
+`--hello` prints a first line before any event, `{"name": "watch.started", "data": {"seq": n}}`: the
+number it listens from (the one of `--after` when it is given), so that a program that reads after it
+misses nothing. It is no event: it is printed once, has no `seq` nor `at` of its own, and is not
+stored. With `--no-start`, a watch whose daemon stops ends with exit code 3, as one that found none.
 
 ```
 $ flottille watch --after 0
 {"seq":1,"at":1792937111111,"name":"daemon.started","data":{"version":"0.1.0 (local, f21246dfb458)","pid":2654851}}
 {"seq":2,"at":1792937111130,"name":"project.added","data":{"name":"shop","folder":"/work/shop"}}
 ```
+
+#### A program that follows Flottille
+
+A panel of the desktop, a status bar or a script that shows Flottille's bots follows it without
+missing an event, and never brings back a Flottille the user stopped:
+
+1. Start `flottille watch --hello --no-start` and read its first line, `watch.started`.
+2. Then read the lists: `flottille bot list --json --no-start`. What happens from the first line on is
+   printed by the watch, so nothing falls between the two; an event may say what the list holds
+   already, and applying it again changes nothing.
+3. Apply each event of the watch:
+
+| Event | For the list |
+|---|---|
+| `bot.created`, `bot.updated` | Read `bot list` again: a bot was made, or its name, its look or another setting changed, or one of another machine was removed there. |
+| `bot.state` | The bot `bot` has this `state` and this `expression`, and its face changes (`flottille bot face`). |
+| `bot.removed` | The bot `bot` is gone. |
+| `bot.hidden_changed` | The user hides these bots on this machine, `hidden`, and no other: each bot's `hidden` of the list. |
+| `remote.connected`, `remote.disconnected` | Read `bot list` again: another machine came or left, and its bots with it. |
+| Any other | Nothing. |
+
+4. When the watch ends with **exit code 3**, no daemon runs: the user stopped Flottille, or it is
+   restarting. Show it stopped, and start the watch again from time to time, from step 1: with
+   `--no-start` it ends at once while no daemon runs, and starts none. Any other end is a failure
+   the standard error says: start again from step 1 too, less and less often.
+
+A program that keeps the last `seq` it saw may go on from it instead, `watch --after <seq>`, and
+read no list.
 
 ### `flottille doctor`
 
@@ -1705,7 +1743,8 @@ bot of another machine as any command does.
 
 Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its machine
 when it is another, and `(default)` for the one the window opens at start. With `--json`, each bot
-has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The bot methods").
+has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The bot methods"), and
+`hidden`, whether this machine hides it (`flottille bot hide`).
 
 ```
 $ flottille bot list
@@ -1721,7 +1760,8 @@ Hides a bot on this machine, as `project hide` hides a project: its row leaves t
 window. Nothing else changes: the bot runs where it runs, nothing is sent to its machine, another
 machine's window still shows it, and a question of its still rings and is in the notifications. It
 works on any bot of the list, this machine's own included; it is kept by its id. Hiding twice is
-hiding once. `--json` prints `bot.hide`'s answer, `{"hidden": [<id>]}`.
+hiding once. `--json` prints `bot.hide`'s answer, `{"hidden": [<id>]}`. A program that follows the bots
+is told (`bot.hidden_changed`), and `bot list --json` marks it.
 
 ```
 $ flottille bot hide Ada
