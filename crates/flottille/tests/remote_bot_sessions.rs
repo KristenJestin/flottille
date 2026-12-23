@@ -95,7 +95,7 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
     let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
 
     eventually("the report's wake", || !wakes(&pc, &bot).is_empty());
-    let woken = wakes(&pc, &bot).pop().unwrap();
+    let woken = wakes(&pc, &bot).remove(0);
     assert!(woken.contains("it reported"), "{woken}");
     assert!(woken.contains(&session), "{woken}");
     // A root of the server's project there, led by the bot.
@@ -123,7 +123,7 @@ fn a_led_session_s_report_reaches_its_bot_on_another_machine_with_its_text() {
     let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
 
     eventually("the report's wake", || !wakes(&pc, &bot).is_empty());
-    let woken = wakes(&pc, &bot).pop().unwrap();
+    let woken = wakes(&pc, &bot).remove(0);
     assert!(
         woken.contains(&format!("Its report:\n\n{report}")),
         "{woken}"

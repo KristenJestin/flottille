@@ -375,15 +375,14 @@ fn a_led_session_s_report_and_end_wake_its_pilot() {
 
     let (session, _) = led(&user, &mcp, "Fix the login.");
 
-    // One wake for its report, as it makes it, and one for the end of that turn.
-    eventually("the turn's wakes", || wakes(&user, &lead).len() == 2);
+    eventually("the report's wake", || !wakes(&user, &lead).is_empty());
+    // One wake for a turn that reports and ends, never a second for its plain end.
     settle();
-    let woken = wakes(&user, &lead);
-    assert_eq!(woken.len(), 2, "{woken:?}");
-    assert!(woken[1].contains("it reported"), "{woken:?}");
-    assert!(!woken[0].contains("it reported"), "{woken:?}");
+    assert_eq!(wakes(&user, &lead).len(), 1, "{:?}", wakes(&user, &lead));
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(woken.contains("it reported"), "{woken}");
     user.call("agent.stop", json!({"agent": session})).unwrap();
-    eventually("the end's wake", || wakes(&user, &lead).len() == 3);
+    eventually("the end's wake", || wakes(&user, &lead).len() == 2);
     let ending: Vec<String> = wakes(&user, &lead)
         .into_iter()
         .filter(|woken| woken.contains("Your following of it is over"))
@@ -423,13 +422,14 @@ fn a_led_session_s_report_reaches_its_pilot_with_its_text() {
 
     led(&user, &mcp, "Fix the login.");
 
-    eventually("the turn's wakes", || wakes(&user, &lead).len() == 2);
-    let woken = wakes(&user, &lead);
+    // A question of the same turn hides nothing of the report.
+    eventually("the report's wake", || !wakes(&user, &lead).is_empty());
+    let woken = wakes(&user, &lead).remove(0);
     assert!(
-        woken[1].contains(&format!("Its report:\n\n{report}")),
-        "{woken:?}"
+        woken.contains(&format!("Its report:\n\n{report}")),
+        "{woken}"
     );
-    assert!(woken[0].contains("Cover the logout too?"), "{woken:?}");
+    assert!(woken.contains("Cover the logout too?"), "{woken}");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn report_says_where_it_went() {
 }
 
 #[test]
-fn a_report_in_a_turn_cut_to_take_a_message_is_said_once() {
+fn a_report_in_a_turn_cut_to_take_a_message_is_said_once_by_the_next_wake() {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [reports("The login is fixed."), {"hold": "never"}]},
@@ -471,18 +471,15 @@ fn a_report_in_a_turn_cut_to_take_a_message_is_said_once() {
     user.call("agent.cancel", json!({"agent": session}))
         .unwrap();
 
-    eventually("the report's wake and the end's", || {
-        wakes(&user, &lead).len() == 2
-    });
-    let woken = wakes(&user, &lead);
+    eventually("the wake", || wakes(&user, &lead).len() == 1);
+    let woken = wakes(&user, &lead).remove(0);
     assert!(
-        woken[1].contains("Its report:\n\nThe login is fixed."),
-        "{woken:?}"
+        woken.contains("Its report:\n\nThe login is fixed."),
+        "{woken}"
     );
-    assert!(woken[0].contains("The median it is."), "{woken:?}");
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
-    eventually("the next wake", || wakes(&user, &lead).len() == 3);
+    eventually("the next wake", || wakes(&user, &lead).len() == 2);
     let said = wakes(&user, &lead)
         .iter()
         .filter(|woken| woken.contains("The login is fixed."))
@@ -497,8 +494,8 @@ fn a_report_given_before_the_last_messages_were_read_says_which_it_answers() {
         {"when": "Fix the login.", "do": [
             {"hold": "first"},
             {"mcp": {"tool": "fs_list", "arguments": {}}},
-            {"hold": "last"},
             reports("The login is fixed."),
+            {"hold": "last"},
             {"say": "Reported."}]}
     ]}));
     let (lead, mcp) = lead(&user);
@@ -511,13 +508,7 @@ fn a_report_given_before_the_last_messages_were_read_says_which_it_answers() {
     send("Use the median.");
     settle();
     release(&user, "first");
-    eventually("the first message read", || {
-        store(&user)
-            .last_deliveries_of(&session, "session", 1)
-            .unwrap()
-            .iter()
-            .all(|message| message.state == "sent")
-    });
+    eventually("its report", || reported(&user, &session) == 1);
     send("Cover the logout.");
     send("Write the tests too.");
     release(&user, "last");
@@ -1281,7 +1272,7 @@ fn a_lead_is_reminded_once_when_its_led_sessions_work_is_integrated_and_it_is_id
     );
     assert!(!answer.error, "{}", answer.text);
     let (session, _) = session.unwrap();
-    eventually("the turn's wakes", || wakes(&user, &lead).len() == 2);
+    eventually("the report's wake", || wakes(&user, &lead).len() == 1);
     eventually("the lead's turn on the report", || turns(&user, &lead) >= 2);
     settle();
     // Reported, idle, but its branch holds nothing of its own yet: no reminder.
@@ -1337,7 +1328,7 @@ fn reported_session(user: &User, lead: &str, mcp: &Mcp) -> (String, std::path::P
     );
     assert!(!answer.error, "{}", answer.text);
     let (session, _) = session.unwrap();
-    eventually("the turn's wakes", || wakes(user, lead).len() == 2);
+    eventually("the report's wake", || wakes(user, lead).len() == 1);
     eventually("the lead's turn on the report", || turns(user, lead) >= 2);
     settle();
     let folder = std::path::PathBuf::from(shown(user, &session)["folder"].as_str().unwrap());

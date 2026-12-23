@@ -209,11 +209,7 @@ fn a_users_session_attached_to_a_bots_task_reports_to_the_bot_and_not_to_the_use
     eventually("the report's wake", || {
         wakes(&user, &bot).len() > wakes_before
     });
-    assert!(
-        wakes(&user, &bot)
-            .iter()
-            .any(|woken| woken.contains("it reported"))
-    );
+    assert!(wakes(&user, &bot)[0].contains("it reported"));
     // Its question goes to the bot, not to the user.
     send(&user, &session, "Ask now.");
     let asked = store(&user)

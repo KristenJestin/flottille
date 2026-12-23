@@ -150,8 +150,10 @@ fn a_led_session_on_another_machine_wakes_its_pilot_when_it_reports() {
     let woken = prompt_with(&pc, "it reported");
     assert!(woken.contains("[flottille:session-turn-ended]"), "{woken}");
     assert!(woken.contains(&session), "{woken}");
-    // Then the end of that turn, with its last words.
-    prompted(&pc, "The export is finished, CSV and JSON.");
+    assert!(
+        woken.contains("The export is finished, CSV and JSON."),
+        "{woken}"
+    );
 }
 
 #[test]
@@ -246,11 +248,10 @@ fn a_plain_turn_that_wrote_to_its_pilot_across_wakes_it_once() {
     eventually("the wake of its report", || {
         ended(&pc)
             .iter()
-            .any(|body| body.contains("Its last message:\n\nExported as CSV."))
+            .any(|body| body.contains("Exported as CSV."))
     });
-    // The second turn's report and its end: nothing of the first turn's.
     let wakes = ended(&pc);
-    assert_eq!(wakes.len(), 2, "{wakes:#?}");
+    assert_eq!(wakes.len(), 1, "{wakes:#?}");
 }
 
 #[test]

@@ -286,9 +286,7 @@ fn a_turn_that_ends_with_a_question_or_a_report_says_so() {
     let (_, reporting) = launch(&user, &mcp, "Reporting", "Report it.", "led");
     assert!(asking.is_some() && reporting.is_some());
 
-    eventually("the question's wake, the report's and its end's", || {
-        wakes(&user, &lead).len() == 3
-    });
+    eventually("both wakes", || wakes(&user, &lead).len() == 2);
 
     let woken = wakes(&user, &lead).join("\n---\n");
     assert!(woken.contains("asked you"), "{woken}");
@@ -645,11 +643,9 @@ fn the_last_message_is_of_the_turn_that_ended() {
     )
     .unwrap();
 
-    eventually("the report's wake, then the end's", || {
-        wakes(&user, &lead).len() == 3
-    });
-    assert!(wakes(&user, &lead)[1].contains("it reported"));
+    eventually("the second wake", || wakes(&user, &lead).len() == 2);
     let woken = wakes(&user, &lead).remove(0);
+    assert!(woken.contains("it reported"), "{woken}");
     assert!(woken.contains("(no message this turn)"), "{woken}");
     assert!(!woken.contains("Should the logout"), "{woken}");
 }
@@ -668,11 +664,9 @@ fn it_asked_you_only_in_the_turn_that_asked() {
 
     write(&user, &mcp, &session, "The brief says: no push.");
 
-    eventually("the report's wake, then the end's", || {
-        wakes(&user, &lead).len() == 3
-    });
-    assert!(wakes(&user, &lead)[1].contains("it reported"));
+    eventually("the second wake", || wakes(&user, &lead).len() == 2);
     let woken = wakes(&user, &lead).remove(0);
+    assert!(woken.contains("it reported"), "{woken}");
     assert!(!woken.contains("asked you"), "{woken}");
     assert!(!woken.contains("Commit now?"), "{woken}");
 }

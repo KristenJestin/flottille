@@ -1527,7 +1527,7 @@ after, whatever ended the turns between. No sign of activity.
 
 The session's reports (`agent.reported`) were said to its leads in a wake, up to `upto`
 (`docs/tools.md`, "Following a session"): the next wake says only those that came after, so that
-each is said once, as it is made or, when nobody could be told then, by the next wake. No sign of activity.
+each is said once, by the end of its turn, before it when the turn goes on, or by a later wake. No sign of activity.
 
 | Field | |
 |---|---|

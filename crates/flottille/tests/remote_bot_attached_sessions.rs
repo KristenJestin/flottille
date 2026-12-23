@@ -124,11 +124,7 @@ fn a_users_session_on_another_machine_attached_to_a_bots_task_reports_to_the_bot
         )
         .unwrap();
     eventually("the report's wake", || !wakes(&pc, &bot).is_empty());
-    assert!(
-        wakes(&pc, &bot)
-            .iter()
-            .any(|woken| woken.contains("it reported"))
-    );
+    assert!(wakes(&pc, &bot)[0].contains("it reported"));
 
     let detached = mcp.call(
         "bot_task",
@@ -453,9 +449,5 @@ fn a_session_another_machine_s_bot_led_goes_back_to_that_bot() {
     eventually("Ada woken through the link", || {
         !wakes(&pc, &ada).is_empty()
     });
-    assert!(
-        wakes(&pc, &ada)
-            .iter()
-            .any(|woken| woken.contains("it reported"))
-    );
+    assert!(wakes(&pc, &ada)[0].contains("it reported"));
 }

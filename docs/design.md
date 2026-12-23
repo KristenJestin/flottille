@@ -402,8 +402,8 @@ meanwhile (`docs/tools.md`, "An outside service's incident").
 
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
 `session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
-the session ends or fails, and by a delivery of the same kind, urgent, at each report it makes, as
-it makes it: a session may go on working long after. The end of that turn does not say the report
+the session ends or fails, and by a delivery of the same kind when it reported and its turn still
+goes on a minute later: a session may work long after. The end of that turn does not say the report
 again. The delivery names the session, says
 why and holds its last message, masked and cut, after the reports told nobody yet, whole, and the questions to the pilot that still wait
 and no wake said yet (a turn that ended without a wake loses none), whole, and the requests that wait for the user and no wake said yet (a call

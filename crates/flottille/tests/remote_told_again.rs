@@ -10,6 +10,7 @@ use crate::remote_launch::{
 };
 use crate::remote_led::led_on_server;
 
+use flottille_core::store::Store;
 use serde_json::{Value, json};
 
 const LEADERS: [&str; 2] = ["pilot", "bot"];
@@ -17,7 +18,10 @@ const LEADERS: [&str; 2] = ["pilot", "bot"];
 /// A session of the server led by a `pilot` or a `bot` of pc, briefed `Finish the export.`: the
 /// machines, the leader's id and the session's. What the fake agents of each play is theirs.
 fn led(which: &str, on_pc: Value, on_server: Value) -> (TestHub, Machine, Machine, String, String) {
-    let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (hub, pc, server) = pc_and_server(
+        server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        Some(""),
+    );
     script(&pc, on_pc);
     script(&server, on_server);
     let (leader, session) = match which {
@@ -39,13 +43,30 @@ fn middle_of_a_turn() -> Value {
 }
 
 #[test]
-fn a_report_made_in_the_middle_of_a_turn_on_another_machine_reaches_its_leader_at_once() {
+fn a_report_made_in_the_middle_of_a_turn_on_another_machine_reaches_its_leader_within_the_minute() {
     for which in LEADERS {
         let (_hub, pc, server, leader, session) = led(which, json!([]), middle_of_a_turn());
 
+        eventually("its report", || {
+            Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+                .unwrap()
+                .last_agent_events(&session, "agent.reported", 1)
+                .unwrap()
+                .len()
+                == 1
+        });
+        a_while();
+        assert!(wakes(&pc, &leader).is_empty(), "{which}: too soon");
+        server
+            .user
+            .call("test.advance", json!({"ms": 61_000}))
+            .unwrap();
         eventually("the report told", || wakes(&pc, &leader).len() == 1);
         let told = wakes(&pc, &leader).remove(0);
-        assert!(told.contains("it reported"), "{which}: {told}");
+        assert!(
+            told.contains("goes on with its turn: it reported."),
+            "{which}: {told}"
+        );
         assert!(
             told.contains("Its report:\n\nThe CSV is finished."),
             "{which}: {told}"

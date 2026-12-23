@@ -226,16 +226,15 @@ fn its_report_and_its_question_reach_the_bot() {
         "session_send",
         json!({"session": session, "text": "The tar one."}),
     ));
-    prompted(&pc, "it reported");
+    prompted(&pc, "The install page is done.");
     let woken = pc
         .prompts()
         .into_iter()
-        .find(|prompt| prompt.contains("it reported"))
+        .find(|prompt| prompt.contains("The install page is done."))
         .unwrap();
     assert!(woken.contains("[flottille:session-turn-ended]"), "{woken}");
+    assert!(woken.contains("it reported"), "{woken}");
     assert!(woken.contains(&session), "{woken}");
-    // Then the end of that turn, with its last words.
-    prompted(&pc, "The install page is done.");
 }
 
 #[test]

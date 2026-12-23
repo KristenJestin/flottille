@@ -442,8 +442,8 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
 }
 
 /// A turn of the session ended with `stop_reason`: the agents that lead it are woken, once each,
-/// with why (it asked, it reported, it failed, or none) and the last message of that turn, cut and
-/// said; its reports were told as it made them ([`reported`]). A paused following wakes nobody, nor one whose session ended a plain turn on a
+/// with why (it asked, it reported, it failed, or none), its reports no wake said yet whole
+/// ([`tell_late_reports`]) and the last message of that turn, cut and said. A paused following wakes nobody, nor one whose session ended a plain turn on a
 /// message to its pilot: that message woke it already. A turn cancelled to take a queued delivery
 /// wakes nobody: the turn that takes it does, with the questions it asked.
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
@@ -482,7 +482,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         })
         .collect();
     let asked = seq_of("agent.asked") > prompted || !questions.is_empty();
-    // Its reports were told as it made them (`reported`): only those told nobody are said now.
+    // Those told while the turn went on (`tell_late_reports`) are not said again.
     let made = report_of_work(daemon, &session.id).is_some();
     let reports = take_reports(daemon, &session.id, prompted);
     let reported = !asked && (made || !reports.is_empty());
@@ -630,14 +630,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     };
     for follower in &woken {
         let said = said_to(Some(&follower.agent));
-        wake_follower(
-            daemon,
-            follower,
-            session,
-            what,
-            Some(&said),
-            approval::BETWEEN_TURNS,
-        );
+        wake_follower(daemon, follower, session, what, Some(&said));
     }
     if remote {
         let pilot = crate::across::caller_of(daemon, session, "led");
@@ -660,10 +653,29 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     }
 }
 
-/// `session` reported, its turn going on: the agents that lead it, here and on another machine,
-/// are told now, its report whole, as a parent is told its child's. The end of the turn then says
-/// no more than that it ended (`turn_ended`). A paused following is told nothing.
-pub fn reported(daemon: &Arc<Daemon>, session: &Agent) {
+/// How long a report waits for the end of its turn, which says it: most sessions report as their
+/// last act, and their lead is woken once.
+const REPORT_WAITS_MS: u64 = 60_000;
+
+/// From the sweep: `session` is in a turn. When a report of it was told nobody yet and that turn
+/// went on [`REPORT_WAITS_MS`] since (since it began, for a report of a turn that was cut), the
+/// agents that lead it, here and on another machine, are told now, its reports whole. The end of
+/// the turn then says no more than that it ended (`turn_ended`). A paused following is told
+/// nothing. Nothing is kept for it but the events, so that a stop of the daemon loses none.
+pub fn tell_late_reports(daemon: &Arc<Daemon>, session: &Agent, now: u64) {
+    let Some(turn) = daemon
+        .read(|store| store.last_agent_events(&session.id, "agent.prompted", 1))
+        .ok()
+        .and_then(|events| events.into_iter().next())
+    else {
+        return;
+    };
+    let waits_since = reports_left(daemon, &session.id, turn.seq)
+        .first()
+        .map(|report| report.at.max(turn.at));
+    if waits_since.is_none_or(|since| now.saturating_sub(since) < REPORT_WAITS_MS) {
+        return;
+    }
     let leads: Vec<Subscription> = followers(daemon, &session.id)
         .into_iter()
         .filter(|s| s.seen["paused"] != true)
@@ -673,7 +685,7 @@ pub fn reported(daemon: &Arc<Daemon>, session: &Agent) {
     if leads.is_empty() && !remote {
         return;
     }
-    let reports = take_reports(daemon, &session.id, prompted_at(daemon, &session.id));
+    let reports = take_reports(daemon, &session.id, turn.seq);
     let mask = masked_of(daemon, session);
     let (Some(last), Some(said)) = (reports.last(), reports_said(&reports, &mask)) else {
         return;
@@ -690,14 +702,7 @@ pub fn reported(daemon: &Arc<Daemon>, session: &Agent) {
     };
     for follower in &leads {
         let said = said_to(Some(&follower.agent));
-        wake_follower(
-            daemon,
-            follower,
-            session,
-            REPORTED,
-            Some(&said),
-            approval::URGENT,
-        );
+        wake_follower(daemon, follower, session, REPORTED, Some(&said));
     }
     if remote {
         let pilot = crate::across::caller_of(daemon, session, "led");
@@ -707,7 +712,7 @@ pub fn reported(daemon: &Arc<Daemon>, session: &Agent) {
             &session.id,
             TURN_ENDED,
             &body,
-            approval::URGENT,
+            approval::BETWEEN_TURNS,
             // Its commits go back with its report, and the delivery names where they came.
             true,
             false,
@@ -745,7 +750,7 @@ fn what_of(
         (false, Some(true), _) => "ended a turn: it reported.",
         (false, _, _) if waits => "ended a turn: it waits for the user.",
         (false, Some(false), _) => {
-            "ended a turn: you were given its report when it was made, and it is not said again."
+            "ended a turn: you were given its report already, and it is not said again."
         }
         (false, None, _) => "ended a turn.",
     }
@@ -1358,7 +1363,6 @@ pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str, reports:
             session,
             &format!("{why}. Your following of it is over."),
             reports,
-            approval::BETWEEN_TURNS,
         );
     }
 }
@@ -1371,14 +1375,7 @@ pub fn wake_pilots(daemon: &Arc<Daemon>, session: &Agent, what: &str, said: &str
         .into_iter()
         .filter(|s| s.seen["paused"] != true)
     {
-        wake_follower(
-            daemon,
-            &follower,
-            session,
-            what,
-            Some(said),
-            approval::BETWEEN_TURNS,
-        );
+        wake_follower(daemon, &follower, session, what, Some(said));
     }
     if crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session) {
         let body = wake_body(daemon, session, what, Some(said));
@@ -1394,14 +1391,13 @@ pub fn wake_pilots(daemon: &Arc<Daemon>, session: &Agent, what: &str, said: &str
     }
 }
 
-/// A delivery that wakes the follower, naming the session.
+/// A delivery that wakes the follower, between turns, naming the session.
 fn wake_follower(
     daemon: &Arc<Daemon>,
     follower: &Subscription,
     session: &Agent,
     what: &str,
     last: Option<&str>,
-    urgency: &str,
 ) {
     let body = wake_body(daemon, session, what, last);
     deliveries::deliver(
@@ -1414,7 +1410,7 @@ fn wake_follower(
             new_subscription_id()
         )),
         &body,
-        urgency,
+        approval::BETWEEN_TURNS,
     );
 }
 

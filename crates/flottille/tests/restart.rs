@@ -373,7 +373,7 @@ fn the_pilot_is_not_woken_by_a_restart() {
     let user = user();
     let (lead, mcp) = root(&user, "hello");
     let session = launched(&user, &mcp, "led");
-    eventually("the report's wake", || wakes(&user, &lead) == 2);
+    eventually("the report's wake", || wakes(&user, &lead) == 1);
     compact(&user, &session);
     at_rest(&user);
     let woken = wakes(&user, &lead);

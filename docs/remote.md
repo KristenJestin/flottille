@@ -1646,8 +1646,8 @@ For each repository of the caller's place, before the session starts:
   bundle, never from its remote: it has no remote there.
 
 **Coming back.** When the remote session has committed and reports (`child-report`, or a led
-session's `session-turn-ended` that reports, then the end of the turn that made that report, with
-what was committed since), its daemon sends a bundle of **only the new commits**,
+session's `session-turn-ended` that reports, and the end of a turn whose report was told before,
+with what was committed since), its daemon sends a bundle of **only the new commits**,
 those past what the caller's machine sent or already has; the caller's machine verifies it and
 fetches it into `refs/flottille/machines/<machine>/<launch>/<branch>`, and the delivery names that
 ref: two launches from one branch come back to two refs, neither overwriting the other.
@@ -3243,7 +3243,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   machine are refused.
 - What crosses machines (#817): a child's report, question, failure, idle and stuck notices, the
   notice that its process died and it goes on (`child-replaced`), and a led session's
-  `session-turn-ended` (at each report, as it is made, at each end of a turn, and when it ends or fails
+  `session-turn-ended` (at each end of a turn, at a report whose turn goes on a minute later, and when it ends or fails
   unless it ended with its pilot, its body the local wake's; a plain turn whose last call wrote to
   its pilot sends none, as one machine wakes it once: `docs/tools.md`, "One wake a turn", #1554), and since #818 a child's held request (`child-asks`) and what a led
   session asked the user while its pilot's machine was off (`session-meanwhile`), and since #1272

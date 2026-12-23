@@ -1260,8 +1260,8 @@ prepared before it starts; the agent that started it and the session write to ea
   bare mode, during a turn or outside one) is not resumed: the bridge marked its thread.
 - **A report** (`report`, at most 10,000 characters) of a child goes to its parent at once, and
   the child ends when its turn does, or 2 minutes later if its turn goes on. A root's report is
-  kept and the root stays; the agent that leads it is told it at once (`docs/tools.md`, "Following a
-  session").
+  kept and the root stays; the agent that leads it is told it at the end of its turn, or after a
+  minute when it goes on (`docs/tools.md`, "Following a session").
 
 ### Deliveries
 
@@ -1271,7 +1271,7 @@ extension's first message to its session), the first message of a session an age
 line naming that agent: it is the agent's words, never the user's), a message another session
 wrote with `session_send` (`session`, under a first line naming its sender, never the user's), a
 message of another bot to a bot (`bot`, `docs/bots.md`, "Bots between them"), the end of a turn of a session
-the agent leads, at each end of a turn, and each report of it as it is made (`session-turn-ended`, `docs/tools.md`, "Following a
+the agent leads, at each end of a turn, and a report of it whose turn goes on (`session-turn-ended`, `docs/tools.md`, "Following a
 session"), what a led session asked the user while its pilot's machine was off, once that machine
 is back (`session-meanwhile`, `docs/remote.md`), a led session's pilot that ended (`handed`), a
 parent's message (`parent`), what happens to a child (`child-report`,
@@ -1291,8 +1291,8 @@ is the only thing that wakes an agent.
 - **Between turns**, the agent's queued deliveries are sent together as one prompt: its first
   message (known by its id, `brief-<agent>-…`, whatever its kind) first, then a `resume`, then the
   others in their order.
-- **During a turn**, an urgent one (`child-report`, a led session's report, `child-failed`,
-  `child-asks`, `parent`, `approval`) is pinned as a note on the agent's next tool result:
+- **During a turn**, an urgent one (`child-report`, `child-failed`, `child-asks`, `parent`,
+  `approval`) is pinned as a note on the agent's next tool result:
   `<flottille-note id="…">`, the delivery, `</flottille-note>`. A note rides only in the room its
   result leaves under its limit, whole, in order; one that does not fit stays pinned for the next
   result. A note not taken within 30 s cancels the turn, and the delivery goes as the next prompt;

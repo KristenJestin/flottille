@@ -232,8 +232,8 @@ sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
 
-- **It wakes the bot only when its work ends**: its `report`, told as it is made, then the end of
-  the turn that made it (`docs/tools.md`, "Following a session"), its `ask` (the question goes to the
+- **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
+  after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
   bot, which answers it with `session_send` or asks the user), its end, and its failure (a turn
   that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
   request of the gate's, which is the user's.

@@ -1,6 +1,6 @@
 //! What Flottille tells an agent reaches it (#2358; `docs/agents.md`, "A death"; `docs/tools.md`,
-//! "Following a session"): what a cut turn held is given again, whatever its kind, and a report is
-//! told when it is made. A pilot and a bot alike. Against the real daemon with the fake ACP agent,
+//! "Following a session"): what a cut turn held is given again, whatever its kind, and a report
+//! waits a minute at most for the end of its turn. A pilot and a bot alike. Against the real daemon with the fake ACP agent,
 //! throwaway projects and temporary XDG folders; `remote_told_again.rs` is the same across
 //! machines.
 
@@ -98,7 +98,7 @@ fn release(user: &User, name: &str) {
 /// A user whose agents play `turns`, and their leader, a `pilot` or a `bot`, in Full, once it
 /// answered its first message: its id and its MCP session.
 fn leader(which: &str, turns: Value) -> (User, String, Mcp) {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     // An agent's process reads the script it starts with.
     user.fake_script(json!({"turns": turns}));
     let folder = user.path("work/app");
@@ -161,6 +161,11 @@ fn led(user: &User, mcp: &Mcp) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// A little more than a minute passes, and the sweep looks.
+fn a_minute(user: &User) {
+    user.call("test.advance", json!({"ms": 61_000})).unwrap();
 }
 
 /// The daemon killed and started again, as a crash and the next command do.
@@ -254,44 +259,84 @@ fn what_a_daemon_restart_cut_is_given_again() {
 }
 
 #[test]
-fn a_report_made_in_the_middle_of_a_turn_reaches_its_leader_at_once() {
+fn a_report_that_ends_its_turn_wakes_its_leader_once() {
+    for which in LEADERS {
+        let (user, leader, mcp) = leader(
+            which,
+            json!([{"when": "Fix the login.", "do": [
+                reports("Login fixed."), {"say": "All of it is pushed."}]}]),
+        );
+
+        led(&user, &mcp);
+
+        eventually("the leader woken", || !wakes(&user, &leader).is_empty());
+        a_minute(&user);
+        settle();
+        let told = wakes(&user, &leader);
+        assert_eq!(told.len(), 1, "{which}: {told:?}");
+        for said in [
+            "ended a turn: it reported.",
+            "Its report:\n\nLogin fixed.",
+            "All of it is pushed.",
+        ] {
+            assert!(told[0].contains(said), "{which}: {said}: {told:?}");
+        }
+    }
+}
+
+/// A session that reports, then twice at once in the middle of its turn.
+fn middle_of_a_turn() -> Value {
+    json!([{"when": "Fix the login.", "do": [
+        reports("Login fixed."), {"hold": "second"},
+        reports("Logout covered."), reports("Tests written."), {"hold": "end"},
+        {"say": "All of it is pushed."}]}])
+}
+
+/// Waits until the session made `many` reports.
+fn reported(user: &User, session: &str, many: usize) {
+    eventually("its reports", || {
+        count(user, session, "agent.reported") == many
+    });
+}
+
+#[test]
+fn a_report_made_in_the_middle_of_a_turn_reaches_its_leader_within_the_minute() {
     for which in LEADERS {
         let (user, leader, mcp) = leader(which, middle_of_a_turn());
         let session = led(&user, &mcp);
+        reported(&user, &session, 1);
+        user.call("test.advance", json!({"ms": 30_000})).unwrap();
+        settle();
+        assert!(wakes(&user, &leader).is_empty(), "{which}: too soon");
 
-        eventually("the report told", || wakes(&user, &leader).len() == 1);
-        let told = wakes(&user, &leader).remove(0);
-        assert!(told.contains("it reported"), "{which}: {told}");
+        a_minute(&user);
+
+        let told = wakes(&user, &leader);
+        assert_eq!(told.len(), 1, "{which}: {told:?}");
         assert!(
-            told.contains("Its report:\n\nLogin fixed."),
-            "{which}: {told}"
+            told[0].contains("goes on with its turn: it reported."),
+            "{which}: {told:?}"
+        );
+        assert!(
+            told[0].contains("Its report:\n\nLogin fixed."),
+            "{which}: {told:?}"
         );
         eventually("the leader woken", || {
             prompts(&user).iter().any(|p| p.contains("Login fixed."))
         });
-        assert_eq!(count(&user, &session, "agent.turn_ended"), 0, "{which}");
 
-        // A second report of the same turn is told too.
+        // Two more within a minute: one wake says both.
         release(&user, "second");
-        eventually("the second report told", || {
-            wakes(&user, &leader).len() == 2
-        });
-        let told = wakes(&user, &leader).remove(1);
-        assert!(
-            told.contains("Its report:\n\nLogout covered."),
-            "{which}: {told}"
-        );
-        assert!(!told.contains("Login fixed."), "{which}: {told}");
+        reported(&user, &session, 3);
+        a_minute(&user);
+        let told = wakes(&user, &leader);
+        assert_eq!(told.len(), 2, "{which}: {told:?}");
+        for said in ["Logout covered.", "Tests written."] {
+            assert!(told[1].contains(said), "{which}: {said}: {told:?}");
+        }
+        assert!(!told[1].contains("Login fixed."), "{which}: {told:?}");
         assert_eq!(count(&user, &session, "agent.turn_ended"), 0, "{which}");
     }
-}
-
-/// A session that reports twice in the middle of its turn.
-fn middle_of_a_turn() -> Value {
-    json!([{"when": "Fix the login.", "do": [
-        reports("Login fixed."), {"hold": "second"},
-        reports("Logout covered."), {"hold": "end"},
-        {"say": "All of it is pushed."}]}])
 }
 
 #[test]
@@ -300,39 +345,139 @@ fn the_end_of_that_turn_does_not_say_it_again() {
         let (user, leader, mcp) = leader(which, middle_of_a_turn());
         let session = led(&user, &mcp);
         release(&user, "second");
-        eventually("the reports told", || wakes(&user, &leader).len() == 2);
+        reported(&user, &session, 3);
+        a_minute(&user);
+        assert_eq!(wakes(&user, &leader).len(), 1, "{which}");
 
         release(&user, "end");
 
-        eventually("the end told", || wakes(&user, &leader).len() == 3);
+        eventually("the end told", || wakes(&user, &leader).len() == 2);
+        a_minute(&user);
         settle();
         let told = wakes(&user, &leader);
-        assert_eq!(told.len(), 3, "{which}: {told:?}");
-        let end = &told[2];
+        assert_eq!(told.len(), 2, "{which}: {told:?}");
+        let end = &told[1];
         assert!(end.contains("ended a turn"), "{which}: {end}");
         assert!(end.contains("All of it is pushed."), "{which}: {end}");
         for said in ["it reported", "Login fixed.", "Logout covered."] {
             assert!(!end.contains(said), "{which}: {said}: {end}");
         }
-        assert_eq!(count(&user, &session, "agent.turn_ended"), 1);
     }
 }
 
-/// A leader at work, `Hold on.`, that makes a call once `leader` is released, and the session it
-/// leads, which reported meanwhile: the leader's calls go on with `then`.
-fn at_work(then: Value) -> (User, String) {
-    let mut steps = vec![json!({"hold": "leader"}), work()];
-    steps.extend(then.as_array().cloned().unwrap());
+#[test]
+fn a_report_never_cuts_its_leader_s_turn() {
+    for which in LEADERS {
+        let (user, leader, mcp) = leader(
+            which,
+            json!([
+                {"when": "Hold on.", "do": [{"hold": "leader"}, {"say": "Done."}]},
+                {"when": "Fix the login.", "do": [reports("Login fixed."), {"hold": "end"}]}
+            ]),
+        );
+        let session = led(&user, &mcp);
+        reported(&user, &session, 1);
+        let method = match which {
+            "bot" => ("bot.send", "bot"),
+            _ => ("agent.send", "agent"),
+        };
+        user.call(
+            method.0,
+            json!({method.1: leader.clone(), "message": "Hold on."}),
+        )
+        .unwrap();
+        eventually("the leader at work", || {
+            prompts(&user).iter().any(|p| p.contains("Hold on."))
+        });
+        let ended = count(&user, &leader, "agent.turn_ended");
+
+        a_minute(&user);
+        // Past the time a note has to be taken, twice.
+        a_minute(&user);
+        settle();
+
+        assert_eq!(wakes(&user, &leader).len(), 1, "{which}");
+        assert_eq!(
+            count(&user, &leader, "agent.turn_ended"),
+            ended,
+            "{which}: its turn was cut"
+        );
+        release(&user, "leader");
+        eventually("the report read once its turn ended", || {
+            prompts(&user).iter().any(|p| p.contains("Login fixed."))
+        });
+        let ends = store(&user)
+            .last_agent_events(&leader, "agent.turn_ended", 200)
+            .unwrap();
+        assert!(
+            ends.iter().all(|end| end.data["stop_reason"] == "end_turn"),
+            "{which}: {ends:?}"
+        );
+    }
+}
+
+#[test]
+fn a_report_untold_when_the_daemon_stops_is_told_once_after() {
+    for (which, goes_on) in [
+        ("pilot", true),
+        ("bot", true),
+        ("pilot", false),
+        ("bot", false),
+    ] {
+        let (user, leader, mcp) = leader(
+            which,
+            json!([
+                {"when": "your last turn was cut", "do": [
+                    {"hold": "end"}, {"say": "All of it is pushed."}]},
+                {"when": "Fix the login.", "do": [reports("Login fixed."), {"hold": "never"}]}
+            ]),
+        );
+        let session = led(&user, &mcp);
+        reported(&user, &session, 1);
+
+        restart(&user);
+
+        taken_up(&user, 1);
+        settle();
+        assert!(wakes(&user, &leader).is_empty(), "{which}: too soon");
+        if goes_on {
+            a_minute(&user);
+            assert_eq!(wakes(&user, &leader).len(), 1, "{which}");
+        }
+        release(&user, "end");
+        eventually("the end told", || {
+            wakes(&user, &leader).len() == 1 + usize::from(goes_on)
+        });
+        a_minute(&user);
+        settle();
+        let told = wakes(&user, &leader);
+        assert_eq!(told.len(), 1 + usize::from(goes_on), "{which}: {told:?}");
+        assert!(told[0].contains("Its report:\n\nLogin fixed."), "{told:?}");
+        assert_eq!(
+            told.join("\n").matches("Login fixed.").count(),
+            1,
+            "{which}: {told:?}"
+        );
+    }
+}
+
+/// What a call of the turn brought is given again as what its prompt held: a child's report, which
+/// its parent at work reads on its next result.
+#[test]
+fn a_note_a_call_brought_to_a_process_that_dies_is_given_again() {
     let (user, leader, mcp) = leader(
         "pilot",
         json!([
             {"when": "your last turn was cut", "do": [{"say": "Read."}]},
-            {"when": "Hold on.", "do": steps},
-            {"when": "Fix the login.", "do": [
-                {"hold": "report"}, reports("Login fixed."), {"hold": "end"}]}
+            {"when": "Hold on.", "do": [{"hold": "leader"}, work(), {"die": 3}]},
+            {"when": "Write the tests.", "do": [{"hold": "report"}, reports("Tests written.")]}
         ]),
     );
-    led(&user, &mcp);
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "worker", "brief": "Write the tests."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
     user.call(
         "agent.send",
         json!({"agent": leader, "message": "Hold on."}),
@@ -342,32 +487,20 @@ fn at_work(then: Value) -> (User, String) {
         prompts(&user).iter().any(|p| p.contains("Hold on."))
     });
     release(&user, "report");
-    eventually("the report told", || wakes(&user, &leader).len() == 1);
-    release(&user, "leader");
-    (user, leader)
-}
-
-#[test]
-fn a_leader_at_work_gets_a_report_between_two_steps() {
-    let (user, leader) = at_work(json!([{"hold": "leader-ends"}]));
-
-    eventually("the report on the call's result", || {
-        user.received().iter().any(|record| {
-            let body = record["mcp"]["body"].to_string();
-            body.contains("<flottille-note") && body.contains("Login fixed.")
-        })
+    eventually("the child's report stored", || {
+        store(&user)
+            .last_deliveries(&leader, 64)
+            .unwrap()
+            .iter()
+            .any(|delivery| delivery.kind == "child-report")
     });
-    // The turn that got it goes on: its first turn is the only one that ended.
-    assert_eq!(count(&user, &leader, "agent.turn_ended"), 1);
-}
-
-#[test]
-fn a_report_a_call_brought_to_a_process_that_dies_is_given_again() {
-    let (user, _) = at_work(json!([{"die": 3}]));
+    release(&user, "leader");
 
     let resumed = taken_up(&user, 1).remove(0);
-    assert!(resumed.contains(AGAIN), "{resumed}");
-    assert!(resumed.contains("Its report:\n\nLogin fixed."), "{resumed}");
+    let (_, again) = resumed
+        .split_once("<cut_message kind=\"child-report\">")
+        .unwrap_or_else(|| panic!("{resumed}"));
+    assert!(again.contains("Tests written."), "{resumed}");
     // It had made a call after the user's message: that one was read.
     assert!(resumed.contains("- user: \"Hold on.\""), "{resumed}");
 }
