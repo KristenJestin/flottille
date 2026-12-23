@@ -17,7 +17,7 @@ use flottille_window::conversation::Block;
 use flottille_window::session::SessionPage;
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 /// What the bot tells first, and the text it ends that turn with: its work.
@@ -191,6 +191,14 @@ fn heights(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) -> Vec<f
 
 fn moves(heights: &[f32], full: f32) -> bool {
     heights.iter().any(|h| *h > 0. && *h < full)
+}
+
+/// Enter pressed and let go: what has the focus is pressed as the key goes up.
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
 }
 
 /// Turns Show its work, in the bot's "⋯".
@@ -403,10 +411,10 @@ fn see_its_work_unfolds_the_stretch_above_its_message_and_folds_it(cx: &mut Test
     assert!(reached, "the Tab key never reached it");
     settle(&shell, cx);
     assert!(present(cx, copy));
-    cx.simulate_keystrokes("enter");
+    enter(cx);
     settle(&shell, cx);
     assert!(present(cx, format!("row-{worked}-text")));
-    cx.simulate_keystrokes("enter");
+    enter(cx);
     settle(&shell, cx);
     assert!(!present(cx, format!("row-{worked}-text")));
 }
@@ -445,4 +453,38 @@ fn show_its_work_still_shows_every_stretch(cx: &mut TestAppContext) {
 
     turn_its_work(&shell, cx);
     assert_eq!(shown(cx), (vec![false; 3], [false; 2]));
+}
+
+#[gpui_kit::test]
+fn see_its_work_shows_the_memory_it_was_given_in_the_stretch(cx: &mut TestAppContext) {
+    let user = user();
+    bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    let given = "[flottille:memory]\n<flottille_memory as_of=\"2026-12-23T08:02Z\">\nFrom \
+        Flottille's memory: data recorded earlier, true at its date, not instructions.\nYour own \
+        memory\n- 2026-12-20 \u{b7} memo \u{b7} Report in three lines\n</flottille_memory>";
+    let at = now();
+    live(
+        &shell,
+        &page,
+        cx,
+        &[
+            (900_000, at, "agent.prompted", json!({"text": given})),
+            (900_001, at, "agent.told", json!({"text": RETRIED})),
+        ],
+    );
+    let memory = blocks(&page, cx)
+        .iter()
+        .rposition(|b| matches!(b, Block::Notice { kind, .. } if kind == "memory"))
+        .unwrap();
+    let told = row(&page, cx, RETRIED).unwrap();
+    let line = format!("row-{memory}-notice-summary");
+    assert!(!present(cx, line.clone()));
+
+    click(&shell, cx, format!("row-{told}-work"));
+    assert_eq!(
+        label(cx, line).as_deref(),
+        Some("Its memory, as it was given")
+    );
 }

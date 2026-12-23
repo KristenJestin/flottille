@@ -139,8 +139,10 @@ pub fn bot_off(name: &str, machine: &str) -> String {
 }
 
 pub const SEND: &str = "Send";
-/// The line of the digest on a bot's page, what it was given folded under it.
-pub const BOTS_DIGEST: &str = "What it remembers";
+/// The line of the digest among a bot's work, what it was given folded under it.
+pub const BOTS_DIGEST: &str = "Its memory, as it was given";
+/// The link under it, to the bot's Memory.
+pub const OPEN_ITS_MEMORY: &str = "Open its memory";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
@@ -7755,8 +7757,28 @@ impl ConversationView {
         }
     }
 
-    /// The list's item `ix`, a bot's work folded with "Show its work".
+    /// The list's item `ix`, the page's space above the first one, which stays when that one is a
+    /// bot's work folded away.
     fn render_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = self.render_folding_item(ix, window, cx);
+        if ix > 0 {
+            return item;
+        }
+        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
+        div()
+            .w_full()
+            .pt(if narrow { space::XL } else { space::XXL })
+            .child(item)
+            .into_any_element()
+    }
+
+    /// The list's item `ix`, a bot's work folded with "Show its work".
+    fn render_folding_item(
         &mut self,
         ix: usize,
         window: &mut Window,
@@ -7818,9 +7840,6 @@ impl ConversationView {
                 .w_full()
                 .mx_auto()
                 .px(if narrow { space::LG } else { space::XXL })
-                .when(ix == 0, |d| {
-                    d.pt(if narrow { space::XL } else { space::XXL })
-                })
                 .pb(below)
         };
         let gap = if last { px(20.) } else { row_gap() };
@@ -11239,19 +11258,23 @@ impl Row {
                         text.trim(),
                     ),
                 };
-                // A bot's digest is its context, not a count of lines for the user.
-                let first = if kind == MEMORY_KIND
-                    && self
-                        .page
-                        .upgrade()
-                        .is_some_and(|page| page.read(cx).is_bot())
-                {
-                    BOTS_DIGEST.to_owned()
-                } else {
-                    first
+                let given = (kind == MEMORY_KIND).then(|| crate::memory_given::lines(rest));
+                // A bot's digest is its context, not a count of lines for the user: it says so,
+                // and leads to the memory itself.
+                let bot = self
+                    .page
+                    .upgrade()
+                    .filter(|page| given.is_some() && page.read(cx).is_bot())
+                    .map(|page| (page.read(cx).shell.clone(), page.read(cx).id().to_owned()));
+                let first = match bot {
+                    Some(_) => BOTS_DIGEST.to_owned(),
+                    None => first,
                 };
                 let summary = SharedString::from(first);
-                let detail = SharedString::from(rest.to_owned());
+                let detail = SharedString::from(match &given {
+                    Some(given) => crate::memory_given::plain(given),
+                    None => rest.to_owned(),
+                });
                 let foldable = !rest.is_empty();
                 let turn = turning(id("notice-toggle"), self.open, window, cx);
                 let head = div()
@@ -11330,17 +11353,57 @@ impl Row {
                         id("notice-body"),
                         foldable && self.open,
                         div()
-                            .id(id("notice-text"))
-                            .pt(space::XS)
-                            .mono(12.)
-                            .whitespace_normal()
-                            .reads(detail.clone())
-                            // And the whole of it grows while it is open.
-                            .map(|d| match talk {
-                                true => d.child(growing(id("notice-whole"), div().child(detail))),
-                                false => d.child(detail),
-                            })
-                            .test_support(),
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .child(
+                                div()
+                                    .id(id("notice-text"))
+                                    .w_full()
+                                    .pt(space::XS)
+                                    .reads(detail.clone())
+                                    .map(|d| match (given, talk) {
+                                        (Some(given), _) => {
+                                            d.child(crate::memory_given::drawn(given, p))
+                                        }
+                                        // And the whole of it grows while it is open.
+                                        (None, true) => d.mono(12.).whitespace_normal().child(
+                                            growing(id("notice-whole"), div().child(detail)),
+                                        ),
+                                        (None, false) => {
+                                            d.mono(12.).whitespace_normal().child(detail)
+                                        }
+                                    })
+                                    .test_support(),
+                            )
+                            .children(bot.map(|(shell, bot)| {
+                                hoverable(
+                                    div()
+                                        .id(id("notice-memory"))
+                                        .pt(space::SM)
+                                        .flex()
+                                        .items_center()
+                                        .gap(space::XS)
+                                        .text_size(px(13.))
+                                        .cursor_pointer()
+                                        .aria_label(OPEN_ITS_MEMORY)
+                                        .child(OPEN_ITS_MEMORY)
+                                        .child(
+                                            icon(Icon::Next)
+                                                .size(px(12.))
+                                                .flex_none()
+                                                .text_color(p.faint),
+                                        )
+                                        .presses(move |_, _, cx| {
+                                            shell
+                                                .update(cx, |shell, cx| {
+                                                    shell.open_bot_memory(&bot, cx)
+                                                })
+                                                .ok();
+                                        }),
+                                    move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                                )
+                            })),
                     ))
                     .test_support()
                     .into_any_element();

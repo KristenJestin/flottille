@@ -81,8 +81,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   (`docs/design.md`, §10 and §11). Nothing else of the bot notifies: a turn that ends with text and
   no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
-  with, what woke it (a session's report, one of its agents', a task that does not move) and the messages
-  it sends to sessions. They are kept in its conversation's record, and its page hides them unless
+  with, what woke it (a session's report, one of its agents', a task that does not move), the memory it
+  was given and the messages it sends to sessions. They are kept in its conversation's record, and its page hides them unless
   **Show its work** is on (its "⋯", remembered per bot: `show_work`, `bot.set`). The user's own
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
 - **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
@@ -599,8 +599,9 @@ batch failed, and File now, which files every note waiting. It recalls from the 
 scope, the global memory and its own; its notes are not counted (#2123); its digest is
 built when it is made and again at each new session, and holds durable facts only: the user's preferences, its own memory
 whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
-memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
-and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
+memory's, never the records of events (`docs/memory.md`, "A bot's memory"). It is the bot's
+work: its page shows it, folded under `Its memory, as it was given`, with Show its work or in the
+stretch See its work unfolds, never between its messages. Its notebook is not memory. Removing the bot removes its own
 memory.
 
 ## Its compaction

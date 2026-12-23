@@ -54,6 +54,7 @@ pub mod look;
 pub mod machines;
 pub mod machines_page;
 pub mod memory;
+pub mod memory_given;
 pub mod message_checks;
 pub mod message_times;
 pub mod modals;
