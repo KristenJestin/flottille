@@ -5406,6 +5406,101 @@ fn a_line_s_release_below_the_latest_is_not() {
     assert!(!fake.log().contains("release create"), "{}", fake.log());
 }
 
+/// A `docker` and a `skopeo` whose registry fails the first `$FAKE_PUSH_FAILS` pushes and the
+/// first `$FAKE_JOIN_FAILS` joins of the two architectures, and holds no version yet. Each call is
+/// noted in `registry.log`. A `docker push` is refused: it fails on a layer the registry took and
+/// does not list yet.
+const FAKE_REGISTRY: &str = r#"#!/usr/bin/env bash
+set -euo pipefail
+log=$RUNNER_TEMP/registry.log
+call="${0##*/} $*"
+echo "$call" >> "$log"
+fails() { if [ "$(grep -c "^$1 " "$log")" -le "$2" ]; then echo "unknown blob" >&2; exit 1; fi; }
+case "$call" in
+  "skopeo copy "*) fails "skopeo copy" "${FAKE_PUSH_FAILS:-0}" ;;
+  "docker buildx imagetools create "*) fails "docker buildx imagetools create" "${FAKE_JOIN_FAILS:-0}" ;;
+  "docker buildx imagetools inspect "*) exit 1 ;;
+  "docker login "*) cat > /dev/null ;;
+  *) echo "unexpected $call" >&2; exit 2 ;;
+esac
+"#;
+
+/// The script of `hub-image` for a published beta, with `FAKE_REGISTRY`: what it said, and the calls
+/// that send something to the registry.
+fn push_hub_image(env: &[(&str, &str)]) -> (Output, Vec<String>) {
+    let fake = Fake::new();
+    fake.state(&["v0.4.0-beta.3"]);
+    for name in ["docker", "skopeo"] {
+        let program = fake.dir.path().join("bin").join(name);
+        std::fs::write(&program, FAKE_REGISTRY).unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let mut all = vec![
+        ("GH_TOKEN", "unused"),
+        ("GITHUB_ACTOR", "someone"),
+        ("VERSION", "0.4.0-beta.3"),
+        ("TAG", "v0.4.0-beta.3"),
+        ("PAUSE", "0"),
+    ];
+    all.extend_from_slice(env);
+    let output = fake.run(&step_script(".github/workflows/ci.yml", "push-image"), &all);
+    let sent = std::fs::read_to_string(fake.dir.path().join("registry.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("skopeo copy ") || l.contains(" imagetools create "))
+        .map(str::to_owned)
+        .collect();
+    (output, sent)
+}
+
+const PUSH_AMD64: &str = "skopeo copy docker-archive:images/hub-image-amd64.tar docker://ghcr.io/o/r-hub:0.4.0-beta.3-amd64";
+const PUSH_ARM64: &str = "skopeo copy docker-archive:images/hub-image-arm64.tar docker://ghcr.io/o/r-hub:0.4.0-beta.3-arm64";
+const JOIN: &str = "docker buildx imagetools create --tag ghcr.io/o/r-hub:0.4.0-beta.3 \
+                    ghcr.io/o/r-hub:0.4.0-beta.3-amd64 ghcr.io/o/r-hub:0.4.0-beta.3-arm64";
+
+#[test]
+fn a_push_of_the_hub_image_that_fails_once_is_tried_again() {
+    let (output, sent) = push_hub_image(&[("FAKE_PUSH_FAILS", "1")]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(sent, [PUSH_AMD64, PUSH_AMD64, PUSH_ARM64, JOIN]);
+
+    // The name of both architectures is sent to the same registry.
+    let (output, sent) = push_hub_image(&[("FAKE_JOIN_FAILS", "1")]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(sent, [PUSH_AMD64, PUSH_ARM64, JOIN, JOIN]);
+
+    // Some seconds between two tries, as the workflow says it.
+    let pause = step_of(&ci_job("hub-image"), "Push the image")
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("PAUSE: ")?.parse::<u32>().ok())
+        .expect("a pause");
+    assert!(pause >= 1, "a pause of {pause} s");
+}
+
+#[test]
+fn a_push_of_the_hub_image_that_always_fails_is_red_and_says_the_release_is_out() {
+    for (fails, tries) in [
+        ("FAKE_PUSH_FAILS", vec![PUSH_AMD64; 3]),
+        (
+            "FAKE_JOIN_FAILS",
+            vec![PUSH_AMD64, PUSH_ARM64, JOIN, JOIN, JOIN],
+        ),
+    ] {
+        let (output, sent) = push_hub_image(&[(fails, "99")]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(sent, tries);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            said.contains("::error::") && said.contains("the release v0.4.0-beta.3 itself is out"),
+            "{output:?}"
+        );
+    }
+}
+
 #[test]
 fn publish_never_runs_on_a_commit_no_verify_passed_on() {
     let workflow = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
