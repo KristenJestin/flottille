@@ -19,18 +19,20 @@
 //! sees.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::sync::watch;
 
+use flottille_core::paths::Paths;
 use flottille_core::store::now_ms;
-use flottille_link::{InFront, PublicKey, Role};
+use flottille_link::{InFront, PublicKey, RingHere, Role};
 
 use crate::daemon::Daemon;
 use crate::link::Remote;
-use crate::phone::{AHEAD_MS, AWAY_MS, recent};
+use crate::phone::{AWAY_MS, recent};
 
 /// How long a presence holds without being told again: two of the window's 30 seconds, and room.
 pub const STALE_MS: u64 = 75_000;
@@ -47,9 +49,13 @@ pub struct Presence {
 }
 
 /// The windows connected, by the connection that tells each.
-#[derive(Default)]
 pub struct Presences {
     windows: Mutex<Windows>,
+    /// Where the last input is kept across a restart, in milliseconds since the Unix epoch.
+    file: PathBuf,
+    /// When the user last gave a window of each other machine an input, on this machine's clock,
+    /// and whether one is focused, by its key: as that machine says it over its link.
+    places: Mutex<HashMap<[u8; 32], (u64, bool)>>,
     /// Counts what the windows told: `follow` looks again.
     told: watch::Sender<u64>,
 }
@@ -92,6 +98,50 @@ impl Windows {
 }
 
 impl Presences {
+    pub fn open(paths: &Paths) -> Presences {
+        let file = paths.state.join("last-input");
+        let kept = std::fs::read_to_string(&file).ok();
+        let input = kept.and_then(|text| text.trim().parse::<u64>().ok());
+        Presences {
+            windows: Mutex::new(Windows {
+                input: input.map(|at| at.min(now_ms())),
+                ..Windows::default()
+            }),
+            file,
+            places: Mutex::default(),
+            told: watch::Sender::default(),
+        }
+    }
+
+    /// When the user was last at this machine, as far as it knows, and whether a window is focused:
+    /// the last input, or, with none ever known, a focused window's word.
+    pub fn last(&self) -> Option<(u64, bool)> {
+        let windows = self.windows.lock().unwrap();
+        let now = now_ms();
+        let focused = windows.focused(now).next().is_some();
+        let at = windows.input.or(focused.then_some(now))?;
+        Some((at, focused))
+    }
+
+    /// What changes when a window says something.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.told.subscribe()
+    }
+
+    /// The machine of `key` says when the user was last at it.
+    pub fn told_there(&self, key: &PublicKey, here: RingHere) {
+        let mut places = self.places.lock().unwrap();
+        match here.age_ms {
+            Some(age) => {
+                let at = now_ms().saturating_sub(age);
+                places.insert(*key.as_bytes(), (at, here.focused));
+            }
+            None => {
+                places.remove(key.as_bytes());
+            }
+        }
+    }
+
     /// The windows that are focused, and said so lately.
     pub fn focused(&self) -> Vec<Presence> {
         let windows = self.windows.lock().unwrap();
@@ -123,7 +173,7 @@ impl Presences {
     }
 
     /// When the user last gave a window of this machine an input.
-    fn input(&self) -> Option<u64> {
+    pub fn input(&self) -> Option<u64> {
         self.windows.lock().unwrap().input
     }
 
@@ -171,7 +221,15 @@ fn change(daemon: &Daemon, change: impl FnOnce(&mut Windows, u64)) {
 
 /// The user gave a window an input just now.
 pub fn had_input(daemon: &Daemon) {
-    change(daemon, |windows, now| windows.input = Some(now));
+    let mut at = 0;
+    change(daemon, |windows, now| {
+        at = now;
+        windows.input = Some(now);
+    });
+    // Told every 20 seconds at most by a window: the file is small and written seldom.
+    if let Err(error) = std::fs::write(&daemon.presence.file, at.to_string()) {
+        eprintln!("flottille daemon: the user's last input was not kept: {error}");
+    }
 }
 
 /// The pages of `sessions`, sessions or bots of this machine, came in front of the user, here or on
@@ -198,44 +256,40 @@ pub fn in_sight(daemon: &Daemon, session: &str) -> bool {
 pub enum At {
     Here,
     There(PublicKey),
-    /// No window of any machine was given an input since the machines are linked.
+    /// No machine knows of an input of the user's.
     Unknown,
 }
 
-/// Where the user is: the machine whose window had the last input, however long ago, this one's as
-/// its windows say it and the others' as the hub tells it (`client.presence`), a focused one first
-/// in the same second. A viewer is not counted: nothing is answered nor read there. With remote
-/// off, there is this machine alone. It checks the member list: called on a blocking thread.
+/// Where the user is: the machine whose window had the last input, however long ago, as each says
+/// its own (`ring`, `here`), and a machine of before, which says none, as the hub tells of an input
+/// there. Each is dated on this machine's clock: no clock is compared with another's. A viewer is
+/// not counted: nothing is answered nor read there. With remote off, there is this machine alone.
+/// It checks the member list: called on a blocking thread.
 pub fn at(daemon: &Daemon) -> At {
     let Some(Ok(remote)) = daemon.link() else {
         return At::Here;
     };
-    let latest = now_ms().saturating_add(AHEAD_MS) / 1000;
-    let here = daemon
-        .presence
-        .input()
-        .map(|at| (at / 1000, !daemon.presence.focused().is_empty(), At::Here));
-    // The hub names a member by its device's key, a link by its machine's.
-    let there = remote.listed().ok().into_iter().flat_map(|(members, own)| {
-        let told = remote
-            .control
-            .get()
-            .map(|control| control.presence_at_clients())
-            .unwrap_or_default();
-        told.into_iter().filter_map(move |told| {
-            let member = members.get(&told.key)?;
-            let counts = member.name != own
-                && member.role != Role::Viewer
-                && (1..=latest).contains(&told.last_input);
-            let machine = member.machine.filter(|_| counts)?;
-            Some((told.last_input, told.active, At::There(machine)))
-        })
-    });
-    // The last of equals wins: this machine, whose word is the freshest.
-    there
-        .chain(here)
-        .max_by_key(|(at, focused, _)| (*at, *focused))
-        .map_or(At::Unknown, |(_, _, at)| at)
+    let mut last = daemon.presence.last().map(|last| (last, At::Here));
+    if let Ok((members, own)) = remote.listed() {
+        let places = daemon.presence.places.lock().unwrap().clone();
+        let others = members.members().iter();
+        for member in others.filter(|one| one.name != own && one.role != Role::Viewer) {
+            let Some(machine) = member.machine else {
+                continue;
+            };
+            let heard = || {
+                let at = remote.control.get()?.heard_input(&member.key)?;
+                Some((at, false))
+            };
+            let there = places.get(machine.as_bytes()).copied().or_else(heard);
+            if let Some(there) = there
+                && last.as_ref().is_none_or(|(last, _)| there > *last)
+            {
+                last = Some((there, At::There(machine)));
+            }
+        }
+    }
+    last.map_or(At::Unknown, |(_, at)| at)
 }
 
 /// The sessions and the bots of this machine whose page is in front on another, each with that

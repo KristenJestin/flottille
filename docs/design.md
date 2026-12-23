@@ -2478,15 +2478,18 @@ window is closed.
 - **On which machine.** What rings, rings on the machine the user is at, whichever machine it comes
   from (#2332, "Machines are one"), by the code that rings there for its own: its window's toast or
   its desktop's notification, its sound, its picture and its actions, answered on the machine it
-  comes from. The user is at the machine whose window had the last input, however long ago
-  (`remote.md`, "Notifications", the presence; a viewer is not counted). When no machine is known,
-  or nothing there can show it (no notification server, a machine off, a Flottille of before), it
-  rings on every machine linked, this one included, and what is answered or read on one leaves the
-  others. The machine it comes from decides that it rings (its kind, its project, a page in sight);
-  where it rings, that machine's own choices hold too: its kinds and projects, its quiet hours and
-  Do not disturb (what they hold is counted there), its sound. A machine that goes off has its
-  notifications taken off the others' screens, where nothing would answer them, and those that
-  still wait are shown again, with no sound, once it is back. An outside service's incident, which
+  comes from; its title names that machine (`Request #3 waits for you · server`), but a bot's
+  message, titled by the bot. The user is at the machine whose window had the last input, however
+  long ago and across a restart (a focused window where none was ever known; `remote.md`,
+  "Notifications"; a viewer is not counted). When no machine is known, or nothing there can show it
+  within 3 seconds (no notification server, a machine off or that hangs, a Flottille of before), it
+  rings on every machine linked, this one included, each apart, and what is answered or read on one
+  leaves the others. The machine it comes from alone judges that it rings (its kind, its project, a
+  page in sight); where it rings gives its quiet hours and Do not disturb (what they hold is counted
+  there) and its sound. A machine that goes off has its notifications taken off the others' screens,
+  where nothing would answer them. Once two machines are linked again, whichever stopped, what was
+  on a screen and still waits is shown there again, with no sound; a daemon that was killed closes
+  what it left on its desktop, and shows its own again so. An outside service's incident, which
   each machine reads by itself, is on a screen once.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or

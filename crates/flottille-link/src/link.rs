@@ -173,8 +173,8 @@ pub enum MachineMessage {
     /// machine. A message of its own for the reason of `projects`. Answered `{}`, or refused.
     InFront(crate::InFront),
     /// A notification that rings where the user is, whichever machine it comes from
-    /// (`docs/remote.md`, "What a machine may send"): what it says, that it is over, whether it
-    /// still waits, what the user did with it there. A message of its own for the reason of
+    /// (`docs/remote.md`, "What a machine may send"): what it says, that it is over, what the
+    /// user did with it there, and where they are. A message of its own for the reason of
     /// `projects`: a machine of before refuses it, and it rings elsewhere.
     Ring(crate::Ring),
     /// The user's close of a session of the receiver, signed by their device (`agent.stop`) and

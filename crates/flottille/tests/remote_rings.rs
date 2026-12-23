@@ -184,7 +184,8 @@ fn a_question_of_a_bot_elsewhere_rings_on_the_desktop_the_user_is_at() {
     send(&desk, &bot, "status");
 
     let told = desk.at_pc.desktop.wait_for(1);
-    assert_eq!(told[0].summary, "Asks you a question");
+    // It says its machine, as the bell does.
+    assert_eq!(told[0].summary, "Asks you a question · server");
     assert!(told[0].body.contains("Which branch?"), "{told:?}");
     eventually("its sound", || desk.at_pc.played() == ["zen-mention"]);
 
@@ -222,7 +223,7 @@ fn an_answer_from_that_notification_reaches_the_bot() {
     // A read the bot's mode holds for the user; what it told of its turn is there too.
     mcp.call("session_read", json!({"session": root, "last": 6}));
     let number = pending(&desk)[0];
-    let title = format!("Request #{number} waits for you");
+    let title = format!("Request #{number} waits for you · server");
     let asked = || {
         let told = desk.at_pc.desktop.notified();
         told.into_iter().find(|one| one.summary == title)
@@ -403,7 +404,7 @@ fn with_no_known_presence_every_desktop_rings_and_all_are_closed_together() {
     mcp.call("fs_read", json!({"path": ".env"}));
     let here = desk.at_server.desktop.wait_for(1);
     let there = desk.at_pc.desktop.wait_for(1);
-    assert_eq!(here[0].summary, there[0].summary);
+    assert_eq!(format!("{} · server", here[0].summary), there[0].summary);
     assert_eq!(here[0].body, there[0].body);
 
     let number = pending(&desk)[0];
@@ -478,34 +479,344 @@ fn where_nothing_can_show_it_the_other_desktops_do() {
 }
 
 #[test]
-fn a_kind_or_the_quiet_of_the_machine_the_user_is_at_holds_it() {
+fn the_quiet_is_the_one_of_the_place_and_the_kind_is_judged_where_it_comes_from() {
     let Some(desk) = desk() else {
         return;
     };
     let (_, mcp) = session(&desk);
     let _window = at_the_pc(&desk);
-    let set = |params: Value| {
-        desk.pc
-            .user
-            .call("notifications.set_settings", params)
-            .unwrap()
+    let set = |machine: &Machine, params: Value| {
+        (machine.user.call("notifications.set_settings", params)).unwrap()
     };
 
-    set(json!({"do_not_disturb": {"on": true}}));
+    set(&desk.pc, json!({"do_not_disturb": {"on": true}}));
     mcp.call("fs_read", json!({"path": "quiet/.env"}));
     a_moment();
-    set(json!({"do_not_disturb": {"on": false}}));
+    set(&desk.pc, json!({"do_not_disturb": {"on": false}}));
     mcp.call("fs_read", json!({"path": "after/.env"}));
     let told = desk.at_pc.desktop.wait_for(1);
     assert!(told[0].body.contains("after/.env"), "{told:?}");
     assert!(told[0].body.ends_with("1 new while quiet"), "{told:?}");
 
-    set(json!({"kinds": {"request": "centre"}}));
+    // The pc's own choice of kinds is for what comes from the pc.
+    set(&desk.pc, json!({"kinds": {"request": "centre"}}));
+    mcp.call("fs_read", json!({"path": "rings/.env"}));
+    desk.at_pc.desktop.wait_for(2);
+    // The server's is for what comes from it, wherever it would ring.
+    set(&desk.server, json!({"kinds": {"request": "centre"}}));
     mcp.call("fs_read", json!({"path": "centre/.env"}));
     a_moment();
-    assert_eq!(desk.at_pc.desktop.notified().len(), 1);
-    // What the user silenced where they are rings nowhere else.
+    assert_eq!(desk.at_pc.desktop.notified().len(), 2);
     assert!(desk.at_server.desktop.notified().is_empty());
+}
+
+/// Ends the daemon of `machine` as a crash does, and starts it again.
+fn killed(machine: &Machine) {
+    let pid = machine.user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    eventually("the daemon started again", || {
+        let started = machine.user.run(&["status", "--json"]);
+        started.status.success() && machine.user.status()["pid"] != pid
+    });
+}
+
+fn restarted(machine: &Machine) {
+    assert!(machine.user.run(&["daemon", "stop"]).status.success());
+    machine.user.status();
+}
+
+#[test]
+fn a_machine_whose_daemon_restarts_still_knows_the_user_is_at_it() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    // An older input on the pc, then the user at the server.
+    let _pc = at_the_pc(&desk);
+    a_moment();
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+
+    restarted(&desk.server);
+    // Its window comes back, with no input.
+    let _window = Window::open(&desk.server.user, false, None);
+    (desk.server.user)
+        .call("client.presence", json!({"focused": false}))
+        .unwrap();
+    desk.server.wait_for("pc", "online");
+    known(&desk, "server");
+    let (_, mcp) = session(&desk);
+    mcp.call("fs_read", json!({"path": ".env"}));
+
+    desk.at_server.desktop.wait_for(1);
+    a_moment();
+    let there = desk.at_pc.desktop.notified();
+    assert!(there.is_empty(), "{there:?}");
+}
+
+/// Until the pc's screen has one notification again, another than `before`: what it says.
+fn back(desk: &Desk, before: &Notified) -> Notified {
+    eventually("it is back on the pc's screen", || {
+        let on_it = desk.at_pc.on_it();
+        on_it.len() == 1 && on_it[0].id != before.id
+    });
+    a_moment();
+    let mut on_it = desk.at_pc.on_it();
+    assert_eq!(on_it.len(), 1, "{on_it:?}");
+    on_it.remove(0)
+}
+
+#[test]
+fn what_waits_is_back_on_the_screen_of_a_machine_whose_daemon_restarts_or_is_killed() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let (root, mcp) = session(&desk);
+    let _window = at_the_pc(&desk);
+    mcp.call("fs_read", json!({"path": ".env"}));
+    let told = desk.at_pc.desktop.wait_for(1).remove(0);
+    eventually("its sound", || desk.at_pc.played().len() == 1);
+
+    restarted(&desk.pc);
+    let told = back(&desk, &told);
+    // Killed, it could take nothing off: what it left is closed.
+    killed(&desk.pc);
+    let told = back(&desk, &told);
+
+    assert!(told.body.contains("Read .env"), "{told:?}");
+    assert_eq!(desk.at_pc.played().len(), 1, "with no second sound");
+    desk.at_pc.desktop.invoke(told.id, "deny");
+    let number = 1;
+    eventually("the request was denied", || {
+        state_of(&desk, &root, number) == "denied"
+    });
+    desk.at_pc.desktop.wait_closed(told.id);
+}
+
+#[test]
+fn what_a_machine_whose_daemon_was_killed_told_is_back_and_leaves_once_read() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    // Nobody anywhere: on both screens.
+    send(&desk, &bot, "again");
+    let there = desk.at_pc.desktop.wait_for(1).remove(0);
+    let here = desk.at_server.desktop.wait_for(1).remove(0);
+
+    killed(&desk.server);
+
+    let there = back(&desk, &there);
+    assert_eq!(there.body, "Merged.");
+    // Its own too, the one it left closed.
+    desk.at_server.desktop.wait_closed(here.id);
+    eventually("its own is back", || desk.at_server.on_it().len() == 1);
+
+    let read = json!({"session": bot});
+    desk.server.user.call("notifications.read", read).unwrap();
+    desk.at_pc.desktop.wait_closed(there.id);
+    eventually("its own left", || desk.at_server.on_it().is_empty());
+}
+
+#[test]
+fn what_comes_back_waits_in_the_quiet_of_the_place() {
+    let Some(mut desk) = desk() else {
+        return;
+    };
+    let (_, mcp) = session(&desk);
+    let _window = at_the_pc(&desk);
+    mcp.call("fs_read", json!({"path": ".env"}));
+    let told = desk.at_pc.desktop.wait_for(1);
+    desk.hub.stop();
+    desk.at_pc.desktop.wait_closed(told[0].id);
+    (desk.pc.user)
+        .call(
+            "notifications.set_settings",
+            json!({"do_not_disturb": {"on": true}}),
+        )
+        .unwrap();
+
+    desk.hub.start_again();
+    desk.pc.wait_for("server", "online");
+    std::thread::sleep(Duration::from_secs(3));
+
+    assert_eq!(desk.at_pc.desktop.notified().len(), 1);
+}
+
+#[test]
+fn a_machine_that_hangs_delays_no_ring_of_another() {
+    let pc = User::new();
+    let Some(bus) = Bus::start(&pc) else {
+        return;
+    };
+    let hung = Notifications::hung(&bus);
+    let server = User::with_fake_agent();
+    let Some(at_server) = Screen::of(&server) else {
+        return;
+    };
+    let (hub, pc, server) = pc_and_server_on(Machine::of(pc), server);
+    let desk = Desk {
+        hub,
+        pc,
+        server,
+        at_pc: Screen {
+            _bus: bus,
+            desktop: hung,
+            played: PathBuf::new(),
+        },
+        at_server,
+    };
+    let (_, mcp) = session(&desk);
+
+    // Nobody anywhere: the server's own waits for no link.
+    let since = Instant::now();
+    for count in 1..=3 {
+        mcp.call("fs_read", json!({"path": format!("{count}/.env")}));
+        desk.at_server.desktop.wait_for(count);
+    }
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        since.elapsed()
+    );
+
+    // The user at the machine that hangs: the others ring after a short while.
+    let _window = at_the_pc(&desk);
+    mcp.call("fs_read", json!({"path": "4/.env"}));
+    let told = desk.at_server.desktop.wait_for(4);
+    assert!(told[3].body.contains("4/.env"), "{told:?}");
+}
+
+#[test]
+fn a_clock_an_hour_ahead_says_nothing_of_where_the_user_is() {
+    let Some(desk) = desk_on(User::new().with_env("FLOTTILLE_TEST_CLOCK", "1")) else {
+        return;
+    };
+    let hour = json!({"ms": 3_600_000});
+    desk.pc.user.call("test.advance", hour).unwrap();
+    let _pc = at_the_pc(&desk);
+    a_moment();
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+}
+
+/// The pc, its daemon stopped, as a program that speaks with its key: what it says to the server
+/// of its notifications, and what the server answers.
+struct Speaking {
+    runtime: tokio::runtime::Runtime,
+    link: flottille_link::Link,
+    /// The numbers of the notifications the server told it.
+    told: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl Speaking {
+    fn as_the_pc(desk: &Desk) -> Speaking {
+        use flottille_link::{MachineMessage, Message, Ring, Traffic};
+        let peer = crate::remote::key_of(&desk.server);
+        assert!(desk.pc.user.run(&["daemon", "stop"]).status.success());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let folder = desk.pc.folder();
+        let link = runtime.block_on(async {
+            let endpoint = crate::remote::endpoint_of(&folder).await;
+            let made = crate::remote::dial(&endpoint, peer, Traffic::Machine, "server").await;
+            // Kept for as long as the test runs.
+            std::mem::forget(endpoint);
+            made.unwrap()
+        });
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (hears, kept) = (link.clone(), told.clone());
+        runtime.spawn(async move {
+            while let Some(received) = hears.next().await {
+                if let Message::Machine(MachineMessage::Ring(Ring::Show(says))) = received.message()
+                {
+                    kept.lock().unwrap().push(says.notification);
+                }
+                received.answer(Ok(json!({"taken": true})));
+            }
+        });
+        Speaking {
+            runtime,
+            link,
+            told,
+        }
+    }
+
+    fn act(&self, notification: u64, allow: bool, words: Option<&str>) -> Result<Value, String> {
+        use flottille_link::{MachineMessage, Message, Ring, RingAct, RingAction};
+        let act = Ring::Act(RingAct {
+            notification,
+            action: match allow {
+                true => RingAction::Allow,
+                false => RingAction::Deny,
+            },
+            words: words.map(str::to_owned),
+        });
+        let message = Message::Machine(MachineMessage::Ring(act));
+        let answered = self.runtime.block_on(self.link.send(&message));
+        answered.map_err(|error| error.to_string())
+    }
+
+    fn wait_told(&self, id: u64) {
+        eventually("the server told it", || {
+            self.told.lock().unwrap().contains(&id)
+        });
+    }
+}
+
+#[test]
+fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let (root, mcp) = session(&desk);
+    // Rung on the server alone: the user is at it.
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+    mcp.call("fs_read", json!({"path": "own/.env"}));
+    desk.at_server.desktop.wait_for(1);
+    let speaking = Speaking::as_the_pc(&desk);
+
+    let refused = speaking.act(1, false, None).unwrap_err();
+    assert!(refused.contains("already"), "{refused}");
+    assert_eq!(state_of(&desk, &root, 1), "pending");
+
+    // From now on the user is at the pc.
+    let here = flottille_link::Ring::Here(flottille_link::RingHere {
+        age_ms: Some(0),
+        focused: false,
+    });
+    let here = flottille_link::Message::Machine(flottille_link::MachineMessage::Ring(here));
+    speaking
+        .runtime
+        .block_on(speaking.link.send(&here))
+        .unwrap();
+    known(&desk, "pc");
+    mcp.call("fs_read", json!({"path": "told/.env"}));
+    speaking.wait_told(2);
+    assert!(speaking.act(2, true, None).is_err(), "no words");
+    assert!(speaking.act(2, true, Some("0000")).is_err(), "other words");
+    assert_eq!(state_of(&desk, &root, 2), "pending");
+    // One too long to be said whole.
+    let long = format!("{}/.env", ["folder"; 24].join("/"));
+    mcp.call("fs_read", json!({"path": long}));
+    speaking.wait_told(3);
+    assert!(speaking.act(3, true, Some("0000")).is_err(), "not whole");
+    assert_eq!(state_of(&desk, &root, 3), "pending");
+
+    // A viewer answers nothing, a controller does.
+    let role = |role| {
+        desk.hub
+            .with_hub(|hub| hub.change_role("pc", role))
+            .unwrap();
+        a_moment();
+    };
+    role(flottille_link::Role::Viewer);
+    let refused = speaking.act(2, false, None).unwrap_err();
+    assert!(refused.contains("this device"), "{refused}");
+    assert_eq!(state_of(&desk, &root, 2), "pending");
+    role(flottille_link::Role::Controller);
+    speaking.act(2, false, None).unwrap();
+    assert_eq!(state_of(&desk, &root, 2), "denied");
 }
 
 #[test]

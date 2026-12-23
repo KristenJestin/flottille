@@ -39,7 +39,7 @@ pub const DELAY_MS: u64 = 30_000;
 pub const AWAY_MS: u64 = 2 * 60_000;
 /// An input said to come later than this is taken from a clock that is wrong, and not counted:
 /// it would keep the phone silent until that time.
-pub const AHEAD_MS: u64 = 60_000;
+const AHEAD_MS: u64 = 60_000;
 /// The rows of the centre looked at, the last ones.
 const LOOKED: usize = 200;
 /// How long the hub may take to take a notice.
@@ -100,7 +100,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         crate::presence::had_input(daemon);
     }
     if let Some(control) = control(daemon) {
-        control.tell_presence(said.focused, said.input.then(now_ms));
+        // The last input this machine knows, kept across a restart: never told as none.
+        control.tell_presence(said.focused, daemon.presence.input());
     }
     Ok(json!({}))
 }

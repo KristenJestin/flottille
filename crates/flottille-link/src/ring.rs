@@ -1,6 +1,6 @@
 //! A notification of one machine that rings on the one the user is at (#2332, `docs/remote.md`,
-//! "What a machine may send", `ring`): what it says, that it is over, whether it still waits, and
-//! what the user did with it there. One message of its own: a machine of before refuses it whole,
+//! "What a machine may send", `ring`): what it says, that it is over, what the
+//! user did with it there, and where they are. One message of its own: a machine of before refuses it whole,
 //! and what rings then rings where it comes from, as before.
 
 use serde::{Deserialize, Serialize};
@@ -14,8 +14,8 @@ const IMAGE_LIMIT: usize = 512 * 1024;
 /// The most notifications a message names: as many as a centre keeps.
 const MOST_NAMED: usize = 1000;
 
-/// What a machine tells another of a notification: of the sender's, for the first two; of the
-/// receiver's, for the others. A notification is its number in the centre of the machine it comes
+/// What a machine tells another of a notification: of the sender's, for the first two, of the
+/// receiver's for `act`; and of the user, for `here`. A notification is its number in the centre of the machine it comes
 /// from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,9 +25,9 @@ pub enum Ring {
     Show(Box<RingSays>),
     /// These were answered or read: the receiver shows them no more. Answered `{}`.
     Over(Vec<u64>),
-    /// The sender showed these before the link ended: which still wait? Answered
-    /// `{"stands": [numbers]}`.
-    Stands(Vec<u64>),
+    /// How long ago the user last gave a window of the sender an input: told when a link is made and
+    /// at each input. Answered `{}`.
+    Here(RingHere),
     /// The user answered this one from the sender's desktop. Answered `{}`, or refused with why.
     Act(RingAct),
 }
@@ -73,6 +73,21 @@ pub struct RingSays {
     /// The picture of what it is about (a bot's face), a PNG in base64.
     #[serde(default)]
     pub image: Option<String>,
+    /// It rang on the receiver before the link ended: it is shown again there, with no sound, if it
+    /// was on its screen.
+    #[serde(default)]
+    pub again: bool,
+}
+
+/// Where the user is, as a machine says it of itself: an age, since no two clocks agree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingHere {
+    /// How long ago its windows had their last input, in milliseconds; none when it knows of none.
+    #[serde(default)]
+    pub age_ms: Option<u64>,
+    /// Whether one of them is focused.
+    #[serde(default)]
+    pub focused: bool,
 }
 
 /// What the user did with a notification of the receiver's.
@@ -98,7 +113,7 @@ impl Ring {
     pub fn check(&self) -> Result<(), String> {
         match self {
             Ring::Show(says) => says.check(),
-            Ring::Over(ids) | Ring::Stands(ids) if ids.len() > MOST_NAMED => {
+            Ring::Over(ids) if ids.len() > MOST_NAMED => {
                 Err(format!("{MOST_NAMED} notifications at most are named"))
             }
             _ => Ok(()),
@@ -192,6 +207,6 @@ mod tests {
         assert!(odd(|says| says.body = "x".repeat(TEXT_LIMIT + 1)).is_err());
         assert!(odd(|says| says.image = Some("A".repeat(IMAGE_LIMIT + 1))).is_err());
         assert!(Ring::Over(vec![1; MOST_NAMED + 1]).check().is_err());
-        assert_eq!(Ring::Stands(vec![1]).check(), Ok(()));
+        assert_eq!(Ring::Over(vec![1]).check(), Ok(()));
     }
 }

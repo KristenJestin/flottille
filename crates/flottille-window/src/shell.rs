@@ -8283,6 +8283,8 @@ impl Shell {
                 let (shell, session) = (cx.entity().downgrade(), session.to_owned());
                 let (words, machine) = (rang.words.clone(), machine.clone());
                 move |_: &mut Window, cx: &mut App| {
+                    // The button is within what opens the session: its press stops there.
+                    cx.stop_propagation();
                     shell
                         .update(cx, |shell, cx| {
                             let command = Command::Answer {

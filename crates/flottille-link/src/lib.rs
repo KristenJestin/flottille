@@ -63,7 +63,7 @@ pub use request::{
     Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, KEPT_WRITES, NONCES_PER_DEVICE, Nonce,
     REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, kept_write, runs_agents,
 };
-pub use ring::{Ring, RingAct, RingAction, RingSays};
+pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;
 pub use sessions::{
     BotList, CARD_ROLE_LIMIT, CardList, FaceList, InFront, LightBot, LightCard, LightFace,

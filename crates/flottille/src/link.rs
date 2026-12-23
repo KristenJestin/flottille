@@ -874,8 +874,9 @@ impl Remote {
             // What its led sessions asked the user while it was off, told once.
             crate::across::relinked(&daemon, &machine);
         }
-        // What it rang here before the link ended: what still waits is shown again.
-        tokio::spawn(crate::rings_across::linked(self.clone(), link.peer()));
+        // Where the user is, and what of this machine's it was told of, for as long as it lasts.
+        tokio::spawn(crate::rings_across::say_where(self.clone(), link.clone()));
+        tokio::spawn(crate::rings_across::keep_told(self.clone(), link.clone()));
         // The ghosts of its sessions, kept current while this link is the machine's.
         tokio::spawn(crate::ghost::follow(
             self.clone(),

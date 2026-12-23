@@ -135,6 +135,10 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
         pending(&user).is_empty()
     });
     assert_eq!(state_of(&user, &lead, number), "allowed");
+    // Its button answers, and opens nothing.
+    settle(cx);
+    let opened = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some());
+    assert!(!opened, "Allow opened the session");
     until_folded(&shell, cx, "the toast left", |cx| !has("toast-1", cx));
     settle(cx);
     assert_eq!(frames_pending(cx), 0, "at rest after the toast left");
@@ -258,7 +262,9 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     until(&shell, cx, "the toast", |cx| has("toast-1", cx));
     let said = label("toast-1", cx).unwrap_or_default();
     assert!(
-        said.starts_with(&format!("Request #{number} waits for you Read .env")),
+        said.starts_with(&format!(
+            "Request #{number} waits for you · server Read .env"
+        )),
         "{said}"
     );
     assert_eq!(label("toast-1-action", cx).as_deref(), Some("Allow"));
