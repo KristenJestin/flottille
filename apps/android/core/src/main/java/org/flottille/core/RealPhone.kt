@@ -111,7 +111,7 @@ class RealPhone(
     override suspend fun botSettings(machine: String, bot: String): BotSettings =
         guarded { core.botSettings(machine, bot) }.let {
             BotSettings(
-                it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(),
+                it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(), it.apart,
                 it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
             )
         }
@@ -129,6 +129,7 @@ class RealPhone(
                     scope = changes.scope,
                     staleDays = changes.staleDays?.toUInt(),
                     ceiling = changes.ceiling?.toULong(),
+                    apart = changes.apart,
                     showWork = changes.showWork,
                     default = changes.default,
                 ),

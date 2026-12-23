@@ -147,11 +147,16 @@ pub fn ask(
     };
     // Two first messages of a pair at once ask the user once: the second finds the first's
     // request in the same lock that writes it.
+    let bound = crate::bot_talk::held_under(daemon, &grant.agent);
     let written = daemon.write(|store| {
         if leave && let Some(number) = asking_leave(store, &asked)? {
             return Ok((Err(number), None));
         }
         let (request, event) = store.ask(&asked)?;
+        // Its bound goes with it: allowed once the turn is over, it is done under it all the same.
+        if let (Some(bound), Some(_)) = (&bound, &event) {
+            store.lend_request(request.number, &json!(bound).to_string())?;
+        }
         Ok((Ok(request), event))
     });
     let written = match written {
@@ -709,7 +714,9 @@ async fn settle(
     request: Request,
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
-    let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
+    // Its card made again, its verdict and the call itself: all under the bound it was held under.
+    let (outcome, body, pictures) =
+        crate::bot_talk::under(&daemon, &request, performed(&daemon, &request, discard)).await;
     // The agent still waits: it is answered once the user is.
     if outcome != WAITS_AGAIN {
         store_answer_with(&daemon, &request, outcome, &body, &pictures);
@@ -774,7 +781,11 @@ pub fn reword_at_start(daemon: &Arc<Daemon>) {
 /// is as it was (#2217). One whose workspace is no longer in the state it was asked in is left as
 /// it is.
 async fn reword(daemon: &Arc<Daemon>, request: &Request) {
-    let said = crate::workspaces::looked_once(said_now(daemon, request));
+    let said = crate::workspaces::looked_once(crate::bot_talk::under(
+        daemon,
+        request,
+        said_now(daemon, request),
+    ));
     let Some((says, digest)) = said.await else {
         return;
     };
@@ -969,6 +980,12 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
         }
     };
     reasons.retain(|reason| !reason.starts_with(ASKED_AGAIN));
+    // For whom it is asked, as when it was held.
+    if let Some(by) = crate::bot_talk::held_by(daemon, &agent.id)
+        && !reasons.contains(&by)
+    {
+        reasons.push(by);
+    }
     reasons.push(ASKED_AGAIN.into());
     Ok(Request {
         says: card.says,

@@ -12,6 +12,7 @@ use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::attached;
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
+use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
 use flottille_protocol::work::{self, Row};
 
@@ -2227,8 +2228,45 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The exchanges between bots, each with the entry that says it.
+    let mut talks: HashMap<String, (usize, Talk)> = HashMap::new();
     for event in events {
         let data = &event["data"];
+        // One that waited for another machine left.
+        if event["name"] == talk::SETTLED {
+            if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
+                talk.settle(data);
+                entries[*at].summary = talk.line();
+                entries[*at].text = talk.whole();
+            }
+            continue;
+        }
+        // A message between this bot and another: its exchange is one line, the whole of it under
+        // it, which grows where it is.
+        if event["name"] == talk::TALKED {
+            let (at, talk) = talks
+                .entry(talk::exchange(data).to_owned())
+                .or_insert_with(|| (entries.len(), Talk::default()));
+            talk.add(data);
+            if *at == entries.len() {
+                entries.push(Entry {
+                    seq: event["seq"].as_u64().unwrap_or_default(),
+                    kind: "delivery".into(),
+                    text: String::new(),
+                    images: Vec::new(),
+                    link: String::new(),
+                    delivery: work::TALK.into(),
+                    summary: String::new(),
+                    files: Vec::new(),
+                    task: 0,
+                    work: false,
+                });
+                message = None;
+            }
+            entries[*at].summary = talk.line();
+            entries[*at].text = talk.whole();
+            continue;
+        }
         if event["name"] == "agent.prompted" {
             entries.extend(delivered(event, child, children));
             message = None;
@@ -2376,7 +2414,8 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
         .collect();
     let mut out = Vec::new();
     for (at, (kind, body)) in found.into_iter().enumerate() {
-        if replays(at) {
+        // Another bot's message is in its exchange's line (`bot.talked`).
+        if replays(at) || kind == "bot" {
             continue;
         }
         let entry = |kind: &str, text: String, delivery: &str, summary: String| Entry {
@@ -4745,6 +4784,46 @@ mod tests {
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bot_s_exchange_with_another_is_one_line_that_opens_whole() {
+        use serde_json::json;
+        let talked = |seq: u64, n: u64, from: &str, text: &str, line: &str| {
+            json!({"name": "bot.talked", "seq": seq, "at": seq, "data": {"agent": "b1",
+                "exchange": "e1", "n": n, "from": from, "text": text, "line": line}})
+        };
+        let page = bot_page(json!([
+            talked(1, 1, "Ada", "Is it merged?", "Ada → Grace · 1 message"),
+            {"name": "agent.told", "seq": 2, "at": 2, "data": {"agent": "b1", "text": "I asked."}},
+            {"name": "agent.prompted", "seq": 3, "at": 3, "data": {"text":
+                "[flottille:bot]\nFrom the bot Grace, a colleague, not the user:\n\nYes."}},
+            talked(4, 2, "Grace", "Yes.", "Ada → Grace · 2 messages"),
+        ]));
+        let shown: Vec<(&str, &str, &str, bool)> = page
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.delivery.as_str(),
+                    entry.summary.as_str(),
+                    entry.text.as_str(),
+                    entry.work,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "bots",
+                    "Ada → Grace · 2 messages",
+                    "Ada: Is it merged?\n\nGrace: Yes.",
+                    false
+                ),
+                ("", "", "I asked.", false),
             ]
         );
     }

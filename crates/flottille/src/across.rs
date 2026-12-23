@@ -1494,6 +1494,14 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
             return;
         };
         for mut outgoing in kept {
+            // Its bot was removed, or set apart, since it wrote it.
+            if let Some(said) = bot_s(&outgoing)
+                && crate::bot_talk::silenced(daemon, &said.writer)
+            {
+                forget(daemon, &outgoing.id);
+                crate::bot_talk::settled(daemon, said, false);
+                continue;
+            }
             if !send_modes(daemon, machine).await {
                 return;
             }
@@ -1556,7 +1564,16 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     return;
                 }
                 Ok(answer) => {
-                    answered_there(daemon, machine, &name, &outgoing, answer);
+                    match bot_s(&outgoing) {
+                        Some(said) => {
+                            let taken = bot_took(&answer);
+                            if !taken {
+                                tell_unsent(daemon, &name, &outgoing, &bots_older(&name));
+                            }
+                            crate::bot_talk::settled(daemon, said, taken);
+                        }
+                        None => answered_there(daemon, machine, &name, &outgoing, answer),
+                    }
                     forget(daemon, &outgoing.id);
                 }
                 // Never taken there, whatever the times it is sent: dropped, and said.
@@ -1572,6 +1589,11 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         continue;
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason);
+                    // The bot that wrote it is told: nothing of it needs the user.
+                    if let Some(said) = bot_s(&outgoing) {
+                        crate::bot_talk::settled(daemon, said, false);
+                        continue;
+                    }
                     let _ = daemon.emit(
                         "remote.delivery_dropped",
                         dropped(daemon, &outgoing, Some(&reason), None),
@@ -1696,16 +1718,28 @@ fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &s
     let read = match call.tool.as_str() {
         "session_send" => "session_read",
         "agent_send" => "agent_status",
+        crate::bot_talk::SEND => "",
         _ => return,
     };
     let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.caller)) else {
         return;
     };
-    let body = format!(
-        "Your message to agent {} on {name}, which you were told was sent, may not have reached \
-         it: {name} did not take it ({reason}). Read it with {read} before you send it again.",
-        call.agent
-    );
+    let body = match call.tool == crate::bot_talk::SEND {
+        true => {
+            let said: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            format!(
+                "Your message to the bot {} on {name}, kept while {name} was off, was not taken: \
+                 {reason}.",
+                said["to"].as_str().unwrap_or(&call.agent)
+            )
+        }
+        false => format!(
+            "Your message to agent {} on {name}, which you were told was sent, may not have \
+             reached it: {name} did not take it ({reason}). Read it with {read} before you send it \
+             again.",
+            call.agent
+        ),
+    };
     deliveries::deliver(
         daemon,
         &caller.id,
@@ -1807,7 +1841,7 @@ fn session_title(daemon: &Daemon, machine: &str, agent: &str) -> Option<String> 
 }
 
 /// Drops what waited for its machine for 30 days, each with an entry in the inbox.
-pub(crate) fn drop_old(daemon: &Daemon) {
+pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
     let before = now_ms().saturating_sub(KEPT_FOR.as_millis() as u64);
     // The callers of other machines stood in for here: those of a machine that left the members,
     // and those idle as long as a message is kept, with what they were let do.
@@ -1837,6 +1871,13 @@ pub(crate) fn drop_old(daemon: &Daemon) {
             "flottille daemon: a message kept 30 days for {} is dropped",
             outgoing.name
         );
+        // A bot's message is told to the bot that wrote it.
+        if let Some(said) = bot_s(outgoing) {
+            let why = format!("{} did not link to this machine for 30 days", outgoing.name);
+            tell_unsent(daemon, &outgoing.name, outgoing, &why);
+            crate::bot_talk::settled(daemon, said, false);
+            continue;
+        }
         let _ = daemon.emit(
             "remote.delivery_dropped",
             dropped(daemon, outgoing, None, None),
@@ -2231,6 +2272,10 @@ pub(crate) async fn serve_call(
             )),
         },
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
+        // A bot there wrote to a bot here, kept there until it is taken, and taken once.
+        Ok(daemon) if call.tool == crate::bot_talk::SEND => {
+            written_to_bot(&daemon, &remote, &from, &call).await
+        }
         Ok(daemon) => {
             if cutting("before") {
                 cut(&remote, &from);
@@ -2821,6 +2866,173 @@ async fn taken_here(
     Ok(json!({"text": format!("{} works for the bot now.", named(&session))}))
 }
 
+/// What became of a bot's message to a bot of another machine.
+pub(crate) enum Written {
+    Taken,
+    /// That machine is off, or cannot take it now: kept, and sent once it is back; how many of
+    /// that writer wait for that bot.
+    Kept(usize),
+    Refused(String),
+    Failed(String),
+}
+
+/// The bot `writer` of this machine writes `said` to the bot `bot` of the machine `(key, name)`:
+/// sent now, or kept until that machine takes it, which takes it once however often it is sent.
+pub(crate) async fn write_to_bot(
+    daemon: &Arc<Daemon>,
+    writer: &str,
+    (machine, name): (&str, &str),
+    bot: &str,
+    said: &crate::bot_talk::Said,
+) -> Written {
+    let writer = match daemon.read(|store| store.agent(writer)) {
+        Ok(Some(writer)) => writer,
+        Ok(None) => return Written::Failed(format!("there is no agent {writer}")),
+        Err(error) => return Written::Failed(error.to_string()),
+    };
+    let id = format!("call-{}", said.message);
+    let call = call_of(
+        daemon,
+        &writer,
+        Vec::new(),
+        id.clone(),
+        ("", bot),
+        crate::bot_talk::SEND,
+        &json!(said),
+    );
+    let message = MachineMessage::Call(Box::new(call));
+    let kept = || match keep(daemon, machine, "", name, id, &message, false, false) {
+        Ok(()) => Written::Kept(waiting_for_bot(daemon, &said.writer, bot)),
+        Err(why) => Written::Failed(format!("the message was not kept for {name}: {why}")),
+    };
+    // What was kept for that machine before goes first.
+    before_live(daemon, machine).await;
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return kept();
+    };
+    let Ok((link, _)) = remote.link_to(name) else {
+        return kept();
+    };
+    match remote.send(&link, &Message::Machine(message.clone())).await {
+        Ok(answer) if answer["later"].is_string() => kept(),
+        Ok(answer) if bot_took(&answer) => Written::Taken,
+        Ok(_) => Written::Refused(bots_older(name)),
+        Err(LinkError::Declined { reason, .. }) => Written::Refused(reason),
+        // Cut: that machine may have taken it, and takes it once.
+        Err(_) => kept(),
+    }
+}
+
+/// Whether `answer` is that of a machine whose bot took the message.
+fn bot_took(answer: &Value) -> bool {
+    answer["taken"] == true
+}
+
+/// What a bot is told of a machine of before, which plays its message as a call of a tool it does
+/// not know.
+fn bots_older(name: &str) -> String {
+    format!("{name} needs updating before its bots take a message of another bot: tell the user")
+}
+
+/// The call that carries a bot's message to a bot, and the message, when `outgoing` is one.
+fn bot_s_call(outgoing: &Outgoing) -> Option<(Call, crate::bot_talk::Said)> {
+    match serde_json::from_value(outgoing.message.clone()).ok()? {
+        MachineMessage::Call(call) if call.tool == crate::bot_talk::SEND => {
+            let said = serde_json::from_str(&call.arguments).ok()?;
+            Some((*call, said))
+        }
+        _ => None,
+    }
+}
+
+fn bot_s(outgoing: &Outgoing) -> Option<crate::bot_talk::Said> {
+    bot_s_call(outgoing).map(|(_, said)| said)
+}
+
+/// How many messages of the bot `writer` wait for the machine of the bot `bot`.
+pub(crate) fn waiting_for_bot(daemon: &Daemon, writer: &str, bot: &str) -> usize {
+    daemon
+        .read(|store| store.outgoing(None))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(bot_s_call)
+        .filter(|(call, _)| call.caller == writer && call.agent == bot)
+        .count()
+}
+
+/// The bot `writer` is removed or set apart: what it wrote that waits for another machine never
+/// leaves.
+pub(crate) fn withhold_bot_s(daemon: &Arc<Daemon>, writer: &str) {
+    for outgoing in daemon
+        .read(|store| store.outgoing(None))
+        .unwrap_or_default()
+    {
+        if let Some(said) = bot_s(&outgoing).filter(|said| said.writer == writer) {
+            forget(daemon, &outgoing.id);
+            crate::bot_talk::settled(daemon, said, false);
+        }
+    }
+}
+
+/// A bot of the machine of `from` wrote to the bot `call.agent` of this one: given to it by the
+/// code a bot of this machine's message is (`bot_talk::receive`). Only a runner runs a bot.
+async fn written_to_bot(
+    daemon: &Arc<Daemon>,
+    remote: &Arc<Remote>,
+    from: &PublicKey,
+    call: &Call,
+) -> Result<Value, Refused> {
+    let name = remote
+        .name_of(from)
+        .ok_or_else(|| "it is no machine of the user's".to_owned())?;
+    if !agent_word(&call.caller) || !agent_word(&call.agent) {
+        return Err("two bots are named by their ids".to_owned().into());
+    }
+    let members = {
+        let remote = remote.clone();
+        crate::timings::spawn_blocking(move || remote.members())
+            .await
+            .map_err(|_| Refused::Now("the member list could not be read".to_owned()))?
+            .map_err(Refused::Now)?
+            .0
+    };
+    let runner = members
+        .by_machine(from)
+        .is_some_and(|member| member.role == flottille_link::Role::Runner);
+    let Some(scope) = call.bot.as_ref().filter(|_| runner) else {
+        return Err("only a bot of a runner writes to a bot".to_owned().into());
+    };
+    scope.check()?;
+    let mut said: crate::bot_talk::Said = serde_json::from_str(&call.arguments)
+        .map_err(|_| "this is no message between two bots".to_owned())?;
+    said.check(&call.caller, &call.agent)?;
+    let to = daemon
+        .read(|store| store.bot(&call.agent))
+        .map_err(|error| Refused::Now(error.to_string()))?
+        .ok_or_else(|| {
+            format!(
+                "{} is no bot of {}",
+                said.to,
+                own_name(daemon).unwrap_or_default()
+            )
+        })?;
+    if let Some(record) = agent_here(daemon, &to.id)? {
+        said.text = masked_for(daemon, &record, &said.text, false);
+    }
+    use crate::bot_talk::NotTaken;
+    let writer = crate::bot_talk::Writer {
+        id: call.caller.clone(),
+        machine: Some(name),
+        scope: crate::bots::scope_carried(scope),
+        mode: crate::launches::mode_taken(&call.mode, flottille_link::Role::Runner),
+    };
+    match crate::bot_talk::receive(daemon, &to, &writer, &said) {
+        Ok(()) => Ok(json!({"taken": true})),
+        Err(NotTaken::Refused(why)) => Err(Refused::Never(why)),
+        Err(NotTaken::Failed(why)) => Err(Refused::Now(why)),
+    }
+}
+
 /// The bot `bot` of this machine is removed: each machine that runs a session it leads is told,
 /// kept until it takes it, and releases it there (`bot_sessions::release`).
 pub(crate) fn bot_removed(daemon: &Arc<Daemon>, bot: &str) {
@@ -3042,7 +3254,8 @@ pub(crate) fn recorded(daemon: &Arc<Daemon>, launch: &Launch) -> bool {
     };
     if !caller.state.is_final() {
         // Its tree's mode changed while it started there: it took the one it was sent with.
-        let (root, now) = crate::launches::mode_sent(daemon, &caller);
+        let root = crate::tree::root_of(daemon, &caller.id);
+        let now = child_mode(daemon, &caller, launch);
         if launch.asked["mode"]
             .as_str()
             .is_some_and(|sent| sent != now)
@@ -3260,6 +3473,8 @@ fn mode_waits(daemon: &Daemon, launch: &Launch, why: &str, reason: Option<&str>)
         };
         let told = &known.asked["mode_waits"];
         if mode == root.gate_mode.as_str()
+            // Below its tree on purpose, it waits for nothing.
+            || known.asked["lent"]["mode"] == mode
             || (waits && (mode != "full" || told.is_object()))
             || told["why"] == why
         {
@@ -3344,6 +3559,52 @@ fn mode_settled(daemon: &Daemon, launch: &Launch) {
     });
 }
 
+/// The mode of the child `caller` started with `launch`: its tree's, never above the bound of one
+/// started or written to for another bot. Not that of the turn its bot is in: what a bot started for
+/// the user goes on as it was.
+fn child_mode(daemon: &Daemon, caller: &Agent, launch: &Launch) -> &'static str {
+    let root = crate::tree::root_of(daemon, &caller.id);
+    let own = daemon
+        .read(|store| store.agent(&root))
+        .ok()
+        .flatten()
+        .map_or(flottille_core::agent::GateMode::Ask, |root| root.gate_mode);
+    let lent = serde_json::from_value::<crate::bot_talk::Bound>(launch.asked["lent"].clone()).ok();
+    let under = (caller.id != root)
+        .then(|| crate::bot_talk::bound(daemon, &caller.id))
+        .flatten();
+    lent.into_iter()
+        .chain(under)
+        .map(|bound| bound.mode)
+        .chain([own])
+        .min_by_key(|mode| crate::bots::rank(*mode))
+        .unwrap_or(own)
+        .as_str()
+}
+
+/// The child of `launch` is written to by `caller`: in a turn another bot asked for, it is bound
+/// from then on, as one here is (`bot_talk::lend`), told before what is written.
+fn lend_there(daemon: &Arc<Daemon>, caller: &Agent, launch: &Launch) {
+    let Some(now) = crate::bot_talk::bound(daemon, &caller.id) else {
+        return;
+    };
+    let mut launch = launch.clone();
+    let was = serde_json::from_value::<crate::bot_talk::Bound>(launch.asked["lent"].clone());
+    if was.is_ok_and(|was| crate::bots::rank(was.mode) <= crate::bots::rank(now.mode)) {
+        return;
+    }
+    launch.asked["lent"] = json!(now);
+    let kept = daemon.write(|store| {
+        store
+            .note_launch(&launch.machine, &launch.launch, "lent", &json!(now))
+            .map(|()| ((), None))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: launch {}: {error}", launch.launch);
+    }
+    keep_mode(daemon, &launch);
+}
+
 /// Keeps the mode of the tree of the child `launch` started for its machine, in place of the one
 /// kept for it before, and sends it when it can. As a stop, never refused for want of room.
 fn keep_mode(daemon: &Arc<Daemon>, launch: &Launch) -> Option<tokio::task::JoinHandle<()>> {
@@ -3387,7 +3648,7 @@ fn keep_mode(daemon: &Arc<Daemon>, launch: &Launch) -> Option<tokio::task::JoinH
         );
         return None;
     }
-    if launch.asked["mode"].as_str() == Some(crate::launches::mode_sent(daemon, &caller).1) {
+    if launch.asked["mode"].as_str() == Some(child_mode(daemon, &caller, launch)) {
         mode_settled(daemon, launch);
     }
     let (daemon, machine) = (daemon.clone(), launch.machine.clone());
@@ -3444,7 +3705,7 @@ async fn send_modes(daemon: &Arc<Daemon>, machine: &str) -> bool {
             continue;
         };
         // The mode as it is now: two changes made at once may have been kept in the other order.
-        call.mode = crate::launches::mode_sent(daemon, &caller).1.to_owned();
+        call.mode = child_mode(daemon, &caller, &launch).to_owned();
         match link
             .send(&Message::Machine(MachineMessage::Call(call)))
             .await
@@ -3875,6 +4136,9 @@ pub(crate) async fn call(
             );
             if link.is_ok() {
                 ANSWERS.lock().unwrap().insert(id.clone(), None);
+            }
+            if child {
+                lend_there(daemon, caller, &launch);
             }
             // Before it is sent: what the child asks once it read this is a question of its own.
             let sent_at = now_ms();
@@ -5843,6 +6107,7 @@ fn launching(daemon: &Daemon, call: &AskedCall, args: &Value) -> Result<(), Stri
         workspace_id: None,
         asked: json!({"kind": word("kind"), "title": word("title"), "task": args["task"],
             "mode": crate::judge::mode(daemon, &call.agent).as_str(),
+            "lent": crate::bot_talk::bound(daemon, &call.agent),
             "there": {"project": project, "made": false}}),
         at: call.at,
     };

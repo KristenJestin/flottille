@@ -637,6 +637,8 @@ fn nothing_in_the_settings_overlaps_the_routines_line_least_of_all(cx: &mut Test
             "bot-settings-stale-days",
             "bot-settings-compaction-section-title",
             "bot-settings-ceiling",
+            "bot-settings-others-section-title",
+            "bot-settings-talks",
             "bot-settings-routines-section-title",
             "bot-settings-routines-none",
             "bot-settings-machine-section-title",
@@ -735,6 +737,32 @@ fn the_bots_ceiling_is_chosen_in_its_settings(cx: &mut TestAppContext) {
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the ceiling kept", |_| {
         user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["ceiling"] == 200_000
+    });
+}
+
+#[gpui_kit::test]
+fn a_bot_is_set_apart_from_the_others_in_its_settings(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(
+        label(cx, "bot-settings-talks").as_deref(),
+        Some("Talks with your other bots")
+    );
+    click(&shell, cx, "bot-settings-talks");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "set apart", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["apart"] == true
+    });
+    settle(&shell, cx);
+
+    // Read again when they open, and undone the same way.
+    open_settings(&shell, &id, cx);
+    click(&shell, cx, "bot-settings-talks");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "among the others again", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["apart"] == false
     });
 }
 

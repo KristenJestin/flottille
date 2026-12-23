@@ -32,8 +32,8 @@ use gpui_design_system::typography::BODY;
 use gpui_design_system::{
     Badge, Button, Card, Disclosure, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
     Piece, PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText,
-    Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon,
-    palette, path_line, presence, presence_of, section_label, selectable, space, text_input,
+    Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, growing, hoverable,
+    icon, palette, path_line, presence, presence_of, section_label, selectable, space, text_input,
     text_region, tint, tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at,
     turning, with_menu,
 };
@@ -11134,7 +11134,9 @@ impl Row {
             // it until a click opens it; what woke the agent is its own line, the forge's text
             // folded under it.
             Block::Notice { kind, text } => {
-                let woke = kind == WAKE_KIND;
+                // What says itself in its own words, led by the mark that turns.
+                let talk = kind == crate::conversation::TALK_KIND;
+                let woke = kind == WAKE_KIND || talk;
                 let whole_first =
                     woke || kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
                 let (first, rest) = match (whole_first, text.split_once('\n')) {
@@ -11198,7 +11200,13 @@ impl Row {
                                 d.overflow_hidden().whitespace_nowrap().text_ellipsis()
                             })
                             .noted(summary.clone())
-                            .child(summary)
+                            // An exchange's count changes as its messages come.
+                            .map(|d| match talk {
+                                true => d.child(changing(id("notice-said"), summary, |said| {
+                                    div().child(said).into_any_element()
+                                })),
+                                false => d.child(summary),
+                            })
                             .test_support(),
                     )
                     .when(foldable, |d| {
@@ -11235,7 +11243,11 @@ impl Row {
                             .mono(12.)
                             .whitespace_normal()
                             .reads(detail.clone())
-                            .child(detail)
+                            // And the whole of it grows while it is open.
+                            .map(|d| match talk {
+                                true => d.child(growing(id("notice-whole"), div().child(detail))),
+                                false => d.child(detail),
+                            })
                             .test_support(),
                     ))
                     .test_support()

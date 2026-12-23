@@ -1218,6 +1218,8 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             dropped = format!(" {why}.");
         }
     }
+    // Written to for another bot, it is bound as one started for it.
+    crate::bot_talk::lend(daemon, &caller.id, &child.id).map_err(failed)?;
     deliveries::deliver_message(
         daemon,
         &child.id,
@@ -1301,7 +1303,11 @@ pub fn session_of(
         }
         Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
             return Err(refused(format!(
-                "refused: {id} is a bot, not a session: only the user writes to a bot"
+                "refused: {id} is a bot, not a session: {}",
+                match crate::bots::is_bot(daemon, &caller.id) {
+                    true => "bot_send writes to a bot",
+                    false => "only the user writes to a bot",
+                }
             )));
         }
         Some(agent)

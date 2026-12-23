@@ -8,6 +8,7 @@ pub mod hidden;
 pub mod models;
 pub mod prompt;
 pub mod routines;
+pub mod talk;
 pub mod words;
 pub mod work;
 

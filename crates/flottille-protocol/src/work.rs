@@ -14,9 +14,11 @@ pub const COMPACTED: &str = "compacted";
 pub const COMPACTION_FAILED: &str = "compaction failed";
 /// The digest of what the bot remembers, beside its first message.
 pub const MEMORY: &str = "memory";
+/// The line of an exchange between two bots.
+pub const TALK: &str = "bots";
 
 /// The lines that stay in sight: Flottille's own, never what woke the bot.
-const KEPT: [&str; 9] = [
+const KEPT: [&str; 10] = [
     "failed",
     "ended",
     "resumed",
@@ -26,6 +28,7 @@ const KEPT: [&str; 9] = [
     TASK,
     CREATED,
     MEMORY,
+    TALK,
 ];
 
 /// What one row of a bot's conversation is, as far as its work goes.

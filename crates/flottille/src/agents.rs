@@ -1533,6 +1533,9 @@ pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led), "routine": agent.routine});
     // The pilot's room in its machine's cap is checked in this very write: one session that makes
     // it count again, and another caller, never pass the cap together.
+    let bound = agent
+        .parent_here()
+        .and_then(|parent| crate::bot_talk::bound(daemon, parent));
     let refused = daemon.write(|store| {
         if let Some(pilot) = &agent.launched_by
             && let Some(why) = crate::across::pilot_refused(store, pilot)?
@@ -1540,6 +1543,9 @@ pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
             return Ok((Some(why), None));
         }
         let event = store.create_agent(agent, ("agent.created", data.clone()))?;
+        if let Some(bound) = &bound {
+            store.lend(&agent.id, &json!(bound).to_string())?;
+        }
         Ok((None, Some(event)))
     })?;
     if let Some(why) = refused {
@@ -2028,7 +2034,7 @@ fn started_with(
     // Given before what waits is taken: it supersedes one a failed turn left queued, which would
     // otherwise go with the rest.
     let notebook = crate::bots::notebook_given(daemon, agent);
-    if let Some(more) = deliveries::pump_joining(daemon, &agent.id, &woke.images, None) {
+    if let Some(more) = deliveries::pump_joining(daemon, &agent.id, Some(&woke), None) {
         woke = woke.then(more);
     }
     match notebook {
@@ -3547,6 +3553,7 @@ mod tests {
             stale_days: flottille_core::bot::STALE_DAYS,
             show_work: false,
             ceiling: flottille_core::bot::CEILING,
+            apart: false,
             created_at: 1,
             updated_at: 1,
         };
