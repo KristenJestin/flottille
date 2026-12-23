@@ -1,7 +1,8 @@
 //! The scenarios of #2235: the card of a question stands on the composer as one sheet. Its fold,
 //! its growth and its scroll are read frame by frame, at the scales and the heights of real
 //! screens, on GPUI's test platform in front of a real daemon whose agents are the fake ACP
-//! agent. No window opens on a screen.
+//! agent. No window opens on a screen. And those of #2243: the keyboard goes over its choices, each
+//! brought into sight.
 
 use crate::common;
 
@@ -11,12 +12,14 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
+use flottille_window::question_card::QuestionCard;
 use flottille_window::session::SessionPage;
 use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::TestWindowExt;
+use gpui_design_system::seen::seen;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
     Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollWheelEvent,
     TestAppContext, VisualTestContext, point, px, size,
@@ -217,6 +220,53 @@ impl Asked<'_> {
         let id = self.id(part);
         self.cx.update(|window, cx| window.click(id, cx));
         self.cx.run_until_parked();
+    }
+
+    /// The Tab key, or Shift+Tab when `back`: the window's root is what moves the focus with it,
+    /// and there is none around the shell here.
+    fn tab(&mut self, back: bool) {
+        let key = if back { "shift-tab" } else { "tab" };
+        self.cx.update(|window, cx| {
+            window.press(key, cx);
+            match back {
+                true => window.focus_prev(cx),
+                false => window.focus_next(cx),
+            }
+        });
+        rest(self.cx);
+    }
+
+    fn press(&mut self, key: &str) {
+        self.cx.update(|window, cx| window.press(key, cx));
+        rest(self.cx);
+    }
+
+    /// Whether `part` has the focus.
+    fn on(&mut self, part: &str) -> bool {
+        let id = self.id(part);
+        let found = |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+            window.try_find(id).and_then(|found| found.focused())
+        };
+        self.cx.update(found) == Some(true)
+    }
+
+    fn chosen(&mut self, part: &str) -> bool {
+        let id = self.id(part);
+        self.cx.update(|window, _| window.find(id).selected()) == Some(true)
+    }
+
+    /// The card shown takes the focus, as it does when its page opens on it.
+    fn focus_card(&mut self) {
+        let card = self.shown();
+        self.cx
+            .update(|window, cx| window.focus(&card.read(cx).focus_handle(cx), cx));
+        rest(self.cx);
+    }
+
+    fn shown(&mut self) -> Entity<QuestionCard> {
+        self.page.read_with(self.cx, |page, cx| {
+            page.ask_dock().read(cx).shown().unwrap().clone()
+        })
     }
 
     fn card(&mut self) -> Bounds<Pixels> {
@@ -789,4 +839,131 @@ fn a_conversation_drawn_again_under_a_card_draws_the_page_no_more_than_before(
         page * 2 <= conversation + 1 && card <= conversation,
         "{pulses:?}"
     );
+}
+
+#[gpui_kit::test]
+fn tab_goes_from_choice_to_choice(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    t.focus_card();
+    let stops = [
+        "question-0-option-0",
+        "question-0-option-1",
+        "question-0-other",
+        "note-0-add",
+    ];
+    for stop in stops {
+        t.tab(false);
+        assert!(t.on(stop), "Tab goes to {stop}");
+        let ring = seen(t.id(&format!("{stop}-focus-ring")));
+        assert_eq!(ring, Some(1.), "{stop} shows its ring");
+    }
+    for stop in stops.iter().rev().skip(1) {
+        t.tab(true);
+        assert!(t.on(stop), "Shift+Tab goes back to {stop}");
+    }
+
+    // The arrows move between the questions from a row too, and the card takes the focus.
+    t.press("right");
+    assert_eq!(t.shown().read_with(t.cx, |card, _| card.current()), 1);
+    t.tab(false);
+    assert!(t.on("question-1-option-0"), "the next question's first");
+    t.press("left");
+    assert_eq!(t.shown().read_with(t.cx, |card, _| card.current()), 0);
+
+    // Every question answered, Answer is the last stop.
+    t.click("question-0-option-0");
+    rest(t.cx);
+    t.click("question-1-option-0");
+    rest(t.cx);
+    for _ in 0..6 {
+        t.tab(false);
+    }
+    assert!(t.on("note-1-add"));
+    t.tab(false);
+    assert!(t.on("answer-send"), "then Answer");
+    t.press("enter");
+    let card = t.shown();
+    assert!(
+        t.cx.update(|window, cx| card.read(cx).has_focus(window)),
+        "sent, the card has the focus"
+    );
+}
+
+#[gpui_kit::test]
+fn space_picks_the_choice_that_has_the_focus(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    t.focus_card();
+    t.tab(false);
+    t.tab(false);
+    // One choice is the whole answer: the next question comes, its first choice one Tab away.
+    t.press("space");
+    assert_eq!(t.shown().read_with(t.cx, |card, _| card.current()), 1);
+    t.tab(false);
+    // Several: the row keeps the focus, and lets go of what it picked.
+    t.press("space");
+    assert!(t.chosen("question-1-option-0") && t.on("question-1-option-0"));
+    t.press("space");
+    assert!(!t.chosen("question-1-option-0"));
+    t.tab(false);
+    t.press("enter");
+    assert!(t.chosen("question-1-option-1"), "Enter picks too");
+    t.press("left");
+    assert!(t.chosen("question-0-option-1"), "what Space picked");
+    assert!(!t.chosen("question-0-option-0"));
+
+    // "Something else…" asks for its words at once, and the keys are the field's there.
+    t.focus_card();
+    for _ in 0..3 {
+        t.tab(false);
+    }
+    t.press("space");
+    let card = t.shown();
+    let field = card.read_with(t.cx, |card, _| card.field(0).clone());
+    assert!(
+        t.cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)),
+        "its field has the caret"
+    );
+    t.cx.simulate_input("a b");
+    t.press("left");
+    assert_eq!(card.read_with(t.cx, |card, _| card.current()), 0);
+    assert!(t.chosen("question-0-other"), "a space typed picks nothing");
+    assert_eq!(
+        field.read_with(t.cx, |field, _| field.value().to_string()),
+        "a b"
+    );
+}
+
+#[gpui_kit::test]
+fn the_choice_that_has_the_focus_is_whole_in_sight(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    let stops = [
+        "question-0-option-0",
+        "question-0-option-1",
+        "question-0-other",
+        "note-0-add",
+    ];
+    for (height, scale) in [(480., 1.), (508., 1.25), (536., 1.5)] {
+        t.resize(height, scale);
+        let scroll = t.bounds("question-0-area-scroll");
+        let hidden = t.bounds("note-0-add").bottom() > scroll.bottom();
+        assert!(hidden, "{height} px at {scale}: the card scrolls");
+        t.focus_card();
+        let whole = |t: &mut Asked, stop: &str| {
+            assert!(t.on(stop), "{height} px at {scale}: on {stop}");
+            let (row, scroll) = (t.bounds(stop), t.bounds("question-0-area-scroll"));
+            assert!(
+                row.top() >= scroll.top() - px(PIXEL)
+                    && row.bottom() <= scroll.bottom() + px(PIXEL),
+                "{height} px at {scale}: {stop} {row:?} in {scroll:?}"
+            );
+        };
+        for stop in stops {
+            t.tab(false);
+            whole(&mut t, stop);
+        }
+        for stop in stops.iter().rev().skip(1) {
+            t.tab(true);
+            whole(&mut t, stop);
+        }
+    }
 }

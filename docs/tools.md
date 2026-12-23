@@ -2438,7 +2438,10 @@ sends; the field grows with its text up to eight lines, then scrolls), folding a
 is let go (the words are kept), and a question answered this way needs its words. Once an option
 is chosen, "+ Add a note" unfolds a field "Note with your choice": a choice and a note go
 together. A question with no options is that field alone. One Answer for the card, enabled once
-every question has a choice or words. The agent gets one message:
+every question has a choice or words. Tab and Shift+Tab go over the options, "Something else…",
+"+ Add a note" and Answer (once it is enabled), each showing its ring and brought whole into sight;
+Space or Enter presses the one that has the focus, and `←` and `→` go from question to question
+anywhere but in a field. The agent gets one message:
 
 ```
 > Push `feat/42-export` and open the pull request?
