@@ -2116,7 +2116,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
   this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
   giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
-  message of the conversation, where they were. Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
+  message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the

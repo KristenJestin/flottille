@@ -11347,12 +11347,13 @@ impl Row {
                 seq,
                 questions,
                 answers,
+                unread,
             } => crate::question_card::answered_card(
                 &format!("ask-{seq}"),
                 &self.title(cx),
                 SharedString::from(self.when.map(clock).unwrap_or_default()),
-                questions,
-                answers,
+                (questions, answers),
+                *unread,
                 window,
                 cx,
             )

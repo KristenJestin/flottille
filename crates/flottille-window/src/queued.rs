@@ -495,8 +495,8 @@ impl Render for QueuedMessages {
                             &format!("queued-{key}"),
                             &given.title,
                             given.when.clone(),
-                            &given.questions,
-                            &given.answers,
+                            (&given.questions, &given.answers),
+                            false,
                             window,
                             cx,
                         ))
