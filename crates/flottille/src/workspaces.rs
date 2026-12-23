@@ -2961,7 +2961,7 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 // Removal.
 
 /// The time by the clock the files are dated with, in milliseconds.
-fn file_time() -> u64 {
+pub(crate) fn file_time() -> u64 {
     std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |since| since.as_millis() as u64)
@@ -2999,19 +2999,40 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
                 None => None,
             };
             let folder = workspace.folder.clone();
-            crate::timings::spawn_blocking(move || {
-                if let Some(file) = written_since(&folder, since)? {
+            let deleting = Arc::new(AtomicBool::new(false));
+            let begun = deleting.clone();
+            let delete = move || {
+                if let Some(file) = written_since(&folder, since, &[])? {
                     return Err(format!(
                         "{} was put there since the removal began",
                         file.display()
                     ));
                 }
+                // Past the limit it was given up: nothing is deleted any more.
+                if begun.swap(true, Ordering::SeqCst) {
+                    return Err(format!("{} answered too late", folder.display()));
+                }
+                crate::test_time::may_hang(&folder.with_extension("deleted"));
                 delete_folder(&folder)
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|deleted| deleted)
-            .map_err(Failure::refused)?;
+            };
+            let (told, ended) = oneshot::channel();
+            let remove = move || {
+                let removed = delete();
+                let _ = told.send(removed.clone());
+                removed
+            };
+            let removed = match git::held::read_in(&workspace.folder, Class::Work, remove).await {
+                Ok(removed) => removed,
+                // It has begun and goes on, the workspace held until it ends.
+                Err(_) if deleting.swap(true, Ordering::SeqCst) => {
+                    still_deleting(&daemon, &workspace, agent.as_deref());
+                    ended
+                        .await
+                        .unwrap_or_else(|_| Err("its deletion stopped".to_owned()))
+                }
+                Err(silent) => Err(silent),
+            };
+            removed.map_err(Failure::refused)?;
             let checkouts = checkouts_now(&daemon, &workspace).await;
             prune(&workspace, &checkouts).await?;
             gone_for_good(&daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
@@ -3028,9 +3049,16 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
 /// The first of `at` and what it holds that was put there at `since` or later, never through a
 /// link. A file moved, copied or unpacked there may keep an old date, never an old change of its
 /// inode, which no program sets. Nor does a folder moved there: only its inode changed, when one
-/// the deletion took something from was modified too.
-fn written_since(at: &Path, since: u64) -> Result<Option<PathBuf>, String> {
+/// the deletion took something from was modified too. The folders `but` are not looked at.
+pub(crate) fn written_since(
+    at: &Path,
+    since: u64,
+    but: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
     use std::os::unix::fs::MetadataExt as _;
+    if but.iter().any(|but| but == at) {
+        return Ok(None);
+    }
     let failed = |error: std::io::Error| format!("cannot read {}: {error}", at.display());
     let meta = match std::fs::symlink_metadata(at) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -3050,7 +3078,7 @@ fn written_since(at: &Path, since: u64) -> Result<Option<PathBuf>, String> {
     }
     if meta.is_dir() {
         for entry in std::fs::read_dir(at).map_err(failed)? {
-            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since)? {
+            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since, but)? {
                 return Ok(Some(put));
             }
         }
@@ -3077,13 +3105,52 @@ fn given_up(daemon: &Daemon, workspace: &Workspace) {
 /// A removal whose end came after its answer, or after a restart, and failed: it goes on no more,
 /// and `agent`, which asked for it, is told, or the user when none did or it has ended.
 fn not_finished(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&str>, why: &str) {
-    let (name, project) = (&workspace.name, &workspace.project);
-    let said = format!("The removal of the workspace {name} of project {project} did not finish");
+    let said = format!(
+        "The removal of the workspace {} of project {} did not finish",
+        workspace.name, workspace.project
+    );
     eprintln!("flottille daemon: {said}: {why}");
     if daemon.is_stopping() {
         return;
     }
     given_up(daemon, workspace);
+    let body = format!(
+        "{said}: {why}. The workspace is still listed, what was deleted of it is gone: once that \
+         is settled, ask for its removal again."
+    );
+    tell_of_removal(daemon, workspace, agent, why, &body);
+}
+
+/// A removal cut by a restart whose deletion outlasts its limit: it goes on, which is told as
+/// [`not_finished`] tells.
+fn still_deleting(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&str>) {
+    let why = format!(
+        "{} is still being deleted, its removal goes on: is it on a slow disk or a network folder \
+         that is gone?",
+        workspace.folder.display()
+    );
+    eprintln!("flottille daemon: {why}");
+    if daemon.is_stopping() {
+        return;
+    }
+    let body = format!(
+        "The removal of the workspace {} of project {}, which a restart cut, takes long: {why} \
+         Nothing starts in the workspace until that ends; it is then removed, with nothing more \
+         to ask.",
+        workspace.name, workspace.project
+    );
+    tell_of_removal(daemon, workspace, agent, &why, &body);
+}
+
+/// Tells `agent` the `body` on its removal of `workspace`, or the user `why` when none asked for it
+/// or it has ended.
+fn tell_of_removal(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    agent: Option<&str>,
+    why: &str,
+    body: &str,
+) {
     let told = agent.filter(|agent| {
         daemon
             .read(|store| store.agent(agent))
@@ -3093,7 +3160,8 @@ fn not_finished(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&str>
     });
     let _ = daemon.emit(
         "workspace.removal_failed",
-        json!({"project": project, "workspace": name, "agent": told, "why": why}),
+        json!({"project": workspace.project, "workspace": workspace.name, "agent": told,
+            "why": why}),
     );
     if let Some(agent) = told {
         crate::deliveries::deliver(
@@ -3101,10 +3169,7 @@ fn not_finished(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&str>
             agent,
             "workspace-removal",
             None,
-            &format!(
-                "{said}: {why}. The workspace is still listed, what was deleted of it is gone: \
-                 once that is settled, ask for its removal again."
-            ),
+            body,
             flottille_core::approval::BETWEEN_TURNS,
         );
     }

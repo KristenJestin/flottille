@@ -70,7 +70,7 @@ The project's file was edited: the daemon noticed it at its next request about p
 
 The project made for another machine's launch that did not start is removed, and its folder is left
 where it is: it holds more than what the launch sent (`docs/remote.md`, "Which project"). `project`
-its name, `folder` its path, and `found` the first thing found, by its place in that folder. The user
+its name (the folder's, for one a version before 0.7.4 left), `folder` its path, and `found` the first thing found, by its place in that folder. The user
 is told by a notification.
 
 ### `project.removed`
@@ -1020,7 +1020,9 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 ### `workspace.removal_failed`
 
 The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
-finish: the workspace is still listed, and its removal may be asked again.
+finish: the workspace is still listed, and its removal may be asked again. Emitted too when a removal
+finished after a restart is still deleting its folder after 30 min: `why` then says that it goes on,
+and nothing is to be asked.
 
 | Field | |
 |---|---|

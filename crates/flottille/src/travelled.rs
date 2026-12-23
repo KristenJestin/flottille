@@ -1119,6 +1119,26 @@ pub(crate) fn take_settings(
         .map_err(|failure| failure.message)
 }
 
+/// A project made for a launch that did not start, to remove with its folder: what the store keeps
+/// with that folder once renamed, so that a daemon that starts again goes on with it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Made {
+    project: String,
+    /// Where it was made: the folder for projects from other machines may have changed since.
+    folder: PathBuf,
+    /// The key of the machine it was made for.
+    machine: String,
+    launch: String,
+    workspace: Option<i64>,
+    /// What the launch brought: its repositories, by their paths, and the files the vault laid.
+    repositories: Vec<String>,
+    laid: BTreeMap<String, Mark>,
+    /// When its folder, renamed, was found to hold nothing but that, by the clock the files are
+    /// dated with; none until then.
+    #[serde(default)]
+    looked: Option<u64>,
+}
+
 /// Removes the project made for the launch `launch`, which did not start, once nothing uses it:
 /// its agent ended, its workspace removed. Its folder goes with it only when it holds nothing but
 /// what the launch sent and what the vault laid for it: the user may have put their own files there
@@ -1127,138 +1147,171 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
     if launch.asked["made"] != true {
         return;
     }
-    let name = launch.project.clone();
-    // Where it was made: the folder for projects from other machines may have changed since.
-    let folder = launch.asked["folder"]
-        .as_str()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| folder_for_others(daemon).join(&name));
+    let made = Made {
+        project: launch.project.clone(),
+        folder: launch.asked["folder"]
+            .as_str()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| folder_for_others(daemon).join(&launch.project)),
+        machine: launch.machine.clone(),
+        launch: launch.launch.clone(),
+        workspace: launch.workspace_id,
+        repositories: serde_json::from_value(launch.asked["asked"]["repositories"].clone())
+            .unwrap_or_default(),
+        laid: serde_json::from_value(launch.asked["laid"].clone()).unwrap_or_default(),
+        looked: None,
+    };
     let daemon = daemon.clone();
-    let machine = launch.machine.clone();
-    let this = launch.launch.clone();
-    let repositories: Vec<String> =
-        serde_json::from_value(launch.asked["asked"]["repositories"].clone()).unwrap_or_default();
-    let laid: BTreeMap<String, Mark> =
-        serde_json::from_value(launch.asked["laid"].clone()).unwrap_or_default();
-    let workspace = launch.workspace_id;
-    tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            // A launch being recorded in it finds it gone, or is seen here (`again`).
-            let making = daemon.making_projects.lock().await;
-            // Another launch of that machine that may still start in it keeps it.
-            let others = daemon
-                .read(|store| {
-                    store.launches(
-                        "in",
-                        Some(&machine),
-                        flottille_core::store::LaunchFilter::All,
-                    )
-                })
-                .unwrap_or_default();
-            if others.iter().any(|other| {
-                other.launch != this
-                    && other.project == name
-                    && matches!(other.state.as_str(), "held" | "accepted" | "started")
-            }) {
+    tokio::spawn(async move { unmade(&daemon, made).await });
+}
+
+/// [`unmake`], of the project `made`.
+async fn unmade(daemon: &Daemon, made: Made) {
+    let (name, this) = (&made.project, &made.launch);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        // A launch being recorded in it finds it gone, or is seen here (`again`).
+        let making = daemon.making_projects.lock().await;
+        // Another launch of that machine that may still start in it keeps it.
+        let others = daemon
+            .read(|store| {
+                store.launches(
+                    "in",
+                    Some(&made.machine),
+                    flottille_core::store::LaunchFilter::All,
+                )
+            })
+            .unwrap_or_default();
+        if others.iter().any(|other| {
+            other.launch != *this
+                && other.project == *name
+                && matches!(other.state.as_str(), "held" | "accepted" | "started")
+        }) {
+            return;
+        }
+        // Its workspace is forgotten before its branches are deleted: that ends first.
+        let being_removed = || {
+            let removing = daemon.removing_workspaces.lock().unwrap();
+            made.workspace.is_some_and(|id| removing.contains(&id))
+        };
+        let taken = match projects::travelled_unused(daemon, name, &made.folder, &made.machine) {
+            Ok(()) if being_removed() => {
+                Err(projects::Failure::refused(format!("{name} is in use")))
+            }
+            Ok(()) => taken_away(daemon, &made).await,
+            Err(failure) => Err(failure),
+        };
+        match taken {
+            Ok(left) => {
+                drop(making);
+                if let Some((left, made)) = left
+                    && let Err(why) = delete_left(daemon, left, made).await
+                {
+                    eprintln!(
+                        "flottille daemon: the folder of the project {name}, made for launch \
+                         {this}, is not deleted yet, and is tried again: {why}"
+                    );
+                }
                 return;
             }
-            // Its workspace is forgotten before its branches are deleted: that ends first.
-            let being_removed = || {
-                let removing = daemon.removing_workspaces.lock().unwrap();
-                workspace.is_some_and(|id| removing.contains(&id))
-            };
-            let taken = match projects::travelled_unused(&daemon, &name, &folder, &machine) {
-                Ok(()) if being_removed() => {
-                    Err(projects::Failure::refused(format!("{name} is in use")))
-                }
-                Ok(()) => {
-                    taken_away(&daemon, &name, &folder, &machine, (&repositories, &laid)).await
-                }
-                Err(failure) => Err(failure),
-            };
-            match taken {
-                Ok(left) => {
-                    drop(making);
-                    if let Some(left) = left
-                        && let Err(why) = delete_left(&daemon, left).await
-                    {
-                        eprintln!(
-                            "flottille daemon: the folder of the project {name}, made for launch \
-                             {this}, is not deleted yet, and is tried again: {why}"
-                        );
-                    }
-                    return;
-                }
-                Err(failure)
-                    if failure.message.ends_with("is in use")
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    drop(making);
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-                Err(failure) => {
-                    eprintln!(
-                        "flottille daemon: the project {name}, made for launch {this}, is kept: {}",
-                        failure.message
-                    );
-                    return;
-                }
+            Err(failure)
+                if failure.message.ends_with("is in use")
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                drop(making);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(failure) => {
+                eprintln!(
+                    "flottille daemon: the project {name}, made for launch {this}, is kept: {}",
+                    failure.message
+                );
+                return;
             }
         }
-    });
+    }
 }
 
 /// How the name of a folder starts that was a removed project's, until it is deleted.
 const LEFT: &str = ".flottille-removed-";
 
-/// Removes the project `name` made in `folder` for a launch of `machine` that brought
-/// `came`, once unused. Its folder is renamed beside itself ([`LEFT`]) and given, to be
-/// deleted: its name is free at once, whatever that takes. One that holds anything else than what
-/// came is left where it is, which the user is told, and none is given.
+/// Removes the project `made`, once unused. Its folder is renamed beside itself ([`LEFT`]) and
+/// given, to be deleted: its name is free at once, whatever that takes. One that holds anything
+/// else than what came is left where it is, which the user is told, and none is given.
 async fn taken_away(
     daemon: &Daemon,
-    name: &str,
-    folder: &Path,
-    machine: &str,
-    came: Came<'_>,
-) -> Result<Option<PathBuf>, projects::Failure> {
-    let aside = set_aside(folder, came)
+    made: &Made,
+) -> Result<Option<(Taken, Made)>, projects::Failure> {
+    let aside = set_aside(daemon, made)
         .await
         .map_err(|why| projects::Failure::new("unavailable", why))?;
-    let left = match &aside {
-        Aside::Renamed(left) => Some(left.clone()),
-        Aside::Gone | Aside::Kept(..) => None,
-    };
-    if let Err(failure) = projects::unmake_travelled(daemon, name, folder, machine) {
-        if let Some(left) = &left {
-            let _ = std::fs::rename(left, folder);
+    if let Err(failure) =
+        projects::unmake_travelled(daemon, &made.project, &made.folder, &made.machine)
+    {
+        if let Aside::Renamed(left, _) = &aside
+            && std::fs::rename(&left.0, &made.folder).is_ok()
+        {
+            forget_left(daemon, &left.0);
         }
         return Err(failure);
     }
-    // Said once the project is forgotten: until then it is tried again.
-    if let Aside::Kept(at, found) = aside {
+    match aside {
+        Aside::Gone => Ok(None),
+        // Said once the project is forgotten: until then it is tried again.
+        Aside::Kept(at, found) => {
+            say_kept(daemon, &made.project, &at, &found);
+            Ok(None)
+        }
+        Aside::Renamed(left, looked) => {
+            let made = looked_at(daemon, &left, made, looked);
+            Ok(Some((left, made)))
+        }
+    }
+}
+
+/// Keeps that `left`, the folder of `made`, held nothing but what came when it was `looked` at:
+/// only its deletion is left to do, after a restart too. `made`, so looked at.
+fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: u64) -> Made {
+    let made = Made {
+        looked: Some(looked),
+        ..made.clone()
+    };
+    if let Err(why) = keep_left(daemon, &left.0, &made) {
         eprintln!(
-            "flottille daemon: {} is left where it is, it holds more than what a launch sent: \
-             {found}",
-            at.display()
-        );
-        let _ = daemon.emit(
-            "project.folder_kept",
-            serde_json::json!({"project": name, "folder": at, "found": found}),
+            "flottille daemon: that {} is to delete is not kept: {why}",
+            left.0.display()
         );
     }
-    // Kept only now that nothing of the user's is in it, so that it is deleted wherever it is,
-    // after a restart too.
-    if let Some(left) = &left
-        && let Err(error) = daemon.write(|store| store.add_left_folder(left).map(|()| ((), None)))
-    {
+    made
+}
+
+/// Says that `at`, the folder of the project `name`, stays there for what was `found` in it.
+fn say_kept(daemon: &Daemon, name: &str, at: &Path, found: &str) {
+    eprintln!(
+        "flottille daemon: {} is left where it is, it holds more than what a launch sent: {found}",
+        at.display()
+    );
+    let _ = daemon.emit(
+        "project.folder_kept",
+        serde_json::json!({"project": name, "folder": at, "found": found}),
+    );
+}
+
+fn keep_left(daemon: &Daemon, left: &Path, made: &Made) -> Result<(), String> {
+    let made = serde_json::json!(made);
+    daemon
+        .write(|store| store.keep_left_folder(left, &made).map(|()| ((), None)))
+        .map_err(|error| error.to_string())
+}
+
+fn forget_left(daemon: &Daemon, left: &Path) {
+    let forgotten = daemon.write(|store| store.forget_left_folder(left).map(|()| ((), None)));
+    if let Err(error) = forgotten {
         eprintln!(
-            "flottille daemon: {} is not remembered: {error}",
+            "flottille daemon: {} is not forgotten: {error}",
             left.display()
         );
     }
-    Ok(left)
 }
 
 /// What a launch brought in its project's folder: its repositories, by their paths, and the files
@@ -1269,36 +1322,60 @@ type Came<'a> = (&'a [String], &'a BTreeMap<String, Mark>);
 enum Aside {
     /// There was none.
     Gone,
-    Renamed(PathBuf),
+    /// Renamed, and when it was looked at since.
+    Renamed(Taken, u64),
     /// It is there, for what was found in it.
     Kept(PathBuf, String),
 }
 
-/// Renames `folder` when it holds nothing but what `came`. Looked at again once renamed: a file put
-/// there meanwhile takes it back.
-async fn set_aside(folder: &Path, came: Came<'_>) -> Result<Aside, String> {
-    // What was found, by its place in the folder.
-    let kept = |at: &Path, looked: &Path, found: String| {
-        let found = found.replace(&format!("{}/", looked.display()), "");
-        Ok(Aside::Kept(at.to_owned(), found))
-    };
+/// Renames the folder of `made` when it holds nothing but what came, once the store keeps that it
+/// is: a stop meanwhile is gone on with ([`go_on`]). Looked at again once renamed: a file put there
+/// meanwhile takes it back.
+async fn set_aside(daemon: &Daemon, made: &Made) -> Result<Aside, String> {
+    let folder = &made.folder;
+    let came = (&made.repositories[..], &made.laid);
     if let Err(found) = only_what_came(folder, came).await {
-        return kept(folder, folder, found);
+        return Ok(Aside::Kept(folder.clone(), inside(folder, &found)));
     }
     let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
     let id = flottille_core::agent::new_id().map_err(failed)?;
-    let left = folder.with_file_name(format!("{LEFT}{id}"));
-    match std::fs::rename(folder, &left) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Aside::Gone),
-        renamed => renamed.map_err(failed)?,
-    }
-    if let Err(found) = only_what_came(&left, came).await {
-        return match std::fs::rename(&left, folder) {
-            Ok(()) => kept(folder, &left, found),
-            Err(_) => kept(&left, &left, found),
+    let left = Taken::new(folder.with_file_name(format!("{LEFT}{id}")))
+        .ok_or_else(|| format!("{} is being removed", folder.display()))?;
+    keep_left(daemon, &left.0, made)?;
+    if let Err(error) = std::fs::rename(folder, &left.0) {
+        forget_left(daemon, &left.0);
+        return match error.kind() {
+            std::io::ErrorKind::NotFound => Ok(Aside::Gone),
+            _ => Err(failed(error)),
         };
     }
-    Ok(Aside::Renamed(left))
+    // A folder of its own, which a test makes hang once this one is renamed.
+    crate::test_time::may_hang(&folder.with_extension("renamed"));
+    match look_at(&left.0, came).await {
+        Ok(looked) => Ok(Aside::Renamed(left, looked)),
+        Err(found) => {
+            let found = inside(&left.0, &found);
+            let at = match std::fs::rename(&left.0, folder) {
+                Ok(()) => folder,
+                Err(_) => &left.0,
+            };
+            forget_left(daemon, &left.0);
+            Ok(Aside::Kept(at.clone(), found))
+        }
+    }
+}
+
+/// When `left`, a folder just renamed, was seen to hold nothing but what `came`; else what was found.
+async fn look_at(left: &Path, came: Came<'_>) -> Result<u64, String> {
+    // The clock that dates files moves by steps of a few milliseconds: the rename is of before.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let looked = crate::workspaces::file_time();
+    only_what_came(left, came).await.map(|()| looked)
+}
+
+/// What was `found` in `folder`, by its place in it.
+fn inside(folder: &Path, found: &str) -> String {
+    found.replace(&format!("{}/", folder.display()), "")
 }
 
 /// Refused, naming it, when `folder` holds anything but what `came`: the repositories a launch
@@ -1425,43 +1502,129 @@ fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The folders being deleted now: the sweep takes none of them a second time.
-static DELETING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The folders renamed that are looked at or deleted now: the sweep takes none of them meanwhile.
+static TAKEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// Deletes again, from the sweep, what is left of the projects removed (`unmake`): the very folders
-/// that were renamed, never one found by its name.
-pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
-    for left in daemon
-        .read(|store| store.left_folders())
-        .unwrap_or_default()
-    {
-        let daemon = daemon.clone();
-        tokio::spawn(async move { delete_left(&daemon, left).await });
+/// One of [`TAKEN`], let go when it is dropped.
+struct Taken(PathBuf);
+
+impl Taken {
+    /// None when it is taken already.
+    fn new(folder: PathBuf) -> Option<Taken> {
+        let taken = TAKEN.lock().unwrap().insert(folder.clone());
+        taken.then_some(Taken(folder))
     }
 }
 
-/// Deletes `left`, what is left of a removed project: kept for the next sweep when it cannot.
-async fn delete_left(daemon: &Daemon, left: PathBuf) -> Result<(), String> {
-    if !DELETING.lock().unwrap().insert(left.clone()) {
+impl Drop for Taken {
+    fn drop(&mut self) {
+        TAKEN.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Goes on, at the start and from the sweep, with what is left of the projects removed (`unmake`):
+/// the very folders that were renamed, never one found by its name.
+pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
+    for (left, made) in daemon
+        .read(|store| store.left_folders())
+        .unwrap_or_default()
+    {
+        let Some(left) = Taken::new(left) else {
+            continue;
+        };
+        let daemon = daemon.clone();
+        let made = made.and_then(|made| serde_json::from_value::<Made>(made).ok());
+        tokio::spawn(async move {
+            match made {
+                Some(made) if made.looked.is_none() => go_on(&daemon, left, made).await,
+                Some(made) => delete_left(&daemon, left, made).await,
+                None => left_before(&daemon, left).await,
+            }
+        });
+    }
+}
+
+/// Goes on with the removal of `made`, which a stop cut between the record of `left`, the name its
+/// folder was to take, and the look at it once renamed. The folder takes its name back, and all is
+/// done again; when the project was forgotten already, only the folder is left to do.
+async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
+    // No launch finds the project without its folder meanwhile.
+    let making = daemon.making_projects.lock().await;
+    let there = is_there(&left).await?;
+    let listed = projects::exists(daemon, &made.project);
+    if !there || (listed && std::fs::rename(&left.0, &made.folder).is_ok()) {
+        forget_left(daemon, &left.0);
+        drop((making, left));
+        if listed {
+            unmade(daemon, made).await;
+        }
         return Ok(());
     }
-    let of = left.clone();
-    let root = left.parent().unwrap_or(&left);
-    let deleted = git::held::read_in(root, Class::Work, move || {
+    drop(making);
+    match look_at(&left.0, (&made.repositories, &made.laid)).await {
+        Ok(looked) => {
+            let made = looked_at(daemon, &left, &made, looked);
+            delete_left(daemon, left, made).await
+        }
+        Err(found) => {
+            forget_left(daemon, &left.0);
+            say_kept(daemon, &made.project, &left.0, &inside(&left.0, &found));
+            Ok(())
+        }
+    }
+}
+
+async fn is_there(left: &Taken) -> Result<bool, String> {
+    let at = left.0.clone();
+    git::held::read_in(&left.0, Class::Read, move || {
+        std::fs::symlink_metadata(at).is_ok()
+    })
+    .await
+}
+
+/// A folder left by a version that kept no more than its path: what was put in it since cannot be
+/// told from what came, so it stays, which the user is told.
+async fn left_before(daemon: &Daemon, left: Taken) -> Result<(), String> {
+    let there = is_there(&left).await?;
+    forget_left(daemon, &left.0);
+    if there {
+        let name = left.0.file_name().unwrap_or_default().to_string_lossy();
+        let found = "what was put in it since it was removed is not known: all of it";
+        say_kept(daemon, &name, &left.0, found);
+    }
+    Ok(())
+}
+
+/// Deletes `left`, the folder of `made`: kept for the next sweep when it cannot. Looked at before
+/// each try: what was put there since it was `looked` at is the user's, and it stays. The objects of
+/// the repositories that came are not looked at, as before (`as_new`): git may still write some.
+async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
+    let of = left.0.clone();
+    let root = left.0.parent().unwrap_or(&left.0);
+    let looked = made.looked.unwrap_or_default();
+    let objects: Vec<PathBuf> = made
+        .repositories
+        .iter()
+        .map(|path| of.join(path).join(".git/objects"))
+        .collect();
+    let put = git::held::read_in(root, Class::Work, move || {
+        if let Some(put) = crate::workspaces::written_since(&of, looked, &objects)? {
+            return Ok(Some(put));
+        }
         match std::fs::remove_dir_all(&of) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("{}: {error}", of.display()))
             }
-            _ => Ok(()),
+            _ => Ok(None),
         }
     })
-    .await
-    .and_then(|deleted| deleted);
-    DELETING.lock().unwrap().remove(&left);
-    if deleted.is_ok() {
-        let _ = daemon.write(|store| store.forget_left_folder(&left).map(|()| ((), None)));
+    .await??;
+    forget_left(daemon, &left.0);
+    if let Some(put) = put {
+        let found = inside(&left.0, &put.display().to_string());
+        say_kept(daemon, &made.project, &left.0, &found);
     }
-    deleted
+    Ok(())
 }
 
 #[cfg(test)]
