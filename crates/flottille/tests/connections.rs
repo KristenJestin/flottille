@@ -7476,8 +7476,9 @@ fn a_file_whose_content_changed_after_it_was_allowed_is_not_sent() {
     let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
     // The same size, other bytes.
     std::fs::write(&photo, "a private key, 23 bytes").unwrap();
-    let said = answered(&user, number, "approval.approve");
-    assert!(said.contains("not executed"), "{said}");
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
     assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
 }
 
@@ -7562,12 +7563,10 @@ fn a_content_swapped_after_approval_is_not_sent_even_when_masking_hides_both_dig
     std::fs::write(&photo, allowed).unwrap();
     let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
     std::fs::write(&photo, swapped).unwrap();
-    let said = answered(&user, number, "approval.approve");
-    assert!(
-        uploaded(&user).iter().all(|file| file["text"] != swapped),
-        "{said}: {:?}",
-        uploaded(&user)
-    );
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
+    assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
 }
 
 #[test]
@@ -7583,8 +7582,20 @@ fn an_upload_asked_by_its_setting_sends_only_the_bytes_approved() {
     std::fs::write(&proof, "Delivered on Monday.\n").unwrap();
     let number = request_number(&upload(&mcp, &["proof.txt"]));
     std::fs::write(&proof, "Delivered on Sunday.\n").unwrap();
-    let said = answered(&user, number, "approval.approve");
-    assert!(uploaded(&user).is_empty(), "{said}: {:?}", uploaded(&user));
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
+    assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
+
+    // Allowed again, the bytes of its new card are the ones sent.
+    user.allow_again(number, &again);
+    eventually("the upload", || !uploaded(&user).is_empty());
+    let sent = uploaded(&user);
+    assert!(
+        sent.iter()
+            .all(|file| file["text"] == "Delivered on Sunday.\n"),
+        "{sent:?}"
+    );
 }
 
 #[test]

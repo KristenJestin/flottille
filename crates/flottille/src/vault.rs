@@ -1987,6 +1987,7 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
                 agent,
                 "vault",
                 request.number,
+                None,
                 &format!("a vault entry asked: {name}"),
                 &match seen {
                     true => format!("{outcome} it"),

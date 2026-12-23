@@ -601,15 +601,15 @@ fn an_approval_is_not_posted_when_new_commits_came_after_the_card_on_github() {
     let mut moved = github_pulls();
     moved["pulls"]["acme/app"]["app/login"]["headRefOid"] = json!(MOVED);
     user.gh_script(moved);
-    let answer = allowed(&user, number);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
 
-    assert!(answer.error, "{}", answer.text);
     assert!(
-        answer
-            .text
-            .contains("new commits since you were allowed; ask again"),
-        "{}",
-        answer.text
+        again["says"]
+            .to_string()
+            .contains(&format!("Its head: {MOVED}")),
+        "{again}"
     );
     assert!(
         github_reviews(&user).is_empty(),
@@ -631,15 +631,15 @@ fn an_approval_is_not_posted_when_new_commits_came_after_the_card_on_bitbucket()
     moved["api"]["/repositories/acme/app/pullrequests/12"]["source"]["commit"]["hash"] =
         json!(MOVED);
     user.bkt_script(moved);
-    let answer = allowed(&user, number);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
 
-    assert!(answer.error, "{}", answer.text);
     assert!(
-        answer
-            .text
-            .contains("new commits since you were allowed; ask again"),
-        "{}",
-        answer.text
+        again["says"]
+            .to_string()
+            .contains(&format!("Its head: {MOVED}")),
+        "{again}"
     );
     assert!(bkt_starting(&user, "pr comment").is_empty());
     assert!(bkt_starting(&user, "pr approve").is_empty());

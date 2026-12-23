@@ -405,6 +405,28 @@ fn forge_create_without_a_body_uses_the_template() {
 }
 
 #[test]
+fn a_create_whose_template_changed_is_asked_again() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "[pull_requests]\ntemplate = \"## Why\\n\"\n");
+    user.gh_script(github_pulls());
+    let mcp = agent(&user);
+    let number = held(&mcp.call(
+        "forge",
+        json!({"action": "create", "repository": ".", "title": "Add the login page"}),
+    ));
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("## Why", "## What")).unwrap();
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains("## What"), "{again}");
+    assert!(gh_starting(&user, "pr create").is_empty());
+}
+
+#[test]
 fn forge_create_with_a_body_keeps_it() {
     let user = User::with_fake_agent().with_fake_gh();
     on_github(&user, "", "[pull_requests]\ntemplate = \"## Why\\n\"\n");

@@ -43,6 +43,8 @@ struct Showing {
     request: Option<u64>,
     /// Whether Allow was offered: the notification said the whole call.
     allows: bool,
+    /// The words of the request it said: what its Allow is to.
+    words: Option<String>,
     session: Option<String>,
     /// An incident's page, which the default action opens.
     link: Option<String>,
@@ -207,7 +209,8 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
                 "excerpt": notification.excerpt,
                 "needs_you": notification.needs_you,
                 "request": request,
-                "whole": whole,
+                "whole": whole.as_ref().map(|whole| &whole.text),
+                "words": whole.as_ref().map(|whole| &whole.words),
                 "waited": waited,
             }),
         );
@@ -279,7 +282,7 @@ async fn to_the_desktop(
     hears: &Hears,
     notification: &Notification,
     request: Option<u64>,
-    whole: Option<String>,
+    whole: Option<Whole>,
     waited: usize,
     sounds: bool,
 ) -> bool {
@@ -299,7 +302,14 @@ async fn to_the_desktop(
         },
         None => Outgoing {
             summary: masked(&notification.title),
-            body: waited_line(body_of(daemon, notification, whole.as_deref()), waited),
+            body: waited_line(
+                body_of(
+                    daemon,
+                    notification,
+                    whole.as_ref().map(|whole| whole.text.as_str()),
+                ),
+                waited,
+            ),
             marked: None,
             image: None,
             allows,
@@ -318,6 +328,7 @@ async fn to_the_desktop(
             notification: notification.id,
             request,
             allows,
+            words: whole.map(|whole| whole.words),
             session: notification.session.clone(),
             link: notification.link.clone(),
         },
@@ -403,12 +414,22 @@ fn bus_reachable_by_runs() -> bool {
         || crate::mounts::bus_replaced()
 }
 
+/// A request a notification says whole.
+struct Whole {
+    text: String,
+    /// What names the words it says (`Request::words`).
+    words: String,
+}
+
 /// The call of request `number` and its reasons, when they can be said whole
 /// (`notification::whole`), masked with the daemon's secrets too.
-fn whole_of(daemon: &Arc<Daemon>, number: u64) -> Option<String> {
+fn whole_of(daemon: &Arc<Daemon>, number: u64) -> Option<Whole> {
     let request = daemon.read(|store| store.request(number)).ok().flatten()?;
-    let whole = flottille_core::notification::whole(&request)?;
-    (masked(&whole) == whole).then_some(whole)
+    let text = flottille_core::notification::whole(&request)?;
+    (masked(&text) == text).then(|| Whole {
+        words: request.words(),
+        text,
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -534,12 +555,13 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
             number,
             key,
         } => {
-            let (request, allows, session, link) = {
+            let (request, allows, words, session, link) = {
                 let shown = daemon.rings.shown.lock().unwrap();
                 match shown.get(&(server, number)) {
                     Some(one) => (
                         one.request,
                         one.allows,
+                        one.words.clone(),
                         one.session.clone(),
                         one.link.clone(),
                     ),
@@ -548,9 +570,15 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
             };
             let daemon = daemon.clone();
             tokio::spawn(async move {
-                let (method, number) = match (key.as_str(), request, session) {
-                    ("allow", Some(number), _) if allows => ("approval.approve", number),
-                    ("deny", Some(number), _) => ("approval.deny", number),
+                let (method, number, asked) = match (key.as_str(), request, session) {
+                    ("allow", Some(number), _) if allows => (
+                        "approval.approve",
+                        number,
+                        json!({"number": number, "words": words}),
+                    ),
+                    ("deny", Some(number), _) => {
+                        ("approval.deny", number, json!({"number": number}))
+                    }
                     ("default", _, Some(session)) => {
                         open_session(&daemon.paths, &session);
                         return;
@@ -564,8 +592,7 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
                     }
                     _ => return,
                 };
-                let answered =
-                    crate::approvals::call(daemon.clone(), method, json!({"number": number})).await;
+                let answered = crate::approvals::call(daemon.clone(), method, asked).await;
                 if let Err(failure) = answered {
                     refused(&daemon, number, &failure.message).await;
                 }

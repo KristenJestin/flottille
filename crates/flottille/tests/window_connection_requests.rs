@@ -359,6 +359,46 @@ fn an_edit_shows_its_differences_in_the_dialog(cx: &mut TestAppContext) {
     assert!(!present(cx, "connection-request-changed-command"));
 }
 
+#[gpui_kit::test]
+fn accept_of_a_request_asked_again_is_to_what_the_dialog_shows(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp) = a_root(&user);
+    let line = line_of(&user, "almanac");
+    user.call(
+        "connection.add",
+        json!({"name": "almanac", "about": "The notes of the user.",
+            "command": flottille_core::command::split_line(&line).unwrap()}),
+    )
+    .unwrap();
+    let number = held(
+        &mcp,
+        json!({"action": "edit", "name": "almanac", "about": "The user's decisions."}),
+    );
+    user.call(
+        "connection.edit",
+        json!({"name": "almanac", "only": {"query": ["login"]}}),
+    )
+    .unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
+
+    let (shell, cx) = window(&user, cx);
+    open_card(&shell, cx, &lead, number);
+    open_dialog(&shell, cx, number);
+    click(cx, "connection-request-accept");
+
+    until(&shell, cx, "the toast", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t == "Request accepted: the server almanac was saved")
+    });
+    assert_eq!(
+        connection(&user, "almanac").unwrap()["about"],
+        "The user's decisions."
+    );
+}
+
 /// The secret the faulty URL of `design` holds, which the dialog never shows.
 const IN_A_URL: &str = "Zq7Wx3Vp9";
 

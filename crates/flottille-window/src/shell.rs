@@ -8210,6 +8210,7 @@ impl Shell {
         if let (Some(number), Some(session)) = (rang.request, rang.session.clone()) {
             let answer = |answer: Answer| {
                 let (shell, session) = (cx.entity().downgrade(), session.clone());
+                let words = rang.words.clone();
                 move |_: &mut Window, cx: &mut App| {
                     shell
                         .update(cx, |shell, _| {
@@ -8218,7 +8219,7 @@ impl Shell {
                                 number,
                                 answer,
                                 steps: None,
-                                words: None,
+                                words: words.clone(),
                             })
                         })
                         .ok();

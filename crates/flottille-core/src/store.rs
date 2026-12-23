@@ -1954,6 +1954,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "request_does",
+        r#"
+    -- What a request's call does (#2232), as JSON: what is compared when it is performed, beside
+    -- `says`, the words its card shows. NULL for a request of before.
+    ALTER TABLE approval_requests ADD COLUMN does TEXT;
+"#,
+    ),
+    (
         "bot_agents_unmarked",
         r#"
     -- A bot's agent is judged as any other (#2223): one that runs as Flottille is updated loses the
@@ -2018,7 +2026,8 @@ const REMOTE_CHILDREN_DEPTH: &str = "
 ";
 
 const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, reasons, sensitive, \
-    identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest";
+    identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest, \
+     does";
 
 const RUN_COLUMNS: &str = "id, agent, name, line, folder, state, exit_code, signal, started_at, \
     ended_at, output, dismissed, project, ready, url, url_error, workspace, by_user";
@@ -3755,9 +3764,9 @@ impl Store {
         let number: u64 = transaction.query_row(
             "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
              sensitive, identity, held_by, forwards, state, created_at, kind, says, judgement, \
-             place, digest) \
+             place, digest, does) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8, ?9, 'pending', ?10, ?11, ?12, ?13, ?14, \
-             ?15) \
+             ?15, ?16) \
              RETURNING number",
             params![
                 asked.agent,
@@ -3779,6 +3788,7 @@ impl Store {
                     .transpose()?,
                 asked.place,
                 asked.digest,
+                asked.does.as_ref().map(serde_json::to_string).transpose()?,
             ],
             |row| row.get(0),
         )?;
@@ -3967,7 +3977,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let agent: Option<String> = transaction
             .query_row(
-                "UPDATE approval_requests SET says = ?2, digest = ?3 WHERE number = ?1 \
+                "UPDATE approval_requests SET says = ?2, does = NULL, digest = ?3 WHERE number = ?1 \
                  AND state = 'pending' AND (says <> ?2 OR digest IS NOT ?3) RETURNING agent",
                 params![number, serde_json::to_string(says)?, digest],
                 |row| row.get(0),
@@ -3981,6 +3991,53 @@ impl Store {
             &agent,
             "approval.reworded",
             json!({"number": number, "agent": agent}),
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
+
+    /// A request the user allowed, whose call does something else now: nothing was done, and it
+    /// waits for them again as `asked` says it, with a second `approval.requested` event of the
+    /// same number. `None` when it was answered to its agent meanwhile, or that agent ended.
+    pub fn ask_again(&mut self, asked: &Request) -> Result<Option<Event>> {
+        let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
+             judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6 \
+             WHERE number = ?1 AND state = 'allowed' \
+             AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
+             AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
+                         AND agents.state NOT IN ('ended', 'failed'))",
+            params![
+                asked.number,
+                serde_json::to_string(&asked.says)?,
+                asked.does.as_ref().map(serde_json::to_string).transpose()?,
+                serde_json::to_string(&asked.reasons)?,
+                asked.base,
+                asked.digest,
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        // Its notification was answered: another takes its source, and rings as the first did.
+        transaction.execute(
+            "UPDATE notifications SET source = source || ':' || id, resolved = 1, \
+             read_at = coalesce(read_at, ?2) WHERE source = ?1",
+            params![format!("request:{}", asked.number), now_ms()],
+        )?;
+        let request = Request {
+            state: RequestState::Pending,
+            decision: None,
+            decided_at: None,
+            judgement: None,
+            ..asked.clone()
+        };
+        let event = append_agent_event(
+            &transaction,
+            &request.agent,
+            "approval.requested",
+            request.to_json(),
         )?;
         transaction.commit()?;
         Ok(Some(event))
@@ -8353,6 +8410,14 @@ fn request_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Request>> {
         decided_at: row.get(14)?,
         place: row.get(18)?,
         digest: row.get(19)?,
+        does: match row
+            .get::<_, Option<String>>(20)?
+            .map(|does| serde_json::from_str(&does))
+        {
+            None => None,
+            Some(Ok(does)) => Some(does),
+            Some(Err(error)) => return Ok(Err(error.into())),
+        },
     }))
 }
 
@@ -11824,7 +11889,57 @@ mod tests {
             decided_at: None,
             place: None,
             digest: None,
+            does: None,
         }
+    }
+
+    #[test]
+    fn a_request_asked_again_waits_with_its_new_card_and_rings_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_agent(&an_agent(), ("agent.created", json!({})))
+            .unwrap();
+        let (asked, _) = store.ask(&a_request(None)).unwrap();
+        assert_eq!(store.ask_again(&asked).unwrap(), None, "not allowed yet");
+        let source = format!("request:{}", asked.number);
+        let first = noted(&store, &source, 10, &asked.agent, "request");
+        let (allowed, _) = store
+            .decide(asked.number, Decision::Once, approval::USER)
+            .unwrap()
+            .unwrap();
+
+        let now = Request {
+            says: vec!["Edit it".into()],
+            does: Some(vec!["Edit it".into()]),
+            digest: Some("d2".into()),
+            ..allowed.clone()
+        };
+        let event = store.ask_again(&now).unwrap().unwrap();
+
+        assert_eq!(event.name, "approval.requested");
+        assert_eq!(event.data["number"], asked.number);
+        assert_eq!(event.data["state"], "pending");
+        let read = store.request(asked.number).unwrap().unwrap();
+        assert_eq!(
+            read,
+            Request {
+                state: RequestState::Pending,
+                decision: None,
+                decided_at: None,
+                ..now
+            }
+        );
+        assert_ne!(read.words(), asked.words());
+        // Its first notification is answered; another may be made of it.
+        assert!(noted(&store, &source, 20, &asked.agent, "request") > first);
+
+        // Once its agent was answered, it is asked no more.
+        let (allowed, _) = store
+            .decide(asked.number, Decision::Once, approval::USER)
+            .unwrap()
+            .unwrap();
+        store.settle(&allowed, "done", "Done.", &[]).unwrap();
+        assert_eq!(store.ask_again(&allowed).unwrap(), None);
     }
 
     #[test]

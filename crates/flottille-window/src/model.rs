@@ -1368,6 +1368,8 @@ pub struct Rang {
     /// The call and why it was held, uncut, when the daemon can say them whole: Allow is offered
     /// on it alone, what the user allows being what they read.
     pub whole: Option<String>,
+    /// What names the words of the request it says whole: what its Allow is to.
+    pub words: Option<String>,
     /// How many notifications the quiet hours or Do not disturb held since the last that rang.
     pub waited: usize,
 }
@@ -1402,6 +1404,7 @@ impl Rang {
             ),
             request: data["request"].as_u64(),
             whole: data["whole"].as_str().map(str::to_owned),
+            words: data["words"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,
         })
     }
