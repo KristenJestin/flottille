@@ -1073,6 +1073,12 @@ pub fn hidden(daemon: &Daemon, parent: &str, child: &str) -> bool {
     launched(daemon, child).is_some() && launched(daemon, parent).is_none()
 }
 
+/// How `caller` stops `agent`, an extension's agent its `agent_stop` does not reach, with a tool it
+/// has: `None` for any other agent, and for one that is not the caller's to stop.
+pub fn stops_with(daemon: &Daemon, caller: &Agent, agent: &str) -> Option<String> {
+    review::stops_with(daemon, caller, agent)
+}
+
 /// Launches an agent of `extension` in `project` as a child of `parent` (`tree::launch_for_extension`), on the
 /// model slot given; `before` records it as the extension's. Refused at the children cap with
 /// `unavailable`, otherwise with `refused`.

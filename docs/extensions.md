@@ -738,9 +738,9 @@ or without a spec. Project-scoped.
   the user (`/stop-review` in the composer, of the window or the phone, the Stop of the review's
   conversation, `flottille review <session> --stop`): its agents and their commands end, what the
   passes had found is kept and given, and it counts as no round (`tools.md`, "Review").
-- **Instructions**: its fixed text, the project's rules from the base branch (each agent of the
-  review follows them in how it works, what is heavy to run for one; the standards pass checks the
-  change against them), an editable guidance shared by every agent of a review, and, for each pass, an optional
+- **Instructions**: its fixed text, the project's rules from the base branch (the standards
+  pass checks the change against them; to each agent of the review they only say what not to run,
+  never what to), an editable guidance shared by every agent of a review, and, for each pass, an optional
   guidance of its own, empty by default ("Each check's guidance").
 - **Builds**: agents an extension launches and the depth exception, slots overridable per project,
   the composer command, the folded row of the tree.

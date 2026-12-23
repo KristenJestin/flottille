@@ -1821,6 +1821,18 @@ fn start(
     full: bool,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
+    // What came before took its time (the judge, the checks, the services): its agent may have
+    // been stopped meanwhile, its runs with it. A line of the user's own is theirs.
+    let orphaned = |run: &Run| {
+        !run.by_user
+            && run
+                .agent
+                .as_deref()
+                .is_some_and(|agent| crate::agents::has_ended(daemon, agent))
+    };
+    if orphaned(&run) {
+        return Err("its session ended before it started: it was not run".into());
+    }
     // A lifted push, and a run in Full, have the daemon's own display already, and need none.
     let display = match lifted.is_some() || full {
         true => None,
@@ -1928,6 +1940,11 @@ fn start(
         .lock()
         .unwrap()
         .insert(going.run.id.clone(), going.clone());
+    // Ended as it was spawned: the stop of its agent's runs may not have seen it.
+    if orphaned(&going.run) {
+        *going.stopped_as.lock().unwrap() = Some(StoppedBy::Session);
+        going.stop.notify_one();
+    }
     if !going.needs.is_empty() {
         needed(daemon, &going, true);
         crate::services::follow_needs(daemon, &going.needs);

@@ -2379,6 +2379,15 @@ fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
     true
 }
 
+/// Whether the agent has ended or failed: nothing it asked for starts any more.
+pub(crate) fn has_ended(daemon: &Daemon, id: &str) -> bool {
+    daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| agent.state.is_final())
+}
+
 /// The user's words in the agent's last prompt, the turn its death cut.
 fn cut_message(daemon: &Daemon, id: &str) -> Option<String> {
     let prompted = daemon

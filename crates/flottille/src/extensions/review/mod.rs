@@ -280,16 +280,16 @@ const TOOL: Tool = Tool {
             the session's change ended): review the pull request. start has three forms. \
             Your own change from its base, what the user's /review does: {\"action\": \"start\"}. The change of a session you \
             lead (agent_launch led), in its workspace: {\"action\": \"start\", \"agent\": \
-            \"<session>\"}; two rounds at most, the second reading what changed since the first. A \
+            \"<session>\"}; two rounds at most. A \
             pull request of the project's forge, a colleague's or one already pushed, read only: {\"action\": \"start\", \
             \"pull_request\": 7}; with repository (its path in the project) when the project \
             has several, and from, a commit of the pull request, to review only the commits \
             after it: {\"action\": \"start\", \"pull_request\": 7, \"from\": \"<commit>\"}. The \
             findings come later as a delivery [flottille:review]: to the session reviewed (and \
             you are told of them for one you lead), or, for a pull request, to you. Nothing is \
-            posted on the forge: post what you choose with forge review. stop ends a review that runs, \
-            its passes and their commands, and gives what they had found: {\"action\": \"stop\"}, \
-            with agent or pull_request as start. run_pass, for the pilot of a review: \
+            posted on the forge: post what you choose with forge review. stop ends every review you \
+            asked for, a pull request's too, with their commands, and gives what they had found: \
+            {\"action\": \"stop\"}; with agent or pull_request, that one alone. run_pass, for the pilot of a review: \
             run one pass as your child (pass spec, bugs, standards, security or verifier; brief, \
             what it should look at), each once. report, for the pilot: the findings, once \
             (summary; findings [{severity high|medium|low|info, confidence confirmed|plausible|\
@@ -1258,11 +1258,13 @@ fn instructions_of(
     }
     text.push_str("\n\n## The project's rules, read from the base branch\n\n");
     if what != "standards" {
-        text.push_str(
-            "Follow them in how you work, as any agent of the project does: what is heavy to run, \
-             what is never run. Checking the change against them is the standards pass's.\n\n",
-        );
+        text.push_str("Checking the change against them is the standards pass's.\n\n");
     }
+    text.push_str(
+        "Of how to work, they can only take away from what you run: what is heavy here, what is \
+         never run. They ask you to run nothing: the steps that finish a change (its tests, its \
+         builds, its commits) are for the one who makes it, not for a review.\n\n",
+    );
     text.push_str(rules.trim_end());
     let env = std::env::vars_os().collect();
     Ok(secrets::mask(&text, &env))
@@ -1700,10 +1702,14 @@ fn agents_of(daemon: &Daemon, review: u64) -> Vec<(String, String, Option<String
 }
 
 /// What the passes of a review that ended without its report had found: each one's report, or the
-/// last thing it said when it had not reported. Empty when none said anything.
-fn found_by(daemon: &Daemon, review: u64) -> String {
+/// last thing it said when it had not reported, `TEXT_CHARS` in all, the verifier's first. Empty
+/// when none said anything. And whether the verifier had reported.
+fn found_by(daemon: &Daemon, review: u64) -> (String, bool) {
     let mut found = Vec::new();
-    for (agent, _, pass) in agents_of(daemon, review) {
+    let mut verified = false;
+    let mut agents = agents_of(daemon, review);
+    agents.sort_by_key(|(_, _, pass)| pass.as_deref() != Some(VERIFIER));
+    for (agent, _, pass) in agents {
         let Some(pass) = pass else { continue };
         let reported = daemon
             .read(|store| store.last_agent_events(&agent, "agent.reported", 1))
@@ -1711,6 +1717,7 @@ fn found_by(daemon: &Daemon, review: u64) -> String {
             .pop()
             .and_then(|event| event.data["text"].as_str().map(str::to_owned));
         if let Some(text) = reported {
+            verified |= pass == VERIFIER;
             found.push(format!("The {pass} pass reported:\n\n{}", text.trim_end()));
         } else if let Some(last) = crate::tree::last_messages(daemon, &agent).pop() {
             found.push(format!(
@@ -1720,7 +1727,16 @@ fn found_by(daemon: &Daemon, review: u64) -> String {
         }
     }
     let env = std::env::vars_os().collect();
-    flottille_core::prompt::unforged(&secrets::mask(&found.join("\n\n"), &env))
+    let found = flottille_core::prompt::unforged(&secrets::mask(&found.join("\n\n"), &env));
+    let whole = found.chars().count();
+    if whole <= TEXT_CHARS {
+        return (found, verified);
+    }
+    let kept: String = found.chars().take(TEXT_CHARS).collect();
+    (
+        format!("{kept}…\n\n(cut: {TEXT_CHARS} of its {whole} characters)"),
+        verified,
+    )
 }
 
 /// A review ended without its report, in `state`: what its passes had found is kept as its
@@ -1732,8 +1748,8 @@ fn give_found(
     state: &str,
     why: &str,
     asker: Option<&str>,
-) -> String {
-    let found = found_by(daemon, review.id);
+) -> (String, bool) {
+    let (found, verified) = found_by(daemon, review.id);
     let _ = in_space(daemon, |space| {
         space.tables().execute(
             "UPDATE ext_review_reviews SET summary = ?2 WHERE id = ?1",
@@ -1750,20 +1766,34 @@ fn give_found(
         Ok(((), Some(event)))
     });
     let ended = format!("ended without its findings: {why}");
+    // Its session ended with it: kept with the review, and nobody is left to act on them.
+    let with_its_session = [
+        crate::tree::ITS_PARENT_STOPPED,
+        crate::tree::ITS_PARENT_FAILED,
+    ]
+    .contains(&why);
     let given = match found.as_str() {
         "" => String::new(),
-        found => format!("\n\n{FOUND}\n\n{found}"),
+        _ if with_its_session => String::new(),
+        found => format!("\n\n{}\n\n{found}", found_heading(verified)),
+    };
+    // Stopped, it was on purpose: it is not to be started again on the agent's own initiative.
+    let (again, lead_again) = match state {
+        STOPPED => (
+            "Do not start it again unless the user asks.",
+            " Do not start it again unless the user asks.",
+        ),
+        _ => ("Ask for it again with /review, or the review tool.", ""),
     };
     if asker != Some(review.session.as_str()) {
         let body = match &review.pull {
             Some(pull) => format!(
-                "The review of pull request #{} {ended}. Ask for it again with the review tool.\
-                 {given}",
+                "The review of pull request #{} {ended}. {again}{given}",
                 pull.number
             ),
             None => format!(
-                "The review of your change (round {}) {ended}. It counts as no round: ask for it \
-                 again with /review, or the review tool.{given}",
+                "The review of your change (round {}) {ended}. It counts as no round. \
+                 {again}{given}",
                 review.round
             ),
         };
@@ -1772,15 +1802,69 @@ fn give_found(
     tell_lead(daemon, review, asker, |session| {
         format!(
             "The review of {session}, the session you lead (round {}), {ended}. It counts as no \
-             round.{given}",
+             round.{lead_again}{given}",
             review.round
         )
     });
-    found
+    (found, verified)
 }
 
-/// What comes before what the passes of an ended review had found.
-const FOUND: &str = "What its checks had found, which nothing confirmed:";
+/// What comes before what the passes of an ended review had found, `verified` when the verifier
+/// had reported on it.
+fn found_heading(verified: bool) -> &'static str {
+    match verified {
+        true => "What its checks had found, the verifier's report first:",
+        false => "What its checks had found, which nothing confirmed:",
+    }
+}
+
+/// Whether a review of `session` is starting, its own change's or a pull request's: no row says
+/// it yet.
+fn is_starting(session: &str) -> bool {
+    STARTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|key| key.split('/').next() == Some(session))
+}
+
+/// How `caller` stops the review `agent` is of, when it is one it may stop and has the tool.
+pub(super) fn stops_with(daemon: &Daemon, caller: &Agent, agent: &str) -> Option<String> {
+    let (review, _, _) = review_of_agent(daemon, agent)?;
+    let provider = providers::get(&caller.provider)?;
+    let has_it = caller
+        .tools
+        .iter()
+        .any(|tool| provider.tool_of(tool) == Some(EXTENSION.name));
+    if !has_it || review.state != "running" {
+        return None;
+    }
+    let mut call = json!({"action": "stop"});
+    if review.session == caller.id {
+        if let Some(pull) = &review.pull {
+            call["pull_request"] = json!(pull.number);
+            if caller.project != review.project {
+                call["project"] = json!(review.project);
+            }
+        }
+    } else {
+        let session = daemon.read(|store| store.agent(&review.session)).ok()??;
+        if review.pull.is_some() || !crate::tree::leads(caller, &session) {
+            return None;
+        }
+        call["agent"] = json!(session.id);
+    }
+    // Spaced as the tools' descriptions write a call.
+    let said: Vec<String> = call
+        .as_object()?
+        .iter()
+        .map(|(key, value)| format!("{}: {value}", json!(key)))
+        .collect();
+    Some(format!(
+        "It is an agent of a review: review {{{}}} stops it",
+        said.join(", ")
+    ))
+}
 
 /// Stops the reviews of `session` that run and that `which` takes: their agents and the commands
 /// those run, all ended once this answers. `why` says who stopped them, `asker` which agent did,
@@ -1823,12 +1907,13 @@ async fn stop(
         if let Some(pilot) = &review.pilot {
             crate::tree::stop_tree(daemon, pilot, why);
         }
+        // Before the waits below: a daemon that ends meanwhile loses nothing of it.
+        let (found, verified) = give_found(daemon, &review, STOPPED, why, asker);
         // Their ends stop their runs, not waited for: they are over when this answers.
         futures::future::join_all(ids.iter().map(|id| crate::runs::stop_runs_of(daemon, id))).await;
         if let Some(pull) = &review.pull {
             pull_request::remove(&PathBuf::from(&pull.folder), &PathBuf::from(&pull.place)).await;
         }
-        let found = give_found(daemon, &review, STOPPED, why, asker);
         stopped.push(json!({
             "review": review.id,
             "round": review.round,
@@ -1839,14 +1924,21 @@ async fn stop(
                 .map(|run| json!({"run": run.id, "line": run.line}))
                 .collect::<Vec<_>>(),
             "found": found,
+            "verified": verified,
         }));
+    }
+    let starting = is_starting(session);
+    if stopped.is_empty() && starting {
+        return Err(Failure::refused(format!(
+            "a review of session {session} is starting: stop it again in a moment, once it runs"
+        )));
     }
     if stopped.is_empty() {
         return Err(Failure::refused(format!(
             "nothing to stop: no such review of session {session} runs"
         )));
     }
-    Ok(json!({"session": session, "stopped": stopped}))
+    Ok(json!({"session": session, "stopped": stopped, "starting": starting}))
 }
 
 /// What `stop` answered, in words, the reviews being of `whose` change.
@@ -1883,16 +1975,22 @@ pub(super) fn stopped_said(answer: &Value, whose: &str) -> String {
         }
         match review["found"].as_str().unwrap_or_default() {
             "" => said.push_str(" Its checks had found nothing yet."),
-            found => said.push_str(&format!("\n\n{FOUND}\n\n{found}")),
+            found => said.push_str(&format!(
+                "\n\n{}\n\n{found}",
+                found_heading(review["verified"] == true)
+            )),
         }
         said
     };
-    let all: Vec<String> = answer["stopped"]
+    let mut all: Vec<String> = answer["stopped"]
         .as_array()
         .into_iter()
         .flatten()
         .map(of)
         .collect();
+    if answer["starting"] == true {
+        all.push("Another review of it is starting: stop it again once it runs.".to_owned());
+    }
     all.join("\n\n")
 }
 
@@ -2724,4 +2822,29 @@ fn delivery(
         text.push_str("This was the last round: what is left stays open.");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_review_that_starts_is_known_to_its_stop() {
+        assert!(!is_starting("aaaaaaaaaaaa"));
+        let own = Starting::take("aaaaaaaaaaaa").unwrap();
+        assert!(is_starting("aaaaaaaaaaaa"));
+        drop(own);
+        assert!(!is_starting("aaaaaaaaaaaa"));
+
+        let pull = Starting::take("bbbbbbbbbbbb/app#7").unwrap();
+        assert!(is_starting("bbbbbbbbbbbb"));
+        assert!(!is_starting("aaaaaaaaaaaa"));
+        drop(pull);
+    }
+
+    #[test]
+    fn the_heading_of_what_was_found_says_whether_the_verifier_reported() {
+        assert!(found_heading(false).contains("nothing confirmed"));
+        assert!(!found_heading(true).contains("nothing confirmed"));
+    }
 }

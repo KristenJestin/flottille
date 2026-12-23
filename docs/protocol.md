@@ -1539,9 +1539,10 @@ and the findings it delivers are told to the session (`docs/tools.md`, "Review")
   of a review's own agents, that review: its pilot, its passes and the commands they run, all ended
   once it answers. `{"session", "stopped"}`, each `{"review", "round", "pull_request" (its number,
   `null` for the session's change), "agents" (`{"agent", "kind", "pass"}`), "runs" (`{"run",
-  "line"}`), "found"}`, `found` what the passes had found: each one's report, or the last thing it
-  said. It is kept as the review's `summary` and delivered to the session, and its lead is told.
-  `refused` when none runs. `agent.send` of the message `/stop-review` alone does the same, the
+  "line"}`), "found", "verified" (the verifier had reported)}`, `found` what the passes had found: each
+  one's report, or the last thing it said, 20,000 characters in all. `starting`, beside `stopped`,
+  says that another review of it is starting, which `review.stop` stops once it runs. It is kept as the review's `summary` and delivered to the session, and its lead is told.
+  `refused` when none runs, saying so when one is starting. `agent.send` of the message `/stop-review` alone does the same, the
   `review` tool and `flottille review <session> --stop` too, and so does `agent.stop` of the pilot.
 - `review.list {session? | spec? | project?}`: `{"reviews"}`, each `{"review", "project",
   "session", "workspace", "pilot", "round", "spec", "state", "passes", "passes_done", "files",

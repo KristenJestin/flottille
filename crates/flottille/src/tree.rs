@@ -170,19 +170,15 @@ fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome>
 /// The refusal of an id that is no child of the caller's: where it finds them, which for a bot,
 /// without `agent_status`, is what `agent_launch` answered.
 fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
-    refused(match crate::bots::acts_as_bot(daemon, &caller.id) {
+    let why = match crate::bots::acts_as_bot(daemon, &caller.id) {
         true => format!(
             "refused: {id} is not one of your agents: give the id agent_launch answered with"
         ),
-        // An extension's agent under it is stopped with that extension's own tool.
-        false if crate::extensions::hidden(daemon, &caller.id, id) => {
-            let tool = crate::extensions::launched(daemon, id).map_or("", |(by, _)| by.name);
-            format!(
-                "refused: {id} is not one of your children: it is {tool}'s, which you stop with \
-                 {tool} {{\"action\": \"stop\"}}"
-            )
-        }
         false => format!("refused: {id} is not one of your children: agent_status lists them"),
+    };
+    refused(match crate::extensions::stops_with(daemon, caller, id) {
+        Some(how) => format!("{why}. {how}"),
+        None => why,
     })
 }
 
@@ -2182,10 +2178,16 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         Some(agent)
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
-            Err(refused(format!(
+            let why = format!(
                 "refused: {id} is a child of another session: it is stopped by its parent, never \
                  by you"
-            )))
+            );
+            Err(refused(
+                match crate::extensions::stops_with(daemon, caller, id) {
+                    Some(how) => format!("{why}. {how}"),
+                    None => why,
+                },
+            ))
         }
         Some(agent) => match not_the_users(daemon, &caller.id, &agent) {
             Some(why) => Err(refused(why)),

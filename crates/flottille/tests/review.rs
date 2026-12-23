@@ -3168,3 +3168,176 @@ fn the_rules_of_the_project_reach_the_passes() {
         assert!(!text.contains(CHANGED_RULE), "{heading}: {text}");
     }
 }
+
+/// A user whose judge answers once `fake-judge/go` exists.
+fn slow_judge() -> User {
+    let user = User::with_fake_agent().with_judge(json!([
+        {"hold": "go"},
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    user.fake_script(script());
+    user
+}
+
+#[test]
+fn a_command_still_being_judged_when_the_review_is_stopped_never_starts() {
+    let user = slow_judge();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+    let bugs = pass(&user, "bugs");
+
+    let answer = std::thread::scope(|scope| {
+        let call = scope.spawn(|| bugs.call("run", json!({"line": "sleep 600", "timeout": 1})));
+        eventually("the judge asked", || {
+            user.judge_received()
+                .iter()
+                .any(|r| r.to_string().contains("sleep 600"))
+        });
+        user.call("review.stop", json!({"agent": session})).unwrap();
+        std::fs::write(user.path("fake-judge/go"), "").unwrap();
+        call.join().unwrap()
+    });
+
+    assert!(answer.error, "it ran: {}", answer.text);
+    std::thread::sleep(Duration::from_millis(500));
+    let runs: u64 = store(&user)
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 0, "the command started after the stop");
+}
+
+#[test]
+fn a_session_is_told_not_to_start_again_a_review_the_user_stopped() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    pilot(&user);
+
+    user.call("review.stop", json!({"agent": session})).unwrap();
+
+    let told = delivered(&user);
+    assert!(
+        told.contains("Do not start it again unless the user asks"),
+        "{told}"
+    );
+    assert!(!told.contains("/review"), "{told}");
+}
+
+#[test]
+fn agent_stop_names_the_stop_of_the_very_review_only_to_who_may_stop_it() {
+    let user = user();
+    let (_, lead_mcp, led) = lead_and_led(&user);
+    let pilot = start(&user, &led)["pilot"].as_str().unwrap().to_owned();
+    let (_, stranger) = lead(&user);
+
+    let to_lead = refused(lead_mcp.call("agent_stop", json!({"agent_id": pilot})));
+    let to_stranger = refused(stranger.call("agent_stop", json!({"agent_id": pilot})));
+
+    assert!(
+        to_lead.contains(&format!(r#""agent": "{led}""#))
+            && to_lead.contains(r#""action": "stop""#),
+        "{to_lead}"
+    );
+    assert!(!to_stranger.contains("\"stop\""), "{to_stranger}");
+    // Without the tool, nothing is said of it.
+    switch(&user, None, "agents_start", false);
+    eventually("the tool gone", || review_tool(&lead_mcp).is_none());
+    let without = refused(lead_mcp.call("agent_stop", json!({"agent_id": pilot})));
+    assert!(!without.contains("\"stop\""), "{without}");
+}
+
+#[test]
+fn the_project_s_rules_only_take_away_from_what_a_pass_runs() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+
+    for heading in [
+        "You are the pilot of a review",
+        "You are the bugs pass of a review",
+    ] {
+        let text = told(&user, heading);
+        assert!(text.contains("They ask you to run nothing"), "{text}");
+        assert!(text.contains("the steps that finish a change"), "{text}");
+    }
+}
+
+#[test]
+fn the_review_tool_says_what_a_bare_stop_stops() {
+    let user = user();
+    let (_, mcp) = changed_session(&user);
+
+    let tool = review_tool(&mcp).expect("the review tool");
+
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains("every review you asked for, a pull request's too"),
+        "{description}"
+    );
+}
+
+#[test]
+fn the_end_of_a_session_keeps_what_its_review_had_found_and_sends_its_lead_none_of_it() {
+    let user = building_user();
+    let b = building(&user);
+    ok(pass(&user, "bugs").call("report", json!({"text": "login() loops for ever."})));
+
+    user.call("agent.stop", json!({"agent": b.led})).unwrap();
+
+    let review = reviews(&user, &b.led).pop().unwrap();
+    assert_eq!(review["state"], "failed", "{review}");
+    assert!(
+        review["summary"]
+            .as_str()
+            .unwrap()
+            .contains("loops for ever"),
+        "{review}"
+    );
+    prompted(
+        &user,
+        &["the session you lead", "ended without its findings"],
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !prompts(&user)
+            .iter()
+            .any(|p| p.contains("the session you lead") && p.contains("loops for ever")),
+        "{:?}",
+        prompts(&user)
+    );
+}
+
+#[test]
+fn what_a_stopped_review_had_found_is_cut_to_one_limit_the_verifier_s_report_first() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot = pilot(&user);
+    for (name, text) in [
+        ("bugs", "b".repeat(9_500)),
+        ("standards", "s".repeat(9_500)),
+    ] {
+        ok(pilot.call("review", json!({"action": "run_pass", "pass": name})));
+        ok(pass(&user, name).call("report", json!({"text": text})));
+    }
+    ok(pilot.call("review", json!({"action": "run_pass", "pass": "verifier"})));
+    let verifier = session_of(&user, |prompt| {
+        prompt.contains("You are the verifier of a review")
+    });
+    ok(verifier.call(
+        "report",
+        json!({"text": format!("C1: confirmed. {}", "v".repeat(9_000))}),
+    ));
+
+    let stopped = user.call("review.stop", json!({"agent": session})).unwrap();
+
+    let review = &stopped["stopped"][0];
+    let found = review["found"].as_str().unwrap();
+    assert_eq!(review["verified"], true, "{review}");
+    assert!(found.starts_with("The verifier pass reported"), "{found}");
+    assert!(found.chars().count() < 20_100, "{}", found.chars().count());
+    let told = delivered(&user);
+    assert!(!told.contains("nothing confirmed"), "{told}");
+}
