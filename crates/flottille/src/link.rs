@@ -1233,15 +1233,28 @@ impl Remote {
         let daemon = self
             .daemon()
             .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let before: Vec<flottille_link::LightBot> = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(kept, ..)| *kept == machine)
+            .and_then(|(_, _, kept, _)| serde_json::from_value(kept["bots"].clone()).ok())
+            .unwrap_or_default();
         let bots = serde_json::to_value(&list.bots).map_err(|error| error.to_string())?;
         daemon
             .write(|store| {
-                store.keep_machine_part(&hex_of(key), &member.name, "bots", &bots, now())?;
+                store.keep_machine_part(&machine, &member.name, "bots", &bots, now())?;
                 Ok(((), None::<flottille_core::protocol::Event>))
             })
             .map_err(|error| error.to_string())?;
-        crate::across::bots_listed(&daemon, &hex_of(key), &list.bots);
-        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        crate::across::bots_listed(&daemon, &machine, &list.bots);
+        // The id alone, never the bot: a client of before reads one under `bot` as this machine's.
+        let mut said = json!({"machine": member.name});
+        if let Some(bot) = one_bot_changed(&before, &list.bots) {
+            said["bot"] = bot.into();
+        }
+        let _ = daemon.emit("bot.updated", said);
         Ok(json!({}))
     }
 
@@ -2042,6 +2055,20 @@ pub(crate) fn bot_stood_in(daemon: &Daemon, stand_in: &str) -> Option<(String, S
         .map(|bot| (bot.name, machine))
 }
 
+/// The id of the bot that was made, changed or removed between the lists `before` and `now` of
+/// one machine, when it is one bot.
+fn one_bot_changed(
+    before: &[flottille_link::LightBot],
+    now: &[flottille_link::LightBot],
+) -> Option<String> {
+    let gone = before
+        .iter()
+        .filter(|was| !now.iter().any(|bot| bot.id == was.id));
+    let mut changed = now.iter().filter(|bot| !before.contains(bot)).chain(gone);
+    let one = changed.next()?;
+    changed.next().is_none().then(|| one.id.clone())
+}
+
 pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
     let Ok(remote) = remote_of(daemon) else {
         return Vec::new();
@@ -2062,6 +2089,9 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             serde_json::from_value(list["faces"].clone()).unwrap_or_default();
         for bot in listed {
             let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            // Null for a look of a machine of after, which this one does not know.
+            let appearance = serde_json::from_str::<flottille_core::bot::Look>(&bot.look)
+                .map_or(Value::Null, |look| look.appearance());
             let state = if linked {
                 bot.state.as_str()
             } else {
@@ -2081,6 +2111,7 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "id": bot.id,
                 "name": bot.name,
                 "look": look,
+                "appearance": appearance,
                 "state": state,
                 "expression": expression,
                 "mode": bot.mode,
@@ -4884,6 +4915,34 @@ mod tests {
             Remote::new(endpoint, folder.to_owned(), Arc::new(|_: &str, _| {})),
             keys,
         )
+    }
+
+    #[test]
+    fn a_list_that_changes_one_bot_names_it_and_one_that_changes_several_or_none_does_not() {
+        let bot = |id: &str, state: &str| flottille_link::LightBot {
+            id: id.into(),
+            name: "Ada".into(),
+            look: "{\"colour\":\"#4f8cf7\"}".into(),
+            state: state.into(),
+            home_of_before: String::new(),
+            mode: "ask".into(),
+            default: false,
+            show_work: false,
+        };
+        let before = [bot("b1", "at_rest"), bot("b2", "at_rest")];
+        let named = |now: &[flottille_link::LightBot]| one_bot_changed(&before, now);
+
+        // Changed, made, removed.
+        let changed = [bot("b1", "at_rest"), bot("b2", "working")];
+        assert_eq!(named(&changed).as_deref(), Some("b2"));
+        let made = [before[0].clone(), before[1].clone(), bot("b3", "at_rest")];
+        assert_eq!(named(&made).as_deref(), Some("b3"));
+        assert_eq!(named(&before[..1]).as_deref(), Some("b2"));
+
+        // None, or several: one changed as another went.
+        assert_eq!(named(&before), None);
+        assert_eq!(named(&[]), None);
+        assert_eq!(named(&[bot("b1", "working")]), None);
     }
 
     #[tokio::test]

@@ -549,3 +549,166 @@ fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
     let bea = made["bot"]["id"].as_str().unwrap().to_owned();
     eventually("the pc lists the new bot", || listed(&pc, &bea).is_some());
 }
+
+/// The bot `name` made on `machine` with `look`: its id.
+fn made_with(machine: &Machine, name: &str, look: Value) -> String {
+    machine
+        .user
+        .call("bot.create", json!({"name": name, "look": look}))
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_bot_of_another_machine_has_its_appearance_in_the_list() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let looks = [
+        (
+            json!({"face": {"head": "dome", "colour": "teal", "mouth": true}}),
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true}),
+        ),
+        (
+            json!({"face": {"head": "cloud", "colour": "#1a1a2e"}}),
+            json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false}),
+        ),
+        (
+            json!({"icon": {"name": "terminal", "colour": "blue"}}),
+            json!({"kind": "icon", "icon": "terminal", "colour": "blue"}),
+        ),
+        (
+            json!({"icon": "terminal"}),
+            json!({"kind": "icon", "icon": "terminal", "colour": null}),
+        ),
+        (
+            json!({"colour": "#4f8cf7"}),
+            json!({"kind": "colour", "colour": "#4f8cf7"}),
+        ),
+    ];
+    for (number, (look, appearance)) in looks.into_iter().enumerate() {
+        let id = made_with(&server, &format!("Bot {number}"), look);
+        eventually("the pc lists the server's bot", || {
+            listed(&pc, &id).is_some()
+        });
+        let there = listed(&pc, &id).unwrap();
+        assert_eq!(there["machine"], "server", "{there}");
+        assert_eq!(there["appearance"], appearance, "{there}");
+        // As its own machine says it.
+        assert_eq!(listed(&server, &id).unwrap()["appearance"], appearance);
+    }
+}
+
+#[test]
+fn a_bot_of_a_machine_that_is_off_has_its_appearance() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+
+    let off = listed(&pc, &id).unwrap();
+    assert_eq!(
+        off["appearance"],
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false}),
+        "{off}"
+    );
+    assert_eq!(off["expression"], "offline", "{off}");
+}
+
+/// What `flottille bot face <args>` draws on `machine`.
+fn drawn(machine: &Machine, args: &[&str]) -> String {
+    let output = machine.user.run(&[&["bot", "face"], args].concat());
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A face as the window draws it, at the size `bot face` has unless given.
+fn still(head: &str, colour: &str, expression: &str) -> String {
+    flottille_window::face::Still::named(head, colour, expression, 128, false)
+        .unwrap()
+        .svg()
+}
+
+#[test]
+fn bot_face_draws_a_bot_of_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+    eventually("awake on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["expression"] == "awake")
+    });
+
+    // By its name and by its id, with no `--machine`.
+    assert_eq!(drawn(&pc, &["ada"]), still("dome", "teal", "awake"));
+    assert_eq!(drawn(&pc, &[&id]), still("dome", "teal", "awake"));
+
+    // A bot of the machine asked goes first by its name; the other one is drawn by its id.
+    made_with(
+        &pc,
+        "Ada",
+        json!({"face": {"head": "egg", "colour": "orange"}}),
+    );
+    assert_eq!(drawn(&pc, &["Ada"]), still("egg", "orange", "awake"));
+    assert_eq!(drawn(&pc, &[&id]), still("dome", "teal", "awake"));
+
+    // Its machine off: its face still, offline.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    assert_eq!(drawn(&pc, &[&id]), still("dome", "teal", "offline"));
+
+    let refused = pc.user.run(&["bot", "face", "Nobody"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("there is no bot Nobody"), "{said}");
+}
+
+#[test]
+fn a_change_of_a_bot_elsewhere_names_it() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let ada = face_bot(&pc, &server);
+    let bo = made_with(&server, "Bo", json!({"colour": "#4f8cf7"}));
+    eventually("the pc lists the second bot", || listed(&pc, &bo).is_some());
+    // The last the pc said of the server's bots.
+    let last = || {
+        pc.user
+            .watch(&["--after", "0"])
+            .within(std::time::Duration::from_secs(2))
+            .into_iter()
+            .rfind(|event| event["name"] == "bot.updated" && event["data"]["machine"] == "server")
+            .map(|event| event["data"].clone())
+    };
+
+    server
+        .user
+        .call(
+            "bot.set",
+            json!({"bot": ada, "look": {"face": {"head": "egg", "colour": "orange"}}}),
+        )
+        .unwrap();
+    eventually("the pc lists the new look", || {
+        listed(&pc, &ada).is_some_and(|bot| bot["look"]["face"]["head"] == "egg")
+    });
+    assert_eq!(last(), Some(json!({"machine": "server", "bot": ada})));
+
+    server.user.call("bot.remove", json!({"bot": bo})).unwrap();
+    eventually("the pc lists the removed bot no more", || {
+        listed(&pc, &bo).is_none()
+    });
+    assert_eq!(last(), Some(json!({"machine": "server", "bot": bo})));
+}

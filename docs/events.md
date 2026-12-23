@@ -686,7 +686,8 @@ The cut of the memory's retention removed entries of a project or of a bot's own
 ### `bot.updated`
 
 `{"bot"}` (the bot, as `bot.show` gives it): its settings changed, or it is no longer the default
-one. `{"machine"}`: another machine's list of bots changed.
+one. `{"machine", "bot"?}`: another machine's list of bots changed; `bot` is the id of the bot
+that was made, changed or removed there, when it is one bot, and is left out otherwise.
 
 ### `bot.state`
 
