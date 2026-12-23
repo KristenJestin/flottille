@@ -623,7 +623,7 @@ impl Reader {
 }
 
 /// Whom `found` says the user is, asked again while it has not said it.
-async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
+pub(crate) async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
     let host = match found {
         forge::Forge::GitHub { .. } => flottille_core::declared::GITHUB.to_owned(),
         forge::Forge::Bitbucket { host, .. } => host.clone(),
@@ -1692,6 +1692,14 @@ struct Listed {
     repository: Option<String>,
     #[serde(default)]
     mine: bool,
+    /// Whose they are, as their source names them.
+    #[serde(default)]
+    author: Option<String>,
+    /// Merged from the first on and before the second, in milliseconds.
+    #[serde(default)]
+    merged_since: Option<u64>,
+    #[serde(default)]
+    merged_until: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1744,6 +1752,21 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 mine: asked.mine,
             };
             let mut items = daemon.read(|store| store.items(&asked.project, &filter))?;
+            if let Some(author) = &asked.author {
+                let author = crate::people::fold(author);
+                items.retain(|item| {
+                    item.author.as_deref().map(crate::people::fold).as_ref() == Some(&author)
+                });
+            }
+            if asked.merged_since.is_some() || asked.merged_until.is_some() {
+                let (since, until) = (
+                    asked.merged_since.unwrap_or(0),
+                    asked.merged_until.unwrap_or(u64::MAX),
+                );
+                items.retain(|item| {
+                    forge::merged_at(item).is_some_and(|at| (since..until).contains(&at))
+                });
+            }
             // The texts are `items.show`'s: a list of every item stays small.
             for item in &mut items {
                 if let Some(details) = item.details.as_object_mut() {

@@ -253,6 +253,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ),
     // The Usage tab of Settings.
     ("usage", Window(&["usage.stats"])),
+    // The Done tab of a project's page, and What was done in a bot's ⋯.
+    ("done", Window(&["done.show"])),
     ("runs list", Window(&["run.list"])),
     ("runs stop", Window(&["run.stop"])),
     ("runs restart", Window(&["run.restart"])),
