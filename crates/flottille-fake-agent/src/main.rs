@@ -1250,13 +1250,19 @@ fn dechunk(raw: &[u8]) -> Vec<u8> {
 }
 
 /// The prompt as a script's `when` matches it: without the digest of Flottille's memory, data that
-/// repeats the words of earlier sessions, never the message a turn answers.
+/// repeats the words of earlier sessions, never the message a turn answers. One a cut turn held is
+/// given again escaped.
 fn without_digest(text: &str) -> String {
-    const END: &str = "</flottille_memory>";
-    match (text.find("<flottille_memory"), text.find(END)) {
-        (Some(start), Some(end)) if start < end => {
-            format!("{}{}", &text[..start], &text[end + END.len()..])
+    let mut text = text.to_owned();
+    for open in ["<", "&lt;"] {
+        let closing = format!("{open}/flottille_memory>");
+        if let (Some(start), Some(end)) = (
+            text.find(&format!("{open}flottille_memory")),
+            text.find(&closing),
+        ) && start < end
+        {
+            text.replace_range(start..end + closing.len(), "");
         }
-        _ => text.to_owned(),
     }
+    text
 }

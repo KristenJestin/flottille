@@ -269,7 +269,8 @@ fn a_restart_of_the_daemon_forgets_no_unanswered_message() {
             {"mcp": {"tool": "tell", "arguments": {"text": "Hello, I am Ada."}}},
             {"say": "Greeted the user."}]},
         {"when": "quiet", "do": [{"say": "Nothing to say."}]},
-        {"when": "did not answer the user", "do": [{"hold": "release"}]}
+        {"when": "did not answer the user", "do": [
+            {"hold": "release"}, {"say": "I have nothing new."}]}
     ]}));
     let id = bot(&user);
     greeted(&user, &id);

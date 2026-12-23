@@ -2552,7 +2552,10 @@ fn report_went(daemon: &Daemon, caller: &Agent) -> String {
         }
         None => "your pilot".to_owned(),
     };
-    format!("Your report went to {whom}, whole: it is read once this turn ends.")
+    format!(
+        "Your report went to {whom}, whole: it is read when this turn ends, or in a minute if it \
+         goes on."
+    )
 }
 
 /// `ask`'s arguments: one question with its options, or up to four (`docs/tools.md`, "ask").

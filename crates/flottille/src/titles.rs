@@ -140,8 +140,7 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
 }
 
 /// Whether a call of the agent now answers the user: the turn it is made in was started by a
-/// message of the user (the last prompt holds a delivery of kind `user`, as `agents::cut_message`
-/// reads it), and a turn before it ended normally. A turn a wake, a report, a pilot's message, a
+/// message of the user (the last prompt holds a delivery of kind `user`), and a turn before it ended normally. A turn a wake, a report, a pilot's message, a
 /// routine or a resume started is the agent's own, and so is one that follows a first turn that
 /// never finished (`interrupted`, `failed`, `cancelled`): it has not had its first turn yet.
 fn answers_the_user(daemon: &Arc<Daemon>, agent: &str) -> flottille_core::Result<bool> {

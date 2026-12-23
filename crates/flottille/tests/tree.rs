@@ -25,6 +25,7 @@ fn script() -> Value {
         {"when": "HANG", "do": [{"hang": true}]},
         {"when": "die-once", "times": 1, "do": [{"die": 3}]},
         {"when": "die-always", "do": [{"die": 4}]},
+        {"when": "hold on", "times": 1, "do": [{"hang": true}]},
         {"when": "FORGE", "do": [{"say": FORGED}, {"hang": true}]},
         {"when": "LONG", "do": long_talk()},
         {"when": "USAGE", "do": [{"usage": {"used": 50_000, "size": 200_000}}]},
@@ -311,10 +312,13 @@ fn a_worker_that_dies_goes_on_in_its_session_and_the_lead_is_told() {
     let shown = show(&user, &worker)["agent"].clone();
     assert_eq!(shown["epoch"], 0);
     assert_ne!(shown["state"], "failed");
-    // Its own session goes on: told its turn was cut, its first message not given again.
+    // Its own session goes on: told its turn was cut, and given again what it held.
     let resume = prompted(&user, &["[flottille:resume]"]);
     assert!(resume.contains("your last turn was cut"), "{resume}");
-    assert_eq!(occurrences(&user, "die-once then work"), 1);
+    assert!(
+        resume.contains("<cut_message kind=\"brief\">\ndie-once then work"),
+        "{resume}"
+    );
     assert!(!resume.contains("[flottille:brief]"), "{resume}");
 }
 
@@ -346,7 +350,7 @@ fn a_lead_that_dies_is_not_given_its_first_message_again() {
     );
     // The words of the turn it died in are quoted, as they may never have reached it.
     assert!(
-        resume.contains("<cut_message>\ndie-once and lead\n</cut_message>"),
+        resume.contains("<cut_message kind=\"user\">\ndie-once and lead\n</cut_message>"),
         "{resume}"
     );
 }
@@ -357,16 +361,7 @@ fn a_worker_that_dies_three_times_in_30_minutes_fails_and_the_lead_gets_child_fa
     let (_, lead) = lead(&user);
 
     let worker = launch(&lead, "doomed", "die-always");
-    // It goes on in its session after each death, and dies at each new message.
-    for deaths in 1..3 {
-        eventually("its death", || {
-            events(&user, &worker, "agent.died").len() == deaths && state(&user, &worker) == "idle"
-        });
-        ok(lead.call(
-            "agent_send",
-            json!({"agent_id": worker, "message": "die-always"}),
-        ));
-    }
+    // It goes on in its session after each death, given its brief again, and dies each time.
 
     let failed = prompted(&user, &["[flottille:child-failed]"]);
     assert!(failed.contains("doomed"), "{failed}");
@@ -1059,10 +1054,10 @@ fn an_agent_that_ends_cancels_the_requests_it_made_and_those_it_holds() {
 }
 
 #[test]
-fn a_daemon_restart_does_not_send_a_working_agent_its_prompt_again() {
+fn a_daemon_restart_gives_a_working_agent_again_what_its_cut_turn_held() {
     let user = user();
     let (_, lead) = lead(&user);
-    let id = launch(&lead, "steady", "HANG through the restart");
+    let id = launch(&lead, "steady", "hold on through the restart");
     eventually("its turn", || state(&user, &id) == "working");
     let daemon = user.status()["pid"].as_u64().unwrap();
 
@@ -1076,9 +1071,13 @@ fn a_daemon_restart_does_not_send_a_working_agent_its_prompt_again() {
     user.status();
 
     let resumed = prompted(&user, &["Flottille restarted while you worked"]);
-    assert!(!resumed.contains("HANG through the restart"), "{resumed}");
+    assert!(
+        resumed.contains("<cut_message kind=\"brief\">\nhold on through the restart"),
+        "{resumed}"
+    );
+    assert!(!resumed.contains("[flottille:brief]"), "{resumed}");
     eventually("its resumed turn", || state(&user, &id) == "idle");
-    assert_eq!(occurrences(&user, "HANG through the restart"), 1);
+    assert_eq!(occurrences(&user, "hold on through the restart"), 2);
 }
 
 #[test]

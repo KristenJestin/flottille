@@ -1478,7 +1478,7 @@ fn forwarded_during_a_turn(user: &User, then: Value) -> (String, String, String,
         {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
             {"say": "Waiting for my parent."}]},
         {"when": "Fix the login.", "do": [{"say": "Ready."}]},
-        {"when": "Wait here.", "do": held},
+        {"when": "Wait here.", "times": 1, "do": held},
         {"when": "Use the median.", "do": [{"say": "Using it."}]},
         {"when": "Go on.", "do": [{"say": "Going on."}]}
     ]}));
