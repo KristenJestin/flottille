@@ -100,7 +100,7 @@ pub(super) async fn follow_run(
     }
     let id = run.to_string();
     let view = match forge {
-        Forge::Bitbucket { .. } => pipelines::bitbucket_seen(forge, context, run).await,
+        Forge::Bitbucket { .. } => pipelines::bitbucket_whole(forge, context, run).await,
         Forge::GitHub { .. } => {
             gh_json(&[
                 "run",

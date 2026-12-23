@@ -548,7 +548,9 @@ fn a_run_is_started_by_its_uuid_and_read_by_it_or_by_its_number_with_its_state()
     let dir = tempfile::tempdir().unwrap();
     let run = json!({"uuid": "{43}", "build_number": 43,
         "state": {"name": "COMPLETED", "result": {"name": "FAILED"}},
-        "created_on": "2026-11-01T11:00:00Z", "completed_on": "2026-11-01T11:04:05Z"});
+        "created_on": "2026-11-01T11:00:00Z", "completed_on": "2026-11-01T11:04:05Z",
+        "target": {"type": "pipeline_ref_target", "ref_type": "branch", "ref_name": "a",
+            "commit": {"hash": "7a7a7a7"}, "selector": {"type": "default"}}});
     script(
         dir.path(),
         json!({"triggered": 43, "pipelines": {"acme/api": [run]},
@@ -592,7 +594,14 @@ fn a_run_is_started_by_its_uuid_and_read_by_it_or_by_its_number_with_its_state()
     assert_eq!(json_of(by_uuid), run);
     assert!(!unknown.success());
     let viewed = json_of(viewed);
-    assert_eq!(viewed["pipeline"], run);
+    // `bkt` prints the fields it decodes alone: no `ref_name`, no commit, no selector.
+    assert_eq!(
+        viewed["pipeline"],
+        json!({"uuid": "{43}", "build_number": 43,
+            "state": {"name": "COMPLETED", "result": {"name": "FAILED"}, "stage": {"name": ""}},
+            "target": {"type": "pipeline_ref_target", "ref": {"name": ""}},
+            "created_on": "2026-11-01T11:00:00Z", "completed_on": "2026-11-01T11:04:05Z"})
+    );
     assert_eq!(viewed["steps"][0]["name"], "e2e");
 }
 
