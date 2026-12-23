@@ -19,7 +19,7 @@ use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::seen;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollWheelEvent,
     TestAppContext, VisualTestContext, point, px, size,
