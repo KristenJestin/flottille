@@ -695,7 +695,6 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Some(launch) => localised(git, &launch.project),
         None => git,
     };
-    let sent = launch.clone();
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
@@ -738,12 +737,9 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         },
     };
     received.answer(answer);
-    // Its machine was told meanwhile that it never came: nothing of it stays.
-    if let Some(sent) = sent
-        && crate::across::told_never(&daemon, &sent)
-    {
-        crate::launches::forget_unplaced(&daemon, &sent).await;
-    }
+    // Its machine was told meanwhile that this launch, or another of its own, never came: nothing
+    // of it stays.
+    crate::launches::forget_never_come(&daemon, &hex(from.as_bytes())).await;
 }
 
 /// `git` about the project of this machine named `project`.
