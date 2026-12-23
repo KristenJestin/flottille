@@ -246,6 +246,11 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
             ]
         }
         "edit" => {
+            if call.date.is_some() {
+                return Err(Outcome::Refused(
+                    "refused: routine edit takes no date: date is for result".into(),
+                ));
+            }
             let mode = mode_after(&call, routine.as_ref());
             if let Some(why) = above_its_author(daemon, grant, &mode) {
                 return Err(Outcome::Refused(why));

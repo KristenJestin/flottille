@@ -1650,33 +1650,36 @@ fn tickets_arguments_that_are_github_s_are_refused_on_jira_before_anything_is_as
 
 #[test]
 fn tickets_edit_that_changes_nothing_is_refused_once_allowed_and_asks_nothing_of_gh() {
-    for (args, refusal) in [
-        (
-            json!({"action": "edit", "ticket": "#1"}),
-            "refused: tickets edit needs title, body, labels, assignees or milestone: what changes",
-        ),
-        (
-            json!({"action": "edit", "ticket": "#1", "labels": [" "]}),
-            "refused: tickets edit needs title, body, labels, assignees or milestone: what changes",
-        ),
-    ] {
-        let user = user();
-        on_github(&user);
-        many_issues(&user);
-        let (_, mcp) = root_in(&user, None);
+    let refusal =
+        "refused: tickets edit needs title, body, labels, assignees or milestone: what changes";
+    let user = user();
+    on_github(&user);
+    many_issues(&user);
+    let (_, mcp) = root_in(&user, None);
 
-        let number = held(&mcp.call("tickets", args.clone()));
-        let done = allow(&user, number);
+    let number = held(&mcp.call("tickets", json!({"action": "edit", "ticket": "#1"})));
+    let done = allow(&user, number);
 
-        assert!(done.contains(refusal), "{args}: {done}");
-        assert!(
-            words(user.gh_received())
-                .iter()
-                .all(|call| !call.starts_with("issue edit") && !call.starts_with("project")),
-            "{:?}",
-            user.gh_received()
-        );
-    }
+    assert!(done.contains(refusal), "{done}");
+    // A label that is blank is refused by its name, before the user is asked.
+    let blank = mcp.call(
+        "tickets",
+        json!({"action": "edit", "ticket": "#1", "labels": [" "]}),
+    );
+    assert!(
+        blank
+            .text
+            .starts_with("refused: tickets edit: labels is given empty"),
+        "{}",
+        blank.text
+    );
+    assert!(
+        words(user.gh_received())
+            .iter()
+            .all(|call| !call.starts_with("issue edit") && !call.starts_with("project")),
+        "{:?}",
+        user.gh_received()
+    );
 }
 
 /// A work item of Jira, from `site`.
@@ -2375,13 +2378,13 @@ fn an_unknown_assignee_is_refused() {
 
     // A display name is found among the people acli shows (#795): nobody here has that name,
     // so nothing is written.
-    for action in ["create", "edit"] {
-        let answer = write_of(
-            &user,
-            &mcp,
-            json!({"action": action, "ticket": "ABC-1", "project": "ABC", "title": "Add a logout",
-                "assignee": "Kristen"}),
-        );
+    for args in [
+        json!({"action": "create", "project": "ABC", "title": "Add a logout",
+            "assignee": "Kristen"}),
+        json!({"action": "edit", "ticket": "ABC-1", "title": "Add a logout",
+            "assignee": "Kristen"}),
+    ] {
+        let answer = write_of(&user, &mcp, args);
         assert!(
             answer.contains("refused: assignee: \"Kristen\" matches nobody in ABC, DEF"),
             "{answer}"
@@ -2992,8 +2995,7 @@ fn blank_labels_are_left_out_on_every_path() {
         ["jira workitem create --project DEF --summary Add a logout --label auth --json"]
     );
     let (_, edited) = jira_written(
-        json!({"action": "edit", "ticket": "ABC-1", "labels": [" ", "bug"],
-            "remove_labels": [""]}),
+        json!({"action": "edit", "ticket": "ABC-1", "labels": [" ", "bug"]}),
         "jira workitem edit",
     );
     assert_eq!(

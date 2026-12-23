@@ -96,6 +96,8 @@ struct SetupCall {
     teardown: bool,
 }
 
+const TO_IS_MOVE_S: &str = "refused: setup edit takes no to: to is for move";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandsCall {
@@ -538,7 +540,9 @@ async fn written_says(
     if tool == "forge" {
         // What no forge could do is refused at once: the user is not asked for it.
         if let Ok(call) = serde_json::from_value::<crate::forge::ForgeCall>(args.clone())
-            && let Some(why) = call.malformed()
+            && let Some(why) = call
+                .malformed()
+                .or_else(|| crate::given::empty("forge", args))
         {
             return Err(Outcome::Refused(why));
         }
@@ -945,6 +949,14 @@ fn posted_says(args: &Value) -> Vec<String> {
     ) {
         return Vec::new();
     }
+    // An edit's empty text is what it does, not a text to read.
+    let edits = matches!(args["action"].as_str(), Some("edit" | "milestone_edit"));
+    let emptied = |key: &str, text: &str| {
+        edits
+            && ["body", "description"].contains(&key)
+            && args["section"].is_null()
+            && text.trim().is_empty()
+    };
     let mut says: Vec<String> = [
         ("title", "Its title"),
         ("body", "Its body"),
@@ -952,7 +964,13 @@ fn posted_says(args: &Value) -> Vec<String> {
         ("message", "Its message"),
     ]
     .into_iter()
-    .filter_map(|(key, said)| Some(format!("{said}: {}", args[key].as_str()?)))
+    .filter_map(|(key, said)| {
+        let text = args[key].as_str()?;
+        Some(match emptied(key, text) {
+            true => "It empties its description".to_owned(),
+            false => format!("{said}: {text}"),
+        })
+    })
     .collect();
     // Whom a ticket goes to, where it goes, in words: `me` is the user reading the card.
     if let Some(who) = args["assignee"].as_str() {
@@ -1435,6 +1453,9 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             )])
         }
         "edit" => {
+            if call.to.is_some() {
+                return Err(Outcome::Refused(TO_IS_MOVE_S.into()));
+            }
             let (number, was) = step_at(call.number)?;
             let step = checked(number)?;
             if &step == was {
@@ -1573,6 +1594,9 @@ fn teardown_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Out
             )])
         }
         "edit" => {
+            if call.to.is_some() {
+                return Err(Outcome::Refused(TO_IS_MOVE_S.into()));
+            }
             let (number, was) = step_at(call.number)?;
             let step = checked(number, Some(number))?;
             if &step == was {
@@ -1804,6 +1828,11 @@ fn commands_says(project: &Project, call: &CommandsCall) -> Result<Vec<String>, 
             command.description
         )]),
         _ => {
+            if call.template.is_some() {
+                return Err(Outcome::Refused(
+                    "refused: commands edit takes no template: template is for add".into(),
+                ));
+            }
             let mut edited = command.clone();
             if let Some(description) = &call.description {
                 edited.description = description.trim().to_owned();

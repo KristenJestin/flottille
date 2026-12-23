@@ -625,6 +625,9 @@ fn proposal(daemon: &Daemon, args: &Value) -> Result<Proposal, String> {
             (None, Some(declaration))
         }
         "edit" => {
+            if !args["settings"].is_null() {
+                return Err("edit takes no settings: settings is for set".into());
+            }
             let old = current.ok_or_else(unknown)?;
             let params = params_of(daemon, args, true)?;
             if params.len() < 2 {

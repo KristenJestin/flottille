@@ -19,7 +19,7 @@ const UNKNOWN: &str = "it is not known whether";
 /// How a call that was cut is said.
 const CUT: &str = "no answer in 5 s";
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     User::with_fake_agent()
         .with_fake_gh()
         .with_fake_bkt()
@@ -77,16 +77,16 @@ fn agent_on(user: &User, origin: &str, forge: &str, tracker: &str) -> Mcp {
     Mcp::initialize(&url, &authorization)
 }
 
-fn on_github(user: &User) -> Mcp {
+pub(crate) fn on_github(user: &User) -> Mcp {
     let tracker = "[tracker]\nkind = \"github\"\nrepository = \".\"\n";
     agent_on(user, GITHUB, "github", tracker)
 }
 
-fn on_bitbucket(user: &User) -> Mcp {
+pub(crate) fn on_bitbucket(user: &User) -> Mcp {
     agent_on(user, BITBUCKET, "bitbucket-cloud", "")
 }
 
-fn on_jira(user: &User) -> Mcp {
+pub(crate) fn on_jira(user: &User) -> Mcp {
     let tracker =
         "[tracker]\nkind = \"jira\"\nsite = \"example.atlassian.net\"\nprojects = [\"ABC\"]\n";
     agent_on(user, GITHUB, "github", tracker)
@@ -94,7 +94,7 @@ fn on_jira(user: &User) -> Mcp {
 
 /// A write of `tool`, allowed by the user: the answer the agent is handed for it, an error when it
 /// was not done.
-fn write(user: &User, mcp: &Mcp, tool: &str, args: Value) -> Answer {
+pub(crate) fn write(user: &User, mcp: &Mcp, tool: &str, args: Value) -> Answer {
     let answer = mcp.call(tool, args);
     assert!(!answer.error, "{}", answer.text);
     let number: u64 = answer
@@ -120,7 +120,7 @@ fn write(user: &User, mcp: &Mcp, tool: &str, args: Value) -> Answer {
 }
 
 /// How many calls of a fake start with `start`.
-fn count(received: Vec<Value>, start: &str) -> usize {
+pub(crate) fn count(received: Vec<Value>, start: &str) -> usize {
     received
         .iter()
         .filter(|call| {
@@ -136,7 +136,7 @@ fn count(received: Vec<Value>, start: &str) -> usize {
 }
 
 /// The answer of a write found done: it says `made`, and nothing of a failure.
-fn found(answer: &Answer, made: &str) {
+pub(crate) fn found(answer: &Answer, made: &str) {
     assert!(!answer.error, "{}", answer.text);
     assert!(answer.text.contains(made), "{}", answer.text);
     assert!(!answer.text.contains(UNKNOWN), "{}", answer.text);
@@ -155,19 +155,19 @@ fn unknown(answer: &Answer) {
     }
 }
 
-fn issue(number: u64, title: &str, created: &str) -> Value {
+pub(crate) fn issue(number: u64, title: &str, created: &str) -> Value {
     json!({"number": number, "title": title, "state": "OPEN", "body": "", "createdAt": created,
         "url": format!("https://github.com/acme/app/issues/{number}")})
 }
 
-fn work_item(key: &str, title: &str, created: &str) -> Value {
+pub(crate) fn work_item(key: &str, title: &str, created: &str) -> Value {
     json!({"key": key, "self": "https://example.atlassian.net/rest/api/3/issue/10007",
         "fields": {"summary": title, "created": created,
             "status": {"name": "To Do", "statusCategory": {"key": "new"}}}})
 }
 
 /// The pull request #12 of `app/login` on GitHub, green.
-fn pull(more: Value) -> Value {
+pub(crate) fn pull(more: Value) -> Value {
     let mut pull = json!({"number": 12, "title": "Add the login page", "state": "OPEN",
         "isDraft": false, "baseRefName": "main", "headRefName": "app/login",
         "isCrossRepository": false, "createdAt": "$now",
@@ -181,12 +181,12 @@ fn pull(more: Value) -> Value {
 }
 
 /// A script of `gh` that holds that pull request, `cut` being its writes that are cut.
-fn gh_with_a_pull(user: &User, cut: Value) {
+pub(crate) fn gh_with_a_pull(user: &User, cut: Value) {
     user.gh_script(json!({"pulls": {"acme/app": {"app/login": pull(json!({}))}}, "cut": cut}));
 }
 
 /// The pull request #12 of `app/login` on Bitbucket Cloud.
-fn cloud_pull(created: &str) -> Value {
+pub(crate) fn cloud_pull(created: &str) -> Value {
     json!({"id": 12, "title": "Add the login page", "state": "OPEN", "created_on": created,
         "source": {"branch": {"name": "app/login"}, "repository": {"full_name": "acme/app"}},
         "destination": {"branch": {"name": "main"}, "repository": {"full_name": "acme/app"}},
@@ -725,6 +725,47 @@ fn a_command_refused_after_its_first_step_says_what_is_done_and_what_is_not() {
         "{}",
         answer.text
     );
+}
+
+#[test]
+fn an_edit_refused_after_its_first_request_says_what_is_done_and_what_is_not() {
+    let user = user();
+    let mcp = on_github(&user);
+    let held = |over: Value| {
+        json!({"issues": {"acme/app": {"3": issue(3, "Old words", "2026-01-05T09:00:00Z")}},
+            "pulls": {"acme/app": {"app/login": pull(json!({}))}}, "half": over})
+    };
+    let of_the_pull = json!({"action": "edit", "repository": ".", "number": 12,
+        "title": "Sign in", "labels_add": ["ghost"]});
+    let of_the_issue = json!({"action": "edit", "ticket": "#3", "title": "Sign in",
+        "labels": ["ghost"], "assignees": ["casey"]});
+
+    // The title is changed, then the label is refused.
+    user.gh_script(held(json!({"pr edit": {"pulls": {"acme/app": {"app/login":
+        {"title": "Sign in"}}}}})));
+    let answer = write(&user, &mcp, "forge", of_the_pull.clone());
+    found(&answer, "as asked: its title; not as asked: its labels");
+    assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
+    user.gh_script(held(json!({"issue edit": {"issues": {"acme/app": {"3":
+        {"title": "Sign in"}}}}})));
+    let answer = write(&user, &mcp, "tickets", of_the_issue.clone());
+    found(
+        &answer,
+        "as asked: its title; not as asked: its labels, its assignees",
+    );
+    // An assignment that may not be done is not recorded as the agent's.
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let posts = store.posts("app", "github", ".", "3").unwrap();
+    assert!(posts.iter().all(|post| post.kind != "change"), "{posts:?}");
+
+    // Nothing of it was done: the refusal stands.
+    user.gh_script(held(json!({"pr edit": {}, "issue edit": {}})));
+    for (tool, args) in [("forge", of_the_pull), ("tickets", of_the_issue)] {
+        let answer = write(&user, &mcp, tool, args);
+        assert!(answer.error, "{}", answer.text);
+        assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
+        assert!(answer.text.contains("nothing was done"), "{}", answer.text);
+    }
 }
 
 #[test]
