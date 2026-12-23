@@ -283,6 +283,43 @@ fn a_reply_that_comes_too_late_is_told_with_its_words_and_opens_the_page() {
 }
 
 #[test]
+fn a_refusal_on_the_desktop_opens_its_page_after_a_restart() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    let window = desk.user.path("runtime/flottille/window.sock");
+    let window = std::os::unix::net::UnixListener::bind(window).unwrap();
+    let (id, asked) = desk.session("ask which");
+    desk.server.invoke(asked.id, asked.key_of("dev"));
+    desk.server.reply(asked.id, "Neither of them");
+    let said = desk.server.wait_for(2)[1].clone();
+    let file = desk.user.path("state/flottille/rings/desktop.json");
+    let kept = || std::fs::read_to_string(&file).unwrap_or_default();
+    eventually("it is kept", || kept().contains(&id));
+    assert!(!kept().contains("Neither"), "never the words: {}", kept());
+
+    assert!(desk.user.run(&["daemon", "stop"]).status.success());
+    desk.user.status();
+
+    // The daemon that starts hears the desktop a moment after it answers.
+    window.set_nonblocking(true).unwrap();
+    let mut asked = None;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while asked.is_none() {
+        assert!(Instant::now() < deadline, "its click opened nothing");
+        desk.server.invoke(said.id, "default");
+        std::thread::sleep(Duration::from_millis(500));
+        asked = window.accept().ok();
+    }
+    let (stream, _) = asked.unwrap();
+    stream.set_nonblocking(false).unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut line).unwrap();
+    assert_eq!(line.trim(), format!("open {id}"));
+    assert!(!desk.server.closed().contains(&said.id), "it stays");
+}
+
+#[test]
 fn a_reply_written_in_the_notification_answers_the_question() {
     let Some(desk) = desk(WRITES) else {
         return;
