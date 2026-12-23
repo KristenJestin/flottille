@@ -769,6 +769,29 @@ fn a_project_removed_while_a_creation_waits_for_its_folder_gets_no_workspace() {
 }
 
 #[test]
+fn a_project_added_again_elsewhere_while_a_creation_waits_gets_no_workspace_of_the_other() {
+    let fixture = with_a_far_folder(30_000);
+    let user = &fixture.user;
+    user.status();
+    goes_away(user);
+    let late = json!({"project": "app", "name": "late", "offline": true});
+    let held = send(user, "workspace.create", late);
+    std::thread::sleep(Duration::from_millis(500));
+
+    user.call("project.remove", json!({"name": "app"})).unwrap();
+    let other = user.path("work/other");
+    repository(user, &other);
+    user.call("project.add", json!({"folder": other, "name": "app"}))
+        .unwrap();
+    comes_back(user);
+
+    let said = answer(&held, Duration::from_secs(20)).expect("the creation is answered");
+    assert!(why(&said).contains("is another one now"), "{said}");
+    let listed = user.call("workspace.list", json!({})).unwrap();
+    assert_eq!(listed["workspaces"], json!([]), "{listed}");
+}
+
+#[test]
 fn a_folder_that_cannot_be_read_is_named_and_an_empty_one_refuses_nothing() {
     // SAFETY: geteuid cannot fail.
     if unsafe { libc::geteuid() } == 0 {

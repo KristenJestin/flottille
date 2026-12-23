@@ -44,7 +44,9 @@ A handler of these is never moved off whole: the read is taken out of its step a
 what it found is checked again before it is used. `workspace.*` read the folders of a workspace and
 of its project that way (`git::held::read_in`): one that does not answer within 30 s is refused, as
 git is there, the folder said, until it answers again. A walk of a folder is given as long as git's
-own (30 min), once the folder was seen to answer. The other families still read the user's folders on
+own (30 min), once the folder was seen to answer. A removal whose deletion outlasts that is
+answered so, and the workspace stays held until the thread that deletes it ends (`workspaces::Hold`).
+The other families still read the user's folders on
 the thread (#2259).
 A new method that touches the system goes off the thread.
 

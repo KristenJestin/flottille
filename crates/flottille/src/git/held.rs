@@ -114,7 +114,7 @@ pub async fn read_in<T: Send + 'static>(
         super::Class::Read => limit(),
         super::Class::Work => {
             answers(dir).await?;
-            class.limit()
+            crate::test_time::tuned("FLOTTILLE_TEST_WALK_MS", class.limit())
         }
     };
     let of = dir.to_owned();

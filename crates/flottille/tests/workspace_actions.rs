@@ -1332,6 +1332,52 @@ fn a_run_started_while_the_workspace_is_removed_is_refused() {
     assert!(!folder.exists(), "recreated by a write");
 }
 
+/// A deletion that outlasts its limit goes on: what is written there meanwhile would go with it.
+#[test]
+fn a_workspace_still_being_deleted_past_the_limit_is_held_until_it_is() {
+    let user = user();
+    let deleted = user.path("data/flottille/workspaces/app/login.deleted");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", deleted.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_WALK_MS", "5000");
+    project(&user);
+    let folder = login(&user);
+    assert_eq!(folder.with_extension("deleted"), deleted);
+    std::fs::create_dir_all(&deleted).unwrap();
+    let pipe = deleted.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (_, mcp) = root_in_login(&user);
+
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(&user, "approve", removal).body;
+
+    assert!(body.contains("has begun and goes on"), "{body}");
+    assert!(!body.contains("nothing was done"), "{body}");
+    // Neither its own agent nor another works there while it is deleted.
+    let write = || mcp.call("fs_write", json!({"path": "x", "content": "x"}));
+    let text = refused(write());
+    assert!(
+        text.contains("the workspace login is being removed"),
+        "{text}"
+    );
+    let another = json!({"project": "app", "workspace": "login", "message": "hello"});
+    let (_, why) = user.call("agent.run", another).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.prepare", login.clone()).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+
+    // It ends: the workspace is let go.
+    let mut open = std::fs::OpenOptions::new();
+    let writer = open.read(true).write(true).open(&pipe).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    drop(writer);
+    eventually("the end of the deletion", || {
+        !write().text.contains("is being removed")
+    });
+}
+
 #[test]
 fn a_command_ending_before_the_answer_does_not_refuse_the_removal() {
     let user = user();
