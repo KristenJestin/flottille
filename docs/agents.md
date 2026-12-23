@@ -463,9 +463,9 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   expired: sign in again (run claude and /login)`), which the session's state line says. Then
   nothing starts it but the user: what is queued for it waits, however it was rung, until the
   user writes to it or to its tree's root, answers its question from the card (`agent.answer`) or
-  its spec's (`spec.answer`), allows or denies a request it made (`approval.approve`,
-  `approval.deny`, here or on the machine that holds it), or sends now a message that waits
-  (`agent.send_now`), which clears that line on it and on every agent below it waiting on a login, and rings them. Their next
+  its spec's (`spec.answer`), accepts or refuses its amendment (`spec.amendment`), allows or
+  denies a request it made (`approval.approve`, `approval.deny`, here or on the machine that
+  holds it), or sends now a message that waits (`agent.send_now`), which clears that line on it and on every agent below it waiting on a login, and rings them. Their next
   prompt starts a process that resumes or loads the session, with what waited. A child's parent
   is told (`child-idle`) that the child cannot work until the user signs in again and not to
   write to it until then: what it sends waits. A login refused when the session is loaded or

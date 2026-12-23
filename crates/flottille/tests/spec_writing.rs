@@ -543,6 +543,88 @@ fn an_answer_wakes_a_writer_that_was_signed_out() {
 }
 
 #[test]
+fn an_amendment_answered_wakes_a_developer_that_was_signed_out() {
+    const EXPIRED: &str = "Not logged in · Please run /login";
+    let user = with_specs(User::with_fake_agent());
+    user.fake_script(json!({"turns": [
+        {"when": "Check the logs.", "error": EXPIRED, "times": 1},
+        {"when": "Check the traces.", "error": EXPIRED, "times": 1}
+    ]}));
+    // A development has a workspace, from a base its remote holds.
+    let folder = user.path("work/app");
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/app.git");
+    let remote = remote.to_str().unwrap();
+    user.git(&user.path(""), &["init", "--quiet", "--bare", remote]);
+    user.git(&folder, &["remote", "add", "origin", remote]);
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
+    let spec = user
+        .call("spec.new", json!({"project": "app", "title": "Magic link"}))
+        .unwrap()["spec"]
+        .as_u64()
+        .unwrap();
+    user.call(
+        "spec.write",
+        json!({"spec": spec, "section": "behaviour", "content": [{"text": "A link signs in"}]}),
+    )
+    .unwrap();
+    user.call("spec.ready", json!({"spec": spec})).unwrap();
+    let opened = user.received_requests("session/new").len();
+    let id = user.call("spec.develop", json!({"spec": spec})).unwrap()["agent"].clone();
+    let (url, authorization) = server_of(&user, opened);
+    let developer = Mcp::initialize(&url, &authorization);
+    // Both proposed now: its next process has another token.
+    for text in ["A link lasts ten minutes", "A link works on one device"] {
+        done(developer.call(
+            "spec",
+            json!({"action": "amend", "spec": spec, "section": "behaviour",
+                "content": {"text": text}, "why": "The user decided it."}),
+        ));
+    }
+    let proposed =
+        user.call("spec.amendments", json!({"spec": spec})).unwrap()["amendments"].clone();
+    let line =
+        || user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state_reason"].clone();
+
+    for (at, message, answer, told) in [
+        (
+            0,
+            "Check the logs.",
+            "accept",
+            "The user accepted amendment",
+        ),
+        (
+            1,
+            "Check the traces.",
+            "refuse",
+            "The user refused amendment",
+        ),
+    ] {
+        user.call("agent.send", json!({"agent": id, "message": message}))
+            .unwrap();
+        eventually("the login line", || {
+            line()
+                .as_str()
+                .is_some_and(|line| line.contains("sign in again"))
+        });
+
+        // Signed in again, the user only answers the amendment.
+        user.call(
+            "spec.amendment",
+            json!({"spec": spec, "amendment": proposed[at]["amendment"], "answer": answer}),
+        )
+        .unwrap();
+
+        eventually("the developer took the answer", || {
+            prompts(&user).iter().any(|p| p.contains(told))
+        });
+        assert_eq!(line(), Value::Null, "the login line goes");
+    }
+}
+
+#[test]
 fn no_spec_action_makes_a_spec_ready() {
     let user = with_specs(User::with_fake_agent());
     let (answer, writer) = new_spec(&user);

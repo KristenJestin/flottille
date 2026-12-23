@@ -1645,6 +1645,7 @@ fn answer_amendment(
         Ok(((spec, agent, told), event))
     })?;
     super::tell(daemon, &EXTENSION, &agent, &told);
+    crate::agents::user_wrote(daemon, &agent);
     Ok(spec.to_json())
 }
 
