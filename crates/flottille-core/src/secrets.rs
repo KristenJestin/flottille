@@ -1248,7 +1248,17 @@ fn mask_private_keys(text: &str) -> String {
         }
         ends = false;
         let from = label.len() + "-----".len();
-        let next = header[from..].find("-----BEGIN ").map(|at| from + at);
+        // Only a private key's header starts another block: a key's lines may still come after
+        // one of another kind, or after a prose that names its prefix.
+        let next = header[from..]
+            .match_indices("-----BEGIN ")
+            .map(|(at, begin)| (from + at, from + at + begin.len()))
+            .find(|&(_, label)| {
+                header[label..]
+                    .find("-----")
+                    .is_some_and(|close| header[label..label + close].ends_with("PRIVATE KEY"))
+            })
+            .map(|(at, _)| at);
         let block = &header[..next.unwrap_or(header.len())];
         out.push_str(&mask_ranges(block, key_parts(block, from, next.is_some())));
         rest = &header[block.len()..];
@@ -1276,8 +1286,8 @@ const KEY_HEADERS: [&str; 2] = ["Proc-Type", "DEK-Info"];
 /// What to mask of `text`, a private key's header (to `from`) and what follows it with no end
 /// line: a key cut short, or a text that only names the header. The mask goes on until what is
 /// surely prose, two ordinary words in a row on a line or a word no key holds, and starts again at
-/// anything later that looks like a key's line. In doubt, it masks. `more`: another header follows
-/// `text`.
+/// anything later that looks like a key's line. In doubt, it masks. `more`: another private key's
+/// header follows `text`.
 fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
     let key = |c: char| c.is_ascii_alphanumeric() || "+/=%\\".contains(c);
     let mut parts = Vec::new();
@@ -1304,15 +1314,17 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
         let core_end = core_at + core.len();
         at += unit.len();
         let pure = core.chars().all(key);
-        // 16 characters: those a key starts with only say its format.
+        // 16 characters: those a key starts with only say its format. After a part of a key, any
+        // but a long word may be the end of its last line.
         let line = core.split(|c| !key(c)).any(|run| {
             let has = |kind: fn(&char) -> bool| run.chars().any(|c| kind(&c));
-            has(char::is_ascii_uppercase)
-                && (run.len() >= 40
-                    || run.len() >= 16
-                        && (pure || start.is_some())
-                        && has(char::is_ascii_lowercase)
-                        && has(char::is_ascii_digit))
+            let mixed = has(char::is_ascii_uppercase)
+                && has(char::is_ascii_lowercase)
+                && has(char::is_ascii_digit);
+            run.len() >= 40 && has(char::is_ascii_uppercase)
+                || run.len() >= 16
+                    && (pure || start.is_some())
+                    && (mixed || found && !ordinary_word(run))
         });
         if line {
             start = start.or(Some(core_at));
@@ -1849,6 +1861,86 @@ mod tests {
                 assert!(!masked.contains(line), "{masked}");
             }
         }
+    }
+
+    /// Whether no line of `body` is in `text` once masked.
+    fn shows_no_line_of(body: &str, text: &str) {
+        let masked = mask(text, &BTreeMap::new());
+        for line in body.lines() {
+            assert!(
+                !masked.contains(line),
+                "{line} of {text:?} is in {masked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_after_the_prefix_of_a_header_is_masked() {
+        let (header, body) = (key_header(""), key_lines(3));
+        shows_no_line_of(
+            &body,
+            &format!("It looks for `{header}` (the prefix `-----BEGIN `). The file has:\n{body}\n"),
+        );
+    }
+
+    #[test]
+    fn a_key_after_the_header_of_a_certificate_named_in_prose_is_masked() {
+        let (header, body) = (key_header(""), key_lines(3));
+        shows_no_line_of(
+            &body,
+            &format!("It starts with {header}, not -----BEGIN CERTIFICATE-----:\n{body}\n"),
+        );
+    }
+
+    #[test]
+    fn a_key_after_the_header_of_another_log_is_masked() {
+        let (header, body) = (key_header(""), key_lines(3));
+        for other in ["CERTIFICATE", "PUBLIC KEY"] {
+            shows_no_line_of(
+                &body,
+                &format!("{header}\n-----BEGIN {other}-----\n{body}\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_goes_on_past_a_remark_that_names_a_header() {
+        let (header, body) = (key_header(""), key_lines(4));
+        let lines: Vec<&str> = body.lines().collect();
+        let (first, last) = (lines[..2].join("\n"), lines[2..].join("\n"));
+        shows_no_line_of(
+            &body,
+            &format!("{header}\n{first}\nthe line after `-----BEGIN ` is next\n{last}\n"),
+        );
+    }
+
+    #[test]
+    fn a_cut_last_line_without_a_digit_or_a_case_is_masked_behind_a_log_s_prefix() {
+        let body = key_lines(3);
+        let lines: Vec<&str> = body.lines().collect();
+        let drawn =
+            |keep: fn(&char) -> bool| -> String { body.chars().filter(keep).take(16).collect() };
+        for last in [
+            drawn(char::is_ascii_alphabetic),
+            drawn(char::is_ascii_uppercase),
+            drawn(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        ] {
+            let text: String = [&key_header("")[..], lines[0], &last]
+                .iter()
+                .map(|line| format!("the web server said {line}\n"))
+                .collect();
+            shows_no_line_of(&last, &text);
+        }
+        // A long word of the prose after the key is kept.
+        let text = format!(
+            "{}\n{}\n\nThe internationalization of it.",
+            key_header(""),
+            lines[0]
+        );
+        assert_eq!(
+            mask(&text, &BTreeMap::new()),
+            "[masked]\n\nThe internationalization of it."
+        );
     }
 
     #[test]
