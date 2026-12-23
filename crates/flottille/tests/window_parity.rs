@@ -184,6 +184,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // The conversation of a session is its page.
     ("agent chat", Window(&["agent.send", "agent.cancel"])),
     ("agent read", Window(&["agent.show"])),
+    ("agent messages", Window(&["agent.show"])),
     ("agent show", Window(&["agent.show"])),
     ("agent stop", Window(&["agent.stop"])),
     ("agent reload-tools", Window(&["agent.reload_tools"])),

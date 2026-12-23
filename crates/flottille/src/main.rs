@@ -91,6 +91,7 @@ mod memory_hub;
 mod memory_tool;
 mod memory_writer;
 mod message_checks;
+mod messages;
 mod models;
 mod mounts;
 mod nofollow;
