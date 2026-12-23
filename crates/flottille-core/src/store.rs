@@ -4505,6 +4505,18 @@ impl Store {
         )?)
     }
 
+    /// The answers `agent` waits for from other machines: the key of each machine, and the number
+    /// of the request it holds, the oldest first.
+    pub fn awaited_of(&self, agent: &str) -> Result<Vec<(String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT machine, request FROM awaited_answers WHERE agent = ?1 ORDER BY at, rowid",
+        )?;
+        let rows = statement.query_map(params![agent], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Records that the call `id` of `caller`, an agent of another machine stood in for here, is
     /// played now: `None` when it is new, otherwise what it was answered, if it was.
     pub fn serve_call(&mut self, caller: &str, id: &str) -> Result<Option<Option<String>>> {
@@ -5486,6 +5498,22 @@ impl Store {
         Ok(())
     }
 
+    /// What this machine knows of its own launch `launch` to `machine`: `field` is `value` now.
+    pub fn note_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        field: &str,
+        value: &Value,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
+             WHERE way = 'out' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, field, value.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// The led session of the launch `launch` (`way`, with the machine of key `machine`) was
     /// detached by the user: it is theirs, as a session handed over is, and its caller reaches it
     /// no more as the session it started. `asked.detached` tells it from a session handed over at
@@ -5937,11 +5965,16 @@ impl Store {
 
     /// The messages kept for `machine` (any, when `None`), in the order they are sent.
     pub fn outgoing(&self, machine: Option<&str>) -> Result<Vec<Outgoing>> {
+        self.outgoing_named(machine, "")
+    }
+
+    /// [`Store::outgoing`], those whose id starts with `prefix` alone: no other is read.
+    pub fn outgoing_named(&self, machine: Option<&str>, prefix: &str) -> Result<Vec<Outgoing>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT seq, id, machine, name, launch, message, back, at FROM outbox \
-             WHERE ?1 IS NULL OR machine = ?1 ORDER BY seq",
+             WHERE (?1 IS NULL OR machine = ?1) AND substr(id, 1, length(?2)) = ?2 ORDER BY seq",
         )?;
-        let rows = statement.query_map(params![machine], |row| {
+        let rows = statement.query_map(params![machine, prefix], |row| {
             Ok((
                 Outgoing {
                     seq: row.get(0)?,

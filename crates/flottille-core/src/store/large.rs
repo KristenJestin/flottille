@@ -234,6 +234,7 @@ pub(super) fn measure_all(store: &mut Store) -> Vec<Measured> {
                     "run.agent_folders_unchecked",
                     "run.agent_folders_put_back",
                     "remote.delivery_dropped",
+                    "remote.mode_waiting",
                 ],
                 0,
             )

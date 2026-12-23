@@ -50,6 +50,8 @@ const EVENTS: &[&str] = &[
     "run.agent_folders_unchecked",
     "run.agent_folders_put_back",
     "remote.delivery_dropped",
+    crate::across::MODE_WAITING,
+    crate::across::MODE_SETTLED,
     "routine.ran",
     "incident.opened",
     "incident.resolved",
@@ -754,6 +756,29 @@ fn note(
             None,
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
+        )?,
+        // One notice an agent at most: another reason takes the place of the one before.
+        crate::across::MODE_WAITING => {
+            let source = |id: &Value| format!("mode:{}", id.as_str().unwrap_or_default());
+            let mut changed = match data["replaces"].is_string() {
+                true => resolve(daemon, &source(&data["replaces"]), event.at)?,
+                false => Vec::new(),
+            };
+            changed.extend(add(
+                daemon,
+                event,
+                "dropped",
+                source(&data["id"]),
+                None,
+                "An agent on another machine keeps its mode",
+                notification::first_line(&crate::across::mode_waiting_text(data)),
+            )?);
+            changed
+        }
+        crate::across::MODE_SETTLED => resolve(
+            daemon,
+            &format!("mode:{}", data["id"].as_str().unwrap_or_default()),
+            event.at,
         )?,
         // A routine's run rings when it has something to say, and its routine rings then; one
         // that could not start says so. Nothing, a skip, and a routine that never rings, are its

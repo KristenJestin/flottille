@@ -242,8 +242,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
 }
 
 /// Tells the tree of `root` that the user changed its mode from `was`: into Full or out of it,
-/// which changes what its commands are.
-pub fn tell_mode(daemon: &Daemon, root: &Agent, was: GateMode, mode: GateMode) {
+/// which changes what its commands are. Its agents on other machines follow, told there: the
+/// sendings to those machines, for `across::reached`.
+pub fn tell_mode(
+    daemon: &Arc<Daemon>,
+    root: &Agent,
+    was: GateMode,
+    mode: GateMode,
+) -> Vec<tokio::task::JoinHandle<()>> {
     match (was, mode) {
         (GateMode::Full, GateMode::Full) => {}
         (_, GateMode::Full) => crate::project_map::tell_switched_to_full(daemon, root),
@@ -253,6 +259,33 @@ pub fn tell_mode(daemon: &Daemon, root: &Agent, was: GateMode, mode: GateMode) {
         }
         _ => {}
     }
+    crate::across::mode_there(daemon, &root.id, was)
+}
+
+/// Puts the tree of `root` in `mode` and tells it: `root` as it is now, and the sendings to the
+/// machines its agents run on.
+pub(crate) fn put_in_mode(
+    daemon: &Arc<Daemon>,
+    root: &Agent,
+    mode: GateMode,
+) -> Result<(Agent, Vec<tokio::task::JoinHandle<()>>), Failure> {
+    daemon.write(|store| {
+        let (_, event) = store.change_agent(
+            &root.id,
+            flottille_core::store::AgentChange {
+                gate_mode: Some(mode),
+                ..Default::default()
+            },
+            Some((
+                "agent.gate_mode_changed",
+                json!({"agent": root.id, "mode": mode.as_str()}),
+            )),
+        )?;
+        Ok(((), event))
+    })?;
+    let now = find(daemon, &root.id)?;
+    let told = tell_mode(daemon, &now, root.gate_mode, mode);
+    Ok((now, told))
 }
 
 /// Answers an `agent.*` request of a session, or of a bot's agent record when `bots` asks.
@@ -544,24 +577,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 )));
             }
             let agent = find(daemon, &root)?;
-            let was = agent.gate_mode;
             // Only the user's door reaches this method: no tool of an agent changes a mode.
-            daemon.write(|store| {
-                let (_, event) = store.change_agent(
-                    &agent.id,
-                    flottille_core::store::AgentChange {
-                        gate_mode: Some(mode),
-                        ..Default::default()
-                    },
-                    Some((
-                        "agent.gate_mode_changed",
-                        json!({"agent": agent.id, "mode": mode.as_str()}),
-                    )),
-                )?;
-                Ok(((), event))
-            })?;
-            let agent = find(daemon, &agent.id)?;
-            tell_mode(daemon, &agent, was, mode);
+            let (agent, told) = put_in_mode(daemon, &agent, mode)?;
+            crate::across::reached(daemon, &agent.id, told).await;
             Ok(json!({"agent": agent.to_json()}))
         }
         "agent.pin" => {
@@ -1701,7 +1719,7 @@ fn tell_resumed(daemon: &Arc<Daemon>, agent: &Agent, ended_at: u64, failed: Opti
         daemon,
         &agent.id,
         "resume",
-        Some(format!("resumed-{}-{ended_at}", agent.id)),
+        Some(format!("{}{}-{ended_at}", deliveries::RESUMED, agent.id)),
         &body,
     );
 }

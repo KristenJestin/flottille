@@ -943,7 +943,7 @@ is not in Full. Choosing Full as the default
 says once, under the choice, what Full lends: a session's commands run as the user's, as in their
 terminal: nothing is held back, the vault included (§7.2). A tree has one mode, its
 root's, stored with the root and read at each call: a switch reaches every agent of the tree at
-once, children included. Only the user changes it, in the window or with
+once, children included, those on another machine as soon as it is linked (#2262). Only the user changes it, in the window or with
 `flottille agent mode <agent> ask|auto|full` (`agent.mode`, which switches the tree's root
 whatever agent of it is named); no tool of an agent does, and a session an agent starts for the
 user (`agent_launch` with `kind` `led` or `handed`) takes the mode of the tree that started it, Full included, never

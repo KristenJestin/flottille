@@ -215,7 +215,8 @@ launch names a model or a provider.
   leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
   something that will end and wake it**.
   - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
-    another machine for it; the answer to its question, to a request held or to a vault ask; a task
+    another machine for it; the answer to its question, to a request held (here or on another
+    machine: `waiting for approval #12 on server`) or to a vault ask; a task
     of its running, for six hours at most; its agents and the sessions it leads that go on by this same rule.
   - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
     free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
@@ -228,7 +229,8 @@ launch names a model or a provider.
     once it is read. When what it followed ends without a word to it (the user cancels the
     subscription), it is reminded as any that waits for nothing. Nor is anything of a machine that
     left the user's, or that no longer runs agents; one that is off is still waited for.
-  - A notice queued for its next turn (its mode, its tools) wakes nobody, and is no wait.
+  - A notice queued for its next turn (its mode, its tools, that the user resumed it) wakes
+    nobody, and is no wait.
   - The bot reads it on the session's line of `sessions` (`waiting for #12: checks`), whatever
     machine runs it. The waits of a quiet session are looked at once a minute.
 - **It may be done and wait for the bot's own act** (a merge): it says so with its report,
@@ -647,8 +649,8 @@ helpers, with a tool of their own, until then).
   its agents that run, those that wait for it included, as a session is of its children
   (`children-status`, `docs/design.md` §5.4), and its compaction lists them.
 - **The bot's mode changed while it runs** is its mode at once, and it is told of a change into
-  Full or out of it, as every agent of a tree is; one on another machine keeps the mode it was
-  launched in, as every tree does.
+  Full or out of it, as every agent of a tree is, on another machine too (`docs/remote.md`,
+  "Starting a session on another machine", #2262).
 - **Counted in that project's children cap**: above it, the launch is refused with the cap's
   sentence, never queued.
 - **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the

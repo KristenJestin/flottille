@@ -844,6 +844,7 @@ impl Remote {
         // What was kept for that machine while it was off goes now, in order.
         if let Some(daemon) = self.daemon() {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            crate::across::modes_again(&daemon, &machine);
             crate::across::send_kept(&daemon, &machine);
             // And what became of the calls it did not answer.
             crate::across::ask_about(&daemon, &machine);
