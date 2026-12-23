@@ -1338,12 +1338,22 @@ jobs:
             echo "::notice::$TAG is not published: no image."
             exit 0
           fi
+          # Is this release the latest? None may be yet (404); not knowing is red, and sends nothing.
+          latest=false
+          if current=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest.err"); then
+            if [ "$current" = "$TAG" ]; then latest=true; fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err"; then
+            cat "$RUNNER_TEMP/latest.err" >&2; exit 1
+          fi
           # The registry wants a lowercase path: the repository's own, `-hub` after it.
           image=ghcr.io/${GITHUB_REPOSITORY,,}-hub
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          # Nothing is replaced: a version already pushed stays as it is.
+          # Nothing is replaced: a version already pushed stays as it is, `latest` alone moves to it.
           if docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
             echo "::notice::$image:$VERSION is already pushed."
+            if [ "$latest" = true ]; then
+              send docker buildx imagetools create --tag "$image:latest" "$image:$VERSION"
+            fi
             exit 0
           fi
           # Not `docker push`: it asks for each layer right after sending it, and fails with "unknown
@@ -1353,8 +1363,6 @@ jobs:
             send skopeo copy "docker-archive:images/hub-image-$platform.tar" "docker://$image:$VERSION-$platform"
           done
           tags=(--tag "$image:$VERSION")
-          if [ "$(gh release view "$TAG" --json isLatest --jq .isLatest)" = true ]; then
-            tags+=(--tag "$image:latest")
-          fi
+          if [ "$latest" = true ]; then tags+=(--tag "$image:latest"); fi
           # One name for both architectures: the registry's manifest, joined from the two pushed.
           send docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
