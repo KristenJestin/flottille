@@ -2090,6 +2090,15 @@ pub fn all(daemon: &Daemon) -> Vec<Project> {
     usable(daemon).unwrap_or_default()
 }
 
+/// Every project's file, those that cannot be used with why; else why the folder cannot be read.
+pub fn files(daemon: &Daemon) -> Result<flottille_core::registry::Loaded, String> {
+    let projects = daemon.projects.lock().unwrap();
+    projects
+        .registry
+        .load_all()
+        .map_err(|error| error.to_string())
+}
+
 /// Every project whose file can be used, as the files say now; `None` when the folder of the
 /// files cannot be read, which says nothing of any project.
 pub fn usable(daemon: &Daemon) -> Option<Vec<Project>> {
