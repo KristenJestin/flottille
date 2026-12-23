@@ -67,9 +67,16 @@ struct Windows {
     by_connection: HashMap<u64, (Presence, u64)>,
     /// When the user last gave one of them an input.
     input: Option<u64>,
+    /// When one of them was last seen to take the focus: a window says it again and again, which is
+    /// no sign that somebody is there.
+    took_focus: Option<u64>,
 }
 
 impl Windows {
+    fn any_focused(&self) -> bool {
+        self.by_connection.values().any(|(one, _)| one.focused)
+    }
+
     /// The windows that are focused, and said so lately.
     fn focused(&self, now: u64) -> impl Iterator<Item = &Presence> {
         self.by_connection
@@ -114,13 +121,11 @@ impl Presences {
     }
 
     /// When the user was last at this machine, as far as it knows, and whether a window is focused:
-    /// the last input, or, with none ever known, a focused window's word.
+    /// the last input, or, with none ever known, when a window took the focus.
     pub fn last(&self) -> Option<(u64, bool)> {
         let windows = self.windows.lock().unwrap();
-        let now = now_ms();
-        let focused = windows.focused(now).next().is_some();
-        let at = windows.input.or(focused.then_some(now))?;
-        Some((at, focused))
+        let focused = windows.focused(now_ms()).next().is_some();
+        Some((windows.input.or(windows.took_focus)?, focused))
     }
 
     /// What changes when a window says something.
@@ -199,17 +204,34 @@ impl Presences {
 /// Changes the windows of this machine at the time it is given, and says so; the pages this brings
 /// in front are seen. One of another machine is told to it (`follow`), which does the same.
 fn change(daemon: &Daemon, change: impl FnOnce(&mut Windows, u64)) {
+    let mut first = None;
     let came: Vec<String> = {
         let mut windows = daemon.presence.windows.lock().unwrap();
         let now = now_ms();
         let before = windows.in_front(now);
+        let focused = windows.any_focused();
         change(&mut windows, now);
+        if !focused && windows.any_focused() {
+            windows.took_focus = Some(now);
+            first = windows.input.is_none().then_some(now);
+        }
         let mut after = windows.in_front(now);
         after.retain(|page| !before.contains(page));
         after
     };
+    // Kept as an input is until one is known: a restart does not date the focus anew.
+    if let Some(at) = first {
+        keep(daemon, at);
+    }
     daemon.presence.told.send_modify(|told| *told += 1);
     seen(daemon, &came);
+}
+
+/// Keeps when the user was last at this machine, for the daemon after this one.
+fn keep(daemon: &Daemon, at: u64) {
+    if let Err(error) = std::fs::write(&daemon.presence.file, at.to_string()) {
+        eprintln!("flottille daemon: the user's last input was not kept: {error}");
+    }
 }
 
 /// The user gave a window an input just now.
@@ -220,9 +242,7 @@ pub fn had_input(daemon: &Daemon) {
         windows.input = Some(now);
     });
     // Told every 20 seconds at most by a window: the file is small and written seldom.
-    if let Err(error) = std::fs::write(&daemon.presence.file, at.to_string()) {
-        eprintln!("flottille daemon: the user's last input was not kept: {error}");
-    }
+    keep(daemon, at);
 }
 
 /// The pages of `sessions`, sessions or bots of this machine, came in front of the user, here or on

@@ -121,6 +121,8 @@ struct State {
     next: u32,
     /// A server that never answers: its calls wait for good.
     hung: bool,
+    /// How long the next `Notify` takes to answer: a desktop that is slow to start.
+    slow: Duration,
 }
 
 struct Server(Arc<Mutex<State>>);
@@ -147,6 +149,8 @@ impl Server {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
+        let slow = std::mem::take(&mut self.0.lock().unwrap().slow);
+        std::thread::sleep(slow);
         let mut state = self.0.lock().unwrap();
         let id = if replaces_id != 0 {
             replaces_id
@@ -224,6 +228,11 @@ impl Notifications {
             .build()
             .unwrap();
         Notifications { state, connection }
+    }
+
+    /// The next notification takes `slow` to be shown.
+    pub fn slow_once(&self, slow: Duration) {
+        self.state.lock().unwrap().slow = slow;
     }
 
     pub fn notified(&self) -> Vec<Notified> {

@@ -3106,6 +3106,25 @@ impl Remote {
             .collect()
     }
 
+    /// The user's other machines on which this one may ring, linked now or not: neither a viewer nor
+    /// a phone, nor one of before that refused to on this link. It checks the member list: called on a blocking thread.
+    pub(crate) fn may_ring(&self) -> Vec<PublicKey> {
+        let Ok((members, own)) = self.listed() else {
+            return Vec::new();
+        };
+        let phone = |key| (self.control.get()).is_some_and(|control| control.is_phone(key));
+        let others = members.members().iter();
+        others
+            .filter(|one| one.name != own && one.role != Role::Viewer && !phone(&one.key))
+            .filter_map(|one| one.machine)
+            .filter(|key| {
+                let seen = self.seen.lock().unwrap();
+                !(seen.get(key.as_bytes()))
+                    .is_some_and(|seen| seen.link.is_some() && seen.rings_not)
+            })
+            .collect()
+    }
+
     /// The machine of `key` refused to ring for this one, as a machine of before does: it is not
     /// asked again on this link, and the log says it once.
     pub(crate) fn rings_not_there(&self, key: &PublicKey) {

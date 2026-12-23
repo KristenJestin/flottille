@@ -2480,7 +2480,7 @@ window is closed.
   its desktop's notification, its sound, its picture and its actions, answered on the machine it
   comes from; its title names that machine (`Request #3 waits for you · server`), but a bot's
   message, titled by the bot. The user is at the machine whose window had the last input, however
-  long ago and across a restart (a focused window where none was ever known; `remote.md`,
+  long ago and across a restart (when a window took the focus where none was ever known; `remote.md`,
   "Notifications"; a viewer is not counted). When no machine is known, or nothing there can show it
   within 3 seconds (no notification server, a machine off or that hangs, a Flottille of before), it
   rings on every machine linked, this one included, each apart, and what is answered or read on one
@@ -2489,7 +2489,11 @@ window is closed.
   there) and its sound. A machine that goes off has its notifications taken off the others' screens,
   where nothing would answer them. Once two machines are linked again, whichever stopped, what was
   on a screen and still waits is shown there again, with no sound; a daemon that was killed closes
-  what it left on its desktop, and shows its own again so. An outside service's incident, which
+  what it left on its desktop, and shows its own again so. Inside the quiet hours that waits until
+  they end. A ring that never reached a machine, cut on its way or its machine off when it came,
+  rings there as new once it is back, if it still waits and the user is there or it is on no screen;
+  one refused, its notification server not up yet, is said again 8 times over two minutes, then at
+  the next link. An outside service's incident, which
   each machine reads by itself, is on a screen once.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or

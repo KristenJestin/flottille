@@ -50,6 +50,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::launches::sweep(daemon);
     crate::travelled::remove_left(daemon);
     crate::notifications::keep(daemon);
+    crate::rings::after_quiet(daemon);
     tree::end_late_reporters(daemon);
     tree::remind_integrated_due(daemon);
     crate::subscriptions::sweep(daemon);

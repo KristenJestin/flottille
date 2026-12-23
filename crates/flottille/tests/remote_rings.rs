@@ -337,7 +337,7 @@ fn nothing_rings_twice_on_a_desktop() {
     assert!(desk.at_server.desktop.notified().is_empty());
 
     // The window in front: a toast of its own, and nothing on a desktop.
-    let watch = desk.pc.user.watch(&[]);
+    let watch = desk.pc.user.watch(&["--after", "0"]);
     let _front = Window::open(&desk.pc.user, true, None);
     mcp.call("fs_read", json!({"path": "third/.env"}));
     let events = watch.until(|event| event["name"] == "notification.rang");
@@ -639,8 +639,182 @@ fn what_comes_back_waits_in_the_quiet_of_the_place() {
     desk.hub.start_again();
     desk.pc.wait_for("server", "online");
     std::thread::sleep(Duration::from_secs(3));
-
     assert_eq!(desk.at_pc.desktop.notified().len(), 1);
+
+    // The quiet over, it is back, with no sound.
+    quiet(&desk.pc, false);
+    let back = desk.at_pc.desktop.wait_for(2);
+    assert!(back[1].body.contains("Read .env"), "{back:?}");
+    assert_eq!(desk.at_pc.played().len(), 1);
+}
+
+fn quiet(machine: &Machine, on: bool) {
+    let params = json!({"do_not_disturb": {"on": on}});
+    (machine.user.call("notifications.set_settings", params)).unwrap();
+}
+
+#[test]
+fn what_a_daemon_left_on_its_own_screen_in_the_quiet_is_back_after_it() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+    send(&desk, &bot, "again");
+    let told = desk.at_server.desktop.wait_for(1).remove(0);
+    quiet(&desk.server, true);
+
+    // Twice: it is kept from one restart to the next.
+    killed(&desk.server);
+    desk.at_server.desktop.wait_closed(told.id);
+    killed(&desk.server);
+    a_moment();
+    assert!(desk.at_server.on_it().is_empty());
+
+    quiet(&desk.server, false);
+    eventually("it is back", || desk.at_server.on_it().len() == 1);
+    assert_eq!(desk.at_server.on_it()[0].body, "Merged.");
+}
+
+#[test]
+fn a_window_that_says_its_focus_again_and_again_is_no_sign_of_the_user() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    // The first start of this version: no input known. The server's window has the focus, nobody
+    // there; then the user is at the pc.
+    let mut left = Window::open(&desk.server.user, false, None);
+    left.tell(true, None);
+    known(&desk, "server");
+    let _window = at_the_pc(&desk);
+
+    left.tell(true, None);
+    a_moment();
+    known(&desk, "pc");
+    let status = desk.server.user.call("notifications.status", json!({}));
+    assert_eq!(status.unwrap()["at"], "pc");
+
+    // Nor is it after a restart.
+    drop(left);
+    restarted(&desk.server);
+    let mut left = Window::open(&desk.server.user, false, None);
+    left.tell(true, None);
+    desk.server.wait_for("pc", "online");
+    a_moment();
+    let status = desk.server.user.call("notifications.status", json!({}));
+    assert_eq!(status.unwrap()["at"], "pc");
+}
+
+/// The desk with no notification server on the server, as a machine with no screen.
+fn no_screen_on_the_server() -> Option<(TestHub, Machine, Machine, Screen, Mcp)> {
+    let desk = desk()?;
+    let (_, mcp) = session(&desk);
+    let _window = at_the_pc(&desk);
+    desk.at_server.desktop.stop();
+    Some((desk.hub, desk.pc, desk.server, desk.at_pc, mcp))
+}
+
+#[test]
+fn a_ring_cut_on_its_way_rings_once_the_machine_is_back() {
+    let Some((_hub, pc, server, at_pc, mcp)) = no_screen_on_the_server() else {
+        return;
+    };
+    // The pc hears nothing more, and its link is not known to be dead yet.
+    let pid = pc.user.status()["pid"].as_u64().unwrap() as i32;
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    mcp.call("fs_read", json!({"path": ".env"}));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(at_pc.desktop.notified().is_empty());
+    // SAFETY: as above.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    eventually("the pc's daemon started again", || {
+        pc.user.run(&["status", "--json"]).status.success()
+    });
+    server.wait_for("pc", "online");
+
+    let told = at_pc.desktop.wait_for(1);
+    assert!(told[0].body.contains("Read .env"), "{told:?}");
+    eventually("its sound", || at_pc.played() == ["zen-mention"]);
+    a_moment();
+    assert_eq!(at_pc.desktop.notified().len(), 1);
+}
+
+#[test]
+fn what_came_while_every_screen_was_off_rings_once_one_is_back() {
+    let Some((_hub, pc, server, at_pc, mcp)) = no_screen_on_the_server() else {
+        return;
+    };
+    assert!(pc.user.run(&["daemon", "stop"]).status.success());
+    server.wait_for("pc", "offline");
+    mcp.call("fs_read", json!({"path": "answered/.env"}));
+    mcp.call("fs_read", json!({"path": "waits/.env"}));
+    a_moment();
+    (server.user)
+        .call("approval.deny", json!({"number": 1}))
+        .unwrap();
+
+    pc.user.status();
+
+    let told = at_pc.desktop.wait_for(1);
+    assert!(told[0].body.contains("waits/.env"), "{told:?}");
+    a_moment();
+    assert_eq!(at_pc.desktop.notified().len(), 1);
+}
+
+#[test]
+fn a_ring_that_waits_for_a_slow_desktop_is_not_dropped() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let (_, mcp) = session(&desk);
+    desk.at_pc.desktop.slow_once(Duration::from_millis(4500));
+
+    // Nobody anywhere: the first has the pc's turn for as long as its desktop takes. Then the user
+    // is at the pc, which has 3 s to ring: the second waits its turn for longer.
+    mcp.call("fs_read", json!({"path": "first/.env"}));
+    let _window = at_the_pc(&desk);
+    mcp.call("fs_read", json!({"path": "second/.env"}));
+
+    // The server did not wait for it, and the pc shows both in the end.
+    desk.at_server.desktop.wait_for(2);
+    let told = desk.at_pc.desktop.wait_for(2);
+    assert!(
+        told.iter().any(|one| one.body.contains("second/.env")),
+        "{told:?}"
+    );
+    for number in pending(&desk) {
+        (desk.server.user)
+            .call("approval.deny", json!({"number": number}))
+            .unwrap();
+    }
+    eventually("all closed together", || {
+        desk.at_pc.on_it().is_empty() && desk.at_server.on_it().is_empty()
+    });
+}
+
+#[test]
+fn a_ring_refused_before_the_desktop_is_up_is_said_again() {
+    let Some((_hub, _pc, _server, at_pc, mcp)) = no_screen_on_the_server() else {
+        return;
+    };
+    let Screen {
+        _bus: bus,
+        desktop,
+        played,
+    } = at_pc;
+    desktop.stop();
+    mcp.call("fs_read", json!({"path": ".env"}));
+    std::thread::sleep(Duration::from_secs(4));
+
+    let desktop = Notifications::start(&bus, &["actions", "body"]);
+
+    let told = desktop.wait_for(1);
+    assert!(told[0].body.contains("Read .env"), "{told:?}");
+    a_moment();
+    assert_eq!(desktop.notified().len(), 1);
+    assert_eq!(desktop::played(&played).len(), 1, "heard once");
 }
 
 #[test]

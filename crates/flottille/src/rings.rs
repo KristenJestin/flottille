@@ -16,7 +16,7 @@
 //! last one at the daemon's start (what waited before is not rung again), so that a notification
 //! is rung once whatever the number of events that tell of it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +61,34 @@ pub(crate) struct Toasted {
     pub says: RingSays,
 }
 
+/// A notification that was on the desktop and could not be put back on it yet: inside the quiet
+/// hours, or, for one of this machine's, before a notification server answers.
+struct Held {
+    from: Origin,
+    says: RingSays,
+    /// How many times it was tried.
+    tries: u32,
+}
+
+/// How many times this machine's own is tried again, at each sweep: two minutes, the time a session
+/// takes to have its notification server.
+const HELD_TRIES: u32 = 24;
+
+/// How far a notification of this machine came on another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stage {
+    /// It is to ring there, and nothing was sent yet: its machine is off, or its turn is to come.
+    Due,
+    /// Sent, and not known to be taken.
+    Sent,
+    /// It rang there, or was held there.
+    Taken,
+}
+
+/// The other machines each notification of this one is told to.
+pub(crate) type ToldTo = HashMap<u64, Vec<(PublicKey, Stage)>>;
+
 /// A notification that is, or was, on the desktop, as the file keeps it across a restart: a daemon
 /// that was killed closes those it finds, which nothing answers any more.
 #[derive(Clone, Serialize, Deserialize)]
@@ -90,14 +118,19 @@ pub struct Rings {
     /// Those of other machines taken off this desktop, their machine being off or this daemon
     /// having stopped: shown again when it says that they still wait.
     pub(crate) off: Mutex<Vec<(PublicKey, u64)>>,
+    /// What is to be put back on the desktop later (`after_quiet`).
+    held: Mutex<Vec<Held>>,
+    /// The notifications of other machines this one took since it started, until they are over: one
+    /// said anew, its answer lost, does not ring twice.
+    pub(crate) had: Mutex<HashSet<([u8; 32], u64)>>,
     /// What was on the desktop when the daemon before this one stopped, until `run` closes it.
     left: Mutex<Screen>,
     /// The bus the desktop's notifications are shown on.
     bus: Mutex<Option<String>>,
     /// The notifications of this machine told to others, by their number: kept until each is told
-    /// that it is over, across a restart too. What another machine answers is one of these.
-    told: Mutex<HashMap<u64, Vec<PublicKey>>>,
-    /// Counts the times one of `told` was over.
+    /// that it is over, across a restart too. What another machine answers is one it was sent.
+    told: Mutex<ToldTo>,
+    /// Counts what may change what is to be said of `told`.
     pub(crate) over: watch::Sender<u64>,
     /// The words to another machine go one at a time, in order, each machine's apart.
     lanes: Mutex<HashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>,
@@ -124,6 +157,8 @@ impl Rings {
             shown: Mutex::new(HashMap::new()),
             toasted: Mutex::new(Vec::new()),
             off: Mutex::new(off),
+            held: Mutex::default(),
+            had: Mutex::default(),
             left: Mutex::new(left),
             bus: Mutex::new(None),
             told: Mutex::new(read(&folder.join(TOLD_FILE))),
@@ -165,15 +200,30 @@ impl Rings {
         lanes.entry(*key.as_bytes()).or_default().clone()
     }
 
-    /// The notifications of this machine told to the machine of `key`.
-    pub(crate) fn told_to(&self, key: &PublicKey) -> Vec<u64> {
+    /// The notifications of this machine told to the machine of `key`, the first first.
+    pub(crate) fn told_to(&self, key: &PublicKey) -> Vec<(u64, Stage)> {
         let told = self.told.lock().unwrap();
-        let there = told.iter().filter(|(_, there)| there.contains(key));
-        there.map(|(id, _)| *id).collect()
+        let mut there: Vec<(u64, Stage)> = (told.iter())
+            .filter_map(|(id, there)| {
+                let (_, stage) = there.iter().find(|(of, _)| of == key)?;
+                Some((*id, *stage))
+            })
+            .collect();
+        there.sort_unstable_by_key(|(id, _)| *id);
+        there
+    }
+
+    /// Whether a notification of this machine is on a screen, here or on another machine.
+    pub(crate) fn on_a_screen(&self, id: u64) -> bool {
+        let told = self.told.lock().unwrap();
+        let there = (told.get(&id))
+            .is_some_and(|there| there.iter().any(|(_, stage)| *stage == Stage::Taken));
+        drop(told);
+        there || self.shown_as(None, id).is_some()
     }
 
     /// Changes whom the notifications of this machine were told to, and keeps it.
-    pub(crate) fn change_told(&self, change: impl FnOnce(&mut HashMap<u64, Vec<PublicKey>>)) {
+    pub(crate) fn change_told(&self, change: impl FnOnce(&mut ToldTo)) {
         let _one = self.writing.lock().unwrap();
         let mut told = self.told.lock().unwrap();
         let before = told.clone();
@@ -202,6 +252,15 @@ impl Rings {
                 notification: *notification,
                 shown: None,
             });
+        }
+        for held in self.held.lock().unwrap().iter() {
+            if held.from.is_none() {
+                notifications.push(OnDesktop {
+                    from: None,
+                    notification: held.says.notification,
+                    shown: None,
+                });
+            }
         }
         // Not closed yet: a daemon killed now leaves them to the next.
         notifications.extend(self.left.lock().unwrap().notifications.iter().cloned());
@@ -308,14 +367,75 @@ async fn take_back(daemon: &Arc<Daemon>, hears: &Hears) {
     for (row, source) in rows.unwrap_or_default() {
         if waits(&row) {
             let says = says_of(daemon, &row, &source);
-            show_again(daemon, hears, None, &says).await;
+            if !show_again(daemon, hears, None, &says).await {
+                hold(daemon, None, says, 1);
+            }
         }
     }
     daemon.rings.keep_screen();
 }
 
-/// Shows on the desktop, with no sound, what was on it before; inside the quiet hours it waits in
-/// the centre, as what rings then. Whether it is taken.
+/// Keeps what is to be put back on the desktop later; one of another machine is still off it.
+fn hold(daemon: &Daemon, from: Origin, says: RingSays, tries: u32) {
+    if let Some(from) = from {
+        let one = (from, says.notification);
+        daemon.rings.off.lock().unwrap().push(one);
+    }
+    daemon
+        .rings
+        .held
+        .lock()
+        .unwrap()
+        .push(Held { from, says, tries });
+}
+
+/// The notifications of the other machines `of` says are held no more: their machine is off, or
+/// they are over.
+pub(crate) fn let_go(daemon: &Daemon, of: impl Fn(&PublicKey, u64) -> bool) {
+    let mut held = daemon.rings.held.lock().unwrap();
+    held.retain(|one| !(one.from).is_some_and(|from| of(&from, one.says.notification)));
+}
+
+/// Puts back on the desktop what is held, once the quiet hours are over: what still waits.
+pub fn after_quiet(daemon: &Arc<Daemon>) {
+    if daemon.rings.held.lock().unwrap().is_empty()
+        || crate::notification_settings::muted(&crate::notification_settings::load(&daemon.paths))
+    {
+        return;
+    }
+    let daemon = daemon.clone();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn(async move {
+        let _one = daemon.rings.across.lock().await;
+        let hears = hears_of(&daemon);
+        let held = std::mem::take(&mut *daemon.rings.held.lock().unwrap());
+        for Held { from, says, tries } in held {
+            let id = says.notification;
+            if let Some(from) = from {
+                (daemon.rings.off.lock().unwrap()).retain(|one| *one != (from, id));
+            } else {
+                let rows = daemon.read(|store| store.notifications_of(&[id]));
+                if !rows.is_ok_and(|rows| rows.iter().any(|(row, _)| waits(row))) {
+                    continue;
+                }
+            }
+            if !show_again(&daemon, &hears, from, &says).await {
+                match from {
+                    // The machine it comes from says it again.
+                    Some(from) => daemon.rings.off.lock().unwrap().push((from, id)),
+                    None if tries < HELD_TRIES => hold(&daemon, None, says, tries + 1),
+                    None => {}
+                }
+            }
+        }
+        daemon.rings.keep_screen();
+    });
+}
+
+/// Shows on the desktop, with no sound, what was on it before; inside the quiet hours it is held
+/// until they end. Whether it is taken.
 pub(crate) async fn show_again(
     daemon: &Arc<Daemon>,
     hears: &Hears,
@@ -324,7 +444,7 @@ pub(crate) async fn show_again(
 ) -> bool {
     let settings = crate::notification_settings::load(&daemon.paths);
     if crate::notification_settings::muted(&settings) {
-        let _ = daemon.read(|store| store.hold_notification());
+        hold(daemon, from, says.clone(), 0);
         return true;
     }
     to_the_desktop(daemon, hears, from, says, 0, false).await

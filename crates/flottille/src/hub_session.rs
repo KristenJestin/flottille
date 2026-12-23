@@ -345,6 +345,12 @@ impl Control {
         presence
     }
 
+    /// Whether the device of the member of `key` says that it is a phone.
+    pub fn is_phone(&self, key: &PublicKey) -> bool {
+        let facts = self.facts.lock().unwrap();
+        (facts.iter()).any(|facts| facts.key == *key && facts.kind.as_deref() == Some("phone"))
+    }
+
     /// The hub told the presence of the members' clients.
     fn told_presence(&self, presence: Vec<PresenceOf>) {
         let mut heard = self.heard.lock().unwrap();
