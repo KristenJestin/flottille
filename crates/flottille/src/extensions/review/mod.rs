@@ -1749,10 +1749,7 @@ fn give_found(
         )?;
         Ok(((), Some(event)))
     });
-    let ended = match state {
-        STOPPED => format!("was {why}"),
-        _ => format!("ended without its findings: {why}"),
-    };
+    let ended = format!("ended without its findings: {why}");
     let given = match found.as_str() {
         "" => String::new(),
         found => format!("\n\n{FOUND}\n\n{found}"),
