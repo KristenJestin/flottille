@@ -2169,7 +2169,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   chip or the tile removes the file, and an undo brings it back. The message is sent with each chip as its marker, and the daemon keeps the file in
   the agent's folder and says in the marker's place what the agent reads: the file itself when it is
   text (masked), the text extracted from an office document or a PDF, or that no text could be
-  extracted (`docs/protocol.md`, `agent.send`). A PDF's text is all the agent gets of it; a scan,
+  extracted (`docs/protocol.md`, `agent.send`). A pasted text that is nothing but full paths of files
+  of this machine (`/…` or `file://…`, one per line, 20 at most) attaches those files, in their order,
+  as a drop does (#2316: a file copied in a file manager may come as its path alone), and a toast says
+  "File attached · Ctrl+Shift+V to paste its path" the first time; with other words, a relative path,
+  a folder or a path that is not there, it stays text. A PDF's text is all the agent gets of it; a scan,
   which has none, is shown as a document once to an agent that takes one (Claude does), 20 pages
   and 5 MiB a session at most. A message carries 20 files at most, 20
   MiB each, 50 MiB together; one over it, an empty one or a folder is refused in a toast that says

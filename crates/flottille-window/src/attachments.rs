@@ -16,8 +16,10 @@
 //!
 //! Any other file (#2132) is a chip too, `File 1`, its name and its size, numbered among the
 //! files as the pictures are among theirs, and sent as a file the message names. It is a tile of
-//! the same strip, which says its type in the place of a look at it.
+//! the same strip, which says its type in the place of a look at it. A file copied in a file manager
+//! may come as its path alone (#2316): a pasted text that is only paths of files attaches them.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
@@ -127,6 +129,29 @@ const TEXT_NOT_ATTACHED: &str = "The text was not attached";
 /// What the toast of a large paste says, in its two lines: said once.
 const LARGE_PASTE: &str = "Large paste attached as a file";
 const LARGE_PASTE_HINT: &str = "Ctrl+Shift+V to paste it inline";
+/// What the toast of a file attached from its pasted path says, in its two lines: said once.
+const PATH_PASTE: &str = "File attached";
+const PATH_PASTE_HINT: &str = "Ctrl+Shift+V to paste its path";
+
+/// The files a pasted text names, when it is nothing but full paths (or `file://` addresses) of
+/// files that are here, one per line. The clipboard of GPUI Fast on Linux never reads
+/// `text/uri-list`, so files copied in a file manager come as the text offered beside the list:
+/// this can go the day it gives them as `ClipboardEntry::ExternalPaths`.
+fn copied_files(text: &str) -> Option<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        // More than a message carries is a text, whatever its lines are.
+        if paths.len() == attached::MAX_FILES {
+            return None;
+        }
+        paths.push(match line.starts_with('/') {
+            true => PathBuf::from(line),
+            false => PathBuf::from(flottille_core::written_paths::of_address(line)?),
+        });
+    }
+    // The disk is asked only once every line is known to be a path.
+    (!paths.is_empty() && paths.iter().all(|path| path.is_file())).then_some(paths)
+}
 
 /// What a tile of the strip stands for: the picture or the file of that place among its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +276,8 @@ pub struct Attachments {
     gone_files: Vec<AnyFile>,
     /// The toast of a large paste was shown: it says it once.
     told: bool,
+    /// The toast of a file attached from its pasted path was shown: it says it once.
+    told_path: bool,
     /// The next paste is Ctrl+Shift+V's: the text goes in the field as it is.
     inline: bool,
     /// The field the chips are in, set by the owner.
@@ -688,25 +715,23 @@ impl Attachments {
             );
             field.update(cx, |field, cx| field.insert(token, window, cx).ok());
         }
-        let waiting: Vec<u64> = self
-            .images
-            .iter()
-            .filter(|a| !a.placed)
-            .map(|a| a.id)
-            .collect();
+        // Pictures and files together, in the order they were attached: that of their ids.
+        let pictures = self.images.iter().filter(|a| !a.placed).map(|a| a.id);
+        let files = self.files.iter().filter(|f| !f.placed).map(|f| f.id);
+        let mut waiting: Vec<u64> = pictures.chain(files).collect();
+        waiting.sort_unstable();
         for id in waiting {
-            let Some(attached) = self.images.iter_mut().find(|a| a.id == id) else {
+            let token = if let Some(attached) = self.images.iter_mut().find(|a| a.id == id) {
+                attached.placed = true;
+                let before = chips_before(&field, |id| tokens::picture_of(id).is_some(), cx);
+                Token::new(tokens::picture_id(id), tokens::picture_look(before + 1))
+            } else if let Some(file) = self.files.iter_mut().find(|f| f.id == id) {
+                file.placed = true;
+                let before = chips_before(&field, |id| tokens::file_of(id).is_some(), cx);
+                file.token(before + 1)
+            } else {
                 continue;
             };
-            attached.placed = true;
-            let before = chips_before(&field, |id| tokens::picture_of(id).is_some(), cx);
-            let token = Token::new(tokens::picture_id(id), tokens::picture_look(before + 1));
-            field.update(cx, |field, cx| field.insert(token, window, cx).ok());
-        }
-        for file in self.files.iter_mut().filter(|f| !f.placed) {
-            file.placed = true;
-            let before = chips_before(&field, |id| tokens::file_of(id).is_some(), cx);
-            let token = file.token(before + 1);
             field.update(cx, |field, cx| field.insert(token, window, cx).ok());
         }
     }
@@ -1085,8 +1110,8 @@ impl Attachments {
     }
 
     /// Paste: a clipboard that holds a picture or files attaches them, whatever text comes with
-    /// them (a copy in a browser gives the picture's address or its HTML as well); else the field
-    /// takes it.
+    /// them (a copy in a browser gives the picture's address or its HTML as well), and so does a
+    /// text that is only the paths of files; else the field takes it.
     pub fn pasted<T: 'static>(&mut self, cx: &mut Context<T>, of: Of<T>) -> bool {
         use gpui_kit::ClipboardEntry;
         // Ctrl+Shift+V asked for this one inline, whatever it holds; the next is as any other.
@@ -1104,10 +1129,12 @@ impl Attachments {
             if inline {
                 return false;
             }
-            return match clipboard
-                .text()
-                .filter(|text| flottille_core::pasted::is_large(text))
-            {
+            let text = clipboard.text();
+            if let Some(paths) = text.as_deref().and_then(copied_files) {
+                self.attach_copied(&paths, cx, of);
+                return true;
+            }
+            return match text.filter(|text| flottille_core::pasted::is_large(text)) {
                 Some(text) => {
                     self.attach_text(text, cx);
                     true
@@ -1132,6 +1159,20 @@ impl Attachments {
             }
         }
         taken
+    }
+
+    /// Attaches the files a pasted text named, as a drop of them does, and says the first time how
+    /// to paste their paths instead.
+    fn attach_copied<T: 'static>(&mut self, paths: &[PathBuf], cx: &mut Context<T>, of: Of<T>) {
+        let held = |this: &Self| this.images.len() + this.scaling.len() + this.files.len();
+        let before = held(self);
+        for path in paths {
+            self.attach_file(path, cx, of);
+        }
+        // Each one refused said why in a toast of its own.
+        if held(self) > before && !std::mem::replace(&mut self.told_path, true) {
+            toast(Toast::success(PATH_PASTE).detail(PATH_PASTE_HINT), cx);
+        }
     }
 
     /// The Attach button's click: files picked in the system's file chooser.
@@ -1229,7 +1270,7 @@ impl Attachments {
                     cx.stop_propagation();
                 }
             }))
-            // Ctrl+Shift+V is a Paste that keeps a large text inline (#848).
+            // Ctrl+Shift+V is a Paste that keeps a large text, or a path, inline (#848, #2316).
             .capture_key_down(cx.listener(
                 move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     let keys = &event.keystroke;
