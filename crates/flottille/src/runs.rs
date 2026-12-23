@@ -1822,16 +1822,19 @@ fn start(
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
     // What came before took its time (the judge, the checks, the services): its agent may have
-    // been stopped meanwhile, its runs with it. A line of the user's own is theirs.
-    let orphaned = |run: &Run| {
-        !run.by_user
-            && run
-                .agent
-                .as_deref()
-                .is_some_and(|agent| crate::agents::has_ended(daemon, agent))
+    // been stopped meanwhile, its runs with it, or the removal of its workspace have begun. A line
+    // of the user's own is theirs, whatever became of the session.
+    let over = |run: &Run| {
+        let agent = run.agent.as_deref();
+        if !run.by_user && agent.is_some_and(|agent| crate::agents::has_ended(daemon, agent)) {
+            let why = "its session ended before it started: it was not run";
+            return Some((why.to_owned(), StoppedBy::Session));
+        }
+        crate::workspaces::no_run_in(daemon, agent, &run.folder)
+            .map(|why| (why, StoppedBy::Workspace))
     };
-    if orphaned(&run) {
-        return Err("its session ended before it started: it was not run".into());
+    if let Some((why, _)) = over(&run) {
+        return Err(why);
     }
     // A lifted push, and a run in Full, have the daemon's own display already, and need none.
     let display = match lifted.is_some() || full {
@@ -1940,9 +1943,9 @@ fn start(
         .lock()
         .unwrap()
         .insert(going.run.id.clone(), going.clone());
-    // Ended as it was spawned: the stop of its agent's runs may not have seen it.
-    if orphaned(&going.run) {
-        *going.stopped_as.lock().unwrap() = Some(StoppedBy::Session);
+    // Over as it was spawned: the stop of its agent's or its workspace's runs may not have seen it.
+    if let Some((_, by)) = over(&going.run) {
+        *going.stopped_as.lock().unwrap() = Some(by);
         going.stop.notify_one();
     }
     if !going.needs.is_empty() {
