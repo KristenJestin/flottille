@@ -462,9 +462,13 @@ fn a_project_s_folder_not_deleted_at_first_is_deleted_by_the_sweep() {
     let (_hub, pc, server) = pc_and_server(server_user(None), None);
     signed_in_there(&pc);
     let request = held_there(&pc, &server, "ask", "Refused");
-    let locked = there_folder(&server, "app").join("locked");
-    std::fs::create_dir(&locked).unwrap();
-    std::fs::write(locked.join("kept.txt"), "kept\n").unwrap();
+    // A folder of what came: anything else there would keep the whole folder (#2311).
+    let objects = there_folder(&server, "app").join(".git/objects");
+    let locked = std::fs::read_dir(&objects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|folder| std::fs::read_dir(folder).unwrap().next().is_some())
+        .unwrap();
     let mode = |folder: &Path, mode: u32| {
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -496,9 +500,128 @@ fn a_project_s_folder_not_deleted_at_first_is_deleted_by_the_sweep() {
     });
     let kept = left();
     assert_eq!(kept.len(), 1, "{kept:?}");
-    mode(&kept[0].join("locked"), 0o755);
+    let locked = locked.strip_prefix(there_folder(&server, "app")).unwrap();
+    mode(&kept[0].join(locked), 0o755);
 
     eventually("what was left deleted", || left().is_empty());
+}
+
+/// The user of `server` refuses the launch `request`: the project made for it goes.
+fn refused_there(server: &Machine, request: &Value) {
+    let number = request["number"].as_u64().unwrap();
+    server
+        .user
+        .call("approval.deny", json!({"number": number}))
+        .unwrap();
+    eventually("the project made for it removed", || {
+        names(server).is_empty()
+    });
+}
+
+/// The folder of `app` of a launch the user refused once `theirs` put something in it.
+fn refused_with(theirs: impl FnOnce(&Machine, &Path)) -> (Machine, PathBuf, impl Sized) {
+    let (hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let request = held_there(&pc, &server, "ask", "Refused");
+    let folder = there_folder(&server, "app");
+    theirs(&server, &folder);
+    refused_there(&server, &request);
+    eventually("the folder said kept", || {
+        server.log().contains("is left where it is")
+    });
+    (server, folder, (hub, pc))
+}
+
+#[test]
+fn files_the_user_put_in_a_refused_launch_s_folder_are_kept() {
+    let (_server, folder, _others) = refused_with(|_, folder| {
+        std::fs::create_dir(folder.join("notes")).unwrap();
+        std::fs::write(folder.join("notes/mine.txt"), "mine\n").unwrap();
+    });
+    let mine = std::fs::read_to_string(folder.join("notes/mine.txt")).unwrap();
+    assert_eq!(mine, "mine\n");
+}
+
+#[test]
+fn a_commit_the_user_made_in_a_refused_launch_s_folder_is_kept() {
+    let (server, folder, _others) = refused_with(|server, folder| {
+        // Nothing of it is checked out: only git knows it.
+        let commit = ["commit", "--quiet", "--allow-empty", "-m", "mine"];
+        server.git(folder, &commit);
+    });
+    assert_eq!(server.git(&folder, &["log", "--format=%s"]), "mine");
+}
+
+#[test]
+fn a_hook_the_user_put_in_a_refused_launch_s_folder_is_kept() {
+    let (_server, folder, _others) = refused_with(|_, folder| {
+        std::fs::create_dir_all(folder.join(".git/hooks")).unwrap();
+        std::fs::write(folder.join(".git/hooks/pre-push"), "#!/bin/sh\n").unwrap();
+    });
+    assert!(folder.join(".git/hooks/pre-push").exists());
+}
+
+#[test]
+fn a_renamed_folder_is_deleted_after_the_folder_setting_changed() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let request = held_there(&pc, &server, "ask", "Refused");
+    let projects = server.user.path("data/flottille/projects");
+    // What was renamed cannot be deleted before the restart.
+    let objects = there_folder(&server, "app").join(".git/objects");
+    let locked = std::fs::read_dir(&objects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|folder| std::fs::read_dir(folder).unwrap().next().is_some())
+        .unwrap();
+    let mode = |folder: &Path, mode: u32| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(&locked, 0o555);
+    refused_there(&server, &request);
+    eventually("the deletion refused", || {
+        server.log().contains("is not deleted yet")
+    });
+    let chosen = server.user.path("elsewhere/from-others");
+    server
+        .user
+        .call("travelled_folder.set", json!({"folder": chosen}))
+        .unwrap();
+    crate::remote_deliveries::off(&server);
+    let left = || -> Vec<PathBuf> {
+        std::fs::read_dir(&projects)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    };
+    let kept = left();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let locked = locked.strip_prefix(there_folder(&server, "app")).unwrap();
+    mode(&kept[0].join(locked), 0o755);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("what was left deleted", || left().is_empty());
+}
+
+#[test]
+fn a_folder_the_user_named_with_the_prefix_is_kept() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let theirs = there_folder(&server, ".flottille-removed-notes");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("mine.txt"), "mine\n").unwrap();
+    let request = held_there(&pc, &server, "ask", "Refused");
+
+    refused_there(&server, &request);
+
+    eventually("its folder removed", || {
+        !there_folder(&server, "app").exists()
+    });
+    // The sweep, every five seconds, ran since.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(theirs.join("mine.txt").exists());
 }
 
 /// A third machine, `laptop`, paired as a runner with `pc`'s hub and linked to `server`, with

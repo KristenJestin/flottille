@@ -1095,7 +1095,8 @@ pub(crate) fn take_settings(
 }
 
 /// Removes the project made for the launch `launch`, which did not start, once nothing uses it:
-/// its agent ended, its workspace removed.
+/// its agent ended, its workspace removed. Its folder goes with it only when it holds nothing but
+/// what the launch sent: the user may have put their own files there meanwhile.
 pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
     if launch.asked["made"] != true {
         return;
@@ -1109,6 +1110,9 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
     let daemon = daemon.clone();
     let machine = launch.machine.clone();
     let this = launch.launch.clone();
+    let repositories: Vec<String> =
+        serde_json::from_value(launch.asked["asked"]["repositories"].clone()).unwrap_or_default();
+    let workspace = launch.workspace_id;
     tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
@@ -1131,11 +1135,24 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
             }) {
                 return;
             }
-            match projects::unmake_travelled(&daemon, &name, &folder, &machine) {
-                Ok(()) => {
+            // Its workspace is forgotten before its branches are deleted: that ends first.
+            let being_removed = || {
+                let removing = daemon.removing_workspaces.lock().unwrap();
+                workspace.is_some_and(|id| removing.contains(&id))
+            };
+            let taken = match projects::travelled_unused(&daemon, &name, &folder, &machine) {
+                Ok(()) if being_removed() => {
+                    Err(projects::Failure::refused(format!("{name} is in use")))
+                }
+                Ok(()) => taken_away(&daemon, &name, &folder, &machine, &repositories).await,
+                Err(failure) => Err(failure),
+            };
+            match taken {
+                Ok(left) => {
                     drop(making);
-                    let root = folder.parent().unwrap_or(&folder).to_owned();
-                    if let Err(why) = delete_left(&daemon, root).await {
+                    if let Some(left) = left
+                        && let Err(why) = delete_left(&daemon, left).await
+                    {
                         eprintln!(
                             "flottille daemon: the folder of the project {name}, made for launch \
                              {this}, is not deleted yet, and is tried again: {why}"
@@ -1162,53 +1179,218 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
     });
 }
 
-/// The folders that hold projects removed and not deleted yet (`projects::LEFT`); none known until
-/// the first sweep since this daemon started, which looks where the projects are made now.
-static LEFT_IN: Mutex<Option<BTreeSet<PathBuf>>> = Mutex::new(None);
+/// How the name of a folder starts that was a removed project's, until it is deleted.
+const LEFT: &str = ".flottille-removed-";
 
-/// Deletes again, from the sweep, what is left of the projects removed (`unmake`).
-pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
-    for root in left_in(daemon, std::mem::take) {
-        let daemon = daemon.clone();
-        tokio::spawn(async move { delete_left(&daemon, root).await });
+/// Removes the project `name` made in `folder` for a launch of `machine` that brought
+/// `repositories`, once unused. Its folder is renamed beside itself ([`LEFT`]) and given, to be
+/// deleted: its name is free at once, whatever that takes. One that holds anything else than what
+/// came is left where it is, and none is given.
+async fn taken_away(
+    daemon: &Daemon,
+    name: &str,
+    folder: &Path,
+    machine: &str,
+    repositories: &[String],
+) -> Result<Option<PathBuf>, projects::Failure> {
+    let left = set_aside(folder, repositories)
+        .await
+        .map_err(|why| projects::Failure::new("unavailable", why))?;
+    if let Err(failure) = projects::unmake_travelled(daemon, name, folder, machine) {
+        if let Some(left) = &left {
+            let _ = std::fs::rename(left, folder);
+        }
+        return Err(failure);
+    }
+    // Kept only now that nothing of the user's is in it, so that it is deleted wherever it is,
+    // after a restart too.
+    if let Some(left) = &left
+        && let Err(error) = daemon.write(|store| store.add_left_folder(left).map(|()| ((), None)))
+    {
+        eprintln!(
+            "flottille daemon: {} is not remembered: {error}",
+            left.display()
+        );
+    }
+    Ok(left)
+}
+
+/// Renames `folder` when it holds nothing but the `repositories` that came. Looked at again once
+/// renamed: a file put there meanwhile takes it back.
+async fn set_aside(folder: &Path, repositories: &[String]) -> Result<Option<PathBuf>, String> {
+    let kept = |at: &Path, why: String| {
+        eprintln!(
+            "flottille daemon: {} is left where it is, it is not only what a launch sent: {why}",
+            at.display()
+        );
+        Ok(None)
+    };
+    if let Err(why) = only_what_came(folder, repositories).await {
+        return kept(folder, why);
+    }
+    let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
+    let id = flottille_core::agent::new_id().map_err(failed)?;
+    let left = folder.with_file_name(format!("{LEFT}{id}"));
+    match std::fs::rename(folder, &left) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        renamed => renamed.map_err(failed)?,
+    }
+    if let Err(why) = only_what_came(&left, repositories).await {
+        return match std::fs::rename(&left, folder) {
+            Ok(()) => kept(folder, why),
+            Err(_) => kept(&left, why),
+        };
+    }
+    Ok(Some(left))
+}
+
+/// Refused, saying what, when `folder` holds anything but the `repositories` a launch brought, as
+/// they came: no file beside them, checked out or not, no branch, no commit, no setting. In doubt,
+/// it is refused.
+async fn only_what_came(folder: &Path, repositories: &[String]) -> Result<(), String> {
+    let (of, paths) = (folder.to_owned(), repositories.to_vec());
+    let received = git::held::read_in(folder, Class::Read, move || {
+        let mut received = Vec::new();
+        if std::fs::symlink_metadata(&of).is_ok_and(|meta| meta.is_symlink()) {
+            return Err(format!("{} is a link", of.display()));
+        }
+        repositories_in(&of, Path::new(""), &paths, &mut received)?;
+        Ok(received)
+    })
+    .await??;
+    for repository in received {
+        let refs = ["for-each-ref", "--format=%(refname)"];
+        let refs = git::output(&repository, &refs, Class::Read).await?;
+        if let Some(other) = refs
+            .lines()
+            .find(|name| !name.starts_with("refs/flottille/incoming/"))
+        {
+            return Err(format!("{} has {other}", repository.display()));
+        }
+        // What git makes of a new repository here, the user's template with it.
+        let new = tempfile::tempdir().map_err(|error| format!("cannot make a folder: {error}"))?;
+        git::output(new.path(), &["init", "--quiet"], Class::Read).await?;
+        let folder = repository.join(".git");
+        git::held::read_in(&repository, Class::Read, move || {
+            as_new(&folder, &new.path().join(".git"), true)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+/// Finds the `repositories` that are in the folder `at` of `root`, refusing whatever else is there.
+fn repositories_in(
+    root: &Path,
+    at: &Path,
+    repositories: &[String],
+    received: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let folder = match at.as_os_str().is_empty() {
+        true => root.to_owned(),
+        false => root.join(at),
+    };
+    // `.` is the project's folder itself.
+    let paths = || {
+        repositories
+            .iter()
+            .map(|path| Path::new(if path == "." { "" } else { path }))
+    };
+    for (name, path, kind) in entries(&folder)? {
+        let inside = at.join(&name);
+        if kind.is_dir() && name == ".git" && paths().any(|path| path == at) {
+            received.push(folder.clone());
+        } else if kind.is_dir() && paths().any(|path| path.starts_with(&inside)) {
+            repositories_in(root, &inside, repositories, received)?;
+        } else {
+            return Err(format!("it holds {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The entries of `folder`, none when it is not there.
+fn entries(folder: &Path) -> Result<Vec<(std::ffi::OsString, PathBuf, std::fs::FileType)>, String> {
+    let failed = |error: std::io::Error| format!("cannot read {}: {error}", folder.display());
+    match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read
+            .map_err(failed)?
+            .map(|entry| {
+                let entry = entry.map_err(failed)?;
+                let kind = entry.file_type().map_err(failed)?;
+                Ok((entry.file_name(), entry.path(), kind))
+            })
+            .collect(),
     }
 }
 
-fn left_in<T>(daemon: &Daemon, with: impl FnOnce(&mut BTreeSet<PathBuf>) -> T) -> T {
-    let mut left = LEFT_IN.lock().unwrap();
-    with(left.get_or_insert_with(|| BTreeSet::from([folder_for_others(daemon)])))
+/// Refused when `folder`, of a repository's `.git` (that folder itself when `top`), holds a file
+/// `new`, the same of a repository just made, does not: a hook, a setting, a `HEAD` moved, an
+/// index. The objects, the refs (read by git) and their logs are what came.
+fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), String> {
+    for (name, path, kind) in entries(folder)? {
+        let twin = new.join(&name);
+        let same = match name.to_str() {
+            Some("objects" | "refs" | "packed-refs" | "logs") if top => true,
+            // Another worktree of it stands elsewhere.
+            Some("worktrees") if top => entries(&path)?.is_empty(),
+            _ if kind.is_dir() && twin.is_dir() => {
+                as_new(&path, &twin, false)?;
+                true
+            }
+            _ if kind.is_symlink() => {
+                let to = std::fs::read_link(&path).ok();
+                to.is_some() && to == std::fs::read_link(&twin).ok()
+            }
+            _ if kind.is_file() => {
+                let text = std::fs::read(&path).ok();
+                text.is_some() && text == std::fs::read(&twin).ok()
+            }
+            _ => false,
+        };
+        if !same {
+            return Err(format!("it holds {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
-/// Deletes what is left in `root` of the projects removed: kept for the next sweep when it cannot.
-async fn delete_left(daemon: &Daemon, root: PathBuf) -> Result<(), String> {
-    let of = root.clone();
-    let deleted = git::held::read_in(&root, Class::Work, move || {
-        let entries = match std::fs::read_dir(&of) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("{}: {error}", of.display())),
-        };
-        let mut kept = Ok(());
-        for entry in entries.flatten() {
-            if !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(projects::LEFT)
-            {
-                continue;
+/// The folders being deleted now: the sweep takes none of them a second time.
+static DELETING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Deletes again, from the sweep, what is left of the projects removed (`unmake`): the very folders
+/// that were renamed, never one found by its name.
+pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
+    for left in daemon
+        .read(|store| store.left_folders())
+        .unwrap_or_default()
+    {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { delete_left(&daemon, left).await });
+    }
+}
+
+/// Deletes `left`, what is left of a removed project: kept for the next sweep when it cannot.
+async fn delete_left(daemon: &Daemon, left: PathBuf) -> Result<(), String> {
+    if !DELETING.lock().unwrap().insert(left.clone()) {
+        return Ok(());
+    }
+    let of = left.clone();
+    let root = left.parent().unwrap_or(&left);
+    let deleted = git::held::read_in(root, Class::Work, move || {
+        match std::fs::remove_dir_all(&of) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {error}", of.display()))
             }
-            if let Err(error) = std::fs::remove_dir_all(entry.path())
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                kept = Err(format!("{}: {error}", entry.path().display()));
-            }
+            _ => Ok(()),
         }
-        kept
     })
     .await
     .and_then(|deleted| deleted);
-    if deleted.is_err() {
-        left_in(daemon, |left| left.insert(root));
+    DELETING.lock().unwrap().remove(&left);
+    if deleted.is_ok() {
+        let _ = daemon.write(|store| store.forget_left_folder(&left).map(|()| ((), None)));
     }
     deleted
 }
