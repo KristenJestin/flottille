@@ -214,11 +214,14 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
     let Some((at, rest)) = folder_holding(&folders, dir) else {
         return Ok(None);
     };
-    let checkouts = |folder: &Path, project: &Project| -> Vec<PathBuf> {
+    let checkouts = |folder: &Path, project: &Project| -> Vec<(PathBuf, PathBuf)> {
         project
             .repositories
             .iter()
-            .map(|repository| main_checkout(folder, &repository.path))
+            .map(|repository| {
+                let checkout = main_checkout(folder, &repository.path);
+                (folder.to_owned(), checkout)
+            })
             .collect()
     };
     let Some(workspace) = at.checked_sub(1).map(|at| &workspaces[at]) else {
@@ -228,7 +231,6 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
                 .iter()
                 .flat_map(|project| checkouts(&project.folder, project))
                 .collect(),
-            before: None,
             review: true,
         }));
     };
@@ -241,22 +243,19 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
         return Ok(Some(Held {
             copy: None,
             of: Vec::new(),
-            before: None,
             review: false,
         }));
     };
-    let folders = project_folders(daemon, workspace);
     Ok(Some(Held {
         copy: Some(workspace.folder_of(&repository.path)),
-        of: folders
-            .last()
-            .map(|folder| main_checkout(folder, &repository.path))
+        of: project_folders(daemon, workspace)
             .into_iter()
+            .rev()
+            .map(|folder| {
+                let checkout = main_checkout(&folder, &repository.path);
+                (folder, checkout)
+            })
             .collect(),
-        before: (folders.len() > 1).then(|| {
-            let then = &workspace.project_folder;
-            (then.clone(), main_checkout(then, &repository.path))
-        }),
         review: false,
     }))
 }
@@ -314,7 +313,7 @@ pub async fn checkouts(workspace: &Workspace, project: Option<&Project>) -> Chec
     for Worktree { path, .. } in &workspace.repositories {
         let (copy, before) = (workspace.folder_of(path), main_checkout(then, path));
         let now = main_checkout(&found.folder, path);
-        match git::held::made_by(&copy, &now, then, &before).await {
+        match git::held::made_by(&copy, (&found.folder, &now), (then, &before)).await {
             Of::Now => {}
             Of::Then => {
                 found.then.insert(path.clone(), before);

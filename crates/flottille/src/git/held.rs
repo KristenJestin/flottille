@@ -15,12 +15,9 @@ use std::time::Duration;
 pub struct Held {
     /// The copy the folder is in; none in a workspace's folder outside its repositories.
     pub copy: Option<PathBuf>,
-    /// The checkouts the copy may be of: the one where the project is now; for a review's place,
-    /// those of every project.
-    pub of: Vec<PathBuf>,
-    /// The folder the project had when the copy was made, if it was moved since, and the checkout
-    /// there: read only when the copy is of none of `of`.
-    pub before: Option<(PathBuf, PathBuf)>,
+    /// The checkouts the copy may be of, each with its project's folder: where the project is now,
+    /// then where it was when the copy was made; for a review's place, those of every project.
+    pub of: Vec<(PathBuf, PathBuf)>,
     /// It is the place of a review, not a workspace's copy.
     pub review: bool,
 }
@@ -36,7 +33,8 @@ pub fn find(holder: Holder) {
 }
 
 /// The folders whose read has not come back: a mount that no longer answers. Git is refused there
-/// at once, so that one holds a thread for the calls of its first moments and no more.
+/// at once, so that one holds a thread for the calls of its first moments and no more. Each is what
+/// was asked, a copy or a project's folder, so that a project moved off a dead disk is asked afresh.
 static SILENT: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
 /// The environment that keeps git to a repository.
@@ -55,23 +53,21 @@ pub(super) async fn pins(dir: &Path) -> Result<Pins, String> {
     };
     let of = dir.to_owned();
     let read = answered(dir, limit(), move || {
-        let Some(held) = holder(&of)? else {
-            return Ok((Ok(Vec::new()), None));
-        };
-        Ok::<_, String>((pin(&held), held.copy.zip(held.before)))
+        let held = holder(&of)?;
+        let said = held
+            .as_ref()
+            .and_then(|held| held.copy.as_deref().map(said));
+        Ok::<_, String>((held, said))
     });
-    let (pins, before) = read.await??;
-    let (Err(why), Some((copy, (folder, then)))) = (&pins, before) else {
-        return pins;
-    };
-    // Where the project was, which may be on a disk that is gone: no answer changes nothing.
-    let read = answered(&folder, limit(), move || {
-        match pinned(&copy, std::slice::from_ref(&then)) {
-            None if names(&copy, &then) => Some(Err(lost(&copy, &then))),
-            pins => pins.map(Ok),
-        }
-    });
-    read.await.ok().flatten().unwrap_or(Err(why.clone()))
+    match read.await?? {
+        (Some(held), Some(said)) => pin(&held, &said).await,
+        // No repository there: git is not left to look for one.
+        (Some(_), None) => Ok(vec![(
+            "GIT_DIR",
+            "/nonexistent/flottille-no-repository".into(),
+        )]),
+        (None, _) => Ok(Vec::new()),
+    }
 }
 
 /// `read`, which asks the folder `dir`, on a thread of its own, given `limit`.
@@ -111,67 +107,149 @@ pub async fn leads_home(dir: &Path) -> bool {
     pins(dir).await.is_ok_and(|pins| !pins.is_empty())
 }
 
-fn pin(held: &Held) -> Result<Pins, String> {
-    let Some(copy) = &held.copy else {
-        // No repository there: git is not left to look for one.
-        return Ok(vec![(
-            "GIT_DIR",
-            "/nonexistent/flottille-no-repository".into(),
-        )]);
-    };
-    crate::test_time::may_hang(copy);
-    pinned(copy, &held.of).ok_or_else(|| match held.of.last() {
-        Some(of) if !held.review => lost(copy, of),
-        _ => format!(
+async fn pin(held: &Held, said: &Said) -> Result<Pins, String> {
+    let folders: Vec<&Path> = held.of.iter().map(|(folder, _)| folder.as_path()).collect();
+    let mut why = None;
+    for (folder, checkout) in &held.of {
+        match seen(said, folder, checkout, &folders).await {
+            Ok(Seen {
+                common: Some(common),
+                own: Some(own),
+                ..
+            }) => {
+                return Ok(vec![
+                    ("GIT_DIR", own.into()),
+                    ("GIT_COMMON_DIR", common.into()),
+                    ("GIT_WORK_TREE", said.copy.clone().into()),
+                ]);
+            }
+            // The folder of now is the one said, unless the older one lists the copy.
+            Ok(seen) if why.is_none() || seen.names => why = Some(lost(said, checkout, &seen)),
+            Err(silent) if why.is_none() => why = Some(silent),
+            _ => {}
+        }
+    }
+    Err(why.filter(|_| !held.review).unwrap_or_else(|| {
+        format!(
             "the .git of {} leads to no repository of the projects, so git was not run there",
-            copy.display()
-        ),
-    })
+            said.copy.display()
+        )
+    }))
 }
 
-/// What keeps git to the first of `checkouts` that made the copy at `copy`.
-fn pinned(copy: &Path, checkouts: &[PathBuf]) -> Option<Pins> {
-    let (own, common) = checkouts
-        .iter()
-        .filter_map(|checkout| shared(checkout))
-        .find_map(|common| Some((registered(copy, &common)?, common)))?;
-    Some(vec![
-        ("GIT_DIR", own.into()),
-        ("GIT_COMMON_DIR", common.into()),
-        ("GIT_WORK_TREE", copy.into()),
-    ])
+/// What a copy says of itself, nothing of where it leads being read.
+#[derive(Clone)]
+struct Said {
+    copy: PathBuf,
+    /// `copy` by where its links lead.
+    real: PathBuf,
+    /// Where its `.git` file leads, as it is written.
+    leads: Option<PathBuf>,
+    /// It has no `.git`.
+    gone: bool,
+    /// Its `.git` is something else than a file.
+    other: bool,
 }
 
-/// Why git is not run in `copy`, a workspace's, and what puts it back in the repository at `of`.
-fn lost(copy: &Path, of: &Path) -> String {
-    let git = copy.join(".git");
-    let there = of.display();
-    let back = if !of.join(".git").exists() {
+fn said(copy: &Path) -> Said {
+    crate::test_time::may_hang(copy);
+    let (git, real) = (copy.join(".git"), real(copy));
+    let meta = std::fs::symlink_metadata(&git);
+    Said {
+        copy: copy.to_owned(),
+        leads: small(&git).and_then(|text| Some(plain(&real.join(leads(&text)?)))),
+        real,
+        gone: meta.is_err(),
+        other: meta.is_ok_and(|git| !git.is_file()),
+    }
+}
+
+/// What a checkout says of a copy.
+struct Seen {
+    /// The git folder its copies share; none when no repository is there.
+    common: Option<PathBuf>,
+    /// The copy's own git folder, when the repository made it.
+    own: Option<PathBuf>,
+    /// It lists the copy, whatever is there now.
+    names: bool,
+}
+
+/// What `checkout`, in the project's `folder`, says of the copy that said `said`. The copy's `.git`
+/// is followed only when what is written does not settle it, and never into another of `folders`,
+/// which may be on a disk that is gone. An error when `folder` does not answer.
+async fn seen(
+    said: &Said,
+    folder: &Path,
+    checkout: &Path,
+    folders: &[&Path],
+) -> Result<Seen, String> {
+    let (of, at) = (said.clone(), checkout.to_owned());
+    let mut seen = answered(folder, limit(), move || written(&of, &at)).await?;
+    let elsewhere = said.leads.as_ref().is_none_or(|leads| {
+        !leads.starts_with(folder) && folders.iter().any(|other| leads.starts_with(other))
+    });
+    if let (None, Some(common), false) = (&seen.own, &seen.common, elsewhere) {
+        let (copy, common) = (said.copy.clone(), common.clone());
+        let follow = move || registered(&copy, &common);
+        let followed = answered(&said.copy.join(".git"), limit(), follow).await;
+        seen.own = followed.ok().flatten();
+    }
+    Ok(seen)
+}
+
+/// `seen`, from the paths as git wrote them: nothing out of the repository is read.
+fn written(said: &Said, checkout: &Path) -> Seen {
+    let common = shared(checkout);
+    let copies = common.as_ref().map(|common| common.join("worktrees"));
+    let copies = copies.filter(|copies| is_folder(copies));
+    let lists = |own: &Path| {
+        let git = own.join("gitdir");
+        std::fs::symlink_metadata(&git).is_ok_and(|git| git.is_file())
+            && small(&git)
+                .is_some_and(|to| plain(&own.join(line(&to))).parent() == Some(said.real.as_path()))
+    };
+    let own = said.leads.clone().filter(|own| {
+        copies.is_some() && own.parent() == copies.as_deref() && is_folder(own) && lists(own)
+    });
+    let names = own.is_some()
+        || copies
+            .and_then(|copies| std::fs::read_dir(copies).ok())
+            .is_some_and(|mut all| all.any(|own| own.is_ok_and(|own| lists(&own.path()))));
+    Seen { common, own, names }
+}
+
+/// Whether a folder is at `path`, not a link to one.
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Why git is not run in a workspace's copy, and what puts it back in the repository at `of`.
+fn lost(said: &Said, of: &Path, seen: &Seen) -> String {
+    let (copy, there) = (said.copy.display(), of.display());
+    let back = if seen.common.is_none() {
         format!(
             "there is none at {there}: give the project the folder it is in now, then run `git \
              worktree repair` there"
         )
-    } else if !names(copy, of) {
+    } else if !seen.names {
         // Git repairs the copies a repository knows, and no other.
         format!(
             "the repository at {there} does not know this copy, as one cloned again does not: put \
-             the one it was made from back there, or move {} away to remove the workspace",
-            copy.display()
+             the one it was made from back there, or move {copy} away to remove the workspace"
         )
-    } else if std::fs::symlink_metadata(&git).is_ok_and(|git| !git.is_file()) {
+    } else if said.other {
         // Git repairs a `.git` file, never a folder in its place.
         format!(
             "what is at {} is not the file git made: move it out of the workspace, then run `git \
              worktree repair` in {there}",
-            git.display()
+            said.copy.join(".git").display()
         )
     } else {
         format!("`git worktree repair`, run in {there}, puts it back")
     };
     format!(
-        "the .git of {} no longer leads to its project's repository, so git was not run there; \
-         {back}",
-        copy.display()
+        "the .git of {copy} no longer leads to its project's repository, so git was not run \
+         there; {back}"
     )
 }
 
@@ -186,51 +264,40 @@ pub enum Of {
     Unknown,
 }
 
-/// Which checkout made the copy at `copy`: `now`, asked first, or `then`, in `folder`, where the
-/// project was, which may be on a disk that is gone and is read only when it must be.
-pub async fn made_by(copy: &Path, now: &Path, folder: &Path, then: &Path) -> Of {
-    let (at, of) = (copy.to_owned(), now.to_owned());
-    let ours = answered(copy, limit(), move || {
-        crate::test_time::may_hang(&at);
-        // A copy that is gone says nothing: the repository that lists it does.
-        let gone = std::fs::symlink_metadata(at.join(".git")).is_err();
-        made(&at, &of) || (gone && names(&at, &of))
-    });
-    match ours.await {
-        Ok(true) => return Of::Now,
-        Ok(false) => {}
-        Err(_) => return Of::Unknown,
+/// Which checkout made the copy at `copy`, each given with its project's folder: `now`, asked
+/// first, or `then`, which may be on a disk that is gone and is read only when it must be.
+pub async fn made_by(copy: &Path, now: (&Path, &Path), then: (&Path, &Path)) -> Of {
+    let at = copy.to_owned();
+    let Ok(said) = answered(copy, limit(), move || said(&at)).await else {
+        return Of::Unknown;
+    };
+    let folders = [now.0, then.0];
+    // A copy that is gone says nothing: the repository that lists it does.
+    if let Ok(seen) = seen(&said, now.0, now.1, &folders).await
+        && (seen.own.is_some() || (said.gone && seen.names))
+    {
+        return Of::Now;
     }
-    let (at, of) = (copy.to_owned(), then.to_owned());
-    let theirs = answered(folder, limit(), move || made(&at, &of) || names(&at, &of));
-    match theirs.await {
-        Ok(true) => Of::Then,
+    match seen(&said, then.0, then.1, &folders).await {
+        Ok(seen) if seen.own.is_some() || seen.names => Of::Then,
         _ => Of::Unknown,
     }
 }
 
-/// Whether the copy at `copy` leads to the repository at `checkout`, which made it.
-fn made(copy: &Path, checkout: &Path) -> bool {
-    shared(checkout).is_some_and(|common| registered(copy, &common).is_some())
-}
-
-/// Whether the repository at `checkout` lists a copy at `copy`, whatever is there now.
-fn names(copy: &Path, checkout: &Path) -> bool {
-    let copy = real(copy);
-    shared(checkout)
-        .and_then(|common| std::fs::read_dir(common.join("worktrees")).ok())
-        .is_some_and(|copies| {
-            copies.flatten().any(|own| {
-                let own = own.path();
-                small(&own.join("gitdir"))
-                    .and_then(|git| Some(real(own.join(line(&git)).parent()?)))
-                    .is_some_and(|listed| listed == copy)
-            })
-        })
-}
-
 /// `path` by where its links lead, as far as it exists.
 fn real(path: &Path) -> PathBuf {
+    let plain = plain(path);
+    plain
+        .ancestors()
+        .find_map(|at| {
+            let rest = plain.strip_prefix(at).ok()?;
+            Some(at.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| plain.clone())
+}
+
+/// `path` with no `..`, as it is written.
+fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {
@@ -241,12 +308,6 @@ fn real(path: &Path) -> PathBuf {
         }
     }
     plain
-        .ancestors()
-        .find_map(|at| {
-            let rest = plain.strip_prefix(at).ok()?;
-            Some(at.canonicalize().ok()?.join(rest))
-        })
-        .unwrap_or_else(|| plain.clone())
 }
 
 /// The git folder the copies of the repository at `checkout` share.
@@ -277,9 +338,14 @@ fn registered(copy: &Path, common: &Path) -> Option<PathBuf> {
 
 /// Where the `.git` file `file` leads.
 fn led(file: &Path) -> Option<PathBuf> {
-    let text = small(file)?;
-    let to = line(text.strip_prefix("gitdir:")?).trim_start();
-    file.parent()?.join(to).canonicalize().ok()
+    let to = file.parent()?.join(leads(&small(file)?)?);
+    crate::test_time::may_hang(&to);
+    to.canonicalize().ok()
+}
+
+/// The path the text of a `.git` file gives.
+fn leads(text: &str) -> Option<&str> {
+    Some(line(text.strip_prefix("gitdir:")?).trim_start())
 }
 
 /// The git folder of the repository at `folder`, whose `.git` is a folder or a file that names it.
@@ -311,6 +377,15 @@ fn small(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pin(held: &Held) -> Result<Pins, String> {
+        let said = said(held.copy.as_deref().unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::pin(held, &said))
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let done = std::process::Command::new("git")
@@ -345,8 +420,7 @@ mod tests {
         );
         Held {
             copy: Some(copy),
-            of: vec![checkout],
-            before: None,
+            of: vec![(checkout.clone(), checkout)],
             review: false,
         }
     }
@@ -355,7 +429,7 @@ mod tests {
     fn a_copy_is_kept_to_the_repository_it_was_made_of() {
         let dir = tempfile::tempdir().unwrap();
         let held = project(dir.path());
-        let common = held.of[0].join(".git").canonicalize().unwrap();
+        let common = held.of[0].1.join(".git").canonicalize().unwrap();
 
         let pins = pin(&held).unwrap();
 
@@ -376,12 +450,24 @@ mod tests {
 
         let pins = pin(&Held {
             copy: Some(copy),
-            of: vec![checkout],
-            before: None,
+            of: vec![(checkout.clone(), checkout)],
             review: false,
         });
 
         assert!(pins.is_ok(), "{pins:?}");
+    }
+
+    #[test]
+    fn a_copy_whose_git_leads_there_through_a_link_is_kept_to_its_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = project(dir.path());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&held.of[0].1, &link).unwrap();
+        let own = link.join(".git/worktrees/login");
+        let git = held.copy.clone().unwrap().join(".git");
+        std::fs::write(git, format!("gitdir: {}\n", own.display())).unwrap();
+
+        assert!(pin(&held).is_ok());
     }
 
     #[test]
@@ -408,7 +494,7 @@ mod tests {
         }
 
         // What the refusal says to run does put it back.
-        git(&held.of[0], &["worktree", "repair"]);
+        git(&held.of[0].1, &["worktree", "repair"]);
         assert!(pin(&held).is_ok());
     }
 
@@ -425,7 +511,7 @@ mod tests {
         assert!(why.contains("move it out of the workspace"), "{why}");
         // Followed to the letter.
         std::fs::rename(copy.join(".git"), dir.path().join("away")).unwrap();
-        git(&held.of[0], &["worktree", "repair"]);
+        git(&held.of[0].1, &["worktree", "repair"]);
         assert!(pin(&held).is_ok());
     }
 
@@ -435,11 +521,11 @@ mod tests {
         let mut held = project(dir.path());
         let moved = dir.path().join("moved/app");
         std::fs::create_dir(dir.path().join("moved")).unwrap();
-        std::fs::rename(&held.of[0], &moved).unwrap();
+        std::fs::rename(&held.of[0].1, &moved).unwrap();
 
         let why = pin(&held).unwrap_err();
         assert!(why.contains("give the project the folder"), "{why}");
-        held.of = vec![moved.clone()];
+        held.of = vec![(moved.clone(), moved.clone())];
         let why = pin(&held).unwrap_err();
         assert!(
             why.ends_with(&format!("run in {}, puts it back", moved.display())),

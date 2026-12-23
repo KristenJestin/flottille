@@ -428,6 +428,46 @@ fn an_old_folder_on_a_disk_that_does_not_answer_holds_no_workspace_of_the_moved_
     });
 }
 
+#[test]
+fn a_project_moved_off_a_disk_that_does_not_answer_has_its_workspaces_back() {
+    let user = User::new();
+    let dead = user.path("work/app");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", dead.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "500");
+    let fixture = Fixture::new(user);
+    fixture.create("login");
+    let hang = |folder: &Path| {
+        let pipe = folder.join(".hangs");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        pipe
+    };
+    hang(&dead);
+
+    // The disk dies, and a call finds it so.
+    let silent = fixture.show("login");
+    let fixture = moved(fixture, "");
+    std::fs::create_dir(&dead).unwrap();
+    let pipes = [fixture.app.join(".hangs"), hang(&dead)];
+    // Not repaired yet: what repairs it is said.
+    let refused = fixture.remove("login");
+    fixture.user.git(&fixture.app, &["worktree", "repair"]);
+    let shown = fixture.show("login");
+    // It answers again, whatever was said: nothing is left waiting.
+    for pipe in pipes {
+        let mut open = std::fs::OpenOptions::new();
+        drop(open.read(true).write(true).open(pipe).unwrap());
+    }
+
+    let silent = &silent["repositories"][0];
+    assert_eq!(silent["uncommitted"], Value::Null, "{silent}");
+    let (_, why) = refused.unwrap_err();
+    let advice = format!("`git worktree repair`, run in {}", fixture.app.display());
+    assert!(why.contains(&advice), "{why}");
+    assert_eq!(shown["repositories"][0]["uncommitted"], 0, "{shown}");
+}
+
 /// The project given another clone, which has a branch of the workspace's name, once the copy of
 /// the workspace `login` was deleted by hand: the first checkout, and the project.
 fn given_another_clone(fixture: Fixture) -> (PathBuf, Fixture) {

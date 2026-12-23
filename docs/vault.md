@@ -673,7 +673,8 @@ file and the repositories standing in it included:
   that one names the workspace back. Else no git runs there, and what asked says so, with what puts
   it back (`git worktree repair` in the project's folder). The folder of now is read first, and the
   older one, which may be on a disk that is gone, only when it must be. A workspace whose disk does not answer is
-  refused after the limit of a call, then at once, and holds no other folder's git. When it does, git is given that
+  refused after the limit of a call, then at once, and holds no other folder's git. A project's
+  disk is remembered so by its folder: moved off it, its workspaces are asked afresh. When it does, git is given that
   folder, the project's and the workspace's (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`) rather
   than left to read the file again. The place of a pull request's review is checked the same way,
   against the projects' repositories. What is read of an agent's own command line (the alias it
