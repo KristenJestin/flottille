@@ -66,6 +66,13 @@ The project's file was edited: the daemon noticed it at its next request about p
 | `name` | The project's name. |
 | `folder` | Its folder. |
 
+### `project.folder_kept`
+
+The project made for another machine's launch that did not start is removed, and its folder is left
+where it is: it holds more than what the launch sent (`docs/remote.md`, "Which project"). `project`
+its name, `folder` its path, and `found` the first thing found, by its place in that folder. The user
+is told by a notification.
+
 ### `project.removed`
 
 The project was removed (`project.remove`), or its file is gone. Never its folder: a removal

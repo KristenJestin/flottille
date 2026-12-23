@@ -518,8 +518,12 @@ fn refused_there(server: &Machine, request: &Value) {
     });
 }
 
-/// The folder of `app` of a launch the user refused once `theirs` put something in it.
-fn refused_with(theirs: impl FnOnce(&Machine, &Path)) -> (Machine, PathBuf, impl Sized) {
+/// The folder of `app` of a launch the user refused once `theirs` put something in it: kept, and
+/// the user told once, with what was `found`.
+fn refused_with(
+    found: &str,
+    theirs: impl FnOnce(&Machine, &Path),
+) -> (Machine, PathBuf, impl Sized) {
     let (hub, pc, server) = pc_and_server(server_user(None), None);
     signed_in_there(&pc);
     let request = held_there(&pc, &server, "ask", "Refused");
@@ -529,12 +533,30 @@ fn refused_with(theirs: impl FnOnce(&Machine, &Path)) -> (Machine, PathBuf, impl
     eventually("the folder said kept", || {
         server.log().contains("is left where it is")
     });
+    let told = || -> Vec<String> {
+        server.user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["title"] == "The folder of app is kept, its launch did not start")
+            .map(|row| row["excerpt"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    eventually("the user told", || !told().is_empty());
+    crate::remote_launch::a_while();
+    let told = told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let ends = format!(" is in {}", folder.display());
+    assert!(
+        told[0].starts_with(found) && told[0].ends_with(&ends),
+        "{told:?}"
+    );
     (server, folder, (hub, pc))
 }
 
 #[test]
 fn files_the_user_put_in_a_refused_launch_s_folder_are_kept() {
-    let (_server, folder, _others) = refused_with(|_, folder| {
+    let (_server, folder, _others) = refused_with("notes", |_, folder| {
         std::fs::create_dir(folder.join("notes")).unwrap();
         std::fs::write(folder.join("notes/mine.txt"), "mine\n").unwrap();
     });
@@ -544,7 +566,7 @@ fn files_the_user_put_in_a_refused_launch_s_folder_are_kept() {
 
 #[test]
 fn a_commit_the_user_made_in_a_refused_launch_s_folder_is_kept() {
-    let (server, folder, _others) = refused_with(|server, folder| {
+    let (server, folder, _others) = refused_with(".git/refs/heads/", |server, folder| {
         // Nothing of it is checked out: only git knows it.
         let commit = ["commit", "--quiet", "--allow-empty", "-m", "mine"];
         server.git(folder, &commit);
@@ -554,7 +576,7 @@ fn a_commit_the_user_made_in_a_refused_launch_s_folder_is_kept() {
 
 #[test]
 fn a_hook_the_user_put_in_a_refused_launch_s_folder_is_kept() {
-    let (_server, folder, _others) = refused_with(|_, folder| {
+    let (_server, folder, _others) = refused_with(".git/hooks/pre-push", |_, folder| {
         std::fs::create_dir_all(folder.join(".git/hooks")).unwrap();
         std::fs::write(folder.join(".git/hooks/pre-push"), "#!/bin/sh\n").unwrap();
     });

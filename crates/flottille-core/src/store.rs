@@ -5744,6 +5744,17 @@ impl Store {
         Ok(())
     }
 
+    /// The files laid from the vault for the launch `launch` of `machine`, sent here, as they were
+    /// just written: never what they hold.
+    pub fn note_laid(&mut self, machine: &str, launch: &str, laid: &Value) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.laid', json(?3)) \
+             WHERE way = 'in' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, laid.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// The led session of the launch `launch` (`way`, with the machine of key `machine`) was
     /// detached by the user: it is theirs, as a session handed over is, and its caller reaches it
     /// no more as the session it started. `asked.detached` tells it from a session handed over at

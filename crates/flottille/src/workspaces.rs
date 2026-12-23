@@ -3002,7 +3002,7 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
             crate::timings::spawn_blocking(move || {
                 if let Some(file) = written_since(&folder, since)? {
                     return Err(format!(
-                        "{} was written since the removal began",
+                        "{} was put there since the removal began",
                         file.display()
                     ));
                 }
@@ -3025,26 +3025,34 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
     });
 }
 
-/// The first file under `folder` written at `since` or later, never through a link.
-fn written_since(folder: &Path, since: u64) -> Result<Option<PathBuf>, String> {
-    let failed = |error: std::io::Error| format!("cannot read {}: {error}", folder.display());
-    let entries = match std::fs::read_dir(folder) {
+/// The first of `at` and what it holds that was put there at `since` or later, never through a
+/// link. A file moved, copied or unpacked there may keep an old date, never an old change of its
+/// inode, which no program sets. Nor does a folder moved there: only its inode changed, when one
+/// the deletion took something from was modified too.
+fn written_since(at: &Path, since: u64) -> Result<Option<PathBuf>, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let failed = |error: std::io::Error| format!("cannot read {}: {error}", at.display());
+    let meta = match std::fs::symlink_metadata(at) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        entries => entries.map_err(failed)?,
+        meta => meta.map_err(failed)?,
     };
-    for entry in entries {
-        let entry = entry.map_err(failed)?;
-        let meta = entry.metadata().map_err(failed)?;
-        if meta.is_dir() {
-            if let Some(file) = written_since(&entry.path(), since)? {
-                return Ok(Some(file));
+    let past = |seconds: i64, nanoseconds: i64| {
+        seconds * 1000 + nanoseconds / 1_000_000 >= since.min(i64::MAX as u64) as i64
+    };
+    let modified = past(meta.mtime(), meta.mtime_nsec());
+    let changed = past(meta.ctime(), meta.ctime_nsec());
+    let put = match meta.is_dir() {
+        true => changed && !modified,
+        false => changed || modified,
+    };
+    if put {
+        return Ok(Some(at.to_owned()));
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(at).map_err(failed)? {
+            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since)? {
+                return Ok(Some(put));
             }
-            continue;
-        }
-        let written = meta.modified().map_err(failed)?;
-        let written = written.duration_since(std::time::UNIX_EPOCH);
-        if written.is_ok_and(|written| written.as_millis() as u64 >= since) {
-            return Ok(Some(entry.path()));
         }
     }
     Ok(None)

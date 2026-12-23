@@ -1535,8 +1535,9 @@ pub(crate) fn decided(daemon: &Arc<Daemon>, mut launch: Launch, request: &Reques
     if allowed && !needs.is_empty() {
         let (daemon, request) = (daemon.clone(), request.clone());
         tokio::spawn(async move {
+            let mut launch = launch;
             let from = launch.asked["from"].as_str().unwrap_or_default().to_owned();
-            let laid = crate::travelled::lay(&daemon, &launch.project, &needs, &from).await;
+            let laid = crate::travelled::lay(&daemon, &mut launch, &needs, &from).await;
             finish(&daemon, launch, &request, agent, laid.map_err(Some), false);
         });
         return;

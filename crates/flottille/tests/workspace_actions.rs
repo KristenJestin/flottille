@@ -1504,15 +1504,35 @@ fn cut_removal(user: &User) -> (String, PathBuf) {
     (id, folder)
 }
 
+/// The removal that was cut began now: what is there was there before it. Git deletes the whole
+/// folder before the deletion that hangs, so a test that needs something left makes it after.
+fn begun_now(user: &User) {
+    // The clock that dates files moves by steps of a few milliseconds.
+    std::thread::sleep(Duration::from_millis(50));
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let changed = rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE workspaces SET removal = json_set(removal, '$.since', ?1) \
+             WHERE removal IS NOT NULL",
+            [now],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 #[test]
 fn a_removal_cut_by_a_restart_is_finished() {
     let user = hanging_deletion();
     let (id, folder) = cut_removal(&user);
-    // Its folder half gone: what was there before the removal, not deleted yet.
+    // Its folder half gone: what was there before the removal, not deleted yet, in a folder the
+    // deletion took a file from.
     std::fs::create_dir_all(folder.join("target")).unwrap();
-    let old = std::fs::File::create(folder.join("target/old.o")).unwrap();
-    let before = std::time::SystemTime::now() - Duration::from_secs(3600);
-    old.set_modified(before).unwrap();
+    std::fs::write(folder.join("target/old.o"), "old\n").unwrap();
+    std::fs::write(folder.join("target/gone.o"), "gone\n").unwrap();
+    begun_now(&user);
+    std::fs::remove_file(folder.join("target/gone.o")).unwrap();
 
     user.status();
 
@@ -1551,9 +1571,44 @@ fn a_removal_cut_by_a_restart_keeps_what_was_written_since() {
 
     user.status();
 
-    told_unfinished(&user, &id, "mine.txt was written since the removal began");
+    told_unfinished(&user, &id, "mine.txt was put there since the removal began");
     assert!(folder.join("mine.txt").exists());
     assert!(workspace(&user, "login").is_ok());
+}
+
+#[test]
+fn a_file_restored_with_its_old_date_since_a_cut_removal_is_kept() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    begun_now(&user);
+    // As `rsync -a`, `cp -p` or `tar` puts it back.
+    let mine = std::fs::File::create(folder.join("mine.txt")).unwrap();
+    let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+    mine.set_modified(before).unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "mine.txt was put there since the removal began");
+    assert!(folder.join("mine.txt").exists());
+}
+
+#[test]
+fn a_folder_moved_in_since_a_cut_removal_is_kept() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    // Its files are as old as they were: only the folder itself says it was moved.
+    let saved = user.path("saved");
+    std::fs::create_dir(&saved).unwrap();
+    std::fs::write(saved.join("mine.txt"), "mine\n").unwrap();
+    begun_now(&user);
+    std::fs::rename(&saved, folder.join("saved")).unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "saved was put there since the removal began");
+    assert!(folder.join("saved/mine.txt").exists());
 }
 
 /// The deletion that hangs ends on a folder it cannot delete.

@@ -1312,7 +1312,9 @@ local child's work; nothing moves your branch.*
   may still start in it. The folder goes only when it holds nothing but what the launch sent: with a
   file beside the repositories or checked out in one, a branch, a commit, a stash, a hook or a
   setting of the user's (or in doubt), it is left where it is, only the project is forgotten, and the
-  log says what was found. Else it is renamed beside itself first (`.flottille-removed-…`), so that
+  user is told once, by a notification, where it is and what was found. A file the vault laid there
+  for the launch goes with it, unless it was changed since (its inode tells, which the store keeps,
+  never what it holds). Else it is renamed beside itself first (`.flottille-removed-…`), so that
   its name is free at once, then deleted; one that cannot be yet is tried again by the sweep, after a
   restart too, wherever projects are made by then: the store keeps the very folders renamed, and no
   other is taken by its name. Two launches of a new project at once make it once: the second takes the

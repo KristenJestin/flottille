@@ -309,7 +309,8 @@ finished with nothing more to ask, the workspace forgotten and its agent in `mai
 fails, the workspace stays listed and can be removed again, and the agent that asked is told (a
 `workspace-removal` delivery), or the user when none did or it has ended (a notification). A removal a
 daemon that stops cuts once files go is finished when it starts again, the workspace held from its
-start: but when a file was written in it since the removal was checked, nothing more is deleted, and
+start: but when something was put in it since the removal was checked (an old date hides nothing: the change of
+the inode is read too), nothing more is deleted, and
 it is told the same way. A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:

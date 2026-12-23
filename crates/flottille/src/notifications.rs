@@ -58,6 +58,7 @@ const EVENTS: &[&str] = &[
     "forge.limited",
     "forge.limit_over",
     "workspace.removal_failed",
+    "project.folder_kept",
 ];
 
 #[derive(Default, Deserialize)]
@@ -771,6 +772,22 @@ fn note(
             None,
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
+        )?,
+        "project.folder_kept" => add(
+            daemon,
+            event,
+            "failure",
+            format!("event:{}", event.seq),
+            None,
+            format!(
+                "The folder of {} is kept, its launch did not start",
+                data["project"].as_str().unwrap_or_default()
+            ),
+            notification::first_line(&format!(
+                "{} is in {}",
+                data["found"].as_str().unwrap_or_default(),
+                data["folder"].as_str().unwrap_or_default()
+            )),
         )?,
         // The agent that asked for it is told by a delivery.
         "workspace.removal_failed" if agent.is_none() => add(

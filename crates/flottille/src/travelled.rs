@@ -3,7 +3,7 @@
 //! makes it, its repositories cloned from what the caller sends, never from their remotes; and
 //! the settings of the caller's project travel with each launch to a project Flottille made.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -279,20 +279,23 @@ pub(crate) fn lays(project: &str, from: &str, needs: &[Need], missing: &[Need]) 
 /// Makes each file of `needs` the project `project` lacks from this machine's vault entry of it,
 /// made of that file and shared from `from` (never any other entry), never over anything there,
 /// readable by the user alone: the setup's `copy` steps then copy it as any file of the
-/// project's. What is still missing is refused, naming it.
+/// project's. What is still missing is refused, naming it. Each file made is kept with `launch`, by
+/// its [`Mark`]: it goes with the project's folder when the launch does not start.
 pub(crate) async fn lay(
     daemon: &Daemon,
-    project: &str,
+    launch: &mut flottille_core::store::Launch,
     needs: &[Need],
     from: &str,
 ) -> Result<(), String> {
     if needs.is_empty() {
         return Ok(());
     }
-    let project = projects::load_project(daemon, project).map_err(|failure| failure.message)?;
+    let project =
+        projects::load_project(daemon, &launch.project).map_err(|failure| failure.message)?;
     let root = std::fs::canonicalize(&project.folder)
         .map_err(|error| format!("{}: {error}", project.folder.display()))?;
     let mut lacking = Vec::new();
+    let mut laid: BTreeMap<String, Mark> = BTreeMap::new();
     for need in needs {
         if !fit_path(&need.path) || std::fs::symlink_metadata(root.join(&need.path)).is_ok() {
             continue;
@@ -303,9 +306,20 @@ pub(crate) async fn lay(
             continue;
         };
         crate::vault::mask_lines(&secret, Some(&need.bound));
-        let written = write_new(&root, &need.path, &secret);
-        if let Err(why) = written {
-            return Err(format!("{} cannot be made: {why}", need.path));
+        let mark = write_new(&root, &need.path, &secret)
+            .map_err(|why| format!("{} cannot be made: {why}", need.path))?;
+        laid.insert(need.path.clone(), mark);
+        launch.asked["laid"] = serde_json::json!(laid);
+        let kept = daemon.write(|store| {
+            store
+                .note_laid(&launch.machine, &launch.launch, &launch.asked["laid"])
+                .map(|()| ((), None))
+        });
+        if let Err(error) = kept {
+            eprintln!(
+                "flottille daemon: launch {}: that {} was laid is not kept: {error}",
+                launch.launch, need.path
+            );
         }
     }
     match lacking.is_empty() {
@@ -320,8 +334,8 @@ pub(crate) async fn lay(
 
 /// Writes `text` as the new file `path` of `root`, readable by the user alone: its folders made one
 /// at a time, none of them a link (`travel::folders_inside`) and each opened again from the one
-/// before without following a link, and the file itself never one nor over one.
-fn write_new(root: &Path, path: &str, text: &str) -> Result<(), String> {
+/// before without following a link, and the file itself never one nor over one. Its mark.
+fn write_new(root: &Path, path: &str, text: &str) -> Result<Mark, String> {
     use rustix::fs::{CWD, Mode, OFlags, openat};
     use std::io::Write as _;
     crate::travel::folders_inside(root, path)?;
@@ -345,7 +359,18 @@ fn write_new(root: &Path, path: &str, text: &str) -> Result<(), String> {
     let mut file =
         std::fs::File::from(openat(&dir, name, made, Mode::from_raw_mode(0o600)).map_err(said)?);
     file.write_all(text.as_bytes())
+        .and_then(|()| file.metadata())
+        .map(|meta| mark(&meta))
         .map_err(|error| error.kind().to_string())
+}
+
+/// What tells a file from any other and from itself once changed: its inode, and when that last
+/// changed, in seconds and nanoseconds. Nothing of what it holds.
+type Mark = (u64, i64, i64);
+
+fn mark(meta: &std::fs::Metadata) -> Mark {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
 
 /// The project of this machine `asked` runs in: the one whose repositories are the launch's, by
@@ -1096,7 +1121,8 @@ pub(crate) fn take_settings(
 
 /// Removes the project made for the launch `launch`, which did not start, once nothing uses it:
 /// its agent ended, its workspace removed. Its folder goes with it only when it holds nothing but
-/// what the launch sent: the user may have put their own files there meanwhile.
+/// what the launch sent and what the vault laid for it: the user may have put their own files there
+/// meanwhile, and is told when it is kept.
 pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
     if launch.asked["made"] != true {
         return;
@@ -1112,6 +1138,8 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
     let this = launch.launch.clone();
     let repositories: Vec<String> =
         serde_json::from_value(launch.asked["asked"]["repositories"].clone()).unwrap_or_default();
+    let laid: BTreeMap<String, Mark> =
+        serde_json::from_value(launch.asked["laid"].clone()).unwrap_or_default();
     let workspace = launch.workspace_id;
     tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
@@ -1144,7 +1172,9 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
                 Ok(()) if being_removed() => {
                     Err(projects::Failure::refused(format!("{name} is in use")))
                 }
-                Ok(()) => taken_away(&daemon, &name, &folder, &machine, &repositories).await,
+                Ok(()) => {
+                    taken_away(&daemon, &name, &folder, &machine, (&repositories, &laid)).await
+                }
                 Err(failure) => Err(failure),
             };
             match taken {
@@ -1183,24 +1213,40 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
 const LEFT: &str = ".flottille-removed-";
 
 /// Removes the project `name` made in `folder` for a launch of `machine` that brought
-/// `repositories`, once unused. Its folder is renamed beside itself ([`LEFT`]) and given, to be
+/// `came`, once unused. Its folder is renamed beside itself ([`LEFT`]) and given, to be
 /// deleted: its name is free at once, whatever that takes. One that holds anything else than what
-/// came is left where it is, and none is given.
+/// came is left where it is, which the user is told, and none is given.
 async fn taken_away(
     daemon: &Daemon,
     name: &str,
     folder: &Path,
     machine: &str,
-    repositories: &[String],
+    came: Came<'_>,
 ) -> Result<Option<PathBuf>, projects::Failure> {
-    let left = set_aside(folder, repositories)
+    let aside = set_aside(folder, came)
         .await
         .map_err(|why| projects::Failure::new("unavailable", why))?;
+    let left = match &aside {
+        Aside::Renamed(left) => Some(left.clone()),
+        Aside::Gone | Aside::Kept(..) => None,
+    };
     if let Err(failure) = projects::unmake_travelled(daemon, name, folder, machine) {
         if let Some(left) = &left {
             let _ = std::fs::rename(left, folder);
         }
         return Err(failure);
+    }
+    // Said once the project is forgotten: until then it is tried again.
+    if let Aside::Kept(at, found) = aside {
+        eprintln!(
+            "flottille daemon: {} is left where it is, it holds more than what a launch sent: \
+             {found}",
+            at.display()
+        );
+        let _ = daemon.emit(
+            "project.folder_kept",
+            serde_json::json!({"project": name, "folder": at, "found": found}),
+        );
     }
     // Kept only now that nothing of the user's is in it, so that it is deleted wherever it is,
     // after a restart too.
@@ -1215,46 +1261,57 @@ async fn taken_away(
     Ok(left)
 }
 
-/// Renames `folder` when it holds nothing but the `repositories` that came. Looked at again once
-/// renamed: a file put there meanwhile takes it back.
-async fn set_aside(folder: &Path, repositories: &[String]) -> Result<Option<PathBuf>, String> {
-    let kept = |at: &Path, why: String| {
-        eprintln!(
-            "flottille daemon: {} is left where it is, it is not only what a launch sent: {why}",
-            at.display()
-        );
-        Ok(None)
+/// What a launch brought in its project's folder: its repositories, by their paths, and the files
+/// the vault laid for it.
+type Came<'a> = (&'a [String], &'a BTreeMap<String, Mark>);
+
+/// What became of the folder of a project removed.
+enum Aside {
+    /// There was none.
+    Gone,
+    Renamed(PathBuf),
+    /// It is there, for what was found in it.
+    Kept(PathBuf, String),
+}
+
+/// Renames `folder` when it holds nothing but what `came`. Looked at again once renamed: a file put
+/// there meanwhile takes it back.
+async fn set_aside(folder: &Path, came: Came<'_>) -> Result<Aside, String> {
+    // What was found, by its place in the folder.
+    let kept = |at: &Path, looked: &Path, found: String| {
+        let found = found.replace(&format!("{}/", looked.display()), "");
+        Ok(Aside::Kept(at.to_owned(), found))
     };
-    if let Err(why) = only_what_came(folder, repositories).await {
-        return kept(folder, why);
+    if let Err(found) = only_what_came(folder, came).await {
+        return kept(folder, folder, found);
     }
     let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
     let id = flottille_core::agent::new_id().map_err(failed)?;
     let left = folder.with_file_name(format!("{LEFT}{id}"));
     match std::fs::rename(folder, &left) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Aside::Gone),
         renamed => renamed.map_err(failed)?,
     }
-    if let Err(why) = only_what_came(&left, repositories).await {
+    if let Err(found) = only_what_came(&left, came).await {
         return match std::fs::rename(&left, folder) {
-            Ok(()) => kept(folder, why),
-            Err(_) => kept(&left, why),
+            Ok(()) => kept(folder, &left, found),
+            Err(_) => kept(&left, &left, found),
         };
     }
-    Ok(Some(left))
+    Ok(Aside::Renamed(left))
 }
 
-/// Refused, saying what, when `folder` holds anything but the `repositories` a launch brought, as
-/// they came: no file beside them, checked out or not, no branch, no commit, no setting. In doubt,
+/// Refused, naming it, when `folder` holds anything but what `came`: the repositories a launch
+/// brought and the files laid for it, as they came: no file beside them, checked out or not, no branch, no commit, no setting. In doubt,
 /// it is refused.
-async fn only_what_came(folder: &Path, repositories: &[String]) -> Result<(), String> {
-    let (of, paths) = (folder.to_owned(), repositories.to_vec());
+async fn only_what_came(folder: &Path, (repositories, laid): Came<'_>) -> Result<(), String> {
+    let (of, paths, laid) = (folder.to_owned(), repositories.to_vec(), laid.clone());
     let received = git::held::read_in(folder, Class::Read, move || {
         let mut received = Vec::new();
         if std::fs::symlink_metadata(&of).is_ok_and(|meta| meta.is_symlink()) {
-            return Err(format!("{} is a link", of.display()));
+            return Err("a link".to_owned());
         }
-        repositories_in(&of, Path::new(""), &paths, &mut received)?;
+        repositories_in(&of, Path::new(""), (&paths, &laid), &mut received)?;
         Ok(received)
     })
     .await??;
@@ -1265,7 +1322,7 @@ async fn only_what_came(folder: &Path, repositories: &[String]) -> Result<(), St
             .lines()
             .find(|name| !name.starts_with("refs/flottille/incoming/"))
         {
-            return Err(format!("{} has {other}", repository.display()));
+            return Err(repository.join(".git").join(other).display().to_string());
         }
         // What git makes of a new repository here, the user's template with it.
         let new = tempfile::tempdir().map_err(|error| format!("cannot make a folder: {error}"))?;
@@ -1279,17 +1336,19 @@ async fn only_what_came(folder: &Path, repositories: &[String]) -> Result<(), St
     Ok(())
 }
 
-/// Finds the `repositories` that are in the folder `at` of `root`, refusing whatever else is there.
+/// Finds the repositories of what `came` that are in the folder `at` of `root`, refusing whatever
+/// else is there: a file laid that was changed since too.
 fn repositories_in(
     root: &Path,
     at: &Path,
-    repositories: &[String],
+    came: Came<'_>,
     received: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let folder = match at.as_os_str().is_empty() {
         true => root.to_owned(),
         false => root.join(at),
     };
+    let (repositories, laid) = came;
     // `.` is the project's folder itself.
     let paths = || {
         repositories
@@ -1300,10 +1359,20 @@ fn repositories_in(
         let inside = at.join(&name);
         if kind.is_dir() && name == ".git" && paths().any(|path| path == at) {
             received.push(folder.clone());
-        } else if kind.is_dir() && paths().any(|path| path.starts_with(&inside)) {
-            repositories_in(root, &inside, repositories, received)?;
+        } else if kind.is_dir()
+            && paths()
+                .chain(laid.keys().map(Path::new))
+                .any(|path| path.starts_with(&inside))
+        {
+            repositories_in(root, &inside, came, received)?;
         } else {
-            return Err(format!("it holds {}", path.display()));
+            let as_laid = inside.to_str().and_then(|path| laid.get(path));
+            let now = std::fs::symlink_metadata(&path)
+                .map(|meta| mark(&meta))
+                .ok();
+            if as_laid.is_none() || as_laid != now.as_ref() {
+                return Err(path.display().to_string());
+            }
         }
     }
     Ok(())
@@ -1350,7 +1419,7 @@ fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), String> {
             _ => false,
         };
         if !same {
-            return Err(format!("it holds {}", path.display()));
+            return Err(path.display().to_string());
         }
     }
     Ok(())
@@ -1440,5 +1509,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&laid).unwrap(), "theirs");
         let mode = std::fs::metadata(&laid).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+
+    #[test]
+    fn a_file_the_vault_laid_and_the_user_changed_since_is_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let laid = BTreeMap::from([(
+            "conf/.env".to_owned(),
+            write_new(&root, "conf/.env", "A=1\n").unwrap(),
+        )]);
+        let look = || repositories_in(&root, Path::new(""), (&[], &laid), &mut Vec::new());
+        assert_eq!(look(), Ok(()));
+
+        // The clock that dates files moves by steps of a few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(root.join("conf/.env"), "A=2\n").unwrap();
+
+        let theirs = root.join("conf/.env").display().to_string();
+        assert_eq!(look(), Err(theirs));
     }
 }
