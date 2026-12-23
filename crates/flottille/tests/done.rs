@@ -486,7 +486,7 @@ fn a_source_that_cannot_be_read_is_said() {
             .unwrap()
             .to_owned()
     };
-    assert!(why("Pull requests").contains("502"), "{answer:#}");
+    assert_eq!(why("Pull requests"), "GitHub did not answer (502)");
     assert!(!why("Commits").is_empty());
     // One reason for two sources is said once.
     assert!(why("Tickets, time logged").contains("no tracker key"));

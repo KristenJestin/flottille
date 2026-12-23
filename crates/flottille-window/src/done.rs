@@ -236,13 +236,32 @@ impl Line {
     }
 
     /// Its title: a ticket's own line says its key with it.
-    fn title(&self) -> String {
+    /// Under its ticket's own heading (`by_ticket`), what happened to it rather than its title.
+    fn title(&self, by_ticket: bool) -> String {
+        if by_ticket && self.is_of_ticket() {
+            let to = self
+                .detail
+                .as_deref()
+                .and_then(|said| said.rsplit_once(" → "));
+            return match (self.kind.as_str(), to, self.seconds) {
+                ("ticket_closed", ..) => "Closed".to_owned(),
+                ("ticket_moved", Some((_, to)), _) => format!("Moved to {to}"),
+                ("ticket_moved", None, _) => "Moved".to_owned(),
+                (_, _, Some(seconds)) => format!("{} logged", span(seconds)),
+                (_, _, None) => kind_said(&self.kind).to_owned(),
+            };
+        }
         match (&self.ticket, self.kind.as_str()) {
             (Some(ticket), "ticket_closed" | "ticket_moved" | "time") => {
                 format!("{ticket} {}", self.what)
             }
             _ => self.what.clone(),
         }
+    }
+
+    /// What happened to a ticket itself: its title is the ticket's.
+    fn is_of_ticket(&self) -> bool {
+        self.ticket.is_some() && (self.is_move() || self.kind == "time")
     }
 
     /// A ticket's change of status, which its line says whole.
@@ -252,13 +271,16 @@ impl Line {
 
     /// What it is, whose and where, in one line.
     fn facts(&self, by_ticket: bool, several: bool) -> String {
-        let mut facts = vec![kind_said(&self.kind).to_owned()];
+        let mut facts = Vec::new();
         if by_ticket {
-            facts.insert(0, date_said(&self.day));
+            facts.push(date_said(&self.day));
         }
-        facts.extend(self.seconds.map(span));
-        if self.is_move() {
-            facts.extend(self.detail.clone());
+        if !by_ticket || !self.is_of_ticket() {
+            facts.push(kind_said(&self.kind).to_owned());
+            facts.extend(self.seconds.map(span));
+            if self.is_move() {
+                facts.extend(self.detail.clone());
+            }
         }
         match (&self.who, self.kind.as_str()) {
             (Some(who), _) => facts.push(who.clone()),
@@ -632,9 +654,8 @@ impl DoneTab {
             .map(|group| group.group.clone())
             .collect();
         keys.extend(gone);
-        let is_day = |key: &String| key.len() == 10 && !key.contains('/');
-        if keys.iter().all(is_day) {
-            keys.sort();
+        if keys.iter().all(|key| is_day(key)) {
+            keys.sort_by(|a, b| b.cmp(a));
         }
         self.rows.sync(keys, lines, now, reduce);
         self.tidy_at = Some(now + PANEL);
@@ -788,13 +809,27 @@ impl DoneTab {
                 Some(name) if *name != key => name.clone(),
                 _ => date_said(&key),
             };
+            // A heading is in capitals: only the ticket's key is, its title is read as written.
+            let of_ticket = key.split_once('/').and_then(|(_, ticket)| {
+                let title = name.strip_prefix(ticket)?.trim();
+                (!title.is_empty()).then(|| (ticket.to_owned(), title.to_owned()))
+            });
+            let (name, title) = match of_ticket {
+                Some((ticket, title)) => (ticket, Some(title)),
+                None => (name, None),
+            };
             let this = cx.entity().downgrade();
             let toggled = key.clone();
             let mut group = Group::new(
                 ElementId::Name(format!("done-group-{key}").into()),
                 name,
                 count,
-            );
+            )
+            // One height with a button at its end or none.
+            .header_height(px(36.));
+            if let Some(title) = title {
+                group = group.sentence(title);
+            }
             let page = groups.iter().find(|of| of.key == key);
             if let Some(url) = page.and_then(|page| page.url.clone()) {
                 let shell = (*self.shell).clone();
@@ -836,7 +871,7 @@ impl DoneTab {
     fn row(&self, id: &str, line: &Line, several: bool, cx: &App) -> ListRow {
         let mut row = ListRow::new(
             ElementId::Name(format!("done-line-{id}").into()),
-            line.title(),
+            line.title(self.choice.by_ticket),
         )
         .line(line.facts(self.choice.by_ticket, several));
         if let Some(detail) = line.detail.as_ref().filter(|_| !line.is_move()) {
@@ -892,6 +927,11 @@ fn people_of(answer: &Value) -> Vec<Person> {
     people
 }
 
+/// Whether a group's key is a day (`2026-12-14`), not a ticket's (`app/#3`) nor none.
+fn is_day(key: &str) -> bool {
+    key.len() == 10 && !key.contains('/')
+}
+
 impl Answer {
     fn of(value: &Value) -> Answer {
         let text = |key: &str| {
@@ -903,28 +943,33 @@ impl Answer {
             .as_array()
             .is_some_and(|projects| projects.len() > 1);
         let groups = value["groups"].as_array().into_iter().flatten();
+        let mut groups: Vec<Lines> = groups
+            .map(|group| {
+                let text = |key: &str| group[key].as_str().map(str::to_owned);
+                let lines = group["lines"].as_array().into_iter().flatten();
+                Lines {
+                    key: text("key").unwrap_or_default(),
+                    name: text("name").unwrap_or_default(),
+                    url: text("url"),
+                    lines: lines
+                        .map(|line| {
+                            let id = line["id"].as_str().unwrap_or_default().to_owned();
+                            (id, Rc::new(Line::of(line)))
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        // The newest day first: what was done today is what one looks for.
+        if groups.iter().all(|group| is_day(&group.key)) {
+            groups.reverse();
+        }
         Answer {
             said: text("said"),
             nothing: text("nothing"),
             missing: missing(value, several),
             markdown: value["markdown"].as_str().unwrap_or_default().to_owned(),
-            groups: groups
-                .map(|group| {
-                    let text = |key: &str| group[key].as_str().map(str::to_owned);
-                    let lines = group["lines"].as_array().into_iter().flatten();
-                    Lines {
-                        key: text("key").unwrap_or_default(),
-                        name: text("name").unwrap_or_default(),
-                        url: text("url"),
-                        lines: lines
-                            .map(|line| {
-                                let id = line["id"].as_str().unwrap_or_default().to_owned();
-                                (id, Rc::new(Line::of(line)))
-                            })
-                            .collect(),
-                    }
-                })
-                .collect(),
+            groups,
             several,
         }
     }

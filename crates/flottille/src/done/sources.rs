@@ -57,6 +57,23 @@ pub(super) async fn of_project(
     part
 }
 
+/// A forge's own failure in plain words (`GitHub did not answer (502)`); any other as it is.
+fn plain(why: String) -> String {
+    let forge = match why.split(' ').next() {
+        Some("gh") => "GitHub",
+        Some("bkt") => "Bitbucket",
+        _ => return why,
+    };
+    let code = why
+        .split_once("HTTP ")
+        .and_then(|(_, rest)| rest.get(..3))
+        .filter(|code| code.starts_with('5') && code.bytes().all(|b| b.is_ascii_digit()));
+    match code {
+        Some(code) => format!("{forge} did not answer ({code})"),
+        None => why,
+    }
+}
+
 impl Part {
     /// What the source `key` of `project`, said as `source`, gave.
     fn take(&mut self, project: &str, key: &str, source: &str, read: Result<Read, String>) {
@@ -68,7 +85,9 @@ impl Part {
             key,
         };
         match read {
-            Err(why) => self.not_read.push(not_read(why, Some(key.to_owned()))),
+            Err(why) => self
+                .not_read
+                .push(not_read(plain(why), Some(key.to_owned()))),
             Ok(read) => {
                 self.lines.extend(read.lines);
                 self.people.extend(read.people);

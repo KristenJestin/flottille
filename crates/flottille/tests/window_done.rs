@@ -223,10 +223,33 @@ fn its_period_its_person_and_its_grouping_are_chosen(cx: &mut TestAppContext) {
     shows(
         &shell,
         cx,
-        "done-group-app/#3-title",
-        "#3 Export the invoices",
+        "done-group-app/#3-sentence",
+        "Export the invoices",
     );
+    // The key alone is in the capitals of a heading.
+    shows(&shell, cx, "done-group-app/#3-title", "#3");
     shows(&shell, cx, "done-group--title", "No ticket");
+
+    // Under it, a line says what happened, not the ticket's title again.
+    let answer = user
+        .call("done.show", json!({"project": "app", "by_ticket": true}))
+        .unwrap();
+    let lines = answer["groups"][0]["lines"].as_array().unwrap();
+    let closed = lines
+        .iter()
+        .find(|line| line["kind"] == "ticket_closed")
+        .unwrap();
+    let closed = format!("done-line-{}", closed["id"].as_str().unwrap());
+    // A line that changes group is in both while it moves.
+    settle(cx);
+    shows(&shell, cx, &closed, "Closed");
+    let said = label(cx, &closed).unwrap();
+    assert!(!said.contains("Export the invoices"), "{said}");
+    // The headings are as tall with a button at their end or none.
+    let height = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.try_find(id.to_owned()).unwrap().bounds().size.height)
+    };
+    assert_eq!(height(cx, "done-group-app/#3"), height(cx, "done-group-"));
 
     // Two dates: the fields unfold, and what they say is read once both are whole.
     click(&shell, cx, "done-period-dates");
@@ -268,6 +291,24 @@ fn tab(
         let page = shell.main().read(cx).project_page().unwrap().read(cx);
         page.done().clone()
     })
+}
+
+#[gpui_kit::test]
+fn the_newest_day_is_first(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    click(&shell, cx, "done-period-14");
+    shows(&shell, cx, &row(13), "#13");
+    settle(cx);
+    let top = |cx: &mut VisualTestContext, number: u64| {
+        cx.update(|window, _| window.try_find(row(number)).unwrap().bounds().origin.y)
+    };
+    assert!(top(cx, 12) < top(cx, 13), "yesterday's before last week's");
+    // What is copied keeps the order of time.
+    click(&shell, cx, "done-copy");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let copied = copied.expect("copied");
+    assert!(copied.find("#13").unwrap() < copied.find("#12").unwrap());
 }
 
 #[gpui_kit::test]
@@ -339,8 +380,8 @@ fn a_long_list_is_drawn_fifty_lines_at_a_time(cx: &mut TestAppContext) {
         long["pulls"]["acme/app"][format!("work-{number}")] = json!({"number": number,
             "title": format!("Work {number}"), "state": "MERGED", "isDraft": false,
             "baseRefName": "main", "url": format!("https://github.com/acme/app/pull/{number}"),
-            "author": {"login": "maya"}, "mergedBy": {"login": "kim"}, "mergedAt": ago(30),
-            "updatedAt": ago(30), "body": ""});
+            "author": {"login": "maya"}, "mergedBy": {"login": "kim"}, "mergedAt": ago(2),
+            "updatedAt": ago(2), "body": ""});
     }
     user.gh_script(long);
     let (shell, cx) = done_tab(&user, cx);
@@ -350,7 +391,9 @@ fn a_long_list_is_drawn_fifty_lines_at_a_time(cx: &mut TestAppContext) {
             .filter(|number| present(cx, &row(*number)))
             .count()
     };
-    assert_eq!(drawn(cx), flottille_window::done::PAGE);
+    // The page's others: #12, its ticket and the first commit, by the hour they fall in.
+    let page = flottille_window::done::PAGE;
+    assert!((page - 3..=page).contains(&drawn(cx)), "{}", drawn(cx));
     cx.simulate_resize(size(px(1280.), px(6000.)));
     click(&shell, cx, "done-more");
     until(&shell, cx, "all of them", |cx| drawn(cx) == 80);
@@ -416,13 +459,8 @@ fn what_could_not_be_read_is_said_in_the_tab(cx: &mut TestAppContext) {
     script["fail"] = json!({"acme/app": "HTTP 502: Bad Gateway"});
     user.gh_script(script);
     let (shell, cx) = done_tab(&user, cx);
-    shows(
-        &shell,
-        cx,
-        "done-missing",
-        "Pull requests: gh pr list failed",
-    );
-    shows(&shell, cx, "done-missing", "502");
+    shows(&shell, cx, "done-missing", "Pull requests");
+    shows(&shell, cx, "done-missing", "GitHub did not answer (502)");
     // Nothing found is not nothing done, and no total says it twice.
     shows(
         &shell,
