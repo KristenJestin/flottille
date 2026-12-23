@@ -27,7 +27,7 @@ use crate::mcp::{Grant, Outcome, arguments, workspace_named};
 use crate::place::{Place, Resolved};
 use crate::projects::{self, Failure};
 use crate::tree::Relation;
-use crate::workspaces::took_said;
+use crate::workspaces::{Checkouts, took_said};
 
 /// The tools of this module.
 pub const TOOLS: [&str; 6] = [
@@ -870,7 +870,7 @@ pub async fn removal_states(
     let workspace = daemon
         .read(|store| store.workspace(&place.project, &name))
         .ok()??;
-    crate::workspaces::states(&workspace).await.ok()
+    crate::workspaces::states(daemon, &workspace).await.ok()
 }
 
 /// The losses the user's answer to discard covers: what removing the workspace loses now, once
@@ -2365,15 +2365,18 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
         );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(numbered_again(&workspace))
+    // Judged where the project is now, nothing read of where it was: the card reads that.
+    let project = projects::load_project(daemon, &workspace.project).ok();
+    let checkouts = Checkouts::now(&workspace, project.as_ref());
+    Some(numbered_again(&workspace, &checkouts))
 }
 
 /// A setup step a call plays: its number, the step, and the arguments its values froze.
 pub type Played = (usize, SetupStep, Vec<String>);
 
 /// The steps resuming a workspace does again, numbered from 1.
-fn numbered_again(workspace: &Workspace) -> Vec<Played> {
-    again(workspace)
+fn numbered_again(workspace: &Workspace, checkouts: &Checkouts) -> Vec<Played> {
+    again(workspace, checkouts)
         .into_iter()
         .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
         .enumerate()
@@ -2417,8 +2420,8 @@ fn numbered(steps: &[Played]) -> Vec<String> {
 
 /// The steps of a workspace that resuming it does again: those not done, and the done ones whose
 /// result is gone. Its worktrees are left out: they are no step of the setup.
-fn again(workspace: &Workspace) -> Vec<&Step> {
-    let redone = crate::workspaces::done_but_missing(workspace);
+fn again<'a>(workspace: &'a Workspace, checkouts: &Checkouts) -> Vec<&'a Step> {
+    let redone = crate::workspaces::done_but_missing(workspace, checkouts);
     workspace
         .steps
         .iter()
@@ -2575,7 +2578,8 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again = numbered_again(&workspace);
+                    let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
+                    let again = numbered_again(&workspace, &checkouts);
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
