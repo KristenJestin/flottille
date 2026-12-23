@@ -330,7 +330,23 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     crate::extensions::typed(daemon, &agent, &asked.message).await
             {
                 let after = daemon.read(Store::last_seq)?;
-                let done = running.await?;
+                // Sent again under its id, it is taken once, as any message is.
+                if let Some(id) = &asked.delivery
+                    && !daemon.write(|store| {
+                        let taken = store.take_command(&agent.id, id, asked.message.trim())?;
+                        Ok((taken, None::<flottille_core::protocol::Event>))
+                    })?
+                {
+                    return Ok(json!({"agent": agent.to_json(), "after": after, "delivery": id}));
+                }
+                let done = running.await;
+                if let (Err(_), Some(id)) = (&done, &asked.delivery) {
+                    daemon.write(|store| {
+                        store.give_command_back(&agent.id, id)?;
+                        Ok(((), None::<flottille_core::protocol::Event>))
+                    })?;
+                }
+                let done = done?;
                 return Ok(
                     json!({"agent": agent.to_json(), "after": after, "delivery": null,
                     "command": done}),

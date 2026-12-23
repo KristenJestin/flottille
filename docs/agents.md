@@ -1308,7 +1308,8 @@ is the only thing that wakes an agent.
   agent", and left as it was.
 - States: `queued`, `sending` (in a prompt), `sent`, `superseded` (its agent ended first),
   `withdrawn` (the user took it back before the agent read it). Each move is an event
-  (`delivery.*`, `docs/events.md`).
+  (`delivery.*`, `docs/events.md`). An extension's command sent with an id is kept as one of the
+  kind `command`, `sent` at once with no event: no agent reads it, and its id runs it once.
 
 A child that ends a turn without reporting, with nothing to wait for (no request, no question
 held, no child of its own that still runs), is reminded once (`reminder`); after a second such turn its parent is told it went idle

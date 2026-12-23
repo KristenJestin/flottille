@@ -4385,6 +4385,26 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
+    /// agent reads. `false` when one of its id was stored already.
+    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
+        let taken = self.connection.execute(
+            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
+             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
+            params![id, agent, command, now_ms()],
+        )?;
+        Ok(taken > 0)
+    }
+
+    /// Gives `id` back: its command was refused, and nothing was done.
+    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
+            params![id, agent],
+        )?;
+        Ok(())
+    }
+
     /// The agent's deliveries in one state, oldest first.
     pub fn deliveries(&self, agent: &str, state: &str) -> Result<Vec<Delivery>> {
         let mut statement = self.connection.prepare_cached(&format!(
