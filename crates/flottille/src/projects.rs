@@ -2060,9 +2060,15 @@ fn lay_travelled(
     Ok(())
 }
 
+/// How the name of a folder starts that was a project's `unmake_travelled` removed, until it is
+/// deleted.
+pub const LEFT: &str = ".flottille-removed-";
+
 /// Removes the project `name` Flottille made in `folder` for a launch of `from` that did not
 /// start: its file and its folder, which hold nothing but what that launch sent. Only while it is
-/// still that machine's, and nothing else of this machine uses it: no agent, no workspace.
+/// still that machine's, and nothing else of this machine uses it: no agent, no workspace. The
+/// folder is renamed beside itself ([`LEFT`]), for `travelled::remove_left` to delete: git may
+/// still write in it, and its name is free at once, whatever its deletion takes.
 pub fn unmake_travelled(
     daemon: &Daemon,
     name: &str,
@@ -2080,17 +2086,21 @@ pub fn unmake_travelled(
     if !live_agents(daemon, name)?.is_empty() || !workspaces_of(daemon, name)?.is_empty() {
         return Err(Failure::refused(format!("{name} is in use")));
     }
-    projects.registry.remove(name)?;
-    let removed = std::fs::remove_dir_all(folder);
-    announce_edits(daemon, projects)?;
-    if let Err(error) = removed
+    let unavailable = |error: std::io::Error| {
+        Failure::new("unavailable", format!("{}: {error}", folder.display()))
+    };
+    let id = flottille_core::agent::new_id().map_err(unavailable)?;
+    let left = folder.with_file_name(format!("{LEFT}{id}"));
+    if let Err(error) = std::fs::rename(folder, &left)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        return Err(Failure::new(
-            "unavailable",
-            format!("{}: {error}", folder.display()),
-        ));
+        return Err(unavailable(error));
     }
+    if let Err(error) = projects.registry.remove(name) {
+        let _ = std::fs::rename(&left, folder);
+        return Err(error.into());
+    }
+    announce_edits(daemon, projects)?;
     eprintln!(
         "flottille daemon: project {name}, made for a launch of {from} that did not start, removed"
     );

@@ -115,6 +115,7 @@ pub(crate) fn runner_user() -> User {
     let unsettled = user.path("unsettled");
     let cut_answer = user.path("cut-answer");
     let held_play = user.path("held-play");
+    let held_state = user.path("held-state");
     let kept_full = user.path("kept-full");
     let no_tree_mode = user.path("no-tree-mode");
     let user = user
@@ -147,6 +148,10 @@ pub(crate) fn runner_user() -> User {
             cut_answer.to_str().unwrap(),
         )
         .with_env("FLOTTILLE_TEST_HELD_PLAY_FILE", held_play.to_str().unwrap())
+        .with_env(
+            "FLOTTILLE_TEST_HELD_STATE_FILE",
+            held_state.to_str().unwrap(),
+        )
         .with_env("FLOTTILLE_TEST_KEPT_FULL_FILE", kept_full.to_str().unwrap())
         .with_env(
             "FLOTTILLE_TEST_NO_TREE_MODE_FILE",

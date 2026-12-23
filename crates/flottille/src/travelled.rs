@@ -3,7 +3,9 @@
 //! makes it, its repositories cloned from what the caller sends, never from their remotes; and
 //! the settings of the caller's project travel with each launch to a project Flottille made.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flottille_core::project::{Project, valid_name};
 use flottille_link::{LaunchAsk, RepositoryIdentity};
@@ -1094,7 +1096,7 @@ pub(crate) fn take_settings(
 
 /// Removes the project made for the launch `launch`, which did not start, once nothing uses it:
 /// its agent ended, its workspace removed.
-pub(crate) fn unmake(daemon: &std::sync::Arc<Daemon>, launch: &flottille_core::store::Launch) {
+pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
     if launch.asked["made"] != true {
         return;
     }
@@ -1130,7 +1132,17 @@ pub(crate) fn unmake(daemon: &std::sync::Arc<Daemon>, launch: &flottille_core::s
                 return;
             }
             match projects::unmake_travelled(&daemon, &name, &folder, &machine) {
-                Ok(()) => return,
+                Ok(()) => {
+                    drop(making);
+                    let root = folder.parent().unwrap_or(&folder).to_owned();
+                    if let Err(why) = delete_left(&daemon, root).await {
+                        eprintln!(
+                            "flottille daemon: the folder of the project {name}, made for launch \
+                             {this}, is not deleted yet, and is tried again: {why}"
+                        );
+                    }
+                    return;
+                }
                 Err(failure)
                     if failure.message.ends_with("is in use")
                         && tokio::time::Instant::now() < deadline =>
@@ -1148,6 +1160,57 @@ pub(crate) fn unmake(daemon: &std::sync::Arc<Daemon>, launch: &flottille_core::s
             }
         }
     });
+}
+
+/// The folders that hold projects removed and not deleted yet (`projects::LEFT`); none known until
+/// the first sweep since this daemon started, which looks where the projects are made now.
+static LEFT_IN: Mutex<Option<BTreeSet<PathBuf>>> = Mutex::new(None);
+
+/// Deletes again, from the sweep, what is left of the projects removed (`unmake`).
+pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
+    for root in left_in(daemon, std::mem::take) {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { delete_left(&daemon, root).await });
+    }
+}
+
+fn left_in<T>(daemon: &Daemon, with: impl FnOnce(&mut BTreeSet<PathBuf>) -> T) -> T {
+    let mut left = LEFT_IN.lock().unwrap();
+    with(left.get_or_insert_with(|| BTreeSet::from([folder_for_others(daemon)])))
+}
+
+/// Deletes what is left in `root` of the projects removed: kept for the next sweep when it cannot.
+async fn delete_left(daemon: &Daemon, root: PathBuf) -> Result<(), String> {
+    let of = root.clone();
+    let deleted = git::held::read_in(&root, Class::Work, move || {
+        let entries = match std::fs::read_dir(&of) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", of.display())),
+        };
+        let mut kept = Ok(());
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(projects::LEFT)
+            {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir_all(entry.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                kept = Err(format!("{}: {error}", entry.path().display()));
+            }
+        }
+        kept
+    })
+    .await
+    .and_then(|deleted| deleted);
+    if deleted.is_err() {
+        left_in(daemon, |left| left.insert(root));
+    }
+    deleted
 }
 
 #[cfg(test)]

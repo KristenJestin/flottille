@@ -196,6 +196,8 @@ pub enum LaunchFilter<'a> {
     Request(u64),
     /// Those with no agent yet, asked before then.
     Unplaced(u64),
+    /// Those whose agent is still to be stopped, its stop dropped while its machine was away.
+    Unstopped,
 }
 
 /// A run's process recorded while it runs (`run_processes`), what a daemon started after a crash
@@ -5527,8 +5529,9 @@ impl Store {
         machine: Option<&str>,
         filter: LaunchFilter<'_>,
     ) -> Result<Vec<Launch>> {
+        let unstopped = matches!(filter, LaunchFilter::Unstopped);
         let (launch, agent, request, agents, unplaced) = match filter {
-            LaunchFilter::All => (None, None, None, None, None),
+            LaunchFilter::All | LaunchFilter::Unstopped => (None, None, None, None, None),
             LaunchFilter::Named(launch) => (Some(launch), None, None, None, None),
             LaunchFilter::Agent(agent) => (None, Some(agent), None, None, None),
             LaunchFilter::Agents(agents) => {
@@ -5544,10 +5547,13 @@ impl Store {
              WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND (?3 IS NULL OR launch = ?3) \
              AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) \
              AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) \
-             AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) ORDER BY at, launch",
+             AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) \
+             AND (NOT ?8 OR json_type(asked, '$.unstopped') = 'object') ORDER BY at, launch",
         )?;
         let rows = statement.query_map(
-            params![way, machine, launch, agent, request, agents, unplaced],
+            params![
+                way, machine, launch, agent, request, agents, unplaced, unstopped
+            ],
             |row| {
                 Ok((
                     Launch {
@@ -14009,6 +14015,40 @@ mod tests {
         let machine = a_launch_out("started").machine;
         store.answered_launch(&machine, "running", 42).unwrap();
         assert_eq!(names(&store), [("running".to_owned(), json!(42))]);
+    }
+
+    #[test]
+    fn the_launches_that_wait_for_a_stop_are_read_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        for launch in ["running", "over", "stopped-since", "to-stop"] {
+            store
+                .record_launch(&Launch {
+                    launch: launch.into(),
+                    ..a_launch_out("ended")
+                })
+                .unwrap();
+        }
+        let machine = a_launch_out("ended").machine;
+        let args = json!({"agent_id": "there", "why": "parent-stopped"});
+        for (launch, value) in [
+            ("stopped-since", &args),
+            ("stopped-since", &Value::Null),
+            ("to-stop", &args),
+        ] {
+            store
+                .note_launch(&machine, launch, "unstopped", value)
+                .unwrap();
+        }
+
+        let waiting = store
+            .launches("out", Some(&machine), LaunchFilter::Unstopped)
+            .unwrap();
+
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(waiting[0].launch, "to-stop");
+        assert_eq!(waiting[0].asked["unstopped"], args);
+        let elsewhere = store.launches("out", Some("another"), LaunchFilter::Unstopped);
+        assert_eq!(elsewhere.unwrap(), []);
     }
 
     fn state_out(store: &Store) -> String {

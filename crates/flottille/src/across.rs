@@ -124,7 +124,8 @@ fn playing_slow_deliver() -> bool {
 }
 
 /// Whether a test has the link cut at `point` of the next call: `before` it is played, `during`
-/// it, or `after`, before it is answered. In a test build, once each time the file
+/// it, or `after`, before it is answered; `late`, a launch's place is played once what became of it
+/// is asked (`HELD_STATE`). In a test build, once each time the file
 /// `FLOTTILLE_TEST_CUT_ANSWER_FILE` names is made, which holds the point and which it removes.
 fn cutting(point: &str) -> bool {
     cfg!(debug_assertions)
@@ -3358,13 +3359,10 @@ fn unstopped(daemon: &Daemon, outgoing: &Outgoing) {
 /// Keeps again, for the machine `machine`, linked now, the stops dropped while it was away.
 pub(crate) fn stops_again(daemon: &Arc<Daemon>, machine: &str) {
     for launch in daemon
-        .read(|store| store.launches("out", Some(machine), LaunchFilter::All))
+        .read(|store| store.launches("out", Some(machine), LaunchFilter::Unstopped))
         .unwrap_or_default()
     {
         let args = &launch.asked["unstopped"];
-        if !args.is_object() {
-            continue;
-        }
         match keep_stop(daemon, &launch, &machine_name(daemon, &launch), args) {
             Ok(()) => {
                 let _ = daemon.write(|store| {
@@ -4993,6 +4991,12 @@ pub(crate) async fn placed_once(
         cut(remote, from);
         return None;
     }
+    if cutting("late") {
+        cut(remote, from);
+        while !hold_file(HELD_STATE).is_some_and(|file| file.with_extension("reached").exists()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     let answer = once(daemon, remote, from, asked, true, play).await;
     if cutting("after") {
         cut(remote, from);
@@ -5102,9 +5106,25 @@ async fn held_playing(remote: &Remote, from: &PublicKey) {
     if cutting("during") {
         cut(remote, from);
     }
-    if cfg!(debug_assertions)
-        && let Some(file) =
-            std::env::var_os("FLOTTILLE_TEST_HELD_PLAY_FILE").map(std::path::PathBuf::from)
+    held_while("FLOTTILLE_TEST_HELD_PLAY_FILE").await;
+}
+
+/// The variable naming the file that holds the answer to what became of a call, once this machine
+/// looked whether it is played.
+const HELD_STATE: &str = "FLOTTILLE_TEST_HELD_STATE_FILE";
+
+/// The file the variable `name` names, in a test build.
+fn hold_file(name: &str) -> Option<std::path::PathBuf> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os(name))
+        .flatten()
+        .map(std::path::PathBuf::from)
+}
+
+/// In a test build, waits while the file the variable `name` names exists, `<file>.reached` saying
+/// it does.
+async fn held_while(name: &str) {
+    if let Some(file) = hold_file(name)
         && file.exists()
     {
         let _ = std::fs::write(file.with_extension("reached"), "");
@@ -5179,20 +5199,28 @@ async fn states_here(
                 .into());
         }
         let key = (format!("{caller}@{}", hex(from.as_bytes())), id);
-        let running = {
-            let playing = PLAYING.lock().unwrap();
-            let running = playing.contains_key(&key);
-            if running {
-                ASKED_WHILE_PLAYED.lock().unwrap().insert(key.clone());
-            }
-            running
+        let recorded = || {
+            daemon
+                .write(|store| store.call_state(&key.0, &key.1).map(|known| (known, None)))
+                .map_err(|error| Refused::Now(error.to_string()))
         };
+        let mut running = is_played(&key);
+        let mut known = None;
+        if !running {
+            held_while(HELD_STATE).await;
+            known = recorded()?;
+            // It may have started since that look, or ended since: only one that is recorded with
+            // no answer and is not played was stopped.
+            if known.is_none() {
+                running = is_played(&key);
+                if !running {
+                    known = recorded()?;
+                }
+            }
+        }
         let state = if running {
             json!({"state": "running"})
         } else {
-            let known = daemon
-                .write(|store| store.call_state(&key.0, &key.1).map(|known| (known, None)))
-                .map_err(|error| Refused::Now(error.to_string()))?;
             let answer: Option<Value> =
                 known.map(|answer| serde_json::from_str(&answer).unwrap_or_default());
             let machine = hex(from.as_bytes());
@@ -5242,6 +5270,29 @@ async fn states_here(
     }
     // It knows the launches sent with their code too (`AskedCall::coded`).
     Ok(json!({"calls": states, "launches": !playing_no_tree_mode()}))
+}
+
+/// Whether the call `key` is played now: its machine is then told when it ends.
+fn is_played(key: &(String, String)) -> bool {
+    let playing = PLAYING.lock().unwrap();
+    let played = playing.contains_key(key);
+    if played {
+        ASKED_WHILE_PLAYED.lock().unwrap().insert(key.clone());
+    }
+    played
+}
+
+/// Whether the machine of `launch`, sent here, was told that it never came.
+pub(crate) fn told_never(daemon: &Daemon, launch: &Launch) -> bool {
+    let caller = format!("{}@{}", launch.caller, launch.machine);
+    let answer = daemon
+        .read(|store| store.call_served(&caller, &launch.launch))
+        .ok()
+        .flatten()
+        .flatten();
+    answer
+        .and_then(|answer| serde_json::from_str::<Value>(&answer).ok())
+        .is_some_and(|answer| answer["never"] == true)
 }
 
 /// The launch `id` the machine of key `machine` sent here with its code.
