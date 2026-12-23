@@ -1089,6 +1089,81 @@ fn a_question_answered_mid_turn_stops_waiting_for_the_user_until_it_is_taken_bac
     release(&user);
 }
 
+/// A root whose one question the user answered with `answer`, given back by the turn that took it,
+/// which failed, then taken back: the number of the ask.
+fn given_back_then_taken_back(user: &User, answer: impl Fn(&str, u64) -> Value) -> (String, u64) {
+    let (id, _) = root(
+        user,
+        json!({"turns": [
+            {"when": "go", "do": [ask("Colour?"), {"say": "Asked."}]},
+            {"when": "Red", "error": "Not logged in · Please run /login", "times": 1}
+        ]}),
+    );
+    send(user, &id, "go");
+    eventually("the ask, in the bell", || {
+        open_seqs(user, &id).len() == 1 && in_the_bell(user)
+    });
+    eventually("its turn's end", || state(user, &id) == "idle");
+    let seq = open_seqs(user, &id)[0];
+    let answered = answer(&id, seq);
+    eventually("the answer given back", || {
+        events_of(user, &id, "delivery.given_back") == 1 && state(user, &id) == "idle"
+    });
+    eventually("out of the bell", || !in_the_bell(user));
+
+    user.call(
+        "agent.unqueue",
+        json!({"agent": id, "delivery": answered["delivery"]}),
+    )
+    .unwrap();
+    (id, seq)
+}
+
+fn assert_waits_again(user: &User, id: &str, seq: u64) {
+    assert_eq!(agent(user, |a| a["id"] == id)["waiting_on_answer"], true);
+    let tree = root_of_tree(user, id);
+    assert_eq!(tree["needs_user"], true, "{tree}");
+    assert_eq!(open_seqs(user, id), [seq], "its card is back");
+    eventually("in the bell again", || in_the_bell(user));
+}
+
+#[test]
+fn an_answer_given_back_by_a_failed_turn_then_taken_back_leaves_its_question_waiting() {
+    let user = User::with_fake_agent();
+    let answer = |text: &str, id: &str, seq: u64| {
+        user.call(
+            "agent.answer",
+            json!({"agent": id, "question": seq, "answers": [{"text": text}]}),
+        )
+        .unwrap()
+    };
+    let (id, seq) = given_back_then_taken_back(&user, |id, seq| answer("Red", id, seq));
+    assert_waits_again(&user, &id, seq);
+
+    answer("Blue", &id, seq);
+    // Its login was gone: what waits goes once the user writes to it.
+    send(&user, &id, "Signed in.");
+    eventually("the agent took the second", || {
+        prompts(&user).iter().any(|p| p.contains("Blue"))
+    });
+    eventually("no longer open", || {
+        agent(&user, |a| a["id"] == id)["waiting_on_answer"] == false
+    });
+}
+
+#[test]
+fn a_message_that_answered_given_back_then_taken_back_leaves_its_question_waiting() {
+    let user = User::with_fake_agent();
+    let (id, seq) = given_back_then_taken_back(&user, |id, seq| {
+        user.call(
+            "agent.send",
+            json!({"agent": id, "message": "Red", "seen": [seq]}),
+        )
+        .unwrap()
+    });
+    assert_waits_again(&user, &id, seq);
+}
+
 #[test]
 fn a_question_answered_mid_turn_leaves_the_other_waiting() {
     let user = User::with_fake_agent();

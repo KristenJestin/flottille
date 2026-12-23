@@ -653,9 +653,22 @@ fn not_waiting(daemon: &Daemon, agent: &str, id: &str) -> Failure {
 /// Takes back a message the user wrote to the root while it still waits: the root never reads it.
 /// Checked and written in one transaction, so one the root took first is refused ("already read by
 /// the agent") and left as it was. Its text, and its pictures when `images`, come back, so that the
-/// user can change it and send it again; its picture files go either way.
+/// user can change it and send it again; its picture files go either way. A question it had
+/// answered, before a turn that failed gave it back, waits again.
 pub fn withdraw(daemon: &Daemon, agent: &str, id: &str, images: bool) -> Result<Value, Failure> {
-    let taken = daemon.write(|store| store.withdraw(agent, id))?;
+    let taken = daemon.write(|store| {
+        let (taken, event) = store.withdraw(agent, id)?;
+        if let Some(message) = &taken
+            && crate::tree::waits_without(store, agent, message)?
+        {
+            let change = AgentChange {
+                waiting_on_answer: Some(true),
+                ..AgentChange::default()
+            };
+            store.change_agent(agent, change, None)?;
+        }
+        Ok((taken, event))
+    })?;
     let Some(delivery) = taken else {
         return Err(not_waiting(daemon, agent, id));
     };

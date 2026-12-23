@@ -2982,7 +2982,8 @@ takes them, when the request says `"images": true`, else empty (the picture file
 either way). The check and the withdrawal are one transaction: `refused` with "already read by
 the agent" when the root took the message first (nothing changes), "that message was withdrawn
 already", or for a child; `not-found` when no such message waits for the agent. Only the user's
-messages (`kind` `user`) can be taken back.
+messages (`kind` `user`) can be taken back. A question the message had answered, before a turn that
+failed gave it back, waits again (`waiting_on_answer`, `questions`, the bell).
 
 #### `agent.send_now`
 

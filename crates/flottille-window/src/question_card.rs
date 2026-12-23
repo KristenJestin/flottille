@@ -22,6 +22,8 @@ use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use flottille_core::question::{Answer, Question};
+use gpui_design_system::color::mix;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Block, Button, Card, ChoiceRow, Dots, Field, Icon, ScrollArea, Toast, Type as _, changing,
     fade, hoverable, icon, look, palette, presence, pressable, quoted_title, sliding, space,
@@ -1218,25 +1220,28 @@ pub(crate) fn heading(prefix: &str, part: &str, said: String) -> impl IntoElemen
 }
 
 /// The card of an ask the user answered, folded to its answers: each question on one line, what
-/// the user chose under it, the note under that. `prefix` starts the ids of its elements.
+/// the user chose under it, the note under that. `unread` says that the agent ended before it read
+/// them. `prefix` starts the ids of its elements.
 pub fn answered_card(
     prefix: &str,
     title: &str,
     when: SharedString,
-    questions: &[Question],
-    answers: &[Answer],
+    (questions, answers): (&[Question], &[Answer]),
+    unread: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Card {
     let p = palette(cx);
     let id = |part: String| ElementId::Name(format!("{prefix}-{part}").into());
+    let off = fade(id("answered-unread".into()), unread, PANEL, window, cx);
+    let ink = mix(p.ok, p.mute, off);
     let mut card = Card::new()
         .title(head(
             prefix,
             "answered",
             title,
-            "answered",
-            (p.ok, p.ok_bg),
+            if unread { "not read" } else { "answered" },
+            (ink, mix(p.ok_bg, p.card2, off)),
             None,
         ))
         .meta(when);
@@ -1308,9 +1313,10 @@ pub fn answered_card(
                                     .items_start()
                                     .gap(space::SM)
                                     .child(
-                                        div().flex_none().pt(space::XS).child(
-                                            icon(Icon::Check).size(px(13.)).text_color(p.ok),
-                                        ),
+                                        div()
+                                            .flex_none()
+                                            .pt(space::XS)
+                                            .child(icon(Icon::Check).size(px(13.)).text_color(ink)),
                                     )
                                     .child(
                                         lines("headline", &headline, p.text, FontWeight::MEDIUM)

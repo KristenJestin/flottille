@@ -855,6 +855,7 @@ impl View {
         self.parents.retain(|(of, _), _| of != machine);
         self.requests.retain(|(of, _), _| of != machine);
         self.asks.retain(|(of, _), _| of != machine);
+        self.answered.retain(|(of, _), _| of != machine);
         if self.followed.as_ref().is_some_and(|f| f.machine == machine) {
             self.followed = None;
         }
@@ -1446,6 +1447,8 @@ impl View {
                         self.answered.insert(key, ask);
                     }
                 }
+                // The agent took the answers: a turn that fails gives them back, and they may be
+                // taken back then.
                 None => self
                     .asks
                     .retain(|(at, _), ask| at != machine || ask.agent != agent),
@@ -1475,7 +1478,13 @@ impl View {
             "agent.ended" | "agent.failed" => Some("ended"),
             _ => None,
         };
-        if matches!(name, "agent.ended" | "agent.failed") {
+        // None of its questions waits any more, answered or not.
+        let closed = match name {
+            "agent.ended" | "agent.failed" | "agent.resumed" => true,
+            "agent.replaced" => data["questions_kept"] != true,
+            _ => false,
+        };
+        if closed {
             for asks in [&mut self.asks, &mut self.answered] {
                 asks.retain(|(at, _), ask| at != machine || ask.agent != agent);
             }
@@ -3932,6 +3941,88 @@ mod tests {
         assert!(say("agent.answered", answered).is_empty());
         assert!(say("agent.ended", serde_json::json!({"agent": "a1"})).is_empty());
         assert!(say("delivery.withdrawn", back).is_empty());
+    }
+
+    /// The asks shown after an ask answered from its card, `then`, and its answer taken back.
+    fn asks_once_taken_back(then: impl Fn(&mut View)) -> Vec<u64> {
+        let mut view = View::default();
+        say(
+            &mut view,
+            "agent.asked",
+            serde_json::json!({"agent": "a1", "to": "user", "question": "Ship?"}),
+        );
+        say(
+            &mut view,
+            "agent.answered",
+            serde_json::json!({"agent": "a1", "asked": 3, "answers": [{"text": "Yes"}]}),
+        );
+        then(&mut view);
+        say(
+            &mut view,
+            "delivery.withdrawn",
+            serde_json::json!({"agent": "a1", "deliveries": ["answer-3-a"]}),
+        );
+        view.state().asks.iter().map(|ask| ask.asked).collect()
+    }
+
+    fn say(view: &mut View, name: &str, data: Value) {
+        view.apply(
+            "server",
+            &serde_json::json!({"name": name, "seq": 3, "at": 1, "data": data}),
+        );
+    }
+
+    #[test]
+    fn an_answer_taken_back_after_a_replacement_or_a_resume_brings_no_question_back() {
+        for why in ["replaced", "resumed"] {
+            let asks = asks_once_taken_back(|view| {
+                say(
+                    view,
+                    &format!("agent.{why}"),
+                    serde_json::json!({"agent": "a1"}),
+                );
+                say(
+                    view,
+                    "agent.answered",
+                    serde_json::json!({"agent": "a1", "why": why}),
+                );
+            });
+            assert!(asks.is_empty(), "{why}: {asks:?}");
+        }
+        // A session replaced once its agent took the answer says nothing more of its questions.
+        let asks = asks_once_taken_back(|view| {
+            say(view, "agent.replaced", serde_json::json!({"agent": "a1"}));
+        });
+        assert!(asks.is_empty(), "{asks:?}");
+        // A bot's compaction keeps its questions, and another session's replacement is not its.
+        let asks = asks_once_taken_back(|view| {
+            say(
+                view,
+                "agent.replaced",
+                serde_json::json!({"agent": "a1", "questions_kept": true}),
+            );
+            say(view, "agent.replaced", serde_json::json!({"agent": "b1"}));
+        });
+        assert_eq!(asks, [3]);
+    }
+
+    #[test]
+    fn an_answer_taken_back_after_its_machine_was_forgotten_brings_no_question_back() {
+        let asks = asks_once_taken_back(|view| view.forget("server"));
+        assert!(asks.is_empty(), "{asks:?}");
+    }
+
+    #[test]
+    fn an_answer_taken_then_given_back_and_taken_back_brings_its_question_back() {
+        let asks = asks_once_taken_back(|view| {
+            say(
+                view,
+                "agent.answered",
+                serde_json::json!({"agent": "a1", "answered": [
+                    {"agent": "a1", "asked": 3, "why": "taken"}]}),
+            );
+        });
+        assert_eq!(asks, [3]);
     }
 
     /// A view linked to `server` and `laptop`, as the members and the links say them.

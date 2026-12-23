@@ -4334,6 +4334,28 @@ pub fn answers(delivery: &approval::Delivery, seq: u64, at: u64) -> bool {
     }
 }
 
+/// Whether a question of the root's that `message` answers waits for its answer, now that the
+/// message was taken back.
+pub fn waits_without(
+    store: &Store,
+    id: &str,
+    message: &approval::Delivery,
+) -> flottille_core::Result<bool> {
+    for to in ["user", "pilot"] {
+        let open = unanswered_in(store, id, to, &[])?;
+        if open.iter().any(|question| answers_one(message, question)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`answers`], of a question as [`unanswered`] gives it.
+pub fn answers_one(delivery: &approval::Delivery, question: &Value) -> bool {
+    let of = |key: &str| question[key].as_u64().unwrap_or_default();
+    answers(delivery, of("seq"), of("at"))
+}
+
 /// [`unanswered_to`], as if the deliveries `without` had not been taken.
 pub fn unanswered_without(
     daemon: &Daemon,
