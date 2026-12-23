@@ -63,8 +63,8 @@ pub(super) fn took(started: Option<&str>, ended: Option<&str>) -> Option<u64> {
 /// The call that runs a failed job again, once the forge is known to accept it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Rerun {
-    /// Bitbucket Cloud, a pull request's pipeline: `forge` `checks` runs it again.
-    Checks,
+    /// Bitbucket Cloud, a pull request's pipeline: `forge` `rerun` runs it again.
+    Failed,
     /// Bitbucket Cloud, a branch's or a custom pipeline: `forge` `run` of the pipeline `pipeline`
     /// (as `forge pipelines` names it) on `branch`.
     Run { pipeline: String, branch: String },
@@ -79,8 +79,8 @@ impl Rerun {
         let repository = serde_json::Value::from(repository);
         const WHOLE: &str = "the whole pipeline: Bitbucket cannot run one step again";
         match self {
-            Rerun::Checks => format!(
-                "run it again (forge {{\"action\": \"checks\", \"repository\": {repository}}}), {WHOLE}"
+            Rerun::Failed => format!(
+                "run it again (forge {{\"action\": \"rerun\", \"repository\": {repository}}}), {WHOLE}"
             ),
             Rerun::Run { pipeline, branch } => {
                 let (pipeline, branch) = (
@@ -173,9 +173,9 @@ mod tests {
             Some("the CI failed, not the code: error")
         );
         assert_eq!(
-            job(Some(Rerun::Checks)).said("api").as_deref(),
+            job(Some(Rerun::Failed)).said("api").as_deref(),
             Some(
-                "the CI failed, not the code: error; run it again (forge {\"action\": \"checks\", \"repository\": \"api\"}), the whole pipeline: Bitbucket cannot run one step again"
+                "the CI failed, not the code: error; run it again (forge {\"action\": \"rerun\", \"repository\": \"api\"}), the whole pipeline: Bitbucket cannot run one step again"
             )
         );
         assert_eq!(

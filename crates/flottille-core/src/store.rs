@@ -1989,6 +1989,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bot_tasks ADD COLUMN proof_file TEXT;
 "#,
     ),
+    (
+        "forge_rerun",
+        r#"
+    -- `forge` `checks` only reads since #2229, and `rerun` starts the failed jobs again: a request
+    -- held under the old name still does what its card says.
+    UPDATE approval_requests SET arguments = json_set(arguments, '$.action', 'rerun')
+        WHERE tool = 'forge' AND json_extract(arguments, '$.action') = 'checks';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -11161,7 +11170,8 @@ mod tests {
             ("workspace".into(), json!({"action": "remove"}))
         );
         assert_eq!(request(6).1["action"], "create");
-        assert_eq!(request(7).1["action"], "checks");
+        // Named `rerun` since #2229: what the user allows runs the failed jobs again.
+        assert_eq!(request(7).1["action"], "rerun");
     }
 
     #[test]

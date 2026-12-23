@@ -988,12 +988,13 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
 - **The repositories** are those of the agent's place: its workspace's, or the project's in
   `main`. One the place does not take is refused (`refused: X is not a repository of this
   agent's place: it has …; forge acts only on those`), and nothing is asked of the forge.
-- **`list {repository?, state?, branch?}`**: the pull requests of each repository, or of the one
+- **`list {repository?, state?, branch?, fresh?}`**: the pull requests of each repository, or of the one
   named, a line each (`- #12 open, app/login into main: Add the login page  <link>`): `state` is
   `open` (the default), `closed`, `merged` or `all`, `branch` keeps those of one source branch;
   the newest 100 of each, as the daemon's rounds last read them ([`items.md`](items.md), "What
-  reads this stream"), each repository saying how old that read is (`api (2, as of 40 s ago):`)
-  and why its last round failed when it did. A repository no round read yet is listed from the
+  reads this stream"), each repository saying how old that read is (`api (2, as of 40 s ago; "fresh": true reads it again):`)
+  and why its last round failed when it did. `fresh: true` lists it from the forge now, for a pull
+  request a workflow just opened. A repository no round read yet is listed from the
   forge (on Bitbucket, the newest 50, and the answer says when a list may be cut; Bitbucket lists
   by state and the branch is picked from them, [`forges.md`](forges.md), "Bitbucket").
 - **`people {repository?, query?}`** (a read): who can be named as a reviewer, in each repository
@@ -1032,6 +1033,13 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   `show` ends with the agent's subscriptions, when it has some (`Your subscriptions:` then `- pull
   request #12 of api, workspace login: checks, review, until it is merged or closed`, or `for 52
   min more` with a deadline).
+- **`checks {workspace?, repository?, number?, detail?}`** (a read) is `show` read from the forge now,
+  never as it was in the last 30 s. It changes nothing and ends saying so: `Nothing was started
+  again: forge checks only reads. forge {"action": "rerun"} starts the failed jobs again.`
+- **`rerun {workspace?, repository}`** (a write) starts the failed jobs of the last commit of a
+  workspace's branch again (on Bitbucket Cloud its last pipeline, whole, when it failed or was
+  stopped), and says which; none failed is refused ([`commands.md`](commands.md), "`forge`"). Until 0.7.3 this was `checks`:
+  a request held under that name then is done as `rerun`.
 - **`subscribe {workspace?, repository?, number?, events, from?, minutes?, task?}`** (`task`, a
   bot's, required: the open task the watch belongs to, which ends it as it ends, `docs/bots.md`,
   "Its tasks"): each of `events` (`checks`, `review`, `approved`, `comment`, `merged`, `closed`) of the pull request of a workspace's branch
@@ -1057,7 +1065,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   run #43 of api (custom: nightly on app/login): its end wakes you on its own.`): a short
   `default` pipeline that ends first no longer hides a long custom one. `checks` delivers how many passed and failed (the CI's own failures and the stopped ones counted apart), with
   for each failed job (three at most, the others counted) its name, its duration and the line
-  that says what kind of failure it was (the code's, the CI's, stopped, timed out) and why, and for the CI's the call that runs it again (on Bitbucket the whole pipeline, `checks` for a pull request's and `run` for a branch's or a custom one, as Bitbucket cannot run one step), the end of its log being in `show` ([`forges.md`](forges.md), "A wake about failed checks is a summary"); `review` and `comment` their author, their
+  that says what kind of failure it was (the code's, the CI's, stopped, timed out) and why, and for the CI's the call that runs it again (on Bitbucket the whole pipeline, `rerun` for a pull request's and `run` for a branch's or a custom one, as Bitbucket cannot run one step), the end of its log being in `show` ([`forges.md`](forges.md), "A wake about failed checks is a summary"); `review` and `comment` their author, their
   state and an excerpt (200 characters, on one line); `approved` who approved and the checks as they
   stand, in one line (`checks: 12 passed`, `checks still running`, `checks: 2 failed`), so that the
   agent knows whether it may merge without another read. The events are those of the daemon's rounds
@@ -1251,7 +1259,8 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
 - **The CI family** ([`forges.md`](forges.md), "The CI family"): **`pipelines {repository?,
   branch?}`** what can be run on the branch (Bitbucket's pipelines with a custom one's variables,
   GitHub's workflows that can be dispatched with their inputs), **`runs {repository?, branch?}`**
-  the recent runs, **`run_view {repository?, run}`** a run's steps (jobs), **`run_logs
+  the recent runs, each with its branch and the short hash of its commit, **`run_view {repository?,
+  run}`** a run's steps (jobs), its branch and its commit, **`run_logs
   {repository?, run, step}`** a step's log, masked and cut like other results; **`run
   {repository?, pipeline, branch?, variables?, follow?}`** runs any pipeline on the one named, else the workspace's
   branch, else (in `main`) the project folder's, which the answer says and reads back from the
@@ -1268,9 +1277,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   do}`** starts a manual step (`do: start`) or runs one again (`do: rerun`) where the forge allows
   it, refused naming why elsewhere. A Bitbucket Data Center repository is refused for all of them.
 
-`list`, `show`, `subscribe`, `unsubscribe`, `pipelines`, `runs`, `run_view`, `run_logs` and `follow_run` go
+`list`, `show`, `checks`, `subscribe`, `unsubscribe`, `pipelines`, `runs`, `run_view`, `run_logs` and `follow_run` go
 through the gate like every call, which allows them in every mode; `create`, `comment`, `reply`,
-`resolve`, `edit`, `merge`, `checks`, `close`, `reopen`, `run`, `stop` and `step` are to judge, a merge that waives the checks base, as is an `edit` or a `merge` that takes the workspace's base out of the repository's base rule (`docs/forges.md`, "A workspace's base"), and so is a `review` with the verdict `approve` or `request_changes`, in Full too (`review` with `comment` is to judge). **What a write asks is on the card**: besides its title and body, its reviewers (`Its reviewers, besides the project's: …`), labels, `It adds the reviewers: …`, `It removes the labels: …`, `It moves it onto the base release`, `It marks it ready for review`, `It makes it a draft`, `It deletes the branch when the pull request is merged`, and for a merge `It deletes the source branch on the forge after the merge` (with `(the project's setting Delete the branch after merging)` when that is why). A write is done only once the repository's remote is checked to lead where its forge is declared. **What a
+`resolve`, `edit`, `merge`, `rerun`, `close`, `reopen`, `run`, `stop` and `step` are to judge, a merge that waives the checks base, as is an `edit` or a `merge` that takes the workspace's base out of the repository's base rule (`docs/forges.md`, "A workspace's base"), and so is a `review` with the verdict `approve` or `request_changes`, in Full too (`review` with `comment` is to judge). **What a write asks is on the card**: besides its title and body, its reviewers (`Its reviewers, besides the project's: …`), labels, `It adds the reviewers: …`, `It removes the labels: …`, `It moves it onto the base release`, `It marks it ready for review`, `It makes it a draft`, `It deletes the branch when the pull request is merged`, and for a merge `It deletes the source branch on the forge after the merge` (with `(the project's setting Delete the branch after merging)` when that is why). A write is done only once the repository's remote is checked to lead where its forge is declared. **What a
 write posts is shown whole**: its request says `Its title: …`, `Its body: …` and `Its message: …` in full (the
 arguments recorded are cut at 500 characters), and the judge is given them whole. A title or a
 body longer than the 8,000 characters the judge is given whole is refused (`refused: the body is
@@ -3298,8 +3307,8 @@ says who answers a call to judge (`docs/design.md` §7.1).
    - every call that writes, made by the session of a read-only routine (`docs/design.md`
      §5.10), checked before anything else: it reads only `fs_read`, `fs_list`, `search`,
      `skill_read`, `agent_status`, `session_read`, `session_title`, `wake`, `report`, `ask`,
-     `routine_result`, `run_status` `output`, `forge` `list`, `show`, `people`,
-     `pipelines`, `runs`, `run_view`, `run_logs` (not `checks`, which reruns the failed runs),
+     `routine_result`, `run_status` `output`, `forge` `list`, `show`, `checks`, `people`,
+     `pipelines`, `runs`, `run_view`, `run_logs` (not `rerun`, which starts the failed runs again),
      `tickets` `list`, `search`, `show`, `people`,
      `types`, `fields`, `link_types`, `sprints`, `milestones`, `progress`, `time_spent`,
      `worklogs`, the `list` and `show` of `tasks`, `skills`, `commands`, `workspace`,

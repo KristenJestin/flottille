@@ -1366,10 +1366,10 @@ pub fn reads(tool: &str, args: &Value) -> bool {
         "fs_read" | "fs_list" | "search" | "skill_read" | "agent_status" | "session_read"
         | "session_title" | "wake" | "report" | "ask" | "ask_user" | "ask_parent" | TOOL => true,
         "run_status" => matches!(action, "" | "output"),
-        // Not `checks`: it reruns the failed runs of the branch's last commit.
+        // Not `rerun`: it starts the failed runs of the branch's last commit again.
         "forge" => matches!(
             action,
-            "list" | "show" | "people" | "pipelines" | "runs" | "run_view" | "run_logs"
+            "list" | "show" | "checks" | "people" | "pipelines" | "runs" | "run_view" | "run_logs"
         ),
         "tickets" => matches!(
             action,
@@ -1574,6 +1574,7 @@ mod tests {
             ("search", json!({"pattern": "a"})),
             ("tickets", json!({"action": "show", "id": "7"})),
             ("forge", json!({"action": "runs"})),
+            ("forge", json!({"action": "checks"})),
             ("web", json!({"url": "https://example.com"})),
             ("project", json!({"action": "machines"})),
             ("project", json!({"action": "done"})),
@@ -1593,8 +1594,8 @@ mod tests {
             ("forge", json!({"action": "create"})),
             ("forge", json!({"action": "merge"})),
             ("forge", json!({"action": "subscribe"})),
-            // It reruns the failed runs of the branch's last commit.
-            ("forge", json!({"action": "checks"})),
+            // It starts the failed runs of the branch's last commit again.
+            ("forge", json!({"action": "rerun"})),
             ("workspace", json!({"action": "create"})),
             ("agent_launch", json!({})),
             ("session_send", json!({})),
