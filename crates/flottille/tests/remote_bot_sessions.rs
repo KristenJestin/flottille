@@ -10,6 +10,7 @@ use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
     pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
 };
+use crate::remote_session_tools::{NIGHT, approve, held, listed_on, user_session};
 
 use crate::common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
@@ -1434,4 +1435,128 @@ fn an_agent_on_a_machine_that_left_is_not_waited_for() {
     eventually("nothing waited for there", || {
         !row(&mcp, &session).contains("waiting for")
     });
+}
+
+/// The bot of `pc` and the session it leads there, at rest, whose call the server holds for the
+/// user: the bot's id, its MCP session, the session's id and the request's number.
+fn held_there(pc: &Machine, server: &Machine) -> (String, Mcp, String, u64) {
+    pc.wait_for_offer("server", 12);
+    let folder = server.folder();
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    server.git(&folder, &["add", "."]);
+    server.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let night = user_session(server, NIGHT);
+    listed_on(pc, &night);
+    let (bot, mcp) = bot(pc);
+    let task = task_for(&mcp, "Finish the export");
+    let opened = pc.user.received_requests("session/new").len();
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    eventually("its first turn", || turns_there(pc, &session) == 1);
+    pc.user
+        .call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    let (url, authorization) = server_of(&pc.user, opened);
+    let there = Mcp::initialize(&url, &authorization);
+    let number = held(&there.call("session_read", json!({"session": night})));
+    (bot, mcp, session, number)
+}
+
+#[test]
+fn a_session_whose_call_is_held_on_another_machine_is_not_idle() {
+    let (_hub, pc, server) = clocked();
+    let (bot, mcp, session, number) = held_there(&pc, &server);
+
+    advance(&[&pc, &server], 11 * 60 * 1000);
+    a_while();
+    pc.user
+        .call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its turn on the user's message", || {
+        turns_there(&pc, &session) == 2
+    });
+    for _ in 0..2 {
+        advance(&[&pc, &server], 11 * 60 * 1000);
+        a_while();
+    }
+
+    let reminded = Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "reminder", 8)
+        .unwrap();
+    assert!(reminded.is_empty(), "{reminded:?}");
+    assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
+    let waits = format!("waiting for approval #{number} on server");
+    assert!(
+        row(&mcp, &session).contains(&waits),
+        "{}",
+        row(&mcp, &session)
+    );
+
+    // Answered, it waits for nothing.
+    approve(&server, number);
+
+    prompted(&pc, "was approved by the user");
+    eventually("the session waits for nothing", || {
+        pc.agent(&session)["state"] == "idle" && !row(&mcp, &session).contains("waiting for")
+    });
+}
+
+#[test]
+fn a_call_held_on_a_machine_that_left_is_not_waited_for() {
+    let (_hub, pc, server) = clocked();
+    let (_, mcp, session, _) = held_there(&pc, &server);
+    assert!(row(&mcp, &session).contains("waiting for approval #"));
+
+    let removed = pc.user.run(&["remote", "remove", "server"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    eventually("nothing waited for there", || {
+        !row(&mcp, &session).contains("waiting for")
+    });
+}
+
+#[test]
+fn the_notice_of_a_session_resumed_is_no_wait() {
+    let (_hub, pc, server) = clocked();
+    let (_, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        turns_there(&server, &session) == 1
+    });
+    server
+        .user
+        .call("agent.stop", json!({"agent": session}))
+        .unwrap();
+
+    server.user.resume(&session);
+
+    let queued = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .deliveries(&session, "queued")
+        .unwrap();
+    assert!(
+        queued.iter().any(|notice| notice.kind == "resume"),
+        "{queued:?}"
+    );
+    let resumed = server
+        .agents()
+        .into_iter()
+        .find(|agent| agent["id"] == session.as_str())
+        .unwrap();
+    assert_eq!(resumed["state"], "idle", "{resumed:#}");
+    assert!(resumed["launched_from"].is_object(), "{resumed:#}");
+    assert_eq!(
+        resumed.get("goes_on_until"),
+        Some(&Value::Null),
+        "{resumed:#}"
+    );
 }

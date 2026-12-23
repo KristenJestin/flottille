@@ -28,7 +28,7 @@ const WAIT: Duration = Duration::from_secs(40);
 pub(crate) struct TestHub {
     _runtime: tokio::runtime::Runtime,
     _folder: tempfile::TempDir,
-    served: Served<SystemClock>,
+    served: Option<Served<SystemClock>>,
     address: SocketAddr,
 }
 
@@ -49,9 +49,29 @@ impl TestHub {
         TestHub {
             _runtime: runtime,
             _folder: folder,
-            served,
+            served: Some(served),
             address,
         }
+    }
+
+    fn served(&self) -> &Served<SystemClock> {
+        self.served.as_ref().unwrap()
+    }
+
+    /// Stops the hub: every link through it ends, the machines still running.
+    pub(crate) fn stop(&mut self) {
+        let served = self.served.take().unwrap();
+        self._runtime.block_on(served.stop());
+    }
+
+    /// Serves the hub again from its state folder, at the address it had.
+    pub(crate) fn start_again(&mut self) {
+        let (folder, address) = (self._folder.path().join("hub"), self.address);
+        self.served = Some(self._runtime.block_on(async {
+            let hub = Hub::open(&folder, SystemClock).unwrap();
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            flottille_hub::serve(hub, listener, None, Hello::ours("0.4.0")).unwrap()
+        }));
     }
 
     fn url(&self) -> String {
@@ -60,14 +80,14 @@ impl TestHub {
 
     /// `name` made a viewer, as the hub's host does.
     pub(crate) fn make_viewer(&self, name: &str) {
-        self.served
+        self.served()
             .with_hub(|hub| hub.change_role(name, Role::Viewer).unwrap());
     }
 
     /// Pair mode opened, as `flottille-hub pair` opens it on the hub's host: its code.
     fn code(&self) -> String {
         let url = self.url();
-        self.served
+        self.served()
             .with_hub(|hub| hub.open_pairing(&url, None).unwrap().1.code().unwrap())
     }
 }
@@ -96,6 +116,7 @@ pub(crate) fn runner_user() -> User {
     let cut_answer = user.path("cut-answer");
     let held_play = user.path("held-play");
     let kept_full = user.path("kept-full");
+    let no_tree_mode = user.path("no-tree-mode");
     let user = user
         .with_env("CLAUDE_CONFIG_DIR", claude.to_str().unwrap())
         .with_env("FLOTTILLE_TEST_STOPPING_FILE", stopping.to_str().unwrap())
@@ -127,6 +148,10 @@ pub(crate) fn runner_user() -> User {
         )
         .with_env("FLOTTILLE_TEST_HELD_PLAY_FILE", held_play.to_str().unwrap())
         .with_env("FLOTTILLE_TEST_KEPT_FULL_FILE", kept_full.to_str().unwrap())
+        .with_env(
+            "FLOTTILLE_TEST_NO_TREE_MODE_FILE",
+            no_tree_mode.to_str().unwrap(),
+        )
         .with_fake_escalation();
     user.write_providers("[claude]\nenabled = true\n");
     user

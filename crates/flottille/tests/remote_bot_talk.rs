@@ -9,7 +9,7 @@ use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, machines_with, passed};
 use crate::remote_deliveries::{off, on, prompts_with, release, script};
 use crate::remote_launch::{
-    Machine, a_while, allowing, eventually, prompted, refused, server_user,
+    Machine, a_while, allowing, eventually, id_in, prompted, refused, server_user,
 };
 
 use common::mcp::{Mcp, server_of};
@@ -22,6 +22,7 @@ fn grace(server: &Machine) -> (String, Mcp) {
         json!([{"when": "Is the login merged?", "do": [
             {"mcp": {"tool": "bot_send", "arguments": {"bot": "Ada", "text": "Yes: #12 is in."}}},
             {"say": "Answered Ada."}]},
+            {"when": "Read at length", "do": [{"hold": "read"}]},
             {"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]}]),
     );
     let made = server
@@ -309,4 +310,49 @@ fn a_message_dropped_after_thirty_days_is_told_to_the_bot_that_wrote_it() {
             .all(|entry| entry["kind"] != "dropped"),
         "{entries:#}"
     );
+}
+
+#[test]
+fn an_agent_on_another_machine_written_to_for_another_bot_keeps_the_bound() {
+    let (_hub, pc, server) = machines();
+    script(
+        &pc,
+        json!([{"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]}]),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (_, hers) = grace(&server);
+    lists(&hers, "Ada · pc · at rest");
+    let launch = |title: &str| {
+        id_in(passed(&mcp.call(
+            "agent_launch",
+            json!({"kind": "child", "title": title, "project": "site", "brief": "Read at length."}),
+        )))
+    };
+    let (own, told) = (launch("For the user"), launch("For both"));
+    let modes = || [&own, &told].map(|id| server.agent(id)["gate_mode"].clone());
+    assert_eq!(modes(), ["full", "full"]);
+
+    passed(&hers.call(
+        "bot_send",
+        json!({"bot": "Ada", "text": "Hold on: and mine."}),
+    ));
+    prompted(&pc, "and mine.");
+    eventually("her turn", || pc.agent(&ada)["state"] == "working");
+    passed(&mcp.call(
+        "agent_send",
+        json!({"agent_id": told, "message": "For Grace too."}),
+    ));
+    eventually("bound there", || modes() == ["full", "ask"]);
+    release(&pc);
+    eventually("the turn's end", || pc.agent(&ada)["state"] == "idle");
+
+    // The user's changes of the mode are followed by the one, and never take the other above it.
+    for mode in ["auto", "full"] {
+        pc.user
+            .call("bot.set", json!({"bot": ada, "mode": mode}))
+            .unwrap();
+        eventually("the mode followed", || modes() == [mode, "ask"]);
+    }
+    a_while();
+    assert_eq!(modes(), ["full", "ask"]);
 }

@@ -272,6 +272,10 @@ pub async fn launch(
         asked: serde_json::to_value(&message).unwrap_or_default(),
         at: now_ms(),
     };
+    // One started for another bot keeps its bound, whatever the mode of its tree becomes.
+    if let Some(bound) = crate::bot_talk::bound(daemon, &caller.id) {
+        record.asked["lent"] = json!(bound);
+    }
     // Kept before the code goes, so that a child counts in the cap here from now on.
     write(daemon, &record).map_err(refused)?;
     drop(_slot);

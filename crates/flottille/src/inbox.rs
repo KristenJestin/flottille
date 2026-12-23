@@ -144,6 +144,7 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         "run.agent_folders_unchecked",
         "run.agent_folders_put_back",
         "remote.delivery_dropped",
+        crate::across::MODE_WAITING,
     ];
     names.extend(extensions.iter().map(|(event, _, _)| *event));
     let events = daemon.read(|store| store.events_named(&names, asked.after.unwrap_or(0)))?;
@@ -154,8 +155,34 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
     // A request for a vault entry the user answered says so too.
     let answered = daemon
         .read(|store| store.events_named(&["vault.ask_answered"], asked.after.unwrap_or(0)))?;
+    // An agent on another machine that kept its mode, and takes its tree's now, says so too.
+    let settled = daemon.read(|store| {
+        store.events_named(&[crate::across::MODE_SETTLED], asked.after.unwrap_or(0))
+    })?;
+    let replaced: Vec<Value> = events
+        .iter()
+        .filter(|event| event.name == crate::across::MODE_WAITING)
+        .map(|event| event.data["replaces"].clone())
+        .chain(settled.iter().map(|event| event.data["id"].clone()))
+        .collect();
     let mut entries = Vec::new();
     for event in events {
+        if event.name == crate::across::MODE_WAITING {
+            let over = replaced.contains(&event.data["id"]);
+            let mut text = crate::across::mode_waiting_text(&event.data);
+            if over {
+                text.push_str(" This is over since.");
+            }
+            let mut entry = json!({
+                "seq": event.seq, "at": event.at, "kind": "dropped", "agent": null,
+                "project": null, "workspace": null, "text": text,
+            });
+            if over {
+                entry["resolved"] = json!(true);
+            }
+            entries.push(entry);
+            continue;
+        }
         // What was kept for another machine and dropped is this machine's own word.
         if event.name == "remote.delivery_dropped" {
             entries.push(json!({

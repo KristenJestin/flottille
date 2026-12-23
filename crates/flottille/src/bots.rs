@@ -155,7 +155,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             Ok(json!({"bot": shown}))
         }
-        "bot.set" => set(daemon, serde_json::from_value(params)?),
+        "bot.set" => set(daemon, serde_json::from_value(params)?).await,
         // This machine's view of the bots, kept beside the hidden projects (#2101): the bot is left
         // as it is, and nothing is asked of its machine.
         "bot.hide" | "bot.unhide" | "bot.hidden" => crate::drafts::call(daemon, method, params),
@@ -1649,7 +1649,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
     Ok(json!({"bot": shown(daemon, &bot)}))
 }
 
-fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
+async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     let mut bot = find(daemon, &asked.bot)?;
     if let Some(name) = asked.name {
         if let Some(why) = bot::name_refusal(&name) {
@@ -1780,9 +1780,12 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         Ok(((), None::<flottille_core::protocol::Event>))
     })?;
     // Its agents follow its mode, and are told as those of any tree.
-    if let (Some(record), Some(mode)) = (record, mode) {
-        crate::agents::tell_mode(daemon, &record, record.gate_mode, mode);
-    }
+    let told = match (record, mode) {
+        (Some(record), Some(mode)) => {
+            crate::agents::tell_mode(daemon, &record, record.gate_mode, mode)
+        }
+        _ => Vec::new(),
+    };
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
     }
@@ -1806,6 +1809,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     {
         updated(daemon, Some(&other));
     }
+    crate::across::reached(daemon, &bot.id, told).await;
     Ok(json!({"bot": shown(daemon, &bot)}))
 }
 

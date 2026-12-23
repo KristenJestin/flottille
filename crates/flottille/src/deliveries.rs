@@ -291,7 +291,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
                 // What a compaction asks and gives again is no new work, nor that nothing happened,
                 // nor a notice read with the reminder itself.
                 k != "reminder"
-                    && !RING_NOBODY.contains(&k.as_str())
+                    && !rings_nobody(k, id)
                     && k != "children-status"
                     && k != crate::compaction::HANDOFF_KIND
                     && !flottille_core::prompt::is_replay(id)
@@ -463,6 +463,15 @@ const RING_NOBODY: [&str; 7] = [
     crate::extensions::automatic::EXTENSION.name,
 ];
 
+/// The start of the id of what a session the user resumed is told, queued without a ring: any other
+/// delivery of the kind `resume` wakes the agent.
+pub const RESUMED: &str = "resumed-";
+
+/// Whether the delivery `id` of `kind` is one queued without a ring, which wakes nobody.
+fn rings_nobody(kind: &str, id: &str) -> bool {
+    RING_NOBODY.contains(&kind) || id.starts_with(RESUMED)
+}
+
 /// Whether a delivery that wakes the agent is queued for it: it will take a turn.
 pub fn wakes_soon(daemon: &Daemon, agent: &str) -> bool {
     daemon
@@ -470,7 +479,7 @@ pub fn wakes_soon(daemon: &Daemon, agent: &str) -> bool {
         .is_ok_and(|queued| {
             queued
                 .iter()
-                .any(|delivery| !RING_NOBODY.contains(&delivery.kind.as_str()))
+                .any(|delivery| !rings_nobody(&delivery.kind, &delivery.id))
         })
 }
 
