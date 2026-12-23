@@ -939,13 +939,17 @@ impl<C: Clock> Hub<C> {
         &self.stored.devices
     }
 
-    /// What a member's client tells of its presence, kept in memory.
+    /// What a member's client tells of its presence, kept in memory. One that says no input (a
+    /// daemon that started again) does not take back the last it said.
     pub fn tell_presence(
         &mut self,
         member: &PublicKey,
-        presence: Presence,
+        mut presence: Presence,
     ) -> Result<(), HubError> {
         self.member(member)?;
+        if presence.last_input == 0 {
+            presence.last_input = self.presence(member).map_or(0, |last| last.last_input);
+        }
         keep(&mut self.presence, member, presence);
         Ok(())
     }

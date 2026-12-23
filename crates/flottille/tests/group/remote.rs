@@ -37,6 +37,8 @@ mod remote_bot_launches;
 mod remote_bot_project;
 #[path = "../remote_bot_reads.rs"]
 mod remote_bot_reads;
+#[path = "../remote_bot_rules.rs"]
+mod remote_bot_rules;
 #[path = "../remote_bot_scope.rs"]
 mod remote_bot_scope;
 #[path = "../remote_bot_sessions.rs"]
@@ -103,6 +105,8 @@ mod remote_relay;
 mod remote_removal;
 #[path = "../remote_requests.rs"]
 mod remote_requests;
+#[path = "../remote_rings.rs"]
+mod remote_rings;
 #[path = "../remote_session_tools.rs"]
 mod remote_session_tools;
 #[path = "../remote_sessions.rs"]

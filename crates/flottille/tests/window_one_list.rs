@@ -62,14 +62,14 @@ fn add(machine: &Machine, projects: &[&str]) {
 }
 
 /// `pc` with the project `app`, `server` a runner with `app` and `site`, the two linked.
-fn pc_and_server() -> (TestHub, Machine, Machine) {
+pub(crate) fn pc_and_server() -> (TestHub, Machine, Machine) {
     let (hub, pc, server) = pc_and_server_on(Machine::of(fake_user()), fake_user());
     add(&pc, &["app"]);
     add(&server, &["app", "site"]);
     (hub, pc, server)
 }
 
-fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -77,7 +77,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-fn state(machine: &Machine, agent: &str) -> String {
+pub(crate) fn state(machine: &Machine, agent: &str) -> String {
     machine
         .user
         .call("agent.show", json!({"agent": agent}))
@@ -91,7 +91,7 @@ fn state(machine: &Machine, agent: &str) -> String {
 }
 
 /// A session the user starts in `project` on `machine`, its first turn ended: its id.
-fn session(machine: &Machine, project: &str, message: &str) -> String {
+pub(crate) fn session(machine: &Machine, project: &str, message: &str) -> String {
     let started = machine
         .user
         .call("agent.run", json!({"project": project, "message": message}))
@@ -114,7 +114,7 @@ fn send(machine: &Machine, agent: &str, message: &str) {
     });
 }
 
-fn off(machine: &Machine) {
+pub(crate) fn off(machine: &Machine) {
     let stopped = machine.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", machine.log());
 }

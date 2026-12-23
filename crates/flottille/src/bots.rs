@@ -865,12 +865,12 @@ fn project_key(tool: &str) -> &'static str {
 }
 
 /// The project a bot's call names (`project_key`), as given.
-fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+pub fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     match tool {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
         | "agent_launch" | "fs_read" | "fs_list" | "search" | "tickets" | "vault" | "review"
         | "run" | "run_status" => {}
-        _ if shows_a_path(tool, args) => {}
+        _ if shows_a_path(tool, args) || reads_rules(tool, args) => {}
         _ => return None,
     }
     args[project_key(tool)]
@@ -897,6 +897,10 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     let Some(scope) = scope_of(daemon, caller) else {
         if tool == CREATE {
             return Some(NOT_A_BOT.to_owned());
+        }
+        // The rules of another project it works with are any session's to read.
+        if reads_rules(tool, args) {
+            return not_placed(daemon, caller, tool, args);
         }
         // A session acts in its own project: another is a bot's to name.
         return (in_a_project(tool, args) && project_named(tool, args).is_some()).then(|| {
@@ -947,6 +951,22 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(outside(&scope, project));
     }
+    if let Some(why) = not_placed(daemon, caller, tool, args) {
+        return Some(why);
+    }
+    let field = match tool {
+        "session_read" | "session_send" => "session",
+        "agent_stop" => "agent_id",
+        _ => return None,
+    };
+    let id = args[field].as_str()?.trim();
+    let project = project_of_session(daemon, id)?;
+    (!scope.covers(&project)).then(|| outside(&scope, &project))
+}
+
+/// Why a call that acts in the project it names cannot be played there, here or on the machine that
+/// has it.
+fn not_placed(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
     match whereabouts(daemon, caller, tool, args) {
         Some(Where::Refused(why)) => return Some(why),
         Some(Where::There(..)) => return None,
@@ -963,14 +983,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             _ => format!("refused: {}", failure.message),
         });
     }
-    let field = match tool {
-        "session_read" | "session_send" => "session",
-        "agent_stop" => "agent_id",
-        _ => return None,
-    };
-    let id = args[field].as_str()?.trim();
-    let project = project_of_session(daemon, id)?;
-    (!scope.covers(&project)).then(|| outside(&scope, &project))
+    None
 }
 
 /// What a call that acts in a project is refused with while the user's machines have none.
@@ -983,6 +996,7 @@ fn needs_a_project(tool: &str, args: &Value) -> bool {
     let given = |key: &str| !args[key].is_null();
     match tool {
         "forge" | "tickets" | "workspace" | "routine" | "agent_launch" | "vault" => true,
+        "project" => reads_rules(tool, args),
         "review" => {
             matches!(args["action"].as_str(), Some("start" | "stop")) && given("pull_request")
         }
@@ -1000,6 +1014,13 @@ pub fn in_a_project(tool: &str, args: &Value) -> bool {
         tool,
         "forge" | "workspace" | "tickets" | "routine" | "vault" | "review" | "run" | "run_status"
     ) || reads_a_path(tool, args)
+        || reads_rules(tool, args)
+}
+
+/// Whether a call reads the rules of a project (`project` `rules`), which a session too names
+/// another one to.
+fn reads_rules(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "rules"
 }
 
 /// Whether a call hands the user a file or a folder by its path (`web` `show_link`), which is
@@ -1028,7 +1049,9 @@ enum Where {
 /// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
 fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
     let launches = tool == "agent_launch";
-    if !(in_a_project(tool, args) || launches) || !is_bot(daemon, caller) {
+    let names_one =
+        is_bot(daemon, caller) || (reads_rules(tool, args) && !crate::across::is_stand_in(caller));
+    if !(in_a_project(tool, args) || launches) || !names_one {
         return None;
     }
     let project = project_named(tool, args)?;
@@ -1125,8 +1148,11 @@ pub fn placed(
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
-    // A stand-in that names one is a bot's: `refusal` refused any other.
-    if !is_bot(daemon, &grant.agent) && !crate::across::is_stand_in(&grant.agent) {
+    // A stand-in that names one is a bot's: `refusal` refused any other, but to read its rules.
+    if !is_bot(daemon, &grant.agent)
+        && !crate::across::is_stand_in(&grant.agent)
+        && !reads_rules(tool, args)
+    {
         return None;
     }
     let mut args = here_named(daemon, args);
@@ -2260,7 +2286,9 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 /// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
     // A read or a run naming no project, empty or null, is one of the agent's own place.
-    if (reads_a_path(tool, &args) || matches!(tool, "run" | "run_status" | "review" | "vault"))
+    if (reads_a_path(tool, &args)
+        || reads_rules(tool, &args)
+        || matches!(tool, "run" | "run_status" | "review" | "vault"))
         && let Some(given) = args.as_object_mut()
         && given
             .get(project_key(tool))
@@ -2456,13 +2484,15 @@ mod tests {
         for tool in ["tasks", "setup", "skills", "commands", "skill_read"] {
             assert!(!names.contains(&tool), "{tool} is listed to a bot");
         }
-        // Of `project`, it reads the user's machines and what was done in its scope alone.
+        // Of `project`, it reads the user's machines, what was done in its scope and the rules of
+        // its projects alone.
         assert!(names.contains(&"project"));
         let project = crate::mcp::bot_listed("project");
         assert_eq!(
             project["inputSchema"]["properties"],
-            json!({"action": {"type": "string", "enum": ["machines", "done"]},
-                "project": {"type": "string"}, "from": {"type": "string"},
+            json!({"action": {"type": "string", "enum": ["machines", "done", "rules"]},
+                "project": {"type": "string"}, "machine": {"type": "string"},
+                "from": {"type": "string"},
                 "to": {"type": "string"}, "by": {"type": "string"},
                 "by_ticket": {"type": "boolean"}, "fresh": {"type": "boolean"}})
         );

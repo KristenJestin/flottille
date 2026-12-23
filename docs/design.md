@@ -2475,6 +2475,28 @@ window is closed.
   an agent reaches them. The rule is one function of the daemon (`rings.rs`), the settings its
   input (`notifications.settings`, `notifications.set_settings`, `flottille notifications
   settings`).
+- **On which machine.** What rings, rings on the machine the user is at, whichever machine it comes
+  from (#2332, "Machines are one"), by the code that rings there for its own: its window's toast or
+  its desktop's notification, its sound, its picture and its actions, answered on the machine it
+  comes from; its title names that machine (`Request #3 waits for you · server`), but a bot's
+  message, titled by the bot. The user is at the machine whose window had the last input, however
+  long ago and across a restart (when a window took the focus where none was ever known; `remote.md`,
+  "Notifications"; a viewer is not counted). When no machine is known, or nothing there can show it
+  within 3 seconds (no notification server, a machine off or that hangs, a Flottille of before), it
+  rings on every machine linked, this one included, each apart, and what is answered or read on one
+  leaves the others. The machine it comes from alone judges that it rings (its kind, its project, a
+  page in sight); where it rings gives its quiet hours and Do not disturb (what they hold is counted
+  there) and its sound. A machine that goes off has its notifications taken off the others' screens,
+  where nothing would answer them. Once two machines are linked again, whichever stopped, what was
+  on a screen and still waits is shown there again, with no sound; a daemon that was killed closes
+  what it left on its desktop, and shows its own again so. Inside the quiet hours that waits until
+  they end. A ring that never reached a machine, cut on its way or its machine off when it came,
+  rings there as new once it is back, if it needs the user (a request, a question, a vault ask),
+  still waits, and the user is there or it is on no screen, one sound for all; what waits for no
+  answer is counted in a line of the next ring there (`3 new while away`);
+  one refused, its notification server not up yet, is said again 8 times over two minutes, then at
+  the user's next input there or the next link. An outside service's incident, which
+  each machine reads by itself, is on a screen once.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
@@ -2538,7 +2560,7 @@ window is closed.
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
   opens its session or its bot's page (`flottille open <id>`: the open window comes forward on
-  it, or the window starts there). **Allow only on what is read whole**: what the user allows is what they
+  it, or the window starts there), in the window of the machine it is clicked on. **Allow only on what is read whole**: what the user allows is what they
   read, so Allow is offered, on the desktop and in the toast, only when the notification says the
   whole call and every reason the gate held it for, uncut: a run line, a read of a path or of a
   URL, with no other argument, one line of at most 120 characters, at most three reasons (the
@@ -2553,7 +2575,7 @@ window is closed.
   notification of its own. Every call on the bus is given 5 seconds: a bus or a server that hangs
   holds nothing up.
 - **Withdrawn when resolved.** A notification answered or read elsewhere (`notifications.changed`)
-  has its desktop notification closed (`CloseNotification`); one desktop notification stands for
+  has its desktop notification closed (`CloseNotification`), on whichever machines show it; one desktop notification stands for
   one notification, never stacked.
 - **No bus, no server.** The daemon says it once in its log, keeps the reason for Settings ("This
   desktop shows no notifications": `notifications.status`) and goes on; the window's toast and the

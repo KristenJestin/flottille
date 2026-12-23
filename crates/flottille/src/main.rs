@@ -111,6 +111,7 @@ mod program;
 mod programs;
 mod project_command;
 mod project_map;
+mod project_rules;
 mod projects;
 mod providers;
 mod push_folder;
@@ -124,6 +125,7 @@ mod remote_command;
 mod remote_config;
 mod results;
 mod rings;
+mod rings_across;
 mod roles;
 mod routine_command;
 mod routine_tool;
@@ -448,7 +450,7 @@ enum Command {
     },
     /// Bring the window forward on a bot's page or an agent's session, or start it there
     Open {
-        /// A bot of any of your machines, by its name or its id, or an agent, by its id
+        /// A bot, by its name or its id, or an agent, by its id, of any of your machines
         id: String,
     },
     /// Replace Flottille with the latest build of a channel, its sum checked first

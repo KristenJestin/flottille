@@ -719,6 +719,21 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
     )
 }
 
+/// The key of the toast of notification `id` of `machine` (`None`: this one).
+fn toast_of(id: u64, machine: Option<&str>) -> String {
+    match machine {
+        Some(machine) => format!("notification-{id}@{machine}"),
+        None => format!("notification-{id}"),
+    }
+}
+
+/// The id a session of `machine` (`None`: this one) has there, from the one its row has here.
+fn own_id<'a>(session: &'a str, machine: Option<&str>) -> &'a str {
+    machine
+        .and_then(|machine| session.strip_suffix(machine)?.strip_suffix('@'))
+        .unwrap_or(session)
+}
+
 /// What every machine's Settings shares: this machine's own sections and the window's dialogs.
 struct Shared {
     modals: Entity<Modals>,
@@ -8232,40 +8247,52 @@ impl Shell {
     /// session: the same title and text as the system's would have had, in a toast of the kit.
     /// A request has Deny, and Allow (primary) only when the toast says the whole call and why it
     /// was held; a click opens the session; it folds away after a few seconds unless hovered, and
-    /// at once when the notification is answered or read.
+    /// at once when the notification is answered or read. One of another machine is drawn the same,
+    /// and answered there.
     fn rang(&mut self, rang: Rang, window: &Window, cx: &mut Context<Self>) {
         // This window lost the focus since: the daemon has the desktop show it.
         if !window.is_window_active() {
-            self.presence.unshown(rang.id);
+            self.presence.unshown(rang.id, rang.machine);
             return;
         }
-        let key = format!("notification-{}", rang.id);
-        // A bot's message: its session is the bot's own on this machine, whose daemon rang it, so
-        // its click opens the bot's page even before the bots were read; titled by the bot (the
-        // daemon names it too).
-        let bot = rang.session.clone().filter(|_| rang.kind == "told");
+        let machine = rang.machine.clone();
+        let key = toast_of(rang.id, machine.as_deref());
+        // Its session is a bot's own: its click opens the bot's page, a bot's message even before
+        // the bots were read; that one is titled by the bot (the daemon names it too).
+        let told = rang.kind == "told";
+        let bot = rang.session.as_deref().and_then(|session| {
+            self.snapshot
+                .bot_of_session(machine.as_deref(), session)
+                .map(|bot| bot.id.clone())
+                .or_else(|| told.then(|| own_id(session, machine.as_deref()).to_owned()))
+        });
         let title = bot
             .as_deref()
+            .filter(|_| told)
             .and_then(|id| self.snapshot.bot(id))
             .map_or(rang.title.clone(), |bot| bot.name.clone());
         let mut toast = gpui_design_system::Toast::notice(title).keyed(key);
         if let Some(detail) = rang.detail() {
             toast = toast.detail(detail);
         }
-        if let (Some(number), Some(session)) = (rang.request, rang.session.clone()) {
+        if let (Some(number), Some(session)) = (rang.request, rang.session.as_deref()) {
+            let session = own_id(session, machine.as_deref());
             let answer = |answer: Answer| {
-                let (shell, session) = (cx.entity().downgrade(), session.clone());
-                let words = rang.words.clone();
+                let (shell, session) = (cx.entity().downgrade(), session.to_owned());
+                let (words, machine) = (rang.words.clone(), machine.clone());
                 move |_: &mut Window, cx: &mut App| {
+                    // The button is within what opens the session: its press stops there.
+                    cx.stop_propagation();
                     shell
-                        .update(cx, |shell, _| {
-                            shell.perform(Command::Answer {
+                        .update(cx, |shell, cx| {
+                            let command = Command::Answer {
                                 session: session.clone(),
                                 number,
                                 answer,
                                 steps: None,
                                 words: words.clone(),
-                            })
+                            };
+                            shell.answer_toast(machine.clone(), command, cx)
                         })
                         .ok();
                 }
@@ -8288,6 +8315,21 @@ impl Shell {
             });
         }
         gpui_design_system::toast(toast, cx);
+    }
+
+    /// Answers a request from its toast, on the machine it waits on (`None`: this one).
+    fn answer_toast(&mut self, machine: Option<String>, command: Command, cx: &mut Context<Self>) {
+        if self.can_reach(machine.as_deref(), cx) {
+            self.reach_of(machine).0.send(command);
+            return;
+        }
+        gpui_design_system::toast(
+            gpui_design_system::Toast::failure("The request was not answered").detail(format!(
+                "{} cannot be reached yet: the bell still holds the request.",
+                machine.unwrap_or_default()
+            )),
+            cx,
+        );
     }
 
     /// What the agent said or what the user told it ends the row of links it was sharing.
@@ -8326,9 +8368,14 @@ impl Shell {
             }
         }
         // What was answered or read, anywhere, leaves the screen: its toast folds away.
-        for item in &self.snapshot.bell {
+        let here = self.snapshot.bell.iter().map(|item| (None, item));
+        let there = self.bells.iter().flat_map(|(machine, bell)| {
+            let read = bell.read.iter().flat_map(|read| &read.bell);
+            read.map(move |item| (Some(machine.as_str()), item))
+        });
+        for (machine, item) in here.chain(there) {
             if item.read || item.resolved {
-                gpui_design_system::toast::withdraw(&format!("notification-{}", item.id), cx);
+                gpui_design_system::toast::withdraw(&toast_of(item.id, machine), cx);
             }
         }
         // What waits on another machine says which (#1280).

@@ -689,44 +689,36 @@ fn run_agent(paths: &Paths, asked: AgentRun, json: bool) -> Result<ExitCode> {
     Ok(code)
 }
 
-/// `flottille open <id>`: the window comes forward on a bot's page, whichever machine it runs on,
-/// or on an agent's session (its root's), or starts there when none is open.
+/// `flottille open <id>`: the window comes forward on a bot's page or on an agent's session (its
+/// root's), whichever machine it runs on, or starts there when none is open.
 pub fn open(paths: &Paths, asked: &str) -> Result<ExitCode> {
     let mut client = Client::connect_or_start(paths)?;
     let bots = client.request("bot.list", serde_json::json!({}))?;
     let mut bot = crate::bot_command::named(&bots, asked, &[])?;
-    let mut id = asked.to_owned();
+    let mut session = String::new();
+    let mut shown = format!("the session of {asked}");
     if bot.is_none() {
-        // A sub-agent's session is its root's: a page is a root's.
-        for _ in 0..64 {
-            let shown = match shown_agent(&mut client, &id) {
-                Ok(shown) => shown,
-                Err(error) => {
-                    let refused = error.downcast_ref::<crate::client::DaemonError>();
-                    if id == asked && refused.is_some_and(|refused| refused.code == "not-found") {
-                        return Err(format!("there is no bot and no session {asked}").into());
-                    }
-                    return Err(error);
+        let page = client
+            .request("agent.page", serde_json::json!({"agent": asked}))
+            .map_err(|error| {
+                let refused = error.downcast_ref::<crate::client::DaemonError>();
+                match refused.is_some_and(|refused| refused.code == "not-found") {
+                    true => format!("there is no bot and no session {asked}").into(),
+                    false => error,
                 }
-            };
-            match shown["parent"].as_str() {
-                Some(parent) => id = parent.to_owned(),
-                None => {
-                    id = shown["id"].as_str().unwrap_or(&id).to_owned();
-                    break;
-                }
-            }
-        }
+            })?;
+        session = text(&page, "agent").to_owned();
         // A bot's sub-agent is on its bot's page.
-        bot = crate::bot_command::named(&bots, &id, &[])?;
+        bot = crate::bot_command::named(&bots, &session, &[])?;
+        if let Some(machine) = page["machine"].as_str() {
+            session = flottille_window::model::elsewhere_id(machine, &session);
+            shown.push_str(&format!(" on {machine}"));
+        }
     }
     let is_bot = bot.is_some();
-    let page = match bot {
-        Some((bot, name)) => {
-            id = bot;
-            format!("{name}'s page")
-        }
-        None => format!("the session of {asked}"),
+    let (id, page) = match bot {
+        Some((bot, name)) => (bot, format!("{name}'s page")),
+        None => (session, shown),
     };
     use flottille_window::instance::Taken;
     println!(
