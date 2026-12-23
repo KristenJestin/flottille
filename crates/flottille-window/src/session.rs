@@ -3163,6 +3163,7 @@ impl SessionPage {
                     return;
                 }
                 SessionUpdate::Tree(tree) => {
+                    self.forget_answered_folds(&tree, cx);
                     let Some(aside) = &mut self.aside else {
                         return;
                     };
@@ -3188,12 +3189,19 @@ impl SessionPage {
         match update {
             SessionUpdate::Ghost(updates) => {
                 for update in updates {
-                    self.apply(token, update, cx);
+                    match update {
+                        // What it last held may be of before a question: it forgets no fold.
+                        SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+                        update => self.apply(token, update, cx),
+                    }
                 }
             }
             // Taken above.
             SessionUpdate::BrowserLive(_) => {}
-            SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+            SessionUpdate::Tree(tree) => {
+                self.forget_answered_folds(&tree, cx);
+                self.set_tree(tree, cx)
+            }
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
                 self.read = true;
@@ -4357,9 +4365,13 @@ impl SessionPage {
                 .map(|root| root.questions.as_slice()),
         }
         .map(|questions| questions.iter().map(|q| q.seq).collect());
+        let (_, asker) = self.shown_there();
+        let folded = self.shell.upgrade();
         crate::ask_dock::Asks {
             waiting,
             asking,
+            folded: folded.map_or_else(Vec::new, |shell| shell.read(cx).folded_asks_of(&asker)),
+            asker,
             session: self.opened.id.clone(),
             title: self.opened.title.clone(),
             read: self.read,
@@ -4461,6 +4473,28 @@ impl SessionPage {
             .iter()
             .find(|a| a.parent.is_none())
             .is_some_and(|root| root.waiting_on.as_deref() == Some("pilot"))
+    }
+
+    /// The questions `tree` says no longer wait: the window forgets the folds of their cards. Asked
+    /// once this update is over, the shell may be the one updating.
+    fn forget_answered_folds(&self, tree: &[TreeAgent], cx: &mut Context<Self>) {
+        let waiting: Vec<(String, Vec<u64>)> = tree
+            .iter()
+            .map(|agent| {
+                let asked = agent.questions.iter().chain(&agent.launcher_questions);
+                (agent.id.clone(), asked.map(|q| q.seq).collect())
+            })
+            .collect();
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, _| {
+                    for (agent, waiting) in &waiting {
+                        shell.forget_answered_folds(agent, waiting);
+                    }
+                })
+                .ok();
+        });
     }
 
     /// Whether the question of `seq` waits for the user's answer, as the daemon says it.

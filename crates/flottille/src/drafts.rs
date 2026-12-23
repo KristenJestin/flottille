@@ -68,27 +68,38 @@ fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec
 }
 
 /// The bot `id` was removed: it leaves the list of the bots this machine hides, and what the window
-/// keeps of its rail goes (`rail:<bot>`, `rail-section:<bot>:<section>`).
+/// keeps of its rail and of its questions goes (`rail:<bot>`, `rail-section:<bot>:<section>`,
+/// `ask-folded:<bot>:<ask>`).
 pub fn forget_bot(daemon: &Daemon, id: &str) {
     let hidden = keep_hidden(daemon, HIDDEN_BOTS, id, false).map(|_| ());
     let (rail, sections) = (format!("rail:{id}"), format!("rail-section:{id}:"));
-    let rails = daemon.write(|store| {
-        for (key, _) in store.window_state()? {
-            if key == rail || key.starts_with(&sections) {
-                store.set_window_state(&key, None)?;
-            }
-        }
-        Ok(((), None::<flottille_core::protocol::Event>))
+    let folds = folded_asks(id);
+    let kept = forget_keys(daemon, |key| {
+        key == rail || key.starts_with(&sections) || key.starts_with(&folds)
     });
-    for failure in [hidden, rails.map_err(Failure::from)]
-        .into_iter()
-        .filter_map(Result::err)
-    {
+    for failure in [hidden, kept].into_iter().filter_map(Result::err) {
         eprintln!(
             "flottille daemon: what the window kept of the bot {id} was not forgotten: {}",
             failure.message
         );
     }
+}
+
+/// What the keys that keep the folded questions of `agent` start with (#2329).
+fn folded_asks(agent: &str) -> String {
+    format!("ask-folded:{agent}:")
+}
+
+/// Forgets each key of the window's state that `goes`.
+fn forget_keys(daemon: &Daemon, goes: impl Fn(&str) -> bool) -> Result<(), Failure> {
+    Ok(daemon.write(|store| {
+        for (key, _) in store.window_state()? {
+            if goes(&key) {
+                store.set_window_state(&key, None)?;
+            }
+        }
+        Ok(((), None::<flottille_core::protocol::Event>))
+    })?)
 }
 
 /// A bot named by its id.
@@ -273,9 +284,11 @@ fn forget(daemon: &Daemon, key: &str) {
     }
 }
 
-/// The session `agent` is forgotten: its draft goes.
+/// The session `agent` is forgotten: its draft goes, and the folds of its questions.
 pub fn forget_session(daemon: &Daemon, agent: &str) {
     forget(daemon, &format!("session:{agent}"));
+    let folds = folded_asks(agent);
+    let _ = forget_keys(daemon, |key| key.starts_with(&folds));
 }
 
 /// The project `name` is removed, with the sessions `agents` it had: their drafts and what the

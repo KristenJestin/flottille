@@ -45,6 +45,9 @@ pub struct Asks {
     /// The numbers of the asks the daemon's tree says wait, once the tree is read.
     pub asking: Option<Vec<u64>>,
     pub session: String,
+    /// The agent whose asks `waiting` holds, and those of them the user left folded.
+    pub asker: String,
+    pub folded: Vec<u64>,
     pub title: String,
     /// The conversation was read: what waits now waited when the page was opened.
     pub read: bool,
@@ -161,8 +164,12 @@ impl AskDock {
                         None => {
                             let (seq, questions) = (waiting.seq, waiting.questions.clone());
                             let (session, page) = (asks.session.clone(), self.page.clone());
+                            let folded = asks.folded.contains(&seq);
                             let card = cx.new(|cx| {
-                                QuestionCard::new(seq, session, questions, page, window, cx)
+                                let mut card =
+                                    QuestionCard::new(seq, session, questions, page, window, cx);
+                                card.restore(asks.asker.clone(), folded);
+                                card
                             });
                             // The page draws the cards: what changes in one is drawn by it.
                             cx.observe(&card, |_, _, cx| cx.notify()).detach();
@@ -201,12 +208,14 @@ impl AskDock {
                     self.opening = false;
                 }
                 let moved_on = held && before.as_ref() != Some(&first);
-                if opening || moved_on {
+                // One the user folded stays as they left it, and takes no focus.
+                let summoned = opening && !first.read(cx).is_folded();
+                if summoned || moved_on {
                     let card = first.clone();
                     cx.defer_in(window, move |this, window, cx| {
                         // The history is read after the page opens: a user who has begun to
                         // write meanwhile keeps the focus.
-                        let typing = opening
+                        let typing = summoned
                             && this
                                 .page
                                 .read_with(cx, |page, cx| page.typing(window, cx))
@@ -214,7 +223,7 @@ impl AskDock {
                         if typing {
                             return;
                         }
-                        card.update(cx, |card, cx| match opening {
+                        card.update(cx, |card, cx| match summoned {
                             true => card.summon(window, cx),
                             false => window.focus(&card.focus_handle(cx), cx),
                         });
