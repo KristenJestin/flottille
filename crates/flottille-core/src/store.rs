@@ -152,6 +152,8 @@ pub struct AskedCall {
     pub tool: String,
     /// It only reads: made again, it does nothing twice.
     pub reads: bool,
+    /// It is a launch sent with its code, by its own name.
+    pub coded: bool,
     pub at: u64,
 }
 
@@ -192,6 +194,8 @@ pub enum LaunchFilter<'a> {
     /// The launches of any of these agents, in one query.
     Agents(&'a [String]),
     Request(u64),
+    /// Those with no agent yet, asked before then.
+    Unplaced(u64),
 }
 
 /// A run's process recorded while it runs (`run_processes`), what a daemon started after a crash
@@ -1987,6 +1991,13 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The file kept of a task's proof that is no link (#2224): a JSON object, the number of the
     -- event that keeps it and its name; `proof` says it in words, which a former build shows.
     ALTER TABLE bot_tasks ADD COLUMN proof_file TEXT;
+"#,
+    ),
+    (
+        "calls_asked_coded",
+        r#"
+    -- Whether what was sent is a launch with its code, by its own name, and not a call (#2282).
+    ALTER TABLE asked_calls ADD COLUMN coded INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
     (
@@ -4704,8 +4715,8 @@ impl Store {
     /// Keeps `call`, about to be sent to its machine.
     pub fn keep_asked(&mut self, call: &AskedCall) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO asked_calls (id, machine, name, agent, tool, reads, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO asked_calls (id, machine, name, agent, tool, reads, at, coded) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 call.id,
                 call.machine,
@@ -4713,7 +4724,8 @@ impl Store {
                 call.agent,
                 call.tool,
                 call.reads,
-                call.at as i64
+                call.at as i64,
+                call.coded
             ],
         )?;
         Ok(())
@@ -4722,7 +4734,7 @@ impl Store {
     /// The calls whose answer was not handed yet, to the machine of key `machine` or to all.
     pub fn asked_calls(&self, machine: Option<&str>) -> Result<Vec<AskedCall>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, machine, name, agent, tool, reads, at FROM asked_calls \
+            "SELECT id, machine, name, agent, tool, reads, at, coded FROM asked_calls \
              WHERE ?1 IS NULL OR machine = ?1 ORDER BY at, rowid",
         )?;
         let rows = statement.query_map(params![machine], |row| {
@@ -4734,6 +4746,7 @@ impl Store {
                 tool: row.get(4)?,
                 reads: row.get(5)?,
                 at: row.get(6)?,
+                coded: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5333,6 +5346,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets what travelled `way` for `launch`, with `machine`.
+    pub fn forget_travels(&mut self, way: &str, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM travels WHERE way = ?1 AND machine = ?2 AND launch = ?3",
+            params![way, machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// What travelled `way` for `launch`, with `machine` or with any, by repository.
     pub fn travels(&self, way: &str, machine: Option<&str>, launch: &str) -> Result<Vec<Travel>> {
         let mut statement = self.connection.prepare_cached(
@@ -5505,24 +5527,27 @@ impl Store {
         machine: Option<&str>,
         filter: LaunchFilter<'_>,
     ) -> Result<Vec<Launch>> {
-        let (launch, agent, request, agents) = match filter {
-            LaunchFilter::All => (None, None, None, None),
-            LaunchFilter::Named(launch) => (Some(launch), None, None, None),
-            LaunchFilter::Agent(agent) => (None, Some(agent), None, None),
+        let (launch, agent, request, agents, unplaced) = match filter {
+            LaunchFilter::All => (None, None, None, None, None),
+            LaunchFilter::Named(launch) => (Some(launch), None, None, None, None),
+            LaunchFilter::Agent(agent) => (None, Some(agent), None, None, None),
             LaunchFilter::Agents(agents) => {
-                (None, None, None, Some(serde_json::to_string(agents)?))
+                let agents = serde_json::to_string(agents)?;
+                (None, None, None, Some(agents), None)
             }
-            LaunchFilter::Request(request) => (None, None, Some(request as i64), None),
+            LaunchFilter::Request(request) => (None, None, Some(request as i64), None, None),
+            LaunchFilter::Unplaced(before) => (None, None, None, None, Some(before as i64)),
         };
         let mut statement = self.connection.prepare_cached(
             "SELECT way, machine, launch, caller, kind, project, state, request, agent, \
              workspace, workspace_id, asked, at FROM launches \
              WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND (?3 IS NULL OR launch = ?3) \
              AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) \
-             AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) ORDER BY at, launch",
+             AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) \
+             AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) ORDER BY at, launch",
         )?;
         let rows = statement.query_map(
-            params![way, machine, launch, agent, request, agents],
+            params![way, machine, launch, agent, request, agents, unplaced],
             |row| {
                 Ok((
                     Launch {
@@ -6184,6 +6209,17 @@ impl Store {
             params![way, machine, launch],
         )?;
         Ok(())
+    }
+
+    /// Forgets the launch `launch` of `machine` sent here, while it has no agent: whether it had
+    /// none.
+    pub fn forget_unplaced(&mut self, machine: &str, launch: &str) -> Result<bool> {
+        let forgotten = self.connection.execute(
+            "DELETE FROM launches WHERE way = 'in' AND machine = ?1 AND launch = ?2 \
+             AND agent IS NULL",
+            params![machine, launch],
+        )?;
+        Ok(forgotten > 0)
     }
 
     /// The keys of the drafts the composers hold.
@@ -7188,7 +7224,7 @@ impl Store {
     pub fn live_children(&self, project: &str) -> Result<usize> {
         // A child another machine launched here has no parent here (one whose code is on its way
         // counts already), and one an agent of this machine launched on another counts while its
-        // parent lives, until its end comes back (`docs/remote.md`, "Starting a session on another
+        // parent lives, until its end comes back or nobody can say what became of it (`docs/remote.md`, "Starting a session on another
         // machine").
         let count: u64 = self.connection.query_row(
             "SELECT (SELECT count(*) FROM agents WHERE project = ?1 \
@@ -7199,6 +7235,8 @@ impl Store {
              + (SELECT count(*) FROM launches JOIN agents ON agents.id = launches.caller \
              WHERE launches.way = 'out' AND launches.kind = 'child' AND launches.project = ?1 \
              AND launches.state NOT IN ('refused', 'ended') \
+             AND (launches.agent IS NOT NULL \
+             OR launches.launch IN (SELECT id FROM asked_calls)) \
              AND agents.state NOT IN ('ended', 'failed'))",
             params![project],
             |row| row.get(0),
@@ -7601,6 +7639,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// The notification of `source` waits for nothing, and is left as unread as it was: it says
+    /// something to the user, and asks nothing.
+    pub fn close_notification(&self, source: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE notifications SET resolved = 1 WHERE source = ?1",
+            params![source],
+        )?;
+        Ok(())
     }
 
     /// The notification of `source` waits for its answer again, read as it was: its number when it
@@ -13967,6 +14015,50 @@ mod tests {
         store.launches("out", None, LaunchFilter::All).unwrap()[0]
             .state
             .clone()
+    }
+
+    #[test]
+    fn a_launch_nobody_can_say_anything_of_counts_in_no_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut launch = a_launch_out("accepted");
+        launch.kind = "child".into();
+        launch.agent = None;
+        let parent = Agent {
+            id: launch.caller.clone(),
+            ..an_agent()
+        };
+        store
+            .create_agent(&parent, ("agent.created", json!({})))
+            .unwrap();
+        store.record_launch(&launch).unwrap();
+        let asked = AskedCall {
+            id: launch.launch.clone(),
+            machine: launch.machine.clone(),
+            name: "server".into(),
+            agent: launch.caller.clone(),
+            tool: "agent_launch".into(),
+            reads: false,
+            coded: true,
+            at: 1,
+        };
+        store.keep_asked(&asked).unwrap();
+        let counted = |store: &Store| store.live_children(&launch.project).unwrap();
+        assert_eq!(
+            store.asked_calls(None).unwrap(),
+            std::slice::from_ref(&asked)
+        );
+        assert_eq!(counted(&store), 1);
+
+        // Its caller was told nobody can say: the row stays for a late report, and holds nothing.
+        store.forget_asked(&asked.id).unwrap();
+        assert_eq!(counted(&store), 0);
+
+        let known = Launch {
+            agent: Some("there".into()),
+            ..launch.clone()
+        };
+        store.record_launch(&known).unwrap();
+        assert_eq!(counted(&store), 1);
     }
 
     #[test]

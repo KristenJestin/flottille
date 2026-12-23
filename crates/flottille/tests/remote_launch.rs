@@ -1253,6 +1253,7 @@ fn a_swept_launch_leaves_no_workspace_to_set_up() {
                 [],
             )
             .unwrap();
+        store.execute("UPDATE travels SET at = 0", []).unwrap();
     }
     server.user.status();
     let answers = sent_with(
@@ -1611,6 +1612,7 @@ fn a_forgotten_launch_never_removes_a_workspace_of_the_user_s_of_the_same_name()
                 [],
             )
             .unwrap();
+        store.execute("UPDATE travels SET at = 0", []).unwrap();
     }
     server.user.status();
 
