@@ -1891,6 +1891,9 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- A bot set apart from the user's others (`docs/bots.md`, "Bots between them"): it writes to
     -- none and takes no message of theirs.
     ALTER TABLE bots ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+    -- The bound of a bot's agent started or written to for another bot: JSON, that bot's name and
+    -- the mode it wrote in, above which the agent's calls are never judged.
+    ALTER TABLE agents ADD COLUMN lent TEXT;
 "#,
     ),
     (
@@ -3137,6 +3140,45 @@ impl Store {
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// The agent's last events of that name whose `with` is `with`, the newest first: a bot's
+    /// messages with another.
+    pub fn last_agent_events_with(
+        &self,
+        agent: &str,
+        name: &str,
+        with: &str,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = ?2 AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.with') END = ?3 \
+             ORDER BY a.seq DESC LIMIT ?4",
+        )?;
+        let rows = statement.query_map(params![agent, name, with, limit as u64], event_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The bound of a bot's agent started or written to for another bot, as [`Store::lend`] kept it.
+    pub fn lent(&self, agent: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT lent FROM agents WHERE id = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn lend(&mut self, agent: &str, bound: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET lent = ?2 WHERE id = ?1",
+            params![agent, bound],
+        )?;
+        Ok(())
     }
 
     /// The number of the agent's last event that closed its open questions: an `agent.resumed`,
@@ -12494,6 +12536,36 @@ mod tests {
         let third = store.append_event("test.three", json!({"n": 3})).unwrap();
 
         assert_eq!(store.events_after(0, 10).unwrap(), vec![first, third]);
+    }
+
+    #[test]
+    fn two_bots_messages_are_found_behind_any_number_of_another_pair_s() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({"agent": agent.id})))
+            .unwrap();
+        let id = agent.id.clone();
+        let mut talked = |with: &str, n: u64| {
+            let data = json!({"agent": id, "with": with, "n": n});
+            store
+                .append_agent_event(&id, "bot.talked", data, false)
+                .unwrap();
+        };
+        talked("grace", 1);
+        talked("grace", 2);
+        for n in 1..=100 {
+            talked("bea", n);
+        }
+
+        let found = store
+            .last_agent_events_with(&agent.id, "bot.talked", "grace", 64)
+            .unwrap();
+        let places: Vec<u64> = found
+            .iter()
+            .map(|e| e.data["n"].as_u64().unwrap())
+            .collect();
+        assert_eq!(places, [2, 1]);
     }
 
     #[test]

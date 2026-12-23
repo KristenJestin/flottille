@@ -1912,7 +1912,7 @@ pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliverie
     )?;
     // The notebook alone: what else waits goes after the prompt that woke the process, which
     // says whether its turn is quiet.
-    crate::deliveries::pump_joining(daemon, &agent.id, &[], Some(NOTEBOOK_KIND))
+    crate::deliveries::pump_joining(daemon, &agent.id, None, Some(NOTEBOOK_KIND))
 }
 
 // Its agents.

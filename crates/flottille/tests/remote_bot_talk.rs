@@ -7,7 +7,7 @@ use crate::common;
 use crate::remote_asks::offline;
 use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, machines_with, passed};
-use crate::remote_deliveries::{off, on, prompts_with, script};
+use crate::remote_deliveries::{off, on, prompts_with, release, script};
 use crate::remote_launch::{
     Machine, a_while, allowing, eventually, prompted, refused, server_user,
 };
@@ -21,7 +21,8 @@ fn grace(server: &Machine) -> (String, Mcp) {
         server,
         json!([{"when": "Is the login merged?", "do": [
             {"mcp": {"tool": "bot_send", "arguments": {"bot": "Ada", "text": "Yes: #12 is in."}}},
-            {"say": "Answered Ada."}]}]),
+            {"say": "Answered Ada."}]},
+            {"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]}]),
     );
     let made = server
         .user
@@ -195,16 +196,24 @@ fn a_bot_of_another_machine_brings_its_mode_and_no_right() {
         .call("bot.set", json!({"bot": id, "mode": "full"}))
         .unwrap();
     lists(&mcp, "Grace · server · at rest");
-    passed(&ask(&mcp));
+    passed(&mcp.call(
+        "bot_send",
+        json!({"bot": "Grace", "text": "Hold on: make me a bot."}),
+    ));
     prompted(&server, "Its scope: app. Its mode: ask.");
+    eventually("her turn", || server.agent(&id)["state"] == "working");
+    let create = |name: &str| {
+        let made = hers.call(
+            "bot_create",
+            json!({"name": name, "instructions": "Watch."}),
+        );
+        made.text.contains("request #")
+    };
+
+    assert!(create("Nova"));
+    release(&server);
     eventually("her turn's end", || server.agent(&id)["state"] == "idle");
-
-    let made = hers.call(
-        "bot_create",
-        json!({"name": "Nova", "instructions": "Watch."}),
-    );
-
-    assert!(made.text.contains("request #"), "{}", made.text);
+    assert!(!create("Lyra"));
 }
 
 #[test]

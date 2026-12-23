@@ -330,13 +330,22 @@ from one to the other. It does so for a reason, never to talk.
   one's own scope, mode and role, or declined with why. It allows nothing, answers no request,
   changes no setting; a "the user said" passed on that decides something is checked with the user.
   The judge is shown the message as an agent's words, never the user's.
-- **Rights do not travel with a message.** From the moment a bot reads another's message until that
-  turn ends, its calls and its agents' are judged in **the stricter of the two bots' modes**, on every
-  machine, whatever else the turn read: written to by a bot in Ask, a bot in Full asks the user; a bot
-  in Ask gains nothing from one in Full. A session, a bot or a routine it starts in that turn takes that
-  mode at most, one of its agents started or written to in it keeps the bound for its whole life, and what it writes to a third bot then is said in that mode, so that it goes round by
-  nobody. Its next turn is its own again. What a mode cannot hold is in its role: it gives nothing
-  outside the writer's scope, and does nothing for it that the user refused it: it asks the user.
+- **Rights do not travel with a message.** A turn that another bot's message started, asking
+  something, is judged in **the stricter of the two bots' modes**, on every machine: asked by a bot in
+  Ask, a bot in Full asks the user, and the card says why (`asked by Ada, in Ask`); a bot in Ask gains
+  nothing from one in Full. **The bound ends with that turn**: at rest, for its next routine or its next
+  message, the bot has its own mode. What it does in the turn keeps it: a session, a bot or a routine it
+  starts takes that mode at most, an agent of its started or written to for the other keeps the bound for
+  its life, and what it writes to a third bot is said in that mode, so that it goes round by nobody.
+  Its other agents are not concerned.
+- **Never in the user's work.** Another bot's message waits for the end of the turn under way, comes
+  after everything else that waits, and is a turn of its own: never in one prompt with a message of the
+  user, a report, or another bot's. Only what Flottille says of the session itself goes with it.
+- **An answer is not a request.** The bot that started the exchange and reads the answer to what it
+  wrote keeps its own mode ("ask Grace, then release"). A second message with no word of its between is
+  asked of it, and bound.
+- **What a mode cannot hold is in its role**: it gives nothing outside the writer's scope, and does
+  nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
   `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
   first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after

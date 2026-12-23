@@ -3850,6 +3850,9 @@ async fn played_through(
                         {
                             losing(&mut ask);
                         }
+                        if let Some(why) = crate::bot_talk::held_by(daemon, &grant.agent) {
+                            ask.reasons.push(why);
+                        }
                         if logging {
                             let class = match ask.class {
                                 gate::Class::Base => "base",

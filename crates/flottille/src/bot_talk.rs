@@ -10,10 +10,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use flottille_core::agent::{Agent, GateMode};
+use flottille_core::agent::{Agent, AgentState, GateMode};
 use flottille_core::approval;
 use flottille_core::bot::{Bot, BotState, Scope};
-use flottille_core::protocol::Event;
 use flottille_core::store::{Store, now_ms};
 use flottille_link::{CARD_ROLE_LIMIT, LightCard};
 use flottille_protocol::talk::{SETTLED, TALKED};
@@ -41,7 +40,7 @@ const HOUR_MS: u64 = 60 * 60 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// The longest message, in characters: a `session_send`'s.
 const TEXT_LIMIT: usize = 8_000;
-/// How many of the last messages between bots are looked at to count an exchange.
+/// How many of the last messages of two bots are looked at to count an exchange.
 const LOOKED_AT: usize = 64;
 /// The end of the id of the delivery that stops an exchange its reader started, which it tells the
 /// user of.
@@ -387,15 +386,12 @@ fn next(daemon: &Daemon, me: &Bot, peer: &Peer, text: String) -> Result<Said, St
         text,
     };
     let talked = daemon
-        .read(|store| store.last_agent_events(&me.id, TALKED, LOOKED_AT))
+        .read(|store| store.last_agent_events_with(&me.id, TALKED, &peer.id, LOOKED_AT))
         .map_err(|error| format!("failed: {error}"))?;
-    let mut with_them = talked
-        .iter()
-        .filter(|event| event.data["with"] == peer.id.as_str())
-        .filter_map(|event| {
-            let said = serde_json::from_value::<Said>(event.data.clone()).ok()?;
-            Some((event.at, said))
-        });
+    let mut with_them = talked.iter().filter_map(|event| {
+        let said = serde_json::from_value::<Said>(event.data.clone()).ok()?;
+        Some((event.at, said))
+    });
     let Some((at, latest)) = with_them.next() else {
         return Ok(new);
     };
@@ -487,108 +483,134 @@ pub fn silenced(daemon: &Daemon, writer: &str) -> bool {
 
 // What it is let do.
 
-/// The mode the calls of the agent `id`, of the tree of `root`, are judged in: `root`'s own, and,
-/// when `root` is a bot in a turn that read another bot's message, the stricter of the two bots', so
-/// that no right travels with a message. One of the bot's agents started or written to in such a
-/// turn keeps that bound after it.
+/// The bound of a call made for another bot: that bot's name and the mode it wrote in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    pub by: String,
+    pub mode: GateMode,
+}
+
+/// The mode the calls of the agent `id`, of the tree of `root`, are judged in: `root`'s own, never
+/// above the agent's bound, so that no right travels with a message.
 pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
-    let own = root.gate_mode;
     // A bot alone has no project.
-    if own == GateMode::Ask || !root.project.is_empty() {
-        return own;
+    if root.gate_mode == GateMode::Ask || !root.project.is_empty() {
+        return root.gate_mode;
     }
-    daemon
-        .read(|store| {
-            let mut modes = vec![own];
-            modes.extend(read_in(store, &root.id, u64::MAX)?);
-            if id != root.id
-                && let Some(agent) = under(store, id, &root.id)?
-            {
-                // And one written to in such a turn, whoever it was started for.
-                let written = store.last_deliveries_of(&agent.id, "parent", LOOKED_AT)?;
-                let times = written.iter().map(|delivery| delivery.created_at);
-                for at in times.chain([agent.created_at]) {
-                    modes.extend(read_in(store, &root.id, at)?);
-                }
-            }
-            Ok(modes
-                .into_iter()
-                .min_by_key(|mode| crate::bots::rank(*mode))
-                .unwrap_or(own))
-        })
-        .unwrap_or(GateMode::Ask)
+    match bound_in(daemon, id) {
+        Ok(bound) => bound
+            .map(|bound| bound.mode)
+            .into_iter()
+            .chain([root.gate_mode])
+            .min_by_key(|mode| crate::bots::rank(*mode))
+            .unwrap_or(GateMode::Ask),
+        Err(_) => GateMode::Ask,
+    }
 }
 
-/// The agent right under `root` whose tree the agent `id` is in.
-fn under(store: &Store, id: &str, root: &str) -> flottille_core::Result<Option<Agent>> {
-    let mut at = store.agent(id)?;
-    while let Some(agent) = &at {
-        match agent.parent_here() {
-            Some(parent) if parent != root => at = store.agent(parent)?,
-            _ => break,
+/// The bound of the agent `id`: a bot's while it is in the turn another bot's request started, and
+/// one of its agents' since it was started or written to in such a turn.
+pub fn bound(daemon: &Daemon, id: &str) -> Option<Bound> {
+    bound_in(daemon, id).ok().flatten()
+}
+
+fn bound_in(daemon: &Daemon, id: &str) -> flottille_core::Result<Option<Bound>> {
+    daemon.read(|store| {
+        let Some(agent) = store.agent(id)? else {
+            return Ok(None);
+        };
+        if agent.parent_here().is_none() {
+            return in_turn(store, &agent);
         }
-    }
-    Ok(at)
+        let (mut bounds, mut at) = (Vec::new(), Some(agent));
+        while let Some(agent) = at.filter(|agent| agent.parent_here().is_some()) {
+            let lent = store.lent(&agent.id)?;
+            bounds.extend(lent.and_then(|lent| serde_json::from_str::<Bound>(&lent).ok()));
+            at = store.agent(agent.parent_here().unwrap_or_default())?;
+        }
+        Ok(bounds
+            .into_iter()
+            .min_by_key(|bound| crate::bots::rank(bound.mode)))
+    })
 }
 
-/// How many turns of a bot are looked back at for the one an agent of its was started in.
-const TURNS: usize = 256;
-
-/// The modes of the bots whose message the turn of the bot `bot` under way at `at` had read by the
-/// time it ended, or by now.
-fn read_in(store: &Store, bot: &str, at: u64) -> flottille_core::Result<Vec<GateMode>> {
-    let last = match at {
-        u64::MAX => 1,
-        _ => TURNS,
-    };
-    let turns = store.last_agent_events(bot, "agent.prompted", last)?;
-    let Some(this) = turns.iter().position(|turn| turn.at <= at) else {
-        // Older than what is looked at: nothing says it was free.
-        return Ok(match turns.len() == TURNS {
-            true => vec![GateMode::Ask],
-            false => Vec::new(),
-        });
-    };
-    let next = this.checked_sub(1).map(|next| &turns[next]);
-    let from = turns[this].at;
-    let to = next.map_or(u64::MAX, |next| next.at);
-    let took = |turn: &Event, id: &str| {
-        let ids = turn.data["deliveries"].as_array();
-        ids.is_some_and(|ids| ids.iter().any(|taken| *taken == id))
-    };
-    let read: Vec<String> = store
-        .last_deliveries_of(bot, KIND, TURNS)?
+/// The bound of the turn the bot `bot` is in, when another bot's request started it.
+fn in_turn(store: &Store, bot: &Agent) -> flottille_core::Result<Option<Bound>> {
+    if !bot.project.is_empty() || bot.state != AgentState::Working {
+        return Ok(None);
+    }
+    let prompted = store.last_agent_events(&bot.id, "agent.prompted", 1)?;
+    let ids = prompted.first().map(|turn| &turn.data["deliveries"]);
+    let asked = ids
+        .and_then(Value::as_array)
         .into_iter()
-        .filter(|delivery| {
-            // With the turn's prompt, or on a tool's result since; the next prompt's are taken
-            // just before it.
-            took(&turns[this], &delivery.id)
-                || (delivery.sent_at.is_some_and(|at| from <= at && at < to)
-                    && !next.is_some_and(|next| took(next, &delivery.id)))
-        })
-        .map(|delivery| delivery.id)
-        .collect();
-    if read.is_empty() {
-        return Ok(Vec::new());
-    }
-    let talked = store.last_agent_events(bot, TALKED, 2 * TURNS)?;
-    Ok(read
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(asked_by);
+    let Some((writer, message, mode)) = asked else {
+        return Ok(None);
+    };
+    let by = store
+        .last_agent_events_with(&bot.id, TALKED, writer, LOOKED_AT)?
         .iter()
-        .map(|id| {
-            talked
-                .iter()
-                .find(|event| {
-                    let part = |key: &str| event.data[key].as_str().unwrap_or_default();
-                    id.starts_with(&delivery_id(part("writer"), part("message")))
-                })
-                .and_then(|event| GateMode::parse(event.data["writer_mode"].as_str()?))
-                .unwrap_or(GateMode::Ask)
-        })
-        .collect())
+        .find(|event| event.data["message"] == message)
+        .and_then(|event| event.data["from"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "another bot".to_owned());
+    Ok(Some(Bound { by, mode }))
 }
 
-fn delivery_id(writer: &str, message: &str) -> String {
-    format!("{KIND}-{writer}-{message}")
+/// The agent `child` is written to by `parent`: bound as its parent is now, when it was not more.
+pub fn lend(daemon: &Daemon, parent: &str, child: &str) -> flottille_core::Result<()> {
+    let Some(now) = bound_in(daemon, parent)? else {
+        return Ok(());
+    };
+    let was = bound_in(daemon, child)?;
+    if was.is_some_and(|was| crate::bots::rank(was.mode) <= crate::bots::rank(now.mode)) {
+        return Ok(());
+    }
+    daemon.write(|store| Ok((store.lend(child, &json!(now).to_string())?, None)))
+}
+
+/// Why a call of `agent` is held when only its bound holds it: `asked by Ada, in Ask`.
+pub fn held_by(daemon: &Daemon, agent: &str) -> Option<String> {
+    let bound = bound(daemon, agent)?;
+    let root = crate::tree::root_of(daemon, agent);
+    let own = daemon.read(|store| store.agent(&root)).ok()??.gate_mode;
+    let mode = match bound.mode {
+        GateMode::Ask => "Ask",
+        GateMode::Auto => "Auto",
+        GateMode::Full => return None,
+    };
+    (crate::bots::rank(bound.mode) < crate::bots::rank(own))
+        .then(|| format!("asked by {}, in {mode}", bound.by))
+}
+
+/// The id of the delivery of a message: its writer, its own id, and the mode of a request, or
+/// [`ANSWER`].
+fn delivery_id(writer: &str, message: &str, asks: Option<GateMode>) -> String {
+    let asks = asks.map_or(ANSWER, GateMode::as_str);
+    format!("{KIND}-{writer}-{message}-{asks}")
+}
+
+/// What stands for the mode in the id of an answer, which binds nothing.
+const ANSWER: &str = "answer";
+
+/// Whether the delivery `id` is another bot's message.
+pub fn is_one(id: &str) -> bool {
+    id.strip_prefix(KIND)
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Who asks something with the delivery `id`, with which message and in what mode; `None` for an
+/// answer, and for any other delivery.
+fn asked_by(id: &str) -> Option<(&str, &str, GateMode)> {
+    let id = id.strip_suffix(TO_TELL).unwrap_or(id);
+    let mut parts = id.strip_prefix(KIND)?.strip_prefix('-')?.split('-');
+    let (writer, message, asks) = (parts.next()?, parts.next()?, parts.next()?);
+    (asks != ANSWER).then(|| {
+        let mode = GateMode::parse(asks).unwrap_or(GateMode::Ask);
+        (writer, message, mode)
+    })
 }
 
 /// Whether the delivery `(kind, id)` stops an exchange its reader started: it owes the user where
@@ -630,7 +652,19 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
         true => TO_TELL,
         false => "",
     };
-    let id = format!("{}{tells}", delivery_id(&from.id, &said.message));
+    let talked = daemon
+        .read(|store| store.last_agent_events_with(&to.id, TALKED, &from.id, LOOKED_AT))
+        .map_err(failed)?;
+    // The bot that started the exchange reads an answer when the message before is its own: that one
+    // binds nothing. Anything else is asked of it.
+    let answers = said.starter == to.id
+        && !talked.iter().any(|event| {
+            event.data["exchange"] == said.exchange.as_str()
+                && event.data["n"] == said.n - 1
+                && event.data["writer"] == from.id.as_str()
+        });
+    let asks = (!answers).then_some(from.mode);
+    let id = format!("{}{tells}", delivery_id(&from.id, &said.message, asks));
     if daemon
         .read(|store| store.delivery(&id))
         .map_err(failed)?
@@ -638,9 +672,7 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
     {
         return Ok(());
     }
-    let kept = daemon
-        .read(|store| store.last_agent_events(&to.id, TALKED, LOOKED_AT))
-        .map_err(failed)?
+    let kept = talked
         .iter()
         .any(|event| event.data["message"] == said.message.as_str());
     if !kept {
@@ -679,9 +711,17 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
         body.push_str("\n\n");
         body.push_str(&stopped);
     }
-    crate::deliveries::deliver(daemon, &to.id, KIND, Some(id), &body, approval::URGENT)
-        .map(|_| ())
-        .ok_or_else(|| NotTaken::Failed("the message could not be stored".to_owned()))
+    crate::deliveries::deliver(
+        daemon,
+        &to.id,
+        KIND,
+        Some(id),
+        &body,
+        // Never in the middle of what it does for another.
+        approval::BETWEEN_TURNS,
+    )
+    .map(|_| ())
+    .ok_or_else(|| NotTaken::Failed("the message could not be stored".to_owned()))
 }
 
 /// The writes of each bot under way: its messages are counted one after the other.
@@ -811,6 +851,19 @@ mod tests {
         let long = sentence(&"é".repeat(400));
         assert_eq!(long.chars().count(), CARD_ROLE_LIMIT);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_delivery_says_who_asks_and_an_answer_binds_nothing() {
+        let asks = delivery_id("ada", "m1", Some(GateMode::Auto));
+        assert_eq!(asked_by(&asks), Some(("ada", "m1", GateMode::Auto)));
+        let last = format!("{asks}{TO_TELL}");
+        assert_eq!(asked_by(&last), Some(("ada", "m1", GateMode::Auto)));
+        assert!(owes_the_user(KIND, &last) && is_one(&last));
+        let answer = delivery_id("ada", "m2", None);
+        assert_eq!(asked_by(&answer), None);
+        assert!(is_one(&answer));
+        assert!(!is_one("user-01") && asked_by("session-ada-m1").is_none());
     }
 
     fn said(writer: &str, n: u64, since_progress: u64, since_user: u64) -> Said {

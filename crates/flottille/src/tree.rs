@@ -1210,6 +1210,8 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             dropped = format!(" {why}.");
         }
     }
+    // Written to for another bot, it is bound as one started for it.
+    crate::bot_talk::lend(daemon, &caller.id, &child.id).map_err(failed)?;
     deliveries::deliver_message(
         daemon,
         &child.id,

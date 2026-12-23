@@ -778,28 +778,64 @@ impl Prompt {
 /// The agent's queued deliveries as one prompt, taken: those that start a session first, then the
 /// others in their order. `None` when there is none, or the agent has ended.
 pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
-    take(daemon, agent, &[], None)
+    take(daemon, agent, None, None)
 }
 
-/// What waits for the agent, taken as `pump` does to join a prompt it took already, whose
-/// `images` count in the budget of the one prompt they make; only the deliveries of `kind` when
+/// What waits for the agent, taken as `pump` does to join `joined`, a prompt it took already, whose
+/// images count in the budget of the one prompt they make; only the deliveries of `kind` when
 /// given. The prompt taken already says whether the turn is quiet: what joins it never makes it
 /// so.
 pub fn pump_joining(
     daemon: &Daemon,
     agent: &str,
-    images: &[String],
+    joined: Option<&Prompt>,
     kind: Option<&str>,
 ) -> Option<Prompt> {
     let quiet = crate::compaction::bot::is_quiet(daemon, agent);
-    let taken = take(daemon, agent, images, kind);
+    let taken = take(daemon, agent, joined, kind);
     if !quiet {
         crate::compaction::bot::not_quiet(daemon, agent);
     }
     taken
 }
 
-fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> Option<Prompt> {
+/// What may be read with another bot's message: what Flottille says of the session itself, which asks
+/// nothing.
+const BESIDE_A_BOT_S: [&str; 6] = [
+    "instructions",
+    crate::memory::digest::KIND,
+    "resume",
+    "mode",
+    "tools",
+    crate::bots::NOTEBOOK_KIND,
+];
+
+/// Keeps in `queued` what one prompt of a bot may hold, joined to one that took `joined` or not
+/// (`docs/bots.md`, "Bots between them"): another bot's message is a turn of its own, after all that
+/// waits, so that its bound never falls on the user's work nor on another's.
+fn apart(queued: &mut Vec<Delivery>, joined: Option<&Prompt>) {
+    let talks = |d: &Delivery| d.kind == crate::bot_talk::KIND;
+    let beside = |d: &Delivery| BESIDE_A_BOT_S.contains(&d.kind.as_str());
+    if let Some(joined) = joined {
+        // What joins a prompt already taken never brings one, nor anything of another's to one.
+        let one = joined
+            .deliveries
+            .iter()
+            .any(|id| crate::bot_talk::is_one(id));
+        queued.retain(|d| !talks(d) && (!one || beside(d)));
+    } else if queued.iter().any(|d| !talks(d) && !beside(d)) {
+        queued.retain(|d| !talks(d));
+    } else if let Some(first) = queued.iter().find(|d| talks(d)).map(|d| d.id.clone()) {
+        queued.retain(|d| !talks(d) || d.id == first);
+    }
+}
+
+fn take(
+    daemon: &Daemon,
+    agent: &str,
+    joined: Option<&Prompt>,
+    kind: Option<&str>,
+) -> Option<Prompt> {
     // Its conversation is being summarised: what comes waits for the new session.
     if crate::compaction::holding(daemon, agent) {
         return None;
@@ -853,7 +889,11 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     if !user_first && queued.iter().any(|d| d.urgency == approval::REDIRECT) {
         queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
+    if user_first {
+        apart(&mut queued, joined);
+    }
     daemon.notes.unpin(agent);
+    let before = joined.map_or(&[][..], |joined| &joined.images);
     queued.truncate(fitting_images(daemon, agent, before, &queued));
     if kind.is_none() {
         let told = still_waits(daemon, &found, &queued);

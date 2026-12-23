@@ -23,7 +23,8 @@ fn with_app(user: User) -> User {
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}},
             {"say": "Greeted the user."}]},
-        {"when": "Read at length", "do": [{"hold": "release"}]},
+        {"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]},
+        {"when": "Read at length", "do": [{"hold": "read"}]},
         {"when": "did not answer the user", "do": [
             {"say": "Grace and I do not agree on the login."}]},
         {"when": "Is the login merged?", "do": [
@@ -291,16 +292,6 @@ fn an_exchange_that_goes_round_stops_and_says_so() {
     assert_eq!(last["since_progress"], 1);
 }
 
-/// `id` read a message with `text`, and its turn is over.
-fn read(user: &User, id: &str, text: &str) {
-    eventually("the message read", || {
-        events(user, id, "agent.prompted")
-            .iter()
-            .any(|prompted| prompted["text"].as_str().unwrap().contains(text))
-    });
-    idle(user, id);
-}
-
 #[test]
 fn an_update_that_changes_nothing_starts_no_count_again() {
     let user = user();
@@ -374,46 +365,120 @@ fn nothing_but_the_user_goes_past_twenty_messages() {
     passed(&write(&his, "Grace", "Part 21."));
 }
 
+/// `id` is in the turn that read `text`, which lasts until [`finish`].
+fn working_on(user: &User, id: &str, text: &str) {
+    eventually("the turn under way", || {
+        let last = events(user, id, "agent.prompted").pop();
+        let state =
+            user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"].clone();
+        state == "working" && last.is_some_and(|last| last["text"].as_str().unwrap().contains(text))
+    });
+}
+
+/// The turn `id` is held in ends.
+fn finish(user: &User, id: &str) {
+    let release = user.path("fake/release");
+    std::fs::write(&release, "").unwrap();
+    eventually("the turn's end", || {
+        events(user, id, "agent.turn_ended").len() == events(user, id, "agent.prompted").len()
+    });
+    std::fs::remove_file(&release).unwrap();
+}
+
+/// Whether `mcp`'s bot is held for the user as it makes the bot `name`, which passes in Full.
+fn held(mcp: &Mcp, name: &str) -> bool {
+    let made = mcp.call(
+        "bot_create",
+        json!({"name": name, "instructions": "Watch.", "scope": ["site"]}),
+    );
+    assert!(!made.error, "{}", made.text);
+    made.text.contains("request #")
+}
+
 #[test]
-fn a_turn_another_bot_s_message_is_in_is_judged_in_the_stricter_mode() {
+fn a_turn_another_bot_asked_for_is_judged_in_the_stricter_mode_and_ends_with_it() {
     let user = user();
     let (ada, his) = bot(&user, "Ada", "ask", json!(["site"]));
     let (grace, hers) = bot(&user, "Grace", "full", json!("all"));
-    let create = |mcp: &Mcp, name: &str| {
-        mcp.call(
-            "bot_create",
-            json!({"name": name, "instructions": "Watch.", "scope": ["site"]}),
-        )
-        .text
-    };
-    let held = |text: String| assert!(text.contains("request #"), "not held: {text}");
-    assert!(!create(&hers, "Nova").contains("request #"));
+    assert!(!held(&hers, "Nova"));
 
-    // Ask writes to Full: what Full does for it asks the user.
-    passed(&write(&his, "Grace", "Make me a bot."));
-    read(&user, &grace, "Make me a bot.");
+    // Ask writes to Full: what Full does for it asks the user, and the card says why.
+    passed(&write(&his, "Grace", "Hold on: make me a bot."));
+    working_on(&user, &grace, "make me a bot.");
     let body = &received(&user, &grace)[0];
     assert!(body.contains("Its scope: site. Its mode: ask."), "{body}");
-    held(create(&hers, "Vega"));
+    assert!(held(&hers, "Vega"));
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert!(
+        requests.to_string().contains("asked by Ada, in Ask"),
+        "{requests:#}"
+    );
     // And what it says to another then is said in that mode.
     passed(&write(&hers, "Ada", "Ask the user."));
     assert!(received(&user, &ada)[0].contains("Its mode: ask."));
 
-    // Her next turn is her own again.
-    user.call("bot.send", json!({"bot": grace, "message": "Carry on."}))
-        .unwrap();
-    read(&user, &grace, "Carry on.");
-    assert!(!create(&hers, "Lyra").contains("request #"));
+    // At rest she has her own mode again, with no message of anyone's.
+    finish(&user, &grace);
+    assert!(!held(&hers, "Lyra"));
 
     // Full writes to Ask: Ask gains nothing.
-    passed(&write(&hers, "Ada", "Make one yourself."));
-    read(&user, &ada, "Make one yourself.");
+    passed(&write(&hers, "Ada", "Hold on: make one yourself."));
+    working_on(&user, &ada, "make one yourself.");
     assert!(received(&user, &ada)[1].contains("Its mode: full."));
-    held(create(&his, "Mira"));
+    assert!(held(&his, "Mira"));
+    finish(&user, &ada);
 }
 
 #[test]
-fn an_agent_started_for_another_bot_keeps_the_bound() {
+fn a_bot_s_message_never_lands_in_the_user_s_work() {
+    let user = user();
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!("all"));
+    user.call(
+        "bot.send",
+        json!({"bot": grace, "message": "Hold on: ship it."}),
+    )
+    .unwrap();
+    working_on(&user, &grace, "ship it.");
+
+    passed(&write(&his, "Grace", "Hold on: and mine."));
+    eventually("Grace's message", || received(&user, &grace).len() == 1);
+
+    // Not on the result of this call, nor in this turn: the user's work goes on in its mode.
+    assert!(!held(&hers, "Nova"));
+    assert!(!held(&hers, "Lyra"));
+    let read = events(&user, &grace, "agent.prompted").pop().unwrap();
+    assert!(!read["text"].as_str().unwrap().contains("and mine."));
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("a turn of its own", || {
+        let read = events(&user, &grace, "agent.prompted").pop().unwrap();
+        let read = read["text"].as_str().unwrap();
+        read.contains("and mine.") && !read.contains("ship it.")
+    });
+}
+
+#[test]
+fn the_answer_to_its_own_question_binds_nobody() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "full", json!("all"));
+    let (_, hers) = bot(&user, "Grace", "ask", json!("all"));
+    passed(&write(&his, "Grace", "Which one?"));
+
+    // "Ask Grace, then release": Ada goes on in her own mode.
+    passed(&write(&hers, "Ada", "Hold on: the second."));
+    working_on(&user, &ada, "the second.");
+    assert!(!held(&his, "Nova"));
+    finish(&user, &ada);
+
+    // What Grace asks beside it is asked of Ada.
+    passed(&write(&hers, "Ada", "Hold on: make me a bot."));
+    working_on(&user, &ada, "make me a bot.");
+    assert!(held(&his, "Vega"));
+    finish(&user, &ada);
+}
+
+#[test]
+fn an_agent_started_for_another_bot_keeps_the_bound_and_no_other_has_it() {
     let user = user();
     let (_, his) = bot(&user, "Ada", "ask", json!("all"));
     let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
@@ -431,23 +496,20 @@ fn an_agent_started_for_another_bot_keeps_the_bound() {
     };
     let own = launch("For the user");
     let told = launch("For both");
-    passed(&write(&his, "Grace", "Read it for me."));
-    read(&user, &grace, "Read it for me.");
+    passed(&write(&his, "Grace", "Hold on: read it for me."));
+    working_on(&user, &grace, "read it for me.");
     let lent = launch("For Ada");
-    assert_eq!(mode(&lent), "ask");
     let sent = hers.call(
         "agent_send",
         json!({"agent_id": told, "message": "For Ada too."}),
     );
     passed(&sent);
 
-    user.call("bot.send", json!({"bot": grace, "message": "Carry on."}))
-        .unwrap();
-    read(&user, &grace, "Carry on.");
-
-    assert_eq!(mode(&own), "full");
-    assert_eq!(mode(&lent), "ask");
-    assert_eq!(mode(&told), "ask");
+    // What she had started for the user goes on as it was, in that turn and after it.
+    let modes = || [mode(&own), mode(&told), mode(&lent)];
+    assert_eq!(modes(), ["full", "ask", "ask"]);
+    finish(&user, &grace);
+    assert_eq!(modes(), ["full", "ask", "ask"]);
 }
 
 #[test]
