@@ -1216,8 +1216,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   secret makes any verdict base. The call is answered at once that it is held; the result comes
   later as a delivery. **An `approve` or `request_changes` is given on the commit the user
   read**: its card says `Its head: <commit>`, GitHub gets it as the review's `commit_id`, and an
-  answer that finds the branch moved since is not done (`new commits since you were allowed; ask
-  again`). The pull request's state and head are read before the card and again before the post,
+  answer that finds the branch moved since is not done: the request waits again, on the new head. The pull request's state and head are read before the card and again before the post,
   and one that cannot be read refuses the call (`refused: the state and the head of the pull
   request #7 of acme/app could not be read (…); nothing was posted`): an approval is never given
   on a pull request nobody could look at. Once allowed, one of a pull request that is not open
@@ -1882,9 +1881,9 @@ The file is written where it stands, its comments kept.
   it changes in words, one sentence each (`Add the skill style (docs/STYLE.md): The code style`;
   `Add the command /ship: …`, `Its instructions: …`; `Set the tracker to Jira on
   acme.atlassian.net (ABC)`; a `set_rules` request shows the new text whole), allowed once, and it
-  is done only while those words still hold: a command whose instructions (`They were: …`)
-  changed meanwhile is not written (`Request #n (commands) was not executed: what it does changed
-  since the user allowed it; it would now: …`). A change of the tracker is base: nothing checks it
+  is done only while what they say it does still holds: a command whose instructions (`They were:
+  …`) changed meanwhile is not written, and the request waits for the user again ("An allowed
+  request" below). A change of the tracker is base: nothing checks it
   against the project, as a forge is checked against its remote. A `set_rules` is base too: it
   rewrites the instructions of every agent created after it, so no judge decides it. A
   `set_about` is base and held for the user in every mode, Full included: About you is read by
@@ -3636,8 +3635,7 @@ also allowed with the answer to discard what would be lost (`flottille approve <
 refused for any other request. That answer covers exactly what the card listed, in the state the
 workspace was in when it was asked (its digest, read before the card and kept with the request, as
 `project.removal` gives one): work that appeared since, more written into a file the card already
-named included, is not discarded, the removal is refused, nothing touched, and the agent calls
-again for a new card. A workspace whose state could not be read then is never forced. Nothing they answer allows
+named included, is not discarded: nothing is touched, and the request waits again with its new card. A workspace whose state could not be read then is never forced. Nothing they answer allows
 a later call: the next one goes through the gate again. A request held by an agent is not listed
 for the user and cannot be answered by them.
 
@@ -3647,17 +3645,34 @@ for the user and cannot be answered by them.
 | `flottille approve <n> [--discard]` | Allows the request once; `--discard`, for a workspace's removal only, removes it even with what would be lost. Refused for a request held by an agent, or one already decided. |
 | `flottille deny <n>` | Denies it: the agent is told nothing was done. |
 
-**An allowed request** is checked again (the gate on the frozen call: a refusal now, or a reason
-to ask that the request did not have, stops it), performed as the agent's call (recorded as its
+**An allowed request** is checked again (the gate on the frozen call: a refusal now stops it, a
+reason to ask that the request did not have asks the user again), performed as the agent's call (recorded as its
 `agent.tool_served`, with the request's number), and its answer stored as the agent's `approval`
 delivery, urgent and masked, then sent to it (`docs/agents.md`):
 
 - `Request #n (tool) was approved by the user, and Flottille has now done it. Its result:` and
   the result;
 - `Request #n (tool) was approved by the user, but nothing was done: …` for a failure;
-- `Request #n (tool) was not executed: …` for a refusal, or when the situation changed;
+- `Request #n (tool) was not executed: …` for a refusal;
 - `Request #n (tool) was refused by the user. Nothing was done.` for a denial;
 - `Request #n (tool) was refused by <agent>: <why>. Nothing was done.` for an agent's denial;
 - `Request #n (tool) was approved by the user, but Flottille stopped while it was doing it, and
   cannot tell whether it took effect: check before asking again.` when a daemon stopped while it
   performed it (said by the next one, at its start).
+
+**What is compared is what the call does, never how its card reads (#2232).** The call's arguments
+are frozen with its request: the session it names by its id, its text. What its card names besides (a session's
+title, who started it, whether the user let this one write to it) may change as long as the user
+takes to answer, and voids nothing. What is read from elsewhere and that the call would change or
+follow (a command's instructions, the sessions an end takes with it, a pull request's head, a
+workspace's state, the bytes of a file it sends) is held to. When that did change, or the gate has a
+new reason to ask, nothing is done and **the same request waits for the user again** with its new
+card, whose last reason says that it changed since they allowed it, and why when the card does not
+say it: a second `approval.requested`, a new notification, and nothing to the agent, which waits
+still. The answer is then to the new words: an Allow that names none is refused (a client's of
+before, which may show the old card), a denial is not. It holds for every tool, all that a card
+says being held to, but for About you of all machines, whose device's signature is what is checked,
+and for the services a call or a step of a setup starts first, which any session starts meanwhile
+and the gate judges. A workspace's removal
+refused once its teardown had begun is answered instead, with what stopped it: asked again, its
+steps would run twice.

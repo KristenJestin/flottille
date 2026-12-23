@@ -1263,7 +1263,9 @@ with `exception`, its reason, saying exactly what the rule refuses and why it is
   themselves. Denied or left unanswered, nothing changes. The exception and the answer stay in the
   session's history (`exception.granted`, `exception.withdrawn`). A session holds one exception
   of a rule: a second ask for it says on its card which one it replaces (`it replaces the
-  exception for #12 of app/login`), and allowed, it does.
+  exception for #12 of app/login`), and allowed, it does. It is granted once the call is still what
+  the card said, for the call: one asked again since what it does changed says the whole ask again,
+  the bypass included, and one not carried out leaves the session no exception but the one it held.
 - An exception is what the user allowed, exactly that, nothing wider. It covers the branch and
   the repository it was asked for, and for a merge that pull request at the head commit and with
   the blockers its card said: after a `git switch`, a forced push of another branch, or the merge

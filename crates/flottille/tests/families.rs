@@ -2705,25 +2705,28 @@ fn a_jira_item_is_created_assigned_under_a_parent_in_a_sprint() {
     );
     let calls = not_auth(words(user.acli_received()));
     let after = &calls[before.len()..];
-    // Read again once allowed (it may have closed since); the Sprint field is kept.
+    // Read again once allowed (it may have closed since), for the card the answer is held to then
+    // for the write; the Sprint field is kept.
     assert_eq!(
-        after[..2],
+        after[..4],
         [
+            "jira board search --project ABC --json",
+            "jira board list-sprints --id 7 --state active,future --json",
             "jira board search --project ABC --json",
             "jira board list-sprints --id 7 --state active,future --json",
         ],
         "{calls:?}"
     );
     assert!(
-        after[2].starts_with("jira workitem create --from-json "),
+        after[4].starts_with("jira workitem create --from-json "),
         "{calls:?}"
     );
     // `@me` is acli's flag's and not its JSON's: the user is assigned right after, by its flag.
     assert_eq!(
-        after[3],
+        after[5],
         "jira workitem edit --key ABC-11 --assignee @me --yes"
     );
-    assert_eq!(after.len(), 4, "{calls:?}");
+    assert_eq!(after.len(), 6, "{calls:?}");
     let created = user
         .acli_received()
         .into_iter()
@@ -5049,20 +5052,13 @@ fn work_appearing_after_the_user_s_answer_is_checked_is_not_discarded_by_the_rem
         "{}",
         String::from_utf8_lossy(&approved.stderr)
     );
-    let id = format!("approval-{number}");
-    eventually("the answer", || {
-        store(&user).delivery(&id).unwrap().is_some()
-    });
-    let answer = store(&user).delivery(&id).unwrap().unwrap().body;
+    let again = user.asked_again(number);
 
-    assert!(answer.contains("was not executed"), "{answer}");
     assert!(
-        answer.contains("late.txt holds work that is not committed"),
-        "{answer}"
-    );
-    assert!(
-        answer.contains("is not what the user answered to discard"),
-        "{answer}"
+        again["says"]
+            .to_string()
+            .contains("late.txt holds work that is not committed"),
+        "{again}"
     );
     assert!(workspace_exists(&user, "login"));
     assert!(folder.join("late.txt").exists());
@@ -5090,12 +5086,11 @@ fn a_repository_made_while_a_removal_is_under_way_is_not_discarded_by_it() {
 
         assert!(user.discard(number).status.success());
 
-        let id = format!("approval-{number}");
-        eventually("the answer", || {
-            store(&user).delivery(&id).unwrap().is_some()
-        });
-        let answer = store(&user).delivery(&id).unwrap().unwrap().body;
-        assert!(answer.contains("was not executed"), "{look}: {answer}");
+        let again = user.asked_again(number);
+        assert!(
+            again["says"].to_string().contains("cache/kit/"),
+            "{look}: {again}"
+        );
         assert!(folder.join("cache/kit/.git").exists(), "{look}: it went");
     }
 }

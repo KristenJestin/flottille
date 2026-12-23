@@ -1187,23 +1187,30 @@ fn state_of(workspace: &Workspace, read: &Read) -> Value {
     })
 }
 
-/// The repositories of a workspace, as `read` takes them, with the forges `project` declares
-/// (none when its file cannot be read, which the rest of Flottille says in its own words).
-pub fn repositories_of(workspace: &Workspace, project: Option<&Project>) -> Vec<Checkout> {
+/// The repositories of a workspace, in the checkouts its copies are of, as `read` takes
+/// them, with the forges `project` declares (none when its file cannot be read, which the rest of
+/// Flottille says in its own words).
+pub async fn repositories_of(workspace: &Workspace, project: Option<&Project>) -> Vec<Checkout> {
+    let checkouts = workspaces::checkouts(workspace, project).await;
+    repositories_in(workspace, project, &checkouts)
+}
+
+/// `repositories_of`, its copies known to be of `checkouts`.
+pub fn repositories_in(
+    workspace: &Workspace,
+    project: Option<&Project>,
+    checkouts: &workspaces::Checkouts,
+) -> Vec<Checkout> {
     workspace
         .repositories
         .iter()
         .map(|r| {
-            let folder = match r.path.as_str() {
-                "." => workspace.project_folder.clone(),
-                path => workspace.project_folder.join(path),
-            };
             let declared = project
                 .and_then(|p| p.repositories.iter().find(|d| d.path == r.path))
                 .and_then(|d| d.forge.clone());
             Checkout {
                 path: r.path.clone(),
-                folder,
+                folder: checkouts.of(&r.path),
                 remote: r.base.remote.clone(),
                 declared,
             }
@@ -1300,7 +1307,7 @@ async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace, shared: bool)
             .any(|o| o == flottille_core::project::OBSOLETE_FORGES)
     });
     let (workspace, heads) = workspaces::follow(daemon, workspace.clone()).await;
-    let repositories = repositories_of(&workspace, project.as_ref());
+    let repositories = repositories_of(&workspace, project.as_ref()).await;
     let read = read_as(
         &repositories,
         &workspaces::branches(&workspace, &heads),
@@ -1425,6 +1432,7 @@ pub fn poll(daemon: &Arc<Daemon>) {
                 Ok(Some(workspace)) => {
                     let declared = projects::load_project(&daemon, &project).ok();
                     let github = repositories_of(&workspace, declared.as_ref())
+                        .await
                         .iter()
                         .any(on_github);
                     // What was read last stands until the reset.
@@ -2320,7 +2328,7 @@ async fn read_of_branch(
     };
     let project = projects::load_project(daemon, &place.project).ok();
     let path = chosen(
-        repositories_of(&workspace, project.as_ref()),
+        repositories_of(&workspace, project.as_ref()).await,
         asked.repository.as_deref(),
         "subscribe",
         true,
@@ -2378,6 +2386,7 @@ async fn read_numbered(
         ));
     }
     let checkout = place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), "subscribe", true))?
         .remove(0);
     let forge = match declared_forge(&checkout).await {
@@ -2559,7 +2568,7 @@ fn forge_unsubscribe(
 
 /// The repositories of the agent's place as a forge is read for them: its workspace's, or the
 /// project's in `main`, each with its declared forge.
-fn place_checkouts(daemon: &Daemon, place: &Place) -> Result<Vec<Checkout>, Outcome> {
+async fn place_checkouts(daemon: &Daemon, place: &Place) -> Result<Vec<Checkout>, Outcome> {
     let project = projects::load_project(daemon, &place.project)
         .map_err(|failure| Outcome::Failed(failure.message))?;
     let Some(name) = &place.workspace else {
@@ -2578,7 +2587,7 @@ fn place_checkouts(daemon: &Daemon, place: &Place) -> Result<Vec<Checkout>, Outc
             .collect());
     };
     match daemon.read(|store| store.workspace(&place.project, name)) {
-        Ok(Some(workspace)) => Ok(repositories_of(&workspace, Some(&project))),
+        Ok(Some(workspace)) => Ok(repositories_of(&workspace, Some(&project)).await),
         Ok(None) => Err(Outcome::Failed(format!("the workspace {name} is gone"))),
         Err(error) => Err(Outcome::Failed(error.to_string())),
     }
@@ -2690,6 +2699,7 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
         ));
     }
     let checkouts = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), "list", false))
     {
         Ok(checkouts) => checkouts,
@@ -2837,6 +2847,7 @@ impl From<merged::Merged> for Listed {
 /// `forge people`: who can be named as a reviewer in the place's repositories.
 async fn forge_people(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome {
     let checkouts = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), "people", false))
     {
         Ok(checkouts) => checkouts,
@@ -2954,6 +2965,7 @@ async fn forge_show(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall, numbe
         Err(refusal) => return refusal,
     };
     let checkout = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), "show", true))
     {
         Ok(mut checkouts) => checkouts.remove(0),
@@ -3201,6 +3213,7 @@ async fn forge_note(
         return Outcome::Refused("refused: forge comment needs body, the comment".into());
     }
     let checkout = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), action, true))
     {
         Ok(mut checkouts) => checkouts.remove(0),
@@ -3613,6 +3626,7 @@ async fn forge_close(
         ));
     };
     let checkout = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), action, true))
     {
         Ok(mut checkouts) => checkouts.remove(0),
@@ -3761,7 +3775,7 @@ async fn forge_read(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> Ou
             .iter()
             .any(|o| o == flottille_core::project::OBSOLETE_FORGES)
     });
-    let mut repositories = repositories_of(&workspace, project.as_ref());
+    let mut repositories = repositories_of(&workspace, project.as_ref()).await;
     if let Some(asked) = &asked.repository {
         if !repositories.iter().any(|r| &r.path == asked) {
             let names: Vec<&str> = repositories.iter().map(|r| r.path.as_str()).collect();
@@ -3947,7 +3961,7 @@ async fn forge_written(
     if asked.action == "create" && asked.body.is_none() {
         asked.body = project.pull_requests.template.clone();
     }
-    let repositories = repositories_of(&workspace, Some(&project));
+    let repositories = repositories_of(&workspace, Some(&project)).await;
     // The only repository of the workspace needs no name.
     let asked_repository = match (asked.repository.clone(), repositories.as_slice()) {
         (Some(asked), _) => asked,

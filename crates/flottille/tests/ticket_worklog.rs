@@ -1674,9 +1674,11 @@ fn a_worklog_changed_between_the_card_and_the_allow_is_not_written() {
         items.lock().unwrap()[0].2[0]["timeSpentSeconds"] = 1_800.into();
         items.lock().unwrap()[0].2[0]["timeSpent"] = "30m".into();
 
-        let told = not_done(&jira, &user, number);
-        assert!(told.contains("changed since"), "{action}: {told}");
-        assert!(told.contains("30m"), "{action}: {told}");
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+        let again = user.asked_again(number);
+        assert!(again["says"].to_string().contains("30m"), "{again}");
+        assert!(written(&jira).is_empty(), "{action}: {:?}", written(&jira));
     }
 }
 

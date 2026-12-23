@@ -543,13 +543,11 @@ fn a_setup_task_rewritten_while_the_creation_is_held_is_a_change_of_situation() 
     // The task the step runs is rewritten while the request waits: the card says the same.
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("\"make db\"", "\"sudo make db\"")).unwrap();
-    let body = approve(&user, number, &[]).body;
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
 
-    assert!(
-        body.contains("the situation changed since you allowed it"),
-        "{body}"
-    );
-    assert!(body.contains("sudo"), "{body}");
+    assert!(again["reasons"].to_string().contains("sudo"), "{again}");
     assert!(workspace(&user, "login").is_err(), "the workspace was made");
 }
 

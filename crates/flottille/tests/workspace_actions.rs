@@ -519,6 +519,28 @@ fn an_agent_removes_its_own_workspace_once_the_user_allows_it() {
 }
 
 #[test]
+fn an_agent_removing_its_workspace_of_a_moved_project_goes_on_in_the_folder_of_now() {
+    let user = user();
+    let app = project(&user);
+    let folder = login(&user);
+    let (id, mcp) = root_in_login(&user);
+    let moved = user.path("work/moved");
+    std::fs::rename(&app, &moved).unwrap();
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    let edited = text.replace(app.to_str().unwrap(), moved.to_str().unwrap());
+    user.write_project_file("app", &edited);
+    user.git(&moved, &["worktree", "repair"]);
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(&user, "approve", number).body;
+
+    let said = format!("the project's folder (main), {}:", moved.display());
+    assert!(body.contains(&said), "{body}");
+    assert!(!folder.exists());
+    assert_eq!(agent(&user, &id)["folder"], json!(moved));
+}
+
+#[test]
 fn its_running_commands_are_stopped_first_and_the_card_names_them() {
     let user = user();
     project(&user);
@@ -860,8 +882,9 @@ fn a_commit_in_an_ignored_repository_since_the_card_stops_its_discard() {
 
     user.discard(number);
 
-    let body = answer_of(&user, number).body;
-    assert!(body.contains("it changed since it was shown"), "{body}");
+    let again = user.asked_again(number);
+    let why = again["reasons"].to_string();
+    assert!(why.contains("it changed since it was shown"), "{why}");
     assert!(kit.exists());
 }
 
@@ -1127,10 +1150,13 @@ fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let body = answer_of(&user, number).body;
-    assert!(body.contains("was not executed"), "{body}");
-    assert!(body.contains("it changed since it was shown"), "{body}");
-    assert!(body.contains("nothing was touched"), "{body}");
+    let again = user.asked_again(number);
+    assert_eq!(again["says"].to_string(), says, "it reads the same");
+    // Its last reason says why, and no call to make for a request that waits.
+    let why = again["reasons"].as_array().unwrap().last().unwrap();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("it changed since it was shown"), "{why}");
+    assert!(!why.contains("call workspace remove again"), "{why}");
     assert_eq!(
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "notes\nmore notes\n"

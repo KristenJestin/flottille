@@ -1092,7 +1092,50 @@ impl User {
         self.git(path, &["init", "--quiet", "--initial-branch=main"]);
     }
 
-    /// The user's `git` in `dir`, with a throwaway identity and none of the machine's settings.
+    /// The request `number` the user just allowed, once it waits for them again: what it does had
+    /// changed, nothing was done and the agent was told nothing.
+    pub fn asked_again(&self, number: u64) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let listed = self.call("approval.list", serde_json::json!({})).unwrap();
+            let again = listed["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|request| {
+                    request["number"] == number
+                        && request["reasons"]
+                            .to_string()
+                            .contains("it changed since the user allowed it")
+                });
+            if let Some(again) = again {
+                assert_eq!(again["state"], "pending", "{again}");
+                assert_eq!(again["decision"], serde_json::Value::Null, "{again}");
+                let store = flottille_core::store::Store::open_read_only(
+                    &self.path("state/flottille/flottille.db"),
+                )
+                .unwrap();
+                let told = store.delivery(&format!("approval-{number}")).unwrap();
+                assert_eq!(told, None, "the agent was answered");
+                return again.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "request #{number} was not asked again: {listed}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The user allows the request `number`, asked again, the words of its card `again` read.
+    pub fn allow_again(&self, number: u64, again: &serde_json::Value) {
+        self.call(
+            "approval.approve",
+            serde_json::json!({"number": number, "words": again["words"]}),
+        )
+        .unwrap();
+    }
+
     /// The user allows the removal `number` with what it would lose, the words of its card read.
     pub fn discard(&self, number: u64) -> std::process::Output {
         let listed = self.call("approval.list", serde_json::json!({})).unwrap();
@@ -1114,6 +1157,7 @@ impl User {
         ])
     }
 
+    /// The user's `git` in `dir`, with a throwaway identity and none of the machine's settings.
     pub fn git(&self, dir: &Path, args: &[&str]) {
         self.git_output(dir, args);
     }

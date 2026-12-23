@@ -952,6 +952,63 @@ fn an_exception_s_refusal_names_where_a_gone_base_went() {
 }
 
 #[test]
+fn a_merge_with_an_exception_whose_base_went_away_says_the_bypass_again() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user);
+    // #12 with a failing check, into `base`.
+    let failing = |base: &str, branches: &[&str], others: Value| {
+        let mut script = github(base, branches, others);
+        let pull = &mut script["pulls"]["acme/app"]["app/login"];
+        pull["headRefOid"] = json!("1111111111111111111111111111111111111111");
+        pull["statusCheckRollup"] = json!([{"__typename": "CheckRun", "name": "secrets",
+            "status": "COMPLETED", "conclusion": "FAILURE"}]);
+        script
+    };
+    user.gh_script(failing(STACKED, &["main", STACKED], json!({})));
+    let (id, mcp) = agent(&user);
+    let ask = || {
+        mcp.call(
+            "forge",
+            json!({"action": "merge", "repository": ".", "exception": "the check is broken"}),
+        )
+    };
+    let exceptions = || {
+        user.call("exception.list", json!({"session": id})).unwrap()["exceptions"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let asked = ask();
+    let number = waiting(&user, &asked)["number"].as_u64().unwrap();
+
+    // Its parent is merged and its branch goes: the pull request goes into main.
+    user.gh_script(failing("main", &["main"], merged_parent("main")));
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
+
+    // The new card says the bypass whole, and the session holds nothing yet.
+    let first = again["reasons"][0].as_str().unwrap();
+    for said in ["merge-blocked", "into main", "secrets", "--admin"] {
+        assert!(first.contains(said), "{said}: {again}");
+    }
+    assert!(again["says"].to_string().contains("into main"), "{again}");
+    assert_eq!(again["class"], "base", "{again}");
+    assert_eq!(exceptions(), 0, "granted for a merge not made");
+    assert!(gh_starting(&user, "pr merge").is_empty());
+
+    // Denied, it leaves none; allowed as it is now, it merges past the check.
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    assert_eq!(exceptions(), 0);
+    let asked = ask();
+    let merged = allowed(&user, asked);
+    assert!(!merged.error, "{}", merged.text);
+    assert_eq!(gh_starting(&user, "pr merge").len(), 1);
+    assert_eq!(exceptions(), 1);
+}
+
+#[test]
 fn a_bitbucket_pull_request_older_than_the_list_is_read_by_its_number() {
     let user = judged_on(On::Cloud);
     let branches = ["main", "release", STACKED];
@@ -1191,12 +1248,15 @@ fn a_pull_request_into_another_base_is_refused_without_the_user() {
         &["main", "release", "develop", STACKED],
         json!({}),
     ));
-    let refused = allowed(&user, asked);
-    assert!(refused.error, "{}", refused.text);
+    let number = waiting(&user, &asked)["number"].as_u64().unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
     assert!(
-        refused.text.contains("was let through into release"),
-        "{}",
-        refused.text
+        again["says"]
+            .to_string()
+            .contains("It merges #12 into develop"),
+        "{again}"
     );
     // With an exception, it is refused before the user is asked, and the refusal names the way.
     let excepted = mcp.call(

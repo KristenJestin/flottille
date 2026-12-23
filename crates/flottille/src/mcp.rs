@@ -3749,14 +3749,15 @@ async fn played_through(
         let (mut digest, prepared) = read.await;
         match prepared {
             Err(refused) => refused,
-            Ok(mut says) => {
+            Ok(mut card) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
                 // An exception's request covers what Flottille read when it was asked.
                 let decided = match &asking {
                     Ok(Some(why)) => {
-                        let (decided, scope) =
-                            crate::exceptions::asked(daemon, grant, tool, &args, decided, why)
-                                .await;
+                        let (decided, scope) = crate::exceptions::asked(
+                            daemon, grant, tool, &args, decided, why, false,
+                        )
+                        .await;
                         digest = digest.or(scope);
                         decided
                     }
@@ -3766,9 +3767,8 @@ async fn played_through(
                 // What a pull request's merge or move acts on is read before anyone is asked.
                 let (refused, decided) = match decided {
                     gate::Verdict::Ask(mut ask) if tool == "forge" => {
-                        let place = &grant.place;
                         let read =
-                            crate::forge::read_before(daemon, place, &args, &mut ask, &mut says);
+                            crate::actions::read_before(daemon, grant, &args, &mut ask, &mut card);
                         (Box::pin(read).await.err(), gate::Verdict::Ask(ask))
                     }
                     decided => (None, decided),
@@ -3795,7 +3795,8 @@ async fn played_through(
                     },
                     (None, gate::Verdict::Deny(why)) => Outcome::Refused(why),
                     (None, gate::Verdict::Ask(mut ask)) => {
-                        if removes_a_workspace(tool, &args) && crate::actions::removal_loses(&says)
+                        if removes_a_workspace(tool, &args)
+                            && crate::actions::removal_loses(&card.says)
                         {
                             losing(&mut ask);
                         }
@@ -3820,7 +3821,7 @@ async fn played_through(
                                             tool,
                                             &args,
                                             &ask.reasons,
-                                            &says,
+                                            &card.says,
                                         )
                                         .await;
                                         let judgement = judged.judgement.clone();
@@ -3847,7 +3848,7 @@ async fn played_through(
                             // run by its review, and About you changed.
                             _ if mode == GateMode::Full
                                 && !(removes_a_workspace(tool, &args)
-                                    && crate::actions::removal_loses(&says))
+                                    && crate::actions::removal_loses(&card.says))
                                 && !gate::asks_leave(&ask)
                                 && !crate::exceptions::asks(&ask)
                                 && !gate::asks_end(&ask)
@@ -3929,7 +3930,7 @@ async fn played_through(
                                 // What the call acts on is pinned with its request.
                                 let digest = digest.or_else(|| ask.pin.clone());
                                 let (outcome, number) = approvals::ask(
-                                    daemon, grant, tool, &args, key, ask, says, judged, digest,
+                                    daemon, grant, tool, &args, key, ask, card, judged, digest,
                                 );
                                 request = number;
                                 outcome
@@ -4101,7 +4102,7 @@ fn removes_a_workspace(tool: &str, args: &Value) -> bool {
 }
 
 /// A removal that would lose work: only the user discards it, in every mode, never a judge.
-fn losing(ask: &mut gate::Ask) {
+pub(crate) fn losing(ask: &mut gate::Ask) {
     ask.reasons.insert(
         0,
         "it would lose work (uncommitted, or on no remote): only the user discards it".into(),

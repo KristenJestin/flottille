@@ -351,7 +351,7 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
     for workspace in workspaces_of(&daemon, &name)? {
         let read = workspaces::looked_once(async {
             let found = workspaces::loss_state(&daemon, &workspace).await;
-            (found, workspaces::digest(&workspace).await)
+            (found, workspaces::digest(&daemon, &workspace).await)
         });
         let (found, digest) = read.await;
         let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
@@ -526,7 +526,7 @@ async fn remove_marked(
         // A workspace whose losses cannot be read is kept: nothing is lost on a guess.
         let read = workspaces::looked_once(async {
             let (_, losses) = workspaces::loss_state(daemon, &workspace).await?;
-            let digest = workspaces::digest(&workspace).await?;
+            let digest = workspaces::digest(daemon, &workspace).await?;
             Ok::<_, Failure>((losses, digest))
         });
         let (losses, digest) = match read.await {

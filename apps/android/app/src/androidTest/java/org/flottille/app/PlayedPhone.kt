@@ -23,7 +23,7 @@ import org.flottille.core.Tunnel
 import org.flottille.core.TunnelEnd
 
 /** An answer the played core took, and how many held its connection when it took it. */
-data class Answered(val machine: String, val number: Long, val allow: Boolean, val holds: Int)
+data class Answered(val machine: String, val number: Long, val allow: Boolean, val holds: Int, val words: String? = null)
 
 /** What the real core listens on: `127.0.0.1`, never another address. */
 val IPV4_LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
@@ -126,7 +126,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
 
     override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) {
-        answers += Answered(machine, number, allow, holds)
+        answers += Answered(machine, number, allow, holds, words)
     }
 
     override suspend fun allowDiscarding(machine: String, number: Long, words: String) = Unit

@@ -163,6 +163,7 @@ pub(crate) async fn with_branch(
         return (args, None);
     }
     let checkout = place_checkouts(daemon, place)
+        .await
         .ok()
         .and_then(|all| chosen(all, args["repository"].as_str(), "run", true).ok())
         .and_then(|mut checkouts| checkouts.pop());
@@ -213,6 +214,7 @@ async fn acted(daemon: &Daemon, agent: &str, place: &Place, asked: ForgeCall) ->
         return Outcome::Refused(refusal);
     }
     let checkout = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), action, true))
     {
         Ok(mut checkouts) => checkouts.remove(0),

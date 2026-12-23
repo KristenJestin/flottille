@@ -14,6 +14,7 @@ use std::sync::Arc;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Decision, Judgement, Kind, Request, RequestState};
 use flottille_core::store::Store;
+use flottille_protocol::words::{ASKED_AGAIN, asked_again};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -73,7 +74,7 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
 }
 
 /// Writes the request for a held call, or finds the one its call key already made, and answers
-/// the agent at once. `says` is what it changes, in words, for the user; `judgement` what the
+/// the agent at once. `card` is what it changes, in words, for the user; `judgement` what the
 /// judge said of it, in Auto; `digest`, for a workspace's removal, the workspace's state read
 /// before its card, and for an exception's ask what it covers (`approval::Scope`).
 #[allow(clippy::too_many_arguments)]
@@ -84,7 +85,7 @@ pub fn ask(
     args: &Value,
     key: Option<&str>,
     ask: gate::Ask,
-    says: Vec<String>,
+    card: actions::Card,
     judgement: Option<Judgement>,
     digest: Option<String>,
 ) -> (Outcome, Option<u64>) {
@@ -100,6 +101,7 @@ pub fn ask(
         return (Outcome::Refused(format!("refused: {}", left(&place))), None);
     }
     let leave = gate::asks_leave(&ask);
+    let card = card.masked(&grant.place);
     // The call as the bot made it, its project named again: the card says where it reads or acts.
     let arguments = crate::bots::unplaced(daemon, grant, tool, args);
     let asked = Request {
@@ -131,10 +133,7 @@ pub fn ask(
             .collect(),
         base: ask.class == gate::Class::Base,
         kind: ask.kind,
-        says: says
-            .iter()
-            .map(|said| mcp::masked(said, &grant.place))
-            .collect(),
+        says: card.says,
         judgement,
         held_by: holder(daemon, &grant.agent),
         forwards: Vec::new(),
@@ -144,6 +143,7 @@ pub fn ask(
         decided_at: None,
         place: Some(place),
         digest,
+        does: Some(card.does),
     };
     // Two first messages of a pair at once ask the user once: the second finds the first's
     // request in the same lock that writes it.
@@ -550,9 +550,14 @@ async fn decide(
     }
     // Compared in the same lock as the decision: nothing is said otherwise in between.
     let decided = daemon.write(|store| {
-        if let Some(words) = &words
-            && let Some(now) = store.request(number)?
-            && now.words() != *words
+        if let Some(now) = store.request(number)?
+            && now.state == RequestState::Pending
+            && match &words {
+                Some(words) => now.words() != *words,
+                // One asked again keeps its number: an Allow that names no words may be to what
+                // it said before. A denial does nothing either way.
+                None => decision != Decision::Deny && asked_again(&now.reasons),
+            }
         {
             return Ok((Err(now), None));
         }
@@ -590,6 +595,7 @@ async fn decide(
         &request.agent,
         crate::subscriptions::kind_of(&request.tool),
         number,
+        answered_again(&request),
         &crate::subscriptions::request_said(&request),
         match decision {
             Decision::Deny => "denied it",
@@ -597,10 +603,18 @@ async fn decide(
         },
     );
     if decision == Decision::Deny {
-        let body = format!(
-            "Request #{number} ({}) was refused by the user. Nothing was done.",
-            request.tool
-        );
+        let body = match asked_again(&request.reasons) {
+            false => format!(
+                "Request #{number} ({}) was refused by the user. Nothing was done.",
+                request.tool
+            ),
+            // Its first try may have stopped the commands of a workspace.
+            true => format!(
+                "Request #{number} ({}) was refused by the user, who had allowed it before it \
+                 changed. It was not done.",
+                request.tool
+            ),
+        };
         store_answer(daemon, &request, "refused", &body);
     } else if request.tool == "connections" {
         // A connection's write is waited for, as the user's own Save is: the answer says whether
@@ -623,6 +637,12 @@ async fn decide(
         tokio::spawn(settle(daemon.clone(), request.clone(), discard));
     }
     Ok(json!({"request": request.to_json()}))
+}
+
+/// When a request that had been asked again was answered: another answer than the one its leads
+/// were told.
+pub fn answered_again(request: &Request) -> Option<u64> {
+    request.decided_at.filter(|_| asked_again(&request.reasons))
 }
 
 fn removes_a_workspace(request: &Request) -> bool {
@@ -690,7 +710,10 @@ async fn settle(
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
     let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
-    store_answer_with(&daemon, &request, outcome, &body, &pictures);
+    // The agent still waits: it is answered once the user is.
+    if outcome != WAITS_AGAIN {
+        store_answer_with(&daemon, &request, outcome, &body, &pictures);
+    }
     let connection = match request.tool == "connections" {
         true => crate::extensions::family_settled(&daemon, &request, outcome == "done"),
         false => None,
@@ -794,13 +817,243 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
     if *asked != states.digest && !before() {
         return None;
     }
-    let says = actions::prepared(daemon, &grant, &request.tool, &arguments)
+    let card = actions::prepared(daemon, &grant, &request.tool, &arguments)
         .await
         .ok()?
-        .iter()
-        .map(|said| mcp::masked(said, &grant.place))
-        .collect();
-    Some((says, states.digest))
+        .masked(&grant.place);
+    Some((card.says, states.digest))
+}
+
+/// The outcome of an allowed request that waits for the user again (`ask_again`).
+const WAITS_AGAIN: &str = "asked_again";
+
+/// Whether what the call of `request` does, as `card` says it now, is no longer what the user
+/// allowed: never whether the card reads the same, which a session's title changes.
+fn does_otherwise(request: &Request, card: &actions::Card) -> bool {
+    match &request.does {
+        Some(does) => card.does != *does,
+        // Asked before that was kept: its words are compared, unless they only say its arguments.
+        None => {
+            !card.does.is_empty()
+                && actions::compared(&card.says) != actions::compared(&request.says)
+        }
+    }
+}
+
+/// Why a call allowed cannot be judged again.
+fn why_of(outcome: Outcome, grant: &Grant) -> String {
+    let (Outcome::Refused(why)
+    | Outcome::Invalid(why)
+    | Outcome::Failed(why)
+    | Outcome::Held(why)
+    | Outcome::Done(why)) = outcome;
+    mcp::masked(&why, &grant.place)
+}
+
+/// A call as it is now, made as when it was asked (`mcp::played_through`).
+struct Now {
+    /// Masked.
+    card: actions::Card,
+    /// The gate's, with the exception asked for it, if one still is.
+    verdict: Verdict,
+    /// What it starts first.
+    first: Vec<String>,
+    /// What that exception would cover.
+    scope: Option<String>,
+}
+
+/// The call `tool` as it is now, asked with the exception `why` when it was asked with one; or why
+/// it is refused.
+async fn card_now(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    arguments: &Value,
+    why: Option<&str>,
+) -> Result<Now, String> {
+    let (mut verdict, first) = mcp::judged_off(daemon, grant, tool, arguments).await;
+    let mut scope = None;
+    if let Some(why) = why {
+        let judged = verdict.clone();
+        let asked =
+            crate::exceptions::asked(daemon, grant, tool, arguments, judged, why, true).await;
+        // What held it is gone: it is the call the gate judged, with no exception.
+        if !matches!(&asked.0, Verdict::Deny(why) if crate::exceptions::needless(why)) {
+            (verdict, scope) = asked;
+        }
+    }
+    if let Verdict::Deny(why) = &verdict {
+        return Err(mcp::masked(why, &grant.place));
+    }
+    let mut card = actions::prepared(daemon, grant, tool, arguments)
+        .await
+        .map_err(|refused| why_of(refused, grant))?;
+    if tool == "forge" {
+        // One the gate lets through was asked for its exception: its card is made as it was.
+        let mut lifted = gate::Ask {
+            reasons: Vec::new(),
+            base: 0,
+            class: gate::Class::Judge,
+            kind: Kind::Call,
+            pin: None,
+        };
+        let ask = match &mut verdict {
+            Verdict::Ask(ask) => ask,
+            _ => &mut lifted,
+        };
+        actions::read_before(daemon, grant, arguments, ask, &mut card)
+            .await
+            .map_err(|refused| why_of(refused, grant))?;
+    }
+    Ok(Now {
+        card: card.masked(&grant.place),
+        verdict,
+        first,
+        scope,
+    })
+}
+
+/// The request `number` as its call would be asked now, made as when it was first asked
+/// (`mcp::served`), of the arguments its agent gave; or why it cannot be asked.
+async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
+    let request = daemon
+        .read(|store| store.request(number))
+        .map_err(|error| format!("{error}."))?
+        .ok_or_else(|| format!("there is no request #{number}."))?;
+    let agent = still_to_perform(daemon, &request)?;
+    let grant = Arc::new(grant_for(daemon, &agent, &request)?);
+    let tool = request.tool.as_str();
+    let (grant, arguments) = match crate::bots::placed(daemon, &grant, tool, &request.arguments) {
+        Some((placed, arguments)) => (Arc::new(placed), arguments),
+        None => (grant, request.arguments.clone()),
+    };
+    let removes = removes_a_workspace(&request);
+    let excepted = crate::exceptions::granted_by(&request.reasons).map(|(_, why)| why);
+    // Read before its card, so that anything written since tells.
+    let read = crate::workspaces::looked_once(async {
+        let digest = match removes {
+            true => actions::removal_digest(daemon, &grant, &arguments).await,
+            false => request.digest.clone(),
+        };
+        let now = card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await;
+        (digest, now)
+    });
+    let (digest, now) = read.await;
+    let Now {
+        card,
+        verdict,
+        scope,
+        ..
+    } = now?;
+    let (mut reasons, base, digest) = match verdict {
+        Verdict::Deny(why) => return Err(mcp::masked(&why, &grant.place)),
+        // Nothing its exception lifted holds it any more: it asks none.
+        Verdict::Allow if excepted.is_some() => (Vec::new(), request.base, None),
+        Verdict::Allow => (request.reasons.clone(), request.base, digest),
+        Verdict::Ask(mut ask) => {
+            if removes && actions::removal_loses(&card.says) {
+                mcp::losing(&mut ask);
+            }
+            let reasons = ask
+                .reasons
+                .iter()
+                .map(|reason| mcp::masked(reason, &grant.place))
+                .collect();
+            let digest = match (scope, ask.pin) {
+                (Some(scope), _) => Some(scope),
+                (None, Some(pin)) if !removes => Some(pin),
+                (None, None) if excepted.is_some() => None,
+                _ => digest,
+            };
+            (reasons, ask.class == gate::Class::Base, digest)
+        }
+    };
+    reasons.retain(|reason| !reason.starts_with(ASKED_AGAIN));
+    reasons.push(ASKED_AGAIN.into());
+    Ok(Request {
+        says: card.says,
+        does: Some(card.does),
+        reasons,
+        base,
+        digest,
+        ..request
+    })
+}
+
+/// The user allowed something else than what the call would do now: nothing is done, and the
+/// request waits for them again with its new card, its agent told nothing. One that can no longer
+/// be asked is answered `why`. `unsaid`: its card does not say why by itself, so its last reason
+/// does.
+async fn ask_again(
+    daemon: &Arc<Daemon>,
+    number: u64,
+    tool: &str,
+    unsaid: bool,
+    why: String,
+) -> (&'static str, String, Vec<String>) {
+    let why = match as_now(daemon, number).await {
+        Ok(mut asked) => {
+            // It is not decided any more: no new call is to be made.
+            let still = why.replace(crate::workspaces::DECIDED, "");
+            if unsaid && let Some(last) = asked.reasons.last_mut() {
+                // What it would do now is what its card says.
+                let said = still.split("; it would now: ").next().unwrap_or_default();
+                last.push_str(&format!(": {said}"));
+            }
+            let written = daemon.write(|store| {
+                let event = store.ask_again(&asked)?;
+                Ok((event.is_some(), event))
+            });
+            match written {
+                Ok(true) => {
+                    let body = format!(
+                        "Request #{number} ({tool}) was not executed and waits for you again: \
+                         {still}"
+                    );
+                    return (WAITS_AGAIN, body, Vec::new());
+                }
+                Ok(false) => why,
+                Err(error) => format!("{error}."),
+            }
+        }
+        Err(why) => why,
+    };
+    (
+        "not_executed",
+        format!("Request #{number} ({tool}) was not executed: {why}"),
+        Vec::new(),
+    )
+}
+
+/// An allowed call refused `why` where it was done. A removal whose workspace changed since it was
+/// checked, up to its own last look, is asked again: nothing of it had begun. Any other call was
+/// checked before it was made, and may have done a part of it: it is not executed.
+async fn refused_or_asked_again(
+    daemon: &Arc<Daemon>,
+    request: &Request,
+    why: String,
+) -> (&'static str, String, Vec<String>) {
+    let changed = removes_a_workspace(request)
+        // Asked again once it had begun, its teardown would run twice.
+        && !why.contains(crate::workspaces::BEGUN)
+        && as_now(daemon, request.number).await.is_ok_and(|now| {
+            let card = actions::Card {
+                says: now.says,
+                does: now.does.unwrap_or_default(),
+            };
+            does_otherwise(request, &card) || now.digest != request.digest
+        });
+    match changed {
+        true => ask_again(daemon, request.number, &request.tool, true, why).await,
+        false => (
+            "not_executed",
+            format!(
+                "Request #{} ({}) was not executed: {why}",
+                request.number, request.tool
+            ),
+            Vec::new(),
+        ),
+    }
 }
 
 /// What became of an allowed request: its outcome's word, the answer's text, masked, and the
@@ -836,18 +1089,26 @@ async fn performed(
         Some((placed, arguments)) => (Arc::new(placed), arguments),
         None => (grant, request.arguments.clone()),
     };
-    // An exception the user accepted is the session's from now on, whatever becomes of the call:
-    // its check below finds the call without the rule it lifts.
-    crate::exceptions::grant(
-        daemon,
-        &request.agent,
-        &request.reasons,
-        request.digest.as_deref(),
-        number,
-    );
+    let excepted = crate::exceptions::granted_by(&request.reasons).map(|(_, why)| why);
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
-    let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
+    let about = actions::sets_about_for_all(tool, &arguments);
+    let (card, verdict, first, scope) = match about {
+        // Its card says what the values were, which the user's device changed already.
+        true => {
+            let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
+            (None, verdict, first, None)
+        }
+        false => match card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await {
+            Ok(now) => (Some(now.card), now.verdict, now.first, now.scope),
+            Err(why) => return not_executed(why),
+        },
+    };
+    // What it would act on now, or what its exception would cover, told apart exactly.
+    let pin = match &verdict {
+        Verdict::Ask(ask) if excepted.is_none() => ask.pin.clone(),
+        _ => scope,
+    };
     let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
@@ -856,15 +1117,18 @@ async fn performed(
         _ => first,
     };
     let changed = match verdict {
-        Verdict::Deny(why) => Some(why),
+        Verdict::Deny(why) => return not_executed(mcp::masked(&why, &grant.place)),
         Verdict::Ask(ask) => {
             let new: Vec<String> = ask
                 .reasons
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
-                .filter(|reason| !request.reasons.contains(reason))
+                .filter(|reason| {
+                    let same = |read: &String| crate::exceptions::same_reason(read, reason);
+                    !request.reasons.iter().any(same)
+                })
                 // A setup step the user's answer added asks for what the user just gave, the
-                // step read on the card, which `prepared` below holds to.
+                // step read on the card, which is held to below.
                 .filter(|reason| {
                     !crate::actions::setup_reason_of(reason).is_some_and(|n| added.contains(&n))
                 })
@@ -879,54 +1143,32 @@ async fn performed(
         Verdict::Allow => None,
     };
     if let Some(why) = changed {
-        return not_executed(mcp::masked(&why, &grant.place));
+        return ask_again(daemon, number, tool, false, why).await;
     }
-    // What the user allowed is what they read: an action whose words changed meanwhile (its
-    // command was edited, its skill removed) is not done.
-    // A verdict on a pull request is read as it stood: its card says the head it was given on.
-    // A ticket created in a milestone goes in the one its card named, not one merely named so now.
-    // A reply goes out with the quote its card showed, not with the comment as edited since.
-    // A worklog is changed or deleted as its card showed it, not as it became since.
-    let review = gate::decides_a_review(tool, &arguments);
+    // What the user allowed is what the call did as they read it: one that does something else
+    // meanwhile (its command was edited, its skill removed) is asked again. A verdict on a pull
+    // request is read on its head, a ticket goes in the milestone its card named, not one merely
+    // named so now, a reply goes out with the quote it showed, a worklog is changed as it was.
+    if let Some(card) = &card
+        && does_otherwise(request, card)
+    {
+        // The words of a review are the agent's own: only the head can differ.
+        let why = match gate::decides_a_review(tool, &arguments) {
+            true => "new commits came since the user allowed it",
+            false => "what it does changed since the user allowed it",
+        };
+        let why = format!("{why}; it would now: {}", card.says.join("; "));
+        return ask_again(daemon, number, tool, false, why).await;
+    }
+    if pin.is_some() && pin != request.digest {
+        let why = "what it acts on changed since the user allowed it".to_owned();
+        return ask_again(daemon, number, tool, true, why).await;
+    }
     // A change of all machines' About you stands only once the values carry it: the daemon's
     // approval alone shares nothing (the user's device signs it), and a change signed after it
     // stands instead.
-    if actions::sets_about_for_all(tool, &arguments) {
-        if let Err(why) = actions::about_carried(daemon, &arguments) {
-            return not_executed(why);
-        }
-    } else if request.kind == Kind::Action
-        || review
-        || gate::creates_in_a_milestone(tool, &arguments)
-        || gate::replies_to_a_comment(tool, &arguments)
-        || gate::changes_a_worklog(tool, &arguments)
-        || gate::edits_a_description_part(tool, &arguments)
-    {
-        match actions::prepared(daemon, &grant, tool, &arguments).await {
-            Err(
-                Outcome::Refused(why)
-                | Outcome::Invalid(why)
-                | Outcome::Failed(why)
-                | Outcome::Held(why),
-            ) => {
-                return not_executed(mcp::masked(&why, &grant.place));
-            }
-            Err(Outcome::Done(_)) => {}
-            Ok(says) => {
-                let says: Vec<String> = says
-                    .iter()
-                    .map(|said| mcp::masked(said, &grant.place))
-                    .collect();
-                if actions::compared(&says) != actions::compared(&request.says) {
-                    // The words of a review are the agent's own: only the head can differ.
-                    let why = match review {
-                        true => "new commits since you were allowed; ask again",
-                        false => "what it does changed since the user allowed it",
-                    };
-                    return not_executed(format!("{why}; it would now: {}", says.join("; ")));
-                }
-            }
-        }
+    if about && let Err(why) = actions::about_carried(daemon, &arguments) {
+        return not_executed(why);
     }
     // The losses the user discards are the ones they read, up to the removal itself, and so is
     // the state they were read in: a workspace whose state was not read is kept.
@@ -949,7 +1191,8 @@ async fn performed(
                 | Outcome::Failed(why)
                 | Outcome::Held(why),
             ) => {
-                return not_executed(mcp::masked(&why, &grant.place));
+                let why = mcp::masked(&why, &grant.place);
+                return refused_or_asked_again(daemon, request, why).await;
             }
             Err(Outcome::Done(_)) => None,
         },
@@ -967,6 +1210,15 @@ async fn performed(
     // A connection's result may carry images: the answer is a message of the agent's, which
     // carries them as any message does.
     let pinned = gate::pinned(request.digest.as_deref());
+    // An exception the user accepted is the session's once its call is what they read, for the
+    // call to find: it keeps it when the call was carried out.
+    let granted = crate::exceptions::grant(
+        daemon,
+        &request.agent,
+        &request.reasons,
+        request.digest.as_deref(),
+        number,
+    );
     let performing = mcp::with_pictures(mcp::performed(
         daemon,
         &grant,
@@ -983,6 +1235,11 @@ async fn performed(
         true => mcp::with_said(performing).await.0,
         false => performing.await,
     };
+    if let Some(granted) = granted
+        && !matches!(outcome, Outcome::Done(_))
+    {
+        crate::exceptions::take_back(daemon, granted);
+    }
     // The user allowed the first message of a pair: the leave is the pair's from now on.
     if matches!(outcome, Outcome::Done(_))
         && matches!(tool, "session_send" | "session_read")
@@ -1009,7 +1266,11 @@ async fn performed(
                 "Request #{number} ({tool}) was approved by the user, but nothing was done: {why}"
             ),
         ),
-        Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Held(why) => {
+        Outcome::Refused(why) => {
+            let why = mcp::masked(&why, &grant.place);
+            return refused_or_asked_again(daemon, request, why).await;
+        }
+        Outcome::Invalid(why) | Outcome::Held(why) => {
             let (word, body, _) = not_executed(why);
             (word, body)
         }
@@ -1167,6 +1428,7 @@ pub(crate) mod tests {
             decided_at: None,
             place: None,
             digest: None,
+            does: None,
         }
     }
 

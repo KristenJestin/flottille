@@ -1372,7 +1372,8 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   no one): its card offers the review first, and a `set`'s Accept waits for it (`waits` says so),
   `current` whether it is still what the request says: one that is not is not done once allowed
   (`why` says why, when it can no longer be done at all; an entry that is not right yet is no such
-  change), and `waits`, why Accept waits, if it does.
+  change), `waits`, why Accept waits, if it does, and `words`, those of the request, which its Accept
+  gives back (`approval.approve`).
 - `connection.share_entry {number, entry}` and `connection.bind_entry {number, entry, host}` are the
   user's **Share with every project** and **Bind it to <host>** on an agent's pending `add` or
   `edit`: the vault entry `entry`, which the request must name, is made every project's, or its
@@ -2160,7 +2161,7 @@ A workspace is one worktree per repository, on one branch, prepared by the proje
 ```
 
 `state` is `preparing`, `failed` or `ready`. `variables` are the project's as they were at
-creation, not yet filled. A base's `fetched_now` is false when the workspace was created offline or from a local branch;
+creation, not yet filled. `project_folder` is the project's folder at creation, whatever it became. A base's `fetched_now` is false when the workspace was created offline or from a local branch;
 `note` is there when it started from the repository's own branch rather than the remote's, and
 says why in one line (`no remote origin: started from the local main`, `origin could not be
 fetched (…): started from origin/develop as last fetched`, `…: started from the local main`);
@@ -3833,7 +3834,8 @@ arguments. `read_at` is when it was read, `null` while unread; `resolved` is `tr
 waits for was answered, wherever it was answered, and resolving reads it. `needs_you` is `true` for
 the kinds that wait for the user's answer (`request`, `question`, `vault`), `false` for the kinds
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
-request a `request` row is about, absent on every other row: what a client answers from the row (the
+request a `request` row is about, absent on every other row, and `words` those of that request while
+it waits, which an Allow given from the row gives back: what a client answers from the row (the
 phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
 on every other row: what a client opens with the system's handler. `event` is the number of the
 event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
@@ -4713,7 +4715,8 @@ even with what would be lost (`docs/workspaces.md`, "Removal"). Without it, the 
 workspace whose card says something would be lost is `refused`, saying so, and the request still
 waits: allowed so, it would remove nothing and be asked again (#2217). `words` are those of the request
 as the user read it: once it says something else, the answer is `refused` with what it says now, and it
-still waits. A client that gives none (one of before) may allow, never discard. `steps`, for a workspace's removal,
+still waits. A client that gives none (one of before) may allow, never discard, nor allow a request
+asked again: its answer may be to what it said before. `steps`, for a workspace's removal,
 the labels of the teardown steps to run in place of those its card checked, and for a workspace's
 creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
 with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it
@@ -4722,9 +4725,11 @@ the agent (`approval.settled`), except a `connections` write, which the call wai
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what
 became of the connection: `{"request", "outcome", "failure"?, "connection": {"name", "state", "review"}}`,
 `outcome` being how the write ended (`done`, or what it was not: `failed`, `refused`, `not_executed`,
+or `asked_again` when the request waits for the user again,
 with `failure`, the sentence that says why), `review` being `true` when the connection now waits for a
-review the user can make, which the window opens at once, once the write is `done`. An `action` is done only while what it `says` still holds (a
-command edited meanwhile is not written). `not-found` when there is no such request; `refused` when it is held by an agent, or already
+review the user can make, which the window opens at once, once the write is `done`. A call is done only while what it does is still what was allowed (a command edited meanwhile is not
+written; a session renamed changes nothing): otherwise the request is `pending` again under the
+same number, with its new words and a second `approval.requested` (`docs/tools.md`, "The gate"). `not-found` when there is no such request; `refused` when it is held by an agent, or already
 decided.
 
 #### `approval.deny`

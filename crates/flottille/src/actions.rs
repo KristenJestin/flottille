@@ -27,7 +27,7 @@ use crate::mcp::{Grant, Outcome, arguments, workspace_named};
 use crate::place::{Place, Resolved};
 use crate::projects::{self, Failure};
 use crate::tree::Relation;
-use crate::workspaces::took_said;
+use crate::workspaces::{Checkouts, took_said};
 
 /// The tools of this module.
 pub const TOOLS: [&str; 6] = [
@@ -365,29 +365,99 @@ pub fn folders(place: &Place, sets: &Sets) -> Vec<Resolved> {
         .unwrap_or_default()
 }
 
+/// What a call does, as its card says it and as it is compared once the user allowed it.
+#[derive(Debug)]
+pub struct Card {
+    /// The words the user reads, one sentence each.
+    pub says: Vec<String>,
+    /// What the user's answer holds to: what is done only while it still is so. The arguments of
+    /// the call are frozen with its request, so what only says them again is not in it, nor a
+    /// name (a session's title), nor how two sessions stand to each other, which the gate judges.
+    pub does: Vec<String>,
+}
+
+impl Card {
+    /// Words that say the call's arguments, with the names of what they give by its id: nothing
+    /// of them can change what the call does.
+    pub fn of_arguments(says: Vec<String>) -> Card {
+        Card {
+            says,
+            does: Vec::new(),
+        }
+    }
+
+    pub fn masked(self, place: &Place) -> Card {
+        let masked = |said: Vec<String>| -> Vec<String> {
+            said.iter()
+                .map(|said| crate::mcp::masked(said, place))
+                .collect()
+        };
+        Card {
+            says: masked(self.says),
+            does: masked(self.does),
+        }
+    }
+}
+
+/// Words read from what the call acts on: each is held to (`compared`).
+impl From<Vec<String>> for Card {
+    fn from(says: Vec<String>) -> Card {
+        Card {
+            does: compared(&says)
+                .into_iter()
+                .map(std::borrow::Cow::into_owned)
+                .collect(),
+            says,
+        }
+    }
+}
+
 /// A call checked before the gate is asked: what a write changes, in words (nothing for a read),
-/// or the tool's refusal. A request shows these words, and is done only while they still hold.
+/// or the tool's refusal. A request shows these words, and is done only while what they say it
+/// does still holds.
 pub async fn prepared(
     daemon: &Arc<Daemon>,
     grant: &Grant,
     tool: &str,
     args: &Value,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<Card, Outcome> {
     if let Some(says) = crate::across::says(daemon, grant, tool, args) {
-        return Ok(says);
+        return Ok(Card::of_arguments(says));
     }
-    if tool == "agent_launch" {
-        return launch_says(daemon, grant, args).await;
+    match tool {
+        "agent_launch" => launch_says(daemon, grant, args).await,
+        "session_send" => session_says(daemon, grant, args).map(Card::of_arguments),
+        "agent_stop" => crate::tree::stop_says(daemon, grant, args).await,
+        "session_read" => crate::session_read::says(daemon, grant, args).map(Card::of_arguments),
+        "workspace" => workspace_card(daemon, grant, args).await,
+        _ => written_says(daemon, grant, tool, args)
+            .await
+            .map(Card::from),
     }
-    if tool == "session_send" {
-        return session_says(daemon, grant, args);
-    }
-    if tool == "agent_stop" {
-        return crate::tree::stop_says(daemon, grant, args).await;
-    }
-    if tool == "session_read" {
-        return crate::session_read::says(daemon, grant, args);
-    }
+}
+
+/// Adds to the `card` of a `forge` call, and to the gate's `ask`, what is read on the forge before
+/// anyone is asked (`forge::read_before`), or its refusal.
+pub async fn read_before(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    args: &Value,
+    ask: &mut crate::gate::Ask,
+    card: &mut Card,
+) -> Result<(), Outcome> {
+    let read = crate::forge::read_before(daemon, &grant.place, args, ask, &mut card.says);
+    Box::pin(read).await?;
+    *card = std::mem::take(&mut card.says).into();
+    Ok(())
+}
+
+/// [`prepared`], of a tool that acts on no session.
+async fn written_says(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Result<Vec<String>, Outcome> {
     if tool == "tickets" {
         let project = own(daemon, grant)?;
         if let Some(why) =
@@ -586,20 +656,6 @@ pub async fn prepared(
         "setup" => setup_says(&project, &arguments(tool, args.clone())?),
         "skills" => skills_says(daemon, &project, &arguments(tool, args.clone())?),
         "commands" => commands_says(&project, &arguments(tool, args.clone())?),
-        "workspace" => {
-            let mine = matches!(args["action"].as_str(), Some("list" | "show"));
-            if !mine && !is_root(daemon, grant) {
-                return Err(Outcome::Refused(CHILD_WORKSPACES.into()));
-            }
-            let call: WorkspaceCall = arguments(tool, args.clone())?;
-            if call.action == "remove" {
-                return removal_says(daemon, grant, &call).await;
-            }
-            if call.action == "rename_branch" {
-                return rename_says(daemon, grant, &call).await;
-            }
-            workspace_says(daemon, grant, &project, &call).await
-        }
         _ => {
             let call: ProjectCall = arguments(tool, args.clone())?;
             match call.action.as_str() {
@@ -738,12 +794,14 @@ pub fn setup_reason_of(reason: &str) -> Option<usize> {
 
 /// What of a card the user's answer holds to: all of it but the commands a removal of the
 /// agent's own workspace stops, which may end or start between the card and the answer, and
-/// lose nothing either way, and the teardown steps it runs, which the answer chooses. The setup
+/// lose nothing either way, the services a call starts first, which any session starts or stops
+/// meanwhile and the gate judges, and the teardown steps it runs, which the answer chooses. The setup
 /// steps of a creation are held to, but for whether each runs, which the answer chooses too.
 pub fn compared(says: &[String]) -> Vec<std::borrow::Cow<'_, str>> {
     says.iter()
         .filter(|said| {
             !said.starts_with(STOPPED)
+                && !said.starts_with(crate::services::STARTS_FIRST)
                 && !said.starts_with(TEARDOWN_CHECKED)
                 && !said.starts_with(TEARDOWN_UNCHECKED)
         })
@@ -821,7 +879,7 @@ pub async fn removal_states(
     let workspace = daemon
         .read(|store| store.workspace(&place.project, &name))
         .ok()??;
-    crate::workspaces::states(&workspace).await.ok()
+    crate::workspaces::states(daemon, &workspace).await.ok()
 }
 
 /// The losses the user's answer to discard covers: what removing the workspace loses now, once
@@ -2328,15 +2386,18 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
         );
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
-    Some(numbered_again(&workspace))
+    // Judged where the project is now, nothing read of where it was: the card reads that.
+    let project = projects::load_project(daemon, &workspace.project).ok();
+    let checkouts = Checkouts::now(&workspace, project.as_ref());
+    Some(numbered_again(&workspace, &checkouts))
 }
 
 /// A setup step a call plays: its number, the step, and the arguments its values froze.
 pub type Played = (usize, SetupStep, Vec<String>);
 
 /// The steps resuming a workspace does again, numbered from 1.
-fn numbered_again(workspace: &Workspace) -> Vec<Played> {
-    again(workspace)
+fn numbered_again(workspace: &Workspace, checkouts: &Checkouts) -> Vec<Played> {
+    again(workspace, checkouts)
         .into_iter()
         .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
         .enumerate()
@@ -2380,8 +2441,8 @@ fn numbered(steps: &[Played]) -> Vec<String> {
 
 /// The steps of a workspace that resuming it does again: those not done, and the done ones whose
 /// result is gone. Its worktrees are left out: they are no step of the setup.
-fn again(workspace: &Workspace) -> Vec<&Step> {
-    let redone = crate::workspaces::done_but_missing(workspace);
+fn again<'a>(workspace: &'a Workspace, checkouts: &Checkouts) -> Vec<&'a Step> {
+    let redone = crate::workspaces::done_but_missing(workspace, checkouts);
     workspace
         .steps
         .iter()
@@ -2449,7 +2510,55 @@ fn names_of(daemon: &Daemon, project: &str) -> String {
     }
 }
 
-/// What a call of `workspace` changes, in words, once it can be done.
+/// The card of a call of `workspace`.
+async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
+    let project = own(daemon, grant)?;
+    let mine = matches!(args["action"].as_str(), Some("list" | "show"));
+    if !mine && !is_root(daemon, grant) {
+        return Err(Outcome::Refused(CHILD_WORKSPACES.into()));
+    }
+    let call: WorkspaceCall = arguments("workspace", args.clone())?;
+    match call.action.as_str() {
+        "remove" => removal_says(daemon, grant, &call).await.map(Card::from),
+        "rename_branch" => rename_says(daemon, grant, &call).await.map(Card::from),
+        "create" => creation_card(daemon, grant, &project, &call).await,
+        _ => workspace_says(daemon, grant, &project, &call)
+            .await
+            .map(Card::from),
+    }
+}
+
+/// The card of `workspace` `create`: the workspace, with the ticket it is linked to.
+async fn creation_card(
+    daemon: &Daemon,
+    grant: &Grant,
+    project: &Project,
+    call: &WorkspaceCall,
+) -> Result<Card, Outcome> {
+    let name = named(&call.name, "workspace", "create", "login")?;
+    let mut card = create_says(
+        daemon,
+        &grant.place,
+        project,
+        &Creation {
+            name,
+            repositories: &call.repositories,
+            branch: call.branch.as_deref(),
+            bases: &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
+            steps: call.steps.as_deref(),
+        },
+    )
+    .await?;
+    if let Some(Some(ticket)) = &call.ticket {
+        let key = crate::tickets::accepted(project, ticket)
+            .map_err(|why| Outcome::Refused(format!("refused: {why}")))?;
+        card.says[0].push_str(&format!(", linked to the ticket {}", key.text()));
+    }
+    Ok(card)
+}
+
+/// What a call of `workspace` that neither makes nor removes one changes, in words, once it can
+/// be done.
 async fn workspace_says(
     daemon: &Daemon,
     grant: &Grant,
@@ -2472,28 +2581,6 @@ async fn workspace_says(
     }
     match action {
         "list" => Ok(Vec::new()),
-        "create" => {
-            let name = named(&call.name, "workspace", action, "login")?;
-            let mut says = create_says(
-                daemon,
-                &grant.place,
-                project,
-                &Creation {
-                    name,
-                    repositories: &call.repositories,
-                    branch: call.branch.as_deref(),
-                    bases: &bases_of(project, call.base.clone(), call.repositories.as_deref())?,
-                    steps: call.steps.as_deref(),
-                },
-            )
-            .await?;
-            if let Some(Some(ticket)) = &call.ticket {
-                let key = crate::tickets::accepted(project, ticket)
-                    .map_err(|why| Outcome::Refused(format!("refused: {why}")))?;
-                says[0].push_str(&format!(", linked to the ticket {}", key.text()));
-            }
-            Ok(says)
-        }
         _ => {
             let workspace = named_workspace(daemon, grant, call.name.as_deref())?;
             let name = &workspace.name;
@@ -2512,7 +2599,8 @@ async fn workspace_says(
                              it"
                         )));
                     }
-                    let again = numbered_again(&workspace);
+                    let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
+                    let again = numbered_again(&workspace, &checkouts);
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
@@ -2599,7 +2687,7 @@ async fn create_says(
     place: &Place,
     project: &Project,
     creation: &Creation<'_>,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<Card, Outcome> {
     let Creation {
         name,
         repositories,
@@ -2676,6 +2764,8 @@ async fn create_says(
         format!("The repository {path} starts from {base}, in place of its base rule")
     }));
     let chosen = crate::workspaces::chosen_setup(project, steps).map_err(refused)?;
+    // The services a step starts first, by its line: said on it, and held to by none.
+    let mut started = Vec::new();
     match project.setup.is_empty() {
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
@@ -2687,18 +2777,21 @@ async fn create_says(
                     true => SETUP_CHECKED,
                     false => SETUP_UNCHECKED,
                 };
-                let mut said = format!("{checked}“{name}”: {}", step_said(step));
                 if let StepKind::Task(task) = step.kind() {
                     let run = json!({"task": task});
                     for starts in crate::services::starts_said(daemon, place, "run", &run) {
-                        said.push_str(&format!(". {starts}"));
+                        started.push((says.len(), format!(". {starts}")));
                     }
                 }
-                says.push(said);
+                says.push(format!("{checked}“{name}”: {}", step_said(step)));
             }
         }
     }
-    Ok(says)
+    let mut card = Card::from(says);
+    for (at, starts) in started {
+        card.says[at].push_str(&starts);
+    }
+    Ok(card)
 }
 
 /// What a child is told of `agent_launch` with `root`.
@@ -2709,7 +2802,7 @@ pub const CHILD_ROOTS: &str = "refused: only the agent the user talks to starts 
 /// create` says it, since it creates the workspace the same way; with `root`, the session it
 /// starts for the user and its first message whole. Nothing for any other launch. Only a root
 /// starts a root: a child doing so would leave its tree, its parent and its parent's sight.
-async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>, Outcome> {
+async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
     let root = crate::tree::starts_session(args);
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
@@ -2739,17 +2832,17 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     )?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
-        return Ok(Vec::new());
+        return Ok(Card::of_arguments(Vec::new()));
     }
     // Judged by the machine it starts on, with its own words.
     if !args["machine"].is_null() {
-        return Ok(Vec::new());
+        return Ok(Card::of_arguments(Vec::new()));
     }
     if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
         return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
     }
     let title = args["title"].as_str().unwrap_or_default();
-    let mut says = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
+    let mut card = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
         (Some(name), true) => {
             let project = own(daemon, grant)?;
             let repositories: Option<Vec<String>> =
@@ -2762,7 +2855,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
             )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
-            let mut says = create_says(
+            let mut card = create_says(
                 daemon,
                 &grant.place,
                 &project,
@@ -2780,8 +2873,8 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
                 Some("handed") => "a session of the user's, handed over",
                 _ => "a child",
             };
-            says[0].push_str(&format!(", for {whose}: \"{title}\""));
-            says
+            card.says[0].push_str(&format!(", for {whose}: \"{title}\""));
+            card
         }
         _ if root => {
             let named = args["workspace"].as_str();
@@ -2803,16 +2896,17 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
                      not a child of this agent"
                 ),
             }]
+            .into()
         }
-        _ => return Ok(Vec::new()),
+        _ => return Ok(Card::of_arguments(Vec::new())),
     };
     if root {
-        says.push(format!(
+        card.says.push(format!(
             "Its first message: {}",
             args["brief"].as_str().unwrap_or_default()
         ));
     }
-    Ok(says)
+    Ok(card)
 }
 
 /// What a launch in another project does, in words, for the user who decides it every time: the
@@ -2824,7 +2918,7 @@ async fn launch_elsewhere_says(
     grant: &Grant,
     elsewhere: &str,
     args: &Value,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<Card, Outcome> {
     let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
         Outcome::Refused(format!(
             "refused: {}: agent_launch starts a session in a registered project only",
@@ -2846,7 +2940,7 @@ async fn launch_elsewhere_says(
     // A bot of another machine is stood in for here: named by its id there, and its machine.
     let asker =
         crate::across::stand_in_name(&caller).unwrap_or_else(|| format!("agent {}", caller.id));
-    let mut says = Vec::new();
+    let mut card = Card::of_arguments(Vec::new());
     let place = match (args["new_workspace"].as_str(), args["workspace"].as_str()) {
         (Some(name), None) => {
             let repositories: Option<Vec<String>> =
@@ -2859,7 +2953,7 @@ async fn launch_elsewhere_says(
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             // The services its setup starts are told as that project's own place reaches them.
-            says = create_says(
+            card = create_says(
                 daemon,
                 &crate::place::Place::main(&project, project.folder.clone()),
                 &project,
@@ -2872,7 +2966,7 @@ async fn launch_elsewhere_says(
                 },
             )
             .await?;
-            says[0] = format!("{} of project {}", says[0], project.name);
+            card.says[0].push_str(&format!(" of project {}", project.name));
             format!("the new workspace {name}")
         }
         (None, Some(name)) if !crate::tree::names_main(daemon, &project.name, name) => {
@@ -2890,7 +2984,12 @@ async fn launch_elsewhere_says(
         }
         _ => "main, its project folder".to_owned(),
     };
-    says.insert(
+    // Both say the call's arguments, the second with the title of who asks.
+    card.says.push(format!(
+        "Its first message: {}",
+        args["brief"].as_str().unwrap_or_default()
+    ));
+    card.says.insert(
         0,
         format!(
             "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
@@ -2904,11 +3003,7 @@ async fn launch_elsewhere_says(
             project.name,
         ),
     );
-    says.push(format!(
-        "Its first message: {}",
-        args["brief"].as_str().unwrap_or_default()
-    ));
-    Ok(says)
+    Ok(card)
 }
 
 /// What `session_send` does, in words: the session written to and the text whole, or, for its

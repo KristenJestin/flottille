@@ -305,7 +305,7 @@ enum Command {
         #[arg(long)]
         discard: bool,
         /// The words you read, as `flottille approvals` names them: refused once the request says
-        /// something else; --discard needs it, and says them without it
+        /// something else; --discard, and a request asked again, need it, and say them without it
         #[arg(long, value_name = "WORDS")]
         read: Option<String>,
         /// For a workspace's removal: run this teardown step, by its label, once per step, in

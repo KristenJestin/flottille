@@ -1295,7 +1295,7 @@ jobs:
 
   # The hub's image (docs/releases.md): once its release is published, the image the `hub` job made
   # is pushed to the repository's container registry under the release's version, and `latest` when
-  # that release is the latest. It loads what `hub` saved and pushes it: no Dockerfile, no build and
+  # that release is the latest. It pushes what `hub` saved: no Dockerfile, no build and
   # no code of the branch runs here, where the token that writes packages is. No alpha has one: they
   # would pile up, one per push.
   hub-image:
@@ -1315,12 +1315,24 @@ jobs:
           path: images
           merge-multiple: true
       - name: Push the image
+        id: push-image
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
+          PAUSE: 10
         run: |
+          # The registry fails now and then: three tries, `PAUSE` seconds apart.
+          send() {
+            for try in 1 2 3; do
+              if "$@"; then return 0; fi
+              echo "try $try of 3 failed: $*" >&2
+              if [ "$try" -lt 3 ]; then sleep "$PAUSE"; fi
+            done
+            echo "::error::The hub's image is not pushed, the release $TAG itself is out: run this job again."
+            return 1
+          }
           # Only a release that stands has its image: `publish` may have published nothing.
           if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null) || [ "$draft" = true ]; then
             echo "::notice::$TAG is not published: no image."
@@ -1334,14 +1346,15 @@ jobs:
             echo "::notice::$image:$VERSION is already pushed."
             exit 0
           fi
+          # Not `docker push`: it asks for each layer right after sending it, and fails with "unknown
+          # blob" when the registry, which took the layer, does not list it yet (#2279). `skopeo`,
+          # on the runner's image and signed in by the login above, does not ask.
           for platform in amd64 arm64; do
-            docker load --input "images/hub-image-$platform.tar"
-            docker tag "flottille-hub:linux-$platform" "$image:$VERSION-$platform"
-            docker push "$image:$VERSION-$platform"
+            send skopeo copy "docker-archive:images/hub-image-$platform.tar" "docker://$image:$VERSION-$platform"
           done
           tags=(--tag "$image:$VERSION")
           if [ "$(gh release view "$TAG" --json isLatest --jq .isLatest)" = true ]; then
             tags+=(--tag "$image:latest")
           fi
           # One name for both architectures: the registry's manifest, joined from the two pushed.
-          docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+          send docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
