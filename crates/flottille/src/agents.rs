@@ -1719,7 +1719,7 @@ fn tell_resumed(daemon: &Arc<Daemon>, agent: &Agent, ended_at: u64, failed: Opti
         daemon,
         &agent.id,
         "resume",
-        Some(format!("resumed-{}-{ended_at}", agent.id)),
+        Some(format!("{}{}-{ended_at}", deliveries::RESUMED, agent.id)),
         &body,
     );
 }

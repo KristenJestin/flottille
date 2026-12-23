@@ -4505,6 +4505,18 @@ impl Store {
         )?)
     }
 
+    /// The answers `agent` waits for from other machines: the key of each machine, and the number
+    /// of the request it holds, the oldest first.
+    pub fn awaited_of(&self, agent: &str) -> Result<Vec<(String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT machine, request FROM awaited_answers WHERE agent = ?1 ORDER BY at, rowid",
+        )?;
+        let rows = statement.query_map(params![agent], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Records that the call `id` of `caller`, an agent of another machine stood in for here, is
     /// played now: `None` when it is new, otherwise what it was answered, if it was.
     pub fn serve_call(&mut self, caller: &str, id: &str) -> Result<Option<Option<String>>> {

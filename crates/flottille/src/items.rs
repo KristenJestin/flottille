@@ -246,6 +246,17 @@ fn source_key(project: &str, kind: &str, target: &str) -> String {
     format!("{project}\t{kind}\t{target}")
 }
 
+/// Whether `key`, a source or a run followed (its subscription), whose read at `at` failed or not
+/// (`fails`), has failed for so long that what follows it is told: a blip wakes nobody.
+pub(crate) fn fails_for_long(daemon: &Daemon, key: String, fails: bool, at: u64) -> bool {
+    let mut failing = daemon.items.failing.lock().unwrap();
+    if !fails {
+        failing.remove(&key);
+        return false;
+    }
+    at >= *failing.entry(key).or_insert(at) + UNREADABLE_MS
+}
+
 /// Says that `key` cannot tell the user's items, and why, or that it can.
 fn know_mine(daemon: &Daemon, key: String, unknown: Option<String>) {
     let mut known = daemon.items.mine_unknown.lock().unwrap();
@@ -1112,24 +1123,11 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, 
         }
     }
     // What subscriptions follow there: read, or not for long enough, a blip waking nobody.
-    let since = {
-        let key = source_key(&project.name, kind, &target);
-        let mut failing = daemon.items.failing.lock().unwrap();
-        match cursor.failures {
-            0 => {
-                failing.remove(&key);
-            }
-            _ => {
-                failing.entry(key.clone()).or_insert(started);
-            }
-        }
-        failing.get(&key).copied()
-    };
-    let unreadable = cursor
-        .problem
-        .as_deref()
-        .filter(|_| since.is_some_and(|since| started >= since + UNREADABLE_MS));
-    if since.is_none() || unreadable.is_some() {
+    let fails = cursor.failures > 0;
+    let key = source_key(&project.name, kind, &target);
+    let long = fails_for_long(daemon, key, fails, started);
+    let unreadable = cursor.problem.as_deref().filter(|_| long);
+    if !fails || unreadable.is_some() {
         let of = (kind, target.as_str());
         crate::subscriptions::source_read(daemon, &project.name, of, unreadable, false);
     }

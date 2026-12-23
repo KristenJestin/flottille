@@ -21,13 +21,13 @@ use flottille_link::{Call, Deliver, LightSession, MachineMessage, SessionList};
 use serde_json::{Value, json};
 
 /// The title the user gave the session they started on the server.
-const NIGHT: &str = "Night lead of the export";
+pub(crate) const NIGHT: &str = "Night lead of the export";
 /// The title of a session the user started on pc, the one-machine counterpart.
 const DAY: &str = "Day lead of the export";
 
 /// A session the user starts on `machine` in `app`, idle after its first turn, titled `title`:
 /// its id.
-fn user_session(machine: &Machine, title: &str) -> String {
+pub(crate) fn user_session(machine: &Machine, title: &str) -> String {
     let started = machine
         .user
         .call("agent.run", json!({"project": "app", "message": "hello"}))
@@ -69,7 +69,7 @@ pub(crate) fn night_lead_of(
 }
 
 /// Waits until `machine`'s daemon lists the session `id` of another machine.
-fn listed_on(machine: &Machine, id: &str) {
+pub(crate) fn listed_on(machine: &Machine, id: &str) {
     listed_as(machine, id, NIGHT);
 }
 
@@ -88,7 +88,7 @@ fn listed_as(machine: &Machine, id: &str, title: &str) {
 }
 
 /// The number of the request a held answer names.
-fn held(answer: &Answer) -> u64 {
+pub(crate) fn held(answer: &Answer) -> u64 {
     let text = done(answer);
     let at = text
         .find("request #")
@@ -111,7 +111,7 @@ fn request(machine: &Machine, number: u64) -> Value {
         .unwrap_or_else(|| panic!("no request #{number}: {:#?}", machine.requests()))
 }
 
-fn approve(machine: &Machine, number: u64) {
+pub(crate) fn approve(machine: &Machine, number: u64) {
     machine
         .user
         .call("approval.approve", json!({"number": number}))
