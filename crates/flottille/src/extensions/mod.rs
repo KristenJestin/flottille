@@ -169,6 +169,9 @@ pub enum Command {
     Review {
         /// The session, by its id
         session: String,
+        /// Stop the review that runs instead: its checks and their commands
+        #[arg(long)]
+        stop: bool,
         #[arg(long)]
         json: bool,
     },

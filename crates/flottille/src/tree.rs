@@ -174,6 +174,14 @@ fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
         true => format!(
             "refused: {id} is not one of your agents: give the id agent_launch answered with"
         ),
+        // An extension's agent under it is stopped with that extension's own tool.
+        false if crate::extensions::hidden(daemon, &caller.id, id) => {
+            let tool = crate::extensions::launched(daemon, id).map_or("", |(by, _)| by.name);
+            format!(
+                "refused: {id} is not one of your children: it is {tool}'s, which you stop with \
+                 {tool} {{\"action\": \"stop\"}}"
+            )
+        }
         false => format!("refused: {id} is not one of your children: agent_status lists them"),
     })
 }

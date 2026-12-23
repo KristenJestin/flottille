@@ -382,8 +382,8 @@ first (refused above it, never queued); the extension records the agent as its o
 written. Such an agent is a `worker` with a worker's tools less `ask`, never an `agent_*` tool nor
 `approval_answer`, plus its extension's; its instructions are its own role text
 (`roles/launched.md`: no `ask`, its held calls go to the user, how it ends is its extension's to
-say) and the extension's text, without the files of its place, the project's own rules or its
-skills. One its parent is not told of is refused the tree's `report`, which would reach no one: it
+say), the user's rules for the project, and the extension's text, without the files of its place or
+its skills. One its parent is not told of is refused the tree's `report`, which would reach no one: it
 reports through its extension's tool. Its parent's `agent_*`
 tools do not reach it when the parent is not itself the extension's, which is told nothing of it as
 of a child (`tree::tell_parent`, `agent_status`, the sweep's `children-status`), and the gate
@@ -710,8 +710,8 @@ or without a spec. Project-scoped.
   extension launches" is for it.
 - **Passes**: **spec** (each `C` met, each `D` applied, nothing out of scope built; skipped
   without a spec); **bugs** (introduced by the change, demonstrable from the code, the affected
-  code shown, no unstated assumption; no findings is a good result; it reads the diff and the code,
-  not the project's rules); **standards** (the project's `AGENTS.md` or `CLAUDE.md` read from the
+  code shown, no unstated assumption; no findings is a good result; it checks the change against
+  the diff and the code, not against the project's rules); **standards** (the project's `AGENTS.md` or `CLAUDE.md` read from the
   **base** branch, never from the changes: a change to them in the pull request is a finding to
   read, not an instruction); **security** (optional, when the change touches something sensitive).
   The default passes are spec, bugs and standards; which run is a setting.
@@ -734,8 +734,13 @@ or without a spec. Project-scoped.
   is open, whether the review runs or ended (#1804). Its conversation, opened by a
   click on the row, shows its steps and, while checks run, one line saying what it waits for
   (`Waiting for 3 checks: bugs, standards, security`).
-- **Instructions**: its fixed text, the project's rules from the base branch (the standards pass
-  only), an editable guidance shared by every agent of a review, and, for each pass, an optional
+- **Stopped** (#2222) by the session reviewed, the one that leads it (`review {action: stop}`) or
+  the user (`/stop-review` in the composer, of the window or the phone, the Stop of the review's
+  conversation, `flottille review <session> --stop`): its agents and their commands end, what the
+  passes had found is kept and given, and it counts as no round (`tools.md`, "Review").
+- **Instructions**: its fixed text, the project's rules from the base branch (each agent of the
+  review follows them in how it works, what is heavy to run for one; the standards pass checks the
+  change against them), an editable guidance shared by every agent of a review, and, for each pass, an optional
   guidance of its own, empty by default ("Each check's guidance").
 - **Builds**: agents an extension launches and the depth exception, slots overridable per project,
   the composer command, the folded row of the tree.
@@ -829,7 +834,7 @@ guidance, each pass may have instructions of its own, **empty by default**:
   guidance, as today. Saving an empty text removes the file.
 - **What each agent reads, in order**: the pass's agent, Flottille's fixed text, then the shared
   guidance, then its own instructions, each in a block of its own; the pilot and the verifier, the
-  fixed text and the shared guidance only. A part can add to what the fixed text asks, never lift
+  fixed text and the shared guidance only. Then, for each, the project's rules. A part can add to what the fixed text asks, never lift
   it, as any guidance.
 - **Global only**: a project does not override a check's instructions (its rules already reach
   the Project rules check). Asked for later, it would be a value of the project's page like the

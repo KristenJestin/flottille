@@ -12162,6 +12162,7 @@ pub fn review_said(facts: &serde_json::Value) -> String {
             ));
         }
         Some("failed") => said.push_str(" · ended without its findings"),
+        Some("stopped") => said.push_str(" · stopped"),
         _ => {}
     }
     if review["changed"].is_string() {
@@ -16748,23 +16749,23 @@ impl Reply {
             return Vec::new();
         };
         let typed = typed.to_lowercase();
-        let review = crate::extensions::review::COMMAND;
+        let reviews = |name: &str| self.review && crate::extensions::review::is_command(name);
         commands
             .iter()
             .filter(|p| p.name != RELOAD_COMMAND && p.name.to_lowercase().contains(&typed))
-            .filter(|p| !(self.review && p.name == review))
+            .filter(|p| !reviews(&p.name))
             .map(|p| (p.name.clone(), p.description.clone()))
             .chain(
                 // A bot's tools are its settings' business, never its page's.
                 (!self.to_bot && RELOAD_COMMAND.contains(&typed))
                     .then(|| (RELOAD_COMMAND.to_owned(), RELOAD_COMMAND_LINE.to_owned())),
             )
-            .chain((self.review && review.contains(&typed)).then(|| {
-                (
-                    review.to_owned(),
-                    crate::extensions::review::COMMAND_LINE.to_owned(),
-                )
-            }))
+            .chain(
+                crate::extensions::review::COMMANDS
+                    .iter()
+                    .filter(|(name, _)| self.review && name.contains(&typed))
+                    .map(|(name, line)| ((*name).to_owned(), (*line).to_owned())),
+            )
             .collect()
     }
 
@@ -16900,7 +16901,7 @@ impl Reply {
         // The line break Enter put after the word goes.
         let broken = entered && after.starts_with('\n');
         let after = if broken { &after[1..] } else { after };
-        if (name == crate::extensions::review::COMMAND && self.review)
+        if (self.review && crate::extensions::review::is_command(name))
             || (name == RELOAD_COMMAND && !self.to_bot)
         {
             // Done at once: its word leaves the message, and the spaces after it.
@@ -16916,6 +16917,8 @@ impl Reply {
                     session: self.session.clone(),
                 };
                 self.asks.send(command);
+            } else if name == crate::extensions::review::STOP_COMMAND {
+                crate::extensions::review::stop(&self.asks, &self.session);
             } else {
                 crate::extensions::review::start(&self.asks, &self.session);
             }
@@ -16990,7 +16993,7 @@ impl Reply {
         for row in self.slash_rows.rows() {
             let (name, description) = row.value.clone();
             let is_builtin = name == RELOAD_COMMAND
-                || (self.review && name == crate::extensions::review::COMMAND);
+                || (self.review && crate::extensions::review::is_command(&name));
             let picked = name.clone();
             let mut line = ListRow::new(
                 ElementId::Name(format!("slash-{name}").into()),
@@ -17017,7 +17020,7 @@ impl Reply {
             }
         }
         let flottille_s = |name: &str| {
-            name == RELOAD_COMMAND || (self.review && name == crate::extensions::review::COMMAND)
+            name == RELOAD_COMMAND || (self.review && crate::extensions::review::is_command(name))
         };
         let builtin_listed = self
             .slash_rows

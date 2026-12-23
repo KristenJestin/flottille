@@ -1174,6 +1174,24 @@ fn the_findings_of_a_review_there_are_told_to_the_pilot_here() {
     assert!(told.contains("The export drops the last line."), "{told}");
 }
 
+#[test]
+fn a_lead_stops_the_review_of_its_led_session_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (session, mcp) = led_with_review(&pc, &server);
+    done(&mcp.call("review", json!({"action": "start", "agent": session})));
+    pilot_there(&server);
+
+    let stopped = mcp.call("review", json!({"action": "stop", "agent": session}));
+
+    let text = done(&stopped);
+    assert!(text.contains(&session), "names the session: {text}");
+    let review = reviews_of(&server, &session).pop().unwrap();
+    assert_eq!(review["state"], "stopped", "{review:#}");
+    let pilot = server.agent(review["pilot"].as_str().unwrap());
+    assert_eq!(pilot["state"], "ended", "{pilot:#}");
+    prompted(&server, "stopped by the session that leads");
+}
+
 /// `review` with `args`, as pc's daemon sends it for `root`'s launch `launch` of `session`.
 fn review_call(id: &str, launch: &str, root: &str, session: &str, args: Value) -> MachineMessage {
     MachineMessage::Call(Box::new(Call {
