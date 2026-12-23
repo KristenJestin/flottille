@@ -2335,7 +2335,7 @@ fn the_delivery_names_the_actions_added() {
             given["digest"] = "older".into();
             let forge = given["actions"]["forge"].as_array_mut().unwrap();
             forge.retain(|action| action != "pipelines" && action != "run");
-            forge.push("rerun".into());
+            forge.push("since-gone".into());
         }),
     );
 
@@ -2352,7 +2352,7 @@ fn the_delivery_names_the_actions_added() {
     assert!(prompt.contains("go on"), "with what woke it: {prompt}");
     assert!(prompt.contains("[flottille:tools]"), "{prompt}");
     assert!(
-        prompt.contains("forge: added pipelines, run; removed rerun"),
+        prompt.contains("forge: added pipelines, run; removed since-gone"),
         "{prompt}"
     );
     assert!(!prompt.contains("fs_list"), "only what changed: {prompt}");
@@ -2373,7 +2373,7 @@ fn a_claude_agent_is_told_the_actions_added_though_it_lists_again() {
             given["digest"] = "older".into();
             let forge = given["actions"]["forge"].as_array_mut().unwrap();
             forge.retain(|action| action != "pipelines" && action != "run");
-            forge.push("rerun".into());
+            forge.push("since-gone".into());
         }),
     );
 
@@ -2384,7 +2384,7 @@ fn a_claude_agent_is_told_the_actions_added_though_it_lists_again() {
     let prompt = user.received_requests("session/prompt")[1].to_string();
     assert!(prompt.contains("[flottille:tools]"), "{prompt}");
     assert!(
-        prompt.contains("forge: added pipelines, run; removed rerun"),
+        prompt.contains("forge: added pipelines, run; removed since-gone"),
         "{prompt}"
     );
 }
