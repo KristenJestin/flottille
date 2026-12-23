@@ -14,8 +14,8 @@ use crate::remote_bot_writes::{
 };
 use crate::remote_deliveries::{off, on, prompts_with, script};
 use crate::remote_launch::{
-    Machine, a_while, allowing, done, eventually, folder_of, id_in, launched, pair, pc_and_server,
-    prompted, refused, sent_with, server_user, titled,
+    Machine, a_while, allowing, done, eventually, folder_of, id_in, launch_ask, launched, pair,
+    pc_and_server, prompted, refused, sent_with, server_user, titled,
 };
 
 use flottille_link::{Call, MachineMessage};
@@ -584,8 +584,9 @@ fn a_launch_cut_before_it_arrives_starts_nothing_and_can_be_made_again() {
     assert!(text.contains("it was not done"), "{text}");
     assert_eq!(asked(&pc), 0);
     assert_eq!(launches(&pc), 0);
-    // The launch whose code came waits there for its place, and holds a slot for an hour.
-    pc.wait_for_offer("server", 11);
+    // Forgotten there too: it holds no slot.
+    assert_eq!(waiting_there(&server), 0);
+    pc.wait_for_offer("server", 12);
     let child = start_on(&mcp, "server");
     assert_eq!(found(&pc), child);
     let started = server.agents();
@@ -619,6 +620,7 @@ fn a_held_launch_whose_answer_is_lost_waits_for_the_user_there_and_starts() {
 #[test]
 fn a_launch_lost_on_a_machine_of_before_is_said_to_be_checked() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.register("max_children = 1");
     let (_root, mcp) = launcher(&pc, &server, "full");
     std::fs::write(server.user.path("no-tree-mode"), "").unwrap();
     hold_the_next_write(&server);
@@ -638,6 +640,45 @@ fn a_launch_lost_on_a_machine_of_before_is_said_to_be_checked() {
     prompted(&pc, "it may have been done");
     assert_eq!(asked(&pc), 0);
     assert_eq!(launches(&pc), 1);
+    // The row stays for a late report, and holds no slot of the project here.
+    pc.wait_for("server");
+    eventually("another child started", || {
+        !launched(&mcp, on_server()).text.starts_with("refused")
+    });
+}
+
+/// How many launches sent to `server` wait there for their code.
+fn waiting_there(server: &Machine) -> usize {
+    store(server)
+        .launches("in", None, flottille_core::store::LaunchFilter::All)
+        .unwrap()
+        .iter()
+        .filter(|launch| launch.agent.is_none())
+        .count()
+}
+
+#[test]
+fn a_launch_whose_code_never_comes_is_forgotten_with_no_other_sent() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), Some(""));
+    let message = MachineMessage::Launch(Box::new(launch_ask("w1", "0123456789ab")));
+    let answers = sent_with(&pc.stand_in(), &server, vec![message]);
+    assert!(answers[0].is_ok(), "{answers:?}");
+    a_while();
+    assert_eq!(waiting_there(&server), 1);
+
+    changed(&server, "UPDATE launches SET at = 0");
+
+    eventually("the launch forgotten", || waiting_there(&server) == 0);
+}
+
+/// `change` made in the store of `machine` while its daemon is off.
+fn changed(machine: &Machine, change: &str) {
+    off(machine);
+    rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute_batch(change)
+        .unwrap();
+    on(machine);
 }
 
 #[test]
@@ -663,6 +704,18 @@ fn a_notice_ends_with_its_machine_s_removal_saying_nothing_more_reaches_it() {
     let mut expected = [(before, true), (last, true)];
     expected.sort();
     assert_eq!(said, expected);
+    // The last word is the user's to read.
+    let listed = pc.user.call("notifications.list", json!({})).unwrap();
+    let rows = listed["notifications"].as_array().unwrap();
+    let read = |words: &str| {
+        let row = rows
+            .iter()
+            .find(|row| row["excerpt"].as_str().unwrap().contains(words))
+            .unwrap();
+        !row["read_at"].is_null()
+    };
+    assert!(!read("was still in Full"), "{rows:#?}");
+    assert!(read("is still in Full"), "{rows:#?}");
     // Nothing is said of it again.
     session_mode(&pc, &root, "full");
     session_mode(&pc, &root, "ask");
@@ -693,4 +746,38 @@ fn a_notice_stays_until_the_stop_of_its_agent_arrives() {
         server.agent(&child)["state"] == "ended"
     });
     eventually("the notice over", || notices(&pc) == (0, 1));
+}
+
+#[test]
+fn a_stop_dropped_after_thirty_days_is_said_and_sent_once_its_machine_is_back() {
+    let (mut hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, _mcp, child) = session(&pc, &server, "full");
+    hub.stop();
+    offline(&pc, "server");
+    session_mode(&pc, &root, "ask");
+    pc.user.call("agent.stop", json!({"agent": root})).unwrap();
+    let kept = || store(&pc).outgoing(None).unwrap();
+    eventually("the stop kept", || {
+        kept().iter().any(|kept| kept.id.starts_with("stop-"))
+    });
+
+    changed(&pc, "UPDATE outbox SET at = 0");
+
+    let last = format!(
+        "\"Prepare the export\" (agent {child}) on server is still in Full: the stop kept for \
+         server was dropped after 30 days, and nothing stops this agent any more until server is \
+         back."
+    );
+    let before = format!("{} This is over since.", until_back(&child, "server"));
+    eventually("the stop dropped", || {
+        kept().is_empty() && told(&pc) == [(before.clone(), true), (last.clone(), false)]
+    });
+    assert_eq!(server.agent(&child)["gate_mode"], "full");
+    eventually("one notice open", || notices(&pc) == (1, 1));
+
+    hub.start_again();
+    eventually("the child ended", || {
+        server.agent(&child)["state"] == "ended"
+    });
+    eventually("the notice over", || notices(&pc) == (0, 2));
 }

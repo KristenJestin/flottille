@@ -47,6 +47,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::across::drop_old(daemon);
     crate::across::drop_asked(daemon);
     crate::across::modes_of_removed(daemon);
+    crate::launches::sweep(daemon);
     crate::notifications::keep(daemon);
     tree::end_late_reporters(daemon);
     tree::remind_integrated_due(daemon);

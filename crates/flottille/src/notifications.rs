@@ -773,6 +773,10 @@ fn note(
                 "An agent on another machine keeps its mode",
                 notification::first_line(&crate::across::mode_waiting_text(data)),
             )?);
+            // The last word of a machine removed waits for nothing, and is the user's to read.
+            if data["why"] == crate::across::REMOVED {
+                daemon.read(|store| store.close_notification(&source(&data["id"])))?;
+            }
             changed
         }
         crate::across::MODE_SETTLED => resolve(

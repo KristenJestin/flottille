@@ -738,7 +738,9 @@ async fn judged(
         return Err(why);
     }
     let machine = hex(from.as_bytes());
-    sweep(daemon, &machine).await;
+    for launch in waited(daemon, Some(&machine)) {
+        forget_unplaced(daemon, &launch).await;
+    }
     let launches = daemon
         .read(|store| store.launches("in", Some(&machine), LaunchFilter::All))
         .map_err(|error| error.to_string())?;
@@ -1014,43 +1016,74 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
     vec![first, format!("Its first message: {}", asked.brief)]
 }
 
-/// Forgets the launches of the machine `machine` that waited for their code too long, with what
-/// came of it.
-async fn sweep(daemon: &Arc<Daemon>, machine: &str) {
-    let launches = daemon
-        .read(|store| store.launches("in", Some(machine), LaunchFilter::All))
-        .unwrap_or_default();
+/// The launches sent here by the machine `machine` (any, when `None`) that waited for their code
+/// too long, nothing of it having come meanwhile.
+fn waited(daemon: &Daemon, machine: Option<&str>) -> Vec<Launch> {
     let old = now_ms().saturating_sub(WAITING_FOR_CODE.as_millis() as u64);
-    for launch in launches
+    let remote = crate::link::remote_of(daemon).ok();
+    let comes = |launch: &Launch| {
+        remote
+            .as_ref()
+            .is_some_and(|remote| remote.receiving.takes(&launch.machine))
+            || daemon
+                .read(|store| store.travels("in", Some(&launch.machine), &launch.launch))
+                .is_ok_and(|travels| travels.iter().any(|travel| travel.at >= old))
+    };
+    daemon
+        .read(|store| store.launches("in", machine, LaunchFilter::Unplaced(old)))
+        .unwrap_or_default()
         .into_iter()
-        .filter(|launch| launch.agent.is_none() && launch.at < old)
-    {
-        let travels = daemon
-            .read(|store| store.travels("in", Some(machine), &launch.launch))
-            .unwrap_or_default();
-        for travel in travels {
-            let folder = std::path::Path::new(&travel.folder);
-            let reference = crate::git::bundle::incoming_ref(machine, &launch.launch);
-            if let Err(error) = crate::git::bundle::remove_ref(folder, &reference).await {
-                eprintln!(
-                    "flottille daemon: what came for launch {} in {} is kept: {error}",
-                    launch.launch,
-                    folder.display()
-                );
-            }
-        }
-        let _ = daemon.write(|store| {
-            store
-                .forget_launch("in", machine, &launch.launch)
-                .map(|()| ((), None))
-        });
-        // Nothing of it is set up: what was made of its code goes with it, and the project made
-        // for it.
-        if let Some(workspace) = launch.workspace_id {
-            remove_workspace(daemon, workspace, None);
-        }
-        crate::travelled::unmake(daemon, &launch);
+        .filter(|launch| !comes(launch))
+        .collect()
+}
+
+/// Forgets the launches of every machine that waited for their code too long: each held a slot
+/// here, and a machine that offers none is sent no launch that would find them.
+pub(crate) fn sweep(daemon: &Arc<Daemon>) {
+    let waited = waited(daemon, None);
+    if waited.is_empty() {
+        return;
     }
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        for launch in &waited {
+            forget_unplaced(&daemon, launch).await;
+        }
+    });
+}
+
+/// Forgets `launch`, sent here with its code and with no agent, with what came of it.
+pub(crate) async fn forget_unplaced(daemon: &Arc<Daemon>, launch: &Launch) {
+    let machine = &launch.machine;
+    let forgotten = daemon.write(|store| {
+        store
+            .forget_unplaced(machine, &launch.launch)
+            .map(|forgotten| (forgotten, None))
+    });
+    // It has an agent since, or was forgotten already.
+    if !forgotten.unwrap_or(false) {
+        return;
+    }
+    let travels = daemon
+        .read(|store| store.travels("in", Some(machine), &launch.launch))
+        .unwrap_or_default();
+    for travel in travels {
+        let folder = std::path::Path::new(&travel.folder);
+        let reference = crate::git::bundle::incoming_ref(machine, &launch.launch);
+        if let Err(error) = crate::git::bundle::remove_ref(folder, &reference).await {
+            eprintln!(
+                "flottille daemon: what came for launch {} in {} is kept: {error}",
+                launch.launch,
+                folder.display()
+            );
+        }
+    }
+    // Nothing of it is set up: what was made of its code goes with it, and the project made for
+    // it.
+    if let Some(workspace) = launch.workspace_id {
+        remove_workspace(daemon, workspace, None);
+    }
+    crate::travelled::unmake(daemon, launch);
 }
 
 /// Removes the workspace `id` made of a launch's code that was refused or forgotten, once `agent`,

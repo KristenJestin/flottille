@@ -62,6 +62,12 @@ pub(crate) struct Receiving {
 }
 
 impl Receiving {
+    /// Whether something of the machine of key `machine`, as hex, is being taken now.
+    pub(crate) fn takes(&self, machine: &str) -> bool {
+        let held = self.held.lock().unwrap();
+        held.keys().any(|key| hex(key) == machine)
+    }
+
     /// The machine on `link`, `name`, held until what is returned is dropped; refused while it is
     /// already on that link. Held on another link, one let go for this one, it is waited for: what
     /// came on it is sent again on this one once its answer is lost with it (`offer_on`). Refused

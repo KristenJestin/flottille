@@ -831,7 +831,8 @@ was removed. The first: `id` (the notice's), `replaces` (the notice whose place
 it takes, or `null`), `machine` (its name), `launch`, `agent` and `title` (the agent there), `mode`
 (the one it still has) and `why`: `off` or `slow` (that machine is not linked, or has not answered;
 said of an agent left in Full alone), `older` (it runs a Flottille that does not follow),
-`refused` (its `reason`) or `removed` (that machine is no longer the user's: nothing more reaches the
+`refused` (its `reason`), `unstopped` (its stop was dropped after 30 days, and goes once that machine
+is back) or `removed` (that machine is no longer the user's: nothing more reaches the
 agent, and the second follows at once). The second: the `id` of the notice, `launch` and `agent`. The inbox lists
 the first, of kind `dropped`, `resolved` once it is over; the notification centre makes a row of it,
 of the same kind, and resolves it with the second.
