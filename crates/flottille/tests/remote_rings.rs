@@ -745,9 +745,8 @@ fn a_window_that_says_its_focus_again_and_again_is_no_sign_of_the_user() {
     let mut left = Window::open(&desk.server.user, false, None);
     left.tell(true, None);
     desk.server.wait_for("pc", "online");
-    a_moment();
-    let status = desk.server.user.call("notifications.status", json!({}));
-    assert_eq!(status.unwrap()["at"], "pc");
+    // The pc says where the user is once it is linked again, maybe at its second word.
+    known(&desk, "pc");
 }
 
 /// The desk with no notification server on the server, as a machine with no screen.
