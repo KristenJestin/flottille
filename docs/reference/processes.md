@@ -52,26 +52,36 @@ of its workspace, the daemon stopping) also ends what it started in sessions of 
 runner's preview server would keep its port, and fail the next run. A run that **ends by itself**
 leaves what it detached: that was meant to go on (an application opened, a daemon started).
 
-What is the run's is told by its marker alone, `FLOTTILLE_RUN=<run id>`, which the daemon sets in
-the run's environment and its children inherit. The id is drawn at random (48 bits), so it is no
-other run's, of this daemon or another. Each process is signalled (`SIGKILL`) through a pidfd opened
-before its start time and its marker are read again, in the same rounds as a session's. Where the
-marker cannot be read, nothing is signalled: a process of another user (`sudo`), one that cleared
-its environment, one that hides it (not dumpable). A cgroup is not used: a container, or a
-session with no systemd user instance, has none to give.
+**The lineage is the proof that a process is the run's, in every mode.** When the stop is asked,
+before anything is signalled, the living descendants of the run's first process are read by walking
+the parents, and only the sessions that hold one of them are ended. What was orphaned before is
+left alone: a helper that detached (the server of `adb`, `sccache` or Gradle once the command that
+started it ended, an ssh control master or tunnel, gpg's agent) may serve the user's terminals,
+their editor or another run by now. So a server whose launcher ended before
+the stop stays, and one whose launcher still runs (a build tool stopped during the very call that
+started its daemon) is ended.
 
-- **A confined run** (Ask, Auto): everything that carries the marker is ended.
-- **A run in Full, one the user started, or a push let out of the sandbox** is the user's own
-  terminal, and what it opened may be theirs by now: the browser a development server opens, an
-  editor, an ssh control master or gpg's agent their other terminals share. Only **servers** are
-  ended: the sessions where a process listens on a TCP port, and where none has a terminal or has
-  loaded a display's library (`libwayland-client`, `libX11`, `libxcb`), nor was started from a
-  session that has. Anything else keeps running, a server that does not listen yet included.
-- **A service** (`docs/projects.md`, "Services") is a run of its own, with its own marker: the end
-  of the run that needed it never touches it. A daemon that a run's `flottille` command starts
-  is not marked either.
-- **In a container**, the daemon sees the processes of its own container only, and the marker does
-  not cross into a container a run starts, which is its engine's child, not the run's.
+In those sessions, a process is signalled only when it also carries the run's marker,
+`FLOTTILLE_RUN=<run id>`, which the daemon sets in the run's environment and its children inherit
+(the id is drawn at random, so it is no other run's, of this daemon or another), and started after
+the run: through a pidfd opened before its start time and its marker are read again. Where the
+marker cannot be read, nothing is signalled: a process of another user (`sudo`), one that cleared
+its environment, one that hides it (not dumpable). Each is sent `SIGTERM` once the run's own process
+ended, then `SIGKILL` 5 s later. A read of `/proc` stuck in the kernel is waited for 2 s, and the
+run's end is recorded all the same. No cgroup is used: a container, or a machine with no systemd
+user instance, has none to give.
+
+- **In Full, a run the user started, or a push let out of the sandbox**, the run is the user's own
+  terminal and may have opened what is theirs: a browser, an editor, a terminal. Only **servers**
+  are ended: the sessions where a process listens on a TCP port when the stop is asked, and where
+  none has a terminal or has loaded a display's library (`libwayland-client`, `libX11`, `libxcb`),
+  nor was started from a session that has.
+- **A service** (`docs/projects.md`, "Services") is a run of its own, with its own lineage and
+  marker: the end of the run that needed it never touches it. A daemon that a run's `flottille`
+  command starts is not marked either.
+- **In a container**, the daemon sees the processes of its own container only; a container a run
+  starts is its engine's child, not the run's.
 
 A daemon started after a crash does not do this: it ends only what is in the run's own session
-(`docs/tools.md`, "Runs are records").
+(`docs/tools.md`, "Runs are records"). Nor does `flottille daemon stop` when it has to end a daemon
+that is stuck (`docs/reference/daemon.md`): these servers keep running then.

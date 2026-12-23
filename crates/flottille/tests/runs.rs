@@ -1978,6 +1978,83 @@ fn a_stopped_run_ends_a_child_of_another_session() {
     std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is still taken");
 }
 
+/// A task `tests` that starts `script` in a session of its own, still its launcher when it is
+/// stopped, `with` before it.
+fn with_a_script(user: &User, workspace: &std::path::Path, with: &str, script: &str) {
+    with_tasks(
+        user,
+        workspace,
+        "\n[tasks.tests]\nline = \"./tests.sh\"\nserve = true\n",
+        &[
+            (
+                "tests.sh",
+                &format!("#!/bin/sh\n{with}setsid ./left.sh &\nexec sleep 300\n"),
+            ),
+            ("left.sh", &format!("#!/bin/sh\n{script}\n")),
+        ],
+    );
+}
+
+#[test]
+fn a_daemonized_helper_that_listens_stays_when_its_run_is_stopped() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    let port = free_port();
+    // As the first call of a build tool starts its daemon: `setsid -f` ends once it forked it.
+    with_a_script(
+        &user,
+        &workspace,
+        "setsid -f ./helper.sh\n",
+        "echo $$ > left.pid; exec sleep 300",
+    );
+    let helper = workspace.join("helper.sh");
+    std::fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\necho $$ > helper.pid\nexec {} --listen {port}\n",
+            common::fake_server().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = run_id(&ok(mcp.call("run", json!({"task": "tests"}))));
+    let helper = written_pid(&workspace.join("helper.pid"));
+    let left = written_pid(&workspace.join("left.pid"));
+    let _left = (Left(helper), Left(left));
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    eventually("the helper listens", listens);
+
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+
+    eventually("what the run still held to be ended", || !alive(left));
+    assert!(alive(helper) && listens(), "the detached helper was ended");
+}
+
+#[test]
+fn a_server_a_stopped_run_left_is_asked_to_close_before_it_is_killed() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_RUN_GRACE_MS", "2000");
+    let (_, mcp, workspace) = session(&user);
+    // It closes on `SIGTERM`; the one it started ignores it.
+    with_a_script(
+        &user,
+        &workspace,
+        "",
+        "trap 'echo closed > closed; exit' TERM\n\
+         (trap '' TERM; exec setsid sh -c 'echo $$ > deaf.pid; while :; do sleep 0.2; done') &\n\
+         echo $$ > left.pid\nwhile :; do sleep 0.1; done",
+    );
+    let run = run_id(&ok(mcp.call("run", json!({"task": "tests"}))));
+    let left = written_pid(&workspace.join("left.pid"));
+    let deaf = written_pid(&workspace.join("deaf.pid"));
+    let _left = (Left(left), Left(deaf));
+
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+
+    assert!(workspace.join("closed").exists(), "killed before it closed");
+    eventually("both to be ended", || !alive(left) && !alive(deaf));
+}
+
 #[test]
 fn a_process_of_the_user_s_with_the_same_name_stays_when_a_run_is_stopped() {
     let user = User::with_fake_agent();
@@ -1994,6 +2071,7 @@ fn a_process_of_the_user_s_with_the_same_name_stays_when_a_run_is_stopped() {
             command
                 .args(["--listen", "0"])
                 .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .env_remove("FLOTTILLE_RUN");
             if let Some(marker) = marker {
                 command.env("FLOTTILLE_RUN", marker);
@@ -2001,6 +2079,7 @@ fn a_process_of_the_user_s_with_the_same_name_stays_when_a_run_is_stopped() {
             command.spawn().unwrap()
         })
         .collect();
+    let _own: Vec<Left> = own.iter().map(|child| Left(child.id() as u64)).collect();
 
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
     eventually("the run's server to be ended", || !alive(preview));

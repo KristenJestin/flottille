@@ -837,7 +837,7 @@ pending requests.
   of its own (what pnpm starts), each process through a pidfd of its own: once the run's process
   is reaped its pid, and its group's number, may be a stranger's, so nothing is signalled by
   them. What a stopped run left in another session (`setsid`, a daemon that forks and detaches) is
-  ended too when it carries the run's marker, in Full only when it is a server
+  ended too while it still descends from the run, in Full only when it is a server
   (`docs/reference/processes.md`, "What a stopped run left in another session"); what a run that
   ended by itself left there keeps running. It stays the
   daemon's descendant, though: the daemon is the subreaper of what it starts, so a process

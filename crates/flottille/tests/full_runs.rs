@@ -352,16 +352,23 @@ fn a_run_stopped_in_full_ends_its_server_and_no_application_terminal_or_helper_i
         // A server the user starts in the terminal the run opened, in a session of its own.
         (
             "terminal",
-            "exec python3 -c \"import pty; pty.spawn(['setsid', '-w', 'sh', 'typed.sh'])\"".into(),
+            "exec python3 -c \"import pty; pty.spawn(['sh', 'shell.sh'])\"".into(),
+        ),
+        (
+            "shell",
+            "setsid -f sh typed_daemon.sh\nexec setsid -w sh typed.sh".into(),
         ),
         ("typed", listens("typed")),
+        // `redis-server --daemonize yes`, typed there; and a daemon a tool of the run's started.
+        ("typed_daemon", listens("typed_daemon")),
+        ("tool_daemon", listens("tool_daemon")),
         ("helper", "echo $$ > helper.pid; exec sleep 300".into()),
     ] {
         std::fs::write(folder.join(format!("{name}.sh")), format!("{script}\n")).unwrap();
     }
     std::fs::write(
         folder.join("dev.sh"),
-        "for one in server editor terminal helper; do setsid sh $one.sh & done\nexec sleep 300\n",
+        "setsid -f sh tool_daemon.sh\nfor one in server editor terminal helper; do setsid sh $one.sh & done\nexec sleep 300\n",
     )
     .unwrap();
 
@@ -371,12 +378,19 @@ fn a_run_stopped_in_full_ends_its_server_and_no_application_terminal_or_helper_i
         .and_then(|rest| rest.split(':').next())
         .unwrap_or_else(|| panic!("no run in {ran}"));
     let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
-    let names = ["server", "editor", "typed", "helper"];
+    let names = [
+        "server",
+        "editor",
+        "typed",
+        "typed_daemon",
+        "tool_daemon",
+        "helper",
+    ];
     eventually("what the run opened", || {
         names
             .iter()
             .all(|name| read(&format!("{name}.pid")).ends_with('\n'))
-            && names[..3]
+            && names[..5]
                 .iter()
                 .all(|name| read(&format!("{name}.out")).contains("listening on"))
     });

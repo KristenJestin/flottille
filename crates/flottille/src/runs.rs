@@ -2331,6 +2331,7 @@ async fn follow(
     use tokio::io::AsyncReadExt;
     let mut buffer = vec![0; 8192];
     let mut open = true;
+    let mut started = None;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status.ok(),
@@ -2342,6 +2343,8 @@ async fn follow(
                 }
             },
             () = going.stop.notified() => {
+                // Before the signal: what it kills takes the lineage of the others with it.
+                started = crate::children::started_by(pid, going.confined).await;
                 signal_group(pid, libc::SIGTERM);
                 if tokio::time::timeout(stop_grace(), child.wait()).await.is_err() {
                     signal_group(pid, libc::SIGKILL);
@@ -2365,8 +2368,8 @@ async fn follow(
     }
     // Stopped, the servers it started in sessions of their own go too. One that ended by itself
     // leaves what it detached, which it meant to go on.
-    if status.is_none() {
-        crate::children::end_left(going.run.id.clone(), going.confined).await;
+    if let Some(started) = started {
+        crate::children::end_left(started, going.run.id.clone(), stop_grace()).await;
     }
     // Its display goes with it.
     going.display.lock().unwrap().take();
