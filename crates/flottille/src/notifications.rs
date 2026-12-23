@@ -104,7 +104,8 @@ pub fn call(
 }
 
 /// Whether the desktop shows Flottille's notifications, and what the daemon knows of the window
-/// (#1002) and of those of the user's other machines (#2128).
+/// (#1002) and of those of the user's other machines (#2128), and the machine the user is at, by
+/// its name, where what rings rings (#2332).
 fn status(daemon: &Daemon) -> Value {
     let mut status = daemon.rings.desktop();
     let desktop = status.take();
@@ -116,7 +117,14 @@ fn status(daemon: &Daemon) -> Value {
         .into_iter()
         .map(|(machine, session)| json!({"machine": machine, "session": session}))
         .collect();
-    json!({"desktop": desktop, "window": window, "elsewhere": elsewhere})
+    use crate::presence::At;
+    let remote = || daemon.link().and_then(Result::ok);
+    let at = match crate::presence::at(daemon) {
+        At::Here => remote().and_then(|remote| Some(remote.listed().ok()?.1)),
+        At::There(key) => remote().and_then(|remote| remote.name_of(&key)),
+        At::Unknown => None,
+    };
+    json!({"desktop": desktop, "window": window, "elsewhere": elsewhere, "at": at})
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {

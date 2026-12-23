@@ -738,7 +738,7 @@ impl Daemon {
             remote: std::sync::RwLock::new(None),
             updates: crate::updates::Live::default(),
             whatsnew: crate::whatsnew::Live::default(),
-            presence: crate::presence::Presences::default(),
+            presence: crate::presence::Presences::open(paths),
             rings: crate::rings::Rings::new(paths),
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),

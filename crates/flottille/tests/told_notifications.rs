@@ -225,8 +225,7 @@ fn a_bots_message_on_a_page_the_user_left_is_unread_and_rings_until_their_next_i
     assert_eq!(events.last().unwrap()["data"]["id"], row["id"]);
 
     // Back at the first input: what arrived meanwhile is read, which folds its toast away, and
-    // the next is read as it arrives.
-    let watch = desk.user.watch(&[]);
+    // the next is read as it arrives. The same watch: another could begin after the event.
     Window::input(&desk.user);
     let events = watch
         .until(|event| event["name"] == "notifications.changed" && event["data"]["how"] == "read");

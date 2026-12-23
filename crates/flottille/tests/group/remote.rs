@@ -105,6 +105,8 @@ mod remote_relay;
 mod remote_removal;
 #[path = "../remote_requests.rs"]
 mod remote_requests;
+#[path = "../remote_rings.rs"]
+mod remote_rings;
 #[path = "../remote_session_tools.rs"]
 mod remote_session_tools;
 #[path = "../remote_sessions.rs"]

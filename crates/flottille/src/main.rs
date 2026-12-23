@@ -125,6 +125,7 @@ mod remote_command;
 mod remote_config;
 mod results;
 mod rings;
+mod rings_across;
 mod roles;
 mod routine_command;
 mod routine_tool;

@@ -121,6 +121,10 @@ struct State {
     next: u32,
     /// A server that never answers: its calls wait for good.
     hung: bool,
+    /// A `Notify` waits until it is let go: a desktop that is slow to start.
+    held: bool,
+    /// How many `Notify` came, held or not.
+    came: usize,
 }
 
 struct Server(Arc<Mutex<State>>);
@@ -147,6 +151,10 @@ impl Server {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
+        self.0.lock().unwrap().came += 1;
+        while self.0.lock().unwrap().held {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut state = self.0.lock().unwrap();
         let id = if replaces_id != 0 {
             replaces_id
@@ -224,6 +232,16 @@ impl Notifications {
             .build()
             .unwrap();
         Notifications { state, connection }
+    }
+
+    /// The desktop shows nothing until it is let go.
+    pub fn hold(&self, held: bool) {
+        self.state.lock().unwrap().held = held;
+    }
+
+    /// How many calls of `Notify` came, shown or held.
+    pub fn came(&self) -> usize {
+        self.state.lock().unwrap().came
     }
 
     pub fn notified(&self) -> Vec<Notified> {

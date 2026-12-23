@@ -244,3 +244,30 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
         false => Ask::Open(page.to_owned()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asks(line: &str) -> Option<Ask> {
+        let (mut peer, window) = UnixStream::pair().unwrap();
+        writeln!(peer, "{line}").unwrap();
+        asked(window)
+    }
+
+    #[test]
+    fn a_session_of_another_machine_is_opened_by_its_row() {
+        assert_eq!(asks("open a1"), Some(Ask::Open("a1".into())));
+        assert_eq!(asks("open a1@server"), Some(Ask::Open("a1@server".into())));
+        let long = format!("open {}@{}", "a".repeat(64), "é".repeat(64));
+        assert!(matches!(asks(&long), Some(Ask::Open(_))));
+        for odd in [
+            "open @server",
+            "open a1@",
+            "open ../x@server",
+            "open bot:b1@server",
+        ] {
+            assert_eq!(asks(odd), None, "{odd}");
+        }
+    }
+}

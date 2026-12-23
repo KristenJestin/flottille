@@ -3947,7 +3947,7 @@ false` until it is decided. Every change is told by the event `notifications.cha
 
 No params. What the daemon says of the desktop and of the window (#1002):
 `{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session", "active"} | null,
-"elsewhere": [{"machine", "session"}]}`. `shows` is `false` when the desktop shows none of
+"elsewhere": [{"machine", "session"}], "at": "<machine>" | null}`. `shows` is `false` when the desktop shows none of
 Flottille's notifications (no session bus, or no notification server on it), and `why` says it (`no
 notification server answers on the session bus (…)`), which Settings words as "This desktop shows no
 notifications"; `sound` says why no sound is played (no sound server), `null` while there is one.
@@ -3956,7 +3956,8 @@ window is connected; `active` says whether a window of this machine had an input
 minutes: a focused page with none is not in sight. `elsewhere` lists this machine's sessions and
 bots whose page is in front in a focused window of another of the user's machines, as that machine
 says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of a window
-here.
+here. `at` names the machine whose window had the last input, as this one knows it, where what rings
+rings (#2332, `docs/design.md`, §11); `null` when none is known, or with remote off.
 
 ### `notifications.settings`
 
@@ -4025,8 +4026,8 @@ tool of an agent reaches these methods, and no proposal path: what rings is the 
 
 ### `notifications.unshown`
 
-`{"id"}`. The window could not draw the toast of a notification the daemon rang in it
-(`notification.rang`): it lost the focus before the toast came. Answers `{}` at once; the desktop
+`{"id", "machine"?}`. The window could not draw the toast of a notification the daemon rang in it
+(`notification.rang`, whose `machine` is given back when it names one): it lost the focus before the toast came. Answers `{}` at once; the desktop
 then shows that notification, as if no window had been focused, with no second sound. Nothing is
 done for a notification answered or read meanwhile, or already shown by the desktop. Only a client
 of this machine (`local`).

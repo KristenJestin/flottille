@@ -100,7 +100,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         crate::presence::had_input(daemon);
     }
     if let Some(control) = control(daemon) {
-        control.tell_presence(said.focused, said.input.then(now_ms));
+        // The last input this machine knows, kept across a restart: never told as none.
+        control.tell_presence(said.focused, daemon.presence.input());
     }
     Ok(json!({}))
 }

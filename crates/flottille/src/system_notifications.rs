@@ -91,6 +91,8 @@ struct Link {
     /// The server that answered last: a notification of another is not closed, its number may
     /// be another program's now.
     server: String,
+    /// The bus's own id: the unique names of another bus (after a new login) name others.
+    bus: String,
 }
 
 /// The desktop's notifications, as far as this machine's session has them.
@@ -124,6 +126,11 @@ impl Desktop {
     /// Whether the desktop has a sound of its own to play, as far as is known.
     pub fn sounds(&self) -> bool {
         self.sounds.load(Ordering::Relaxed)
+    }
+
+    /// The id of the bus the server answers on, while one does.
+    pub async fn bus(&self) -> Option<String> {
+        (self.link.lock().await.as_ref()).map(|link| link.bus.clone())
     }
 
     /// Connects to the bus and the server when that is not done, and listens to what the desktop
@@ -326,6 +333,19 @@ async fn open(hears: &Hears) -> Result<Link, String> {
         .deserialize::<Vec<String>>()
         .map_err(|error| no_server(error.to_string()))?;
     let server = sender_of(&reply).ok_or_else(|| no_server("the answer names no sender".into()))?;
+    let reply = within(connection.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "GetId",
+        &(),
+    ))
+    .await
+    .map_err(no_server)?;
+    let bus = reply
+        .body()
+        .deserialize::<String>()
+        .map_err(|error| no_server(error.to_string()))?;
     let proxy = within(zbus::Proxy::new(
         &connection,
         DESTINATION,
@@ -374,6 +394,7 @@ async fn open(hears: &Hears) -> Result<Link, String> {
         markup: capabilities.iter().any(|name| name == "body-markup"),
         sounds: capabilities.iter().any(|name| name == "sound"),
         server,
+        bus,
     })
 }
 
