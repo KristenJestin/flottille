@@ -2163,6 +2163,7 @@ fn answer(daemon: &Arc<Daemon>, asked: Answer) -> std::result::Result<Value, Fai
     })?;
     if let (Some(writer), Some(told)) = (answered["writer"].as_str(), told) {
         super::tell(daemon, &EXTENSION, writer, &told);
+        crate::agents::user_wrote(daemon, writer);
     }
     Ok(answered)
 }

@@ -443,6 +443,26 @@ pub(crate) fn folder_of(agent: &Value) -> PathBuf {
     PathBuf::from(agent["folder"].as_str().unwrap())
 }
 
+/// The turns of `machine`'s fake agents: signed out at the first prompt holding `SIGNED-OUT`.
+pub(crate) fn with_a_login_that_goes(machine: &Machine) {
+    machine.user.fake_script(json!({"turns": [
+        {"when": "SIGNED-OUT", "error": "Not logged in · Please run /login", "times": 1}
+    ]}));
+}
+
+/// The login of `machine`'s agent `id` expires on a message of the user's: it waits for them.
+pub(crate) fn signed_out(machine: &Machine, id: &str) {
+    machine
+        .user
+        .call("agent.send", json!({"agent": id, "message": "SIGNED-OUT"}))
+        .unwrap();
+    eventually("the login line", || {
+        machine.agent(id)["state_reason"]
+            .as_str()
+            .is_some_and(|line| line.contains("sign in again"))
+    });
+}
+
 /// Waits until the agent `id` of `machine` was sent a prompt holding `text`.
 pub(crate) fn prompted(machine: &Machine, text: &str) {
     eventually(&format!("a prompt with {text}"), || {
@@ -2604,6 +2624,24 @@ fn a_held_launch_with_no_agent_tells_its_caller_once_answered() {
         launches_out(&pc) == vec!["refused"]
     });
     assert!(rows_under_pilots(&pc).is_empty());
+}
+
+#[test]
+fn a_launch_allowed_on_another_machine_wakes_its_caller_that_was_signed_out() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), Some(""));
+    pc.wait_for_offer("server", 12);
+    with_a_login_that_goes(&pc);
+    let (root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Allowed there");
+    signed_out(&pc, &root);
+
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    prompt_with(&pc, &format!("Request #{number} on server (agent_launch)"));
+    assert_eq!(pc.agent(&root)["state_reason"], Value::Null);
 }
 
 #[test]

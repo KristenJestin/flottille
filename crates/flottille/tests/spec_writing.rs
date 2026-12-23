@@ -506,6 +506,43 @@ fn an_answer_becomes_a_decision_and_reaches_the_agent_as_a_delivery() {
 }
 
 #[test]
+fn an_answer_wakes_a_writer_that_was_signed_out() {
+    let user = with_specs(User::with_fake_agent());
+    user.fake_script(json!({"turns": [
+        {"when": "Check the logs.", "error": "Not logged in · Please run /login", "times": 1}
+    ]}));
+    let (answer, writer) = new_spec(&user);
+    let spec = spec_id(&answer);
+    done(ask(&writer, spec, json!([good_question()])));
+    let id = answer["agent"].clone();
+    let line =
+        || user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state_reason"].clone();
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "Check the logs."}),
+    )
+    .unwrap();
+    eventually("the login line", || {
+        line()
+            .as_str()
+            .is_some_and(|line| line.contains("sign in again"))
+    });
+
+    // Signed in again, the user only answers the spec's question.
+    let question = questions(&user, spec)[0]["question"].clone();
+    user.call(
+        "spec.answer",
+        json!({"spec": spec, "question": question, "option": 1}),
+    )
+    .unwrap();
+
+    eventually("the writer took the answer", || {
+        prompts(&user).iter().any(|p| p.contains("It is now D1"))
+    });
+    assert_eq!(line(), Value::Null, "the login line goes");
+}
+
+#[test]
 fn no_spec_action_makes_a_spec_ready() {
     let user = with_specs(User::with_fake_agent());
     let (answer, writer) = new_spec(&user);
