@@ -4661,12 +4661,12 @@ fn a_text_a_write_never_posts_is_refused_before_anything_is_asked() {
         ),
         (
             "forge",
-            json!({"action": "checks", "number": 12, "body": "b"}),
+            json!({"action": "rerun", "number": 12, "body": "b"}),
             "body",
         ),
         (
             "forge",
-            json!({"action": "checks", "number": 12, "title": "T"}),
+            json!({"action": "rerun", "number": 12, "title": "T"}),
             "title",
         ),
     ] {

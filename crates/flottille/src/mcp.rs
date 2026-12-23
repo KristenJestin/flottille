@@ -347,13 +347,13 @@ const SERVED: [Definition; 42] = [
         name: "forge",
         title: "Pull requests",
         description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never run them). \
-            list, show (checks, review state; detail full: texts, threads), people (who can \
-            review), pipelines, runs, run_view and run_logs read. The others are judged, answered \
+            list, show (checks, review state; detail full: texts, threads), checks, people (who \
+            can review), pipelines, runs, run_view and run_logs read. The others are judged, answered \
             at once, the result maybe later: create (push the branch first; fill the project's \
             pull request template in body), edit (body replaces the description), merge (squash by \
             default; refused with no check, while checks fail or a review asks for changes unless \
             waive gives the user's words), review (approve, request_changes wait for the user in \
-            every mode), close (comment first)… subscribe, unsubscribe and follow_run pass. \
+            every mode), rerun (failed jobs), close (comment first)… subscribe, unsubscribe and follow_run pass. \
             Subscribed, events wake you till merge/close. {\"action\": \"create\", \"repository\": \
             \"api\", \"title\": \"fix\", \"body\": \"...\"}",
         read_only: false,
@@ -361,7 +361,7 @@ const SERVED: [Definition; 42] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["list", "show", "people", "subscribe", "unsubscribe", "create", "comment", "reply", "resolve", "edit", "merge", "checks", "close", "reopen", "review", "pipelines", "runs", "run_view", "run_logs", "run", "follow_run", "stop", "step"]},
+                "action": {"type": "string", "enum": ["list", "show", "people", "subscribe", "unsubscribe", "create", "comment", "reply", "resolve", "edit", "merge", "checks", "rerun", "close", "reopen", "review", "pipelines", "runs", "run_view", "run_logs", "run", "follow_run", "stop", "step"]},
                 "workspace": {"type": "string", "description": "Yours when left out; in main, name it."},
                 "project": {"type": "string", "description": "A bot's: another project of its scope, acted on as in its main checkout."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one; all of the place's when left out (list, show); the only one is taken without being named."},
@@ -369,7 +369,7 @@ const SERVED: [Definition; 42] = [
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
                 "branch": {"type": "string", "description": "list: its source branch. pipelines, runs, run: the branch to read or run on; left out, your workspace's, in main the project folder's, which a run says; with a pull request of your own in main, name its branch."},
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
-                "fresh": {"type": "boolean", "description": "show: read the pull request again; one read in the last 30 s is given again otherwise (detail full always reads)."},
+                "fresh": {"type": "boolean", "description": "list: read the forge now, for a pull request just opened; the last round's list otherwise. show: read the pull request again; one read in the last 30 s is given again otherwise (detail full and checks always read)."},
                 "title": {"type": "string", "description": "create, edit: the pull request's title. create needs the branch pushed first (git push -u origin <branch>)."},
                 "body": {"type": "string", "description": "create, edit: description; comment: the comment. reply: the reply. review: its words. Adapted to the forge's Markdown. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
                 "draft": {"type": "boolean", "description": "create: open as a draft. edit: false marks it ready for review, true makes it a draft again."},
@@ -1511,12 +1511,12 @@ const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them
 const FORGE_WHOLE: &str = "PRs and CI via the user's \
     gh/bkt (no forge sign-in here: never run them). list: by state and branch, \
     as last read. show: a branch's or number's \
-    with checks (the log's end of each failed job), review state, comment count; \
-    detail full: texts, threads (file, line). Writes, judged, answered at \
+    with checks (the log's end of each failed job), review state; \
+    detail full: texts, threads; checks: show, read now. Writes, judged, answered at \
     once, the result maybe later: create, merge \
     (squash by default; refused with no check, while checks fail or a review asks for changes unless waive gives the \
-    user's words) and checks on a workspace's branch; edit, comment, reply, \
-    resolve (threads), review (approve, request_changes wait for the user), \
+    user's words), rerun (failed jobs) on a workspace's branch; edit, comment, reply, \
+    resolve, review (approve, request_changes wait for the user), \
     close (comment first), reopen on number. \
     subscribe: events wake you till merge/close (maybe already); unsubscribe. CI: pipelines lists what can \
     be run; run starts one by name (custom: <name>) with its variables, follows it unless \
@@ -3221,7 +3221,7 @@ pub fn current(tool: &str, args: Value) -> (String, Value) {
             let action = match args["action"].as_str() {
                 Some("pr-create") => "create",
                 Some("pr-merge-squash") => "merge",
-                Some("pipeline-rerun") => "checks",
+                Some("pipeline-rerun") => "rerun",
                 _ => return ("forge".into(), args),
             };
             args["action"] = action.into();
@@ -5643,7 +5643,7 @@ mod tests {
         for (old, new) in [
             ("pr-create", "create"),
             ("pr-merge-squash", "merge"),
-            ("pipeline-rerun", "checks"),
+            ("pipeline-rerun", "rerun"),
         ] {
             assert_eq!(
                 current("forge_write", json!({"action": old, "repository": "."})),

@@ -226,7 +226,7 @@ follows its merges is done. The repositories of one level are merged together.
    - before the next level, wait for what the project says follows a merge (its instructions, its
      references): the pipelines of the bases, the release of a library, a version to bump in its
      consumers. A pipeline that failed for a reason outside the change (a runner, the network) is
-     re-run once with `forge` `checks`; one that fails again, or fails because of the
+     re-run once with `forge` `rerun`; one that fails again, or fails because of the
      change, stops the stack.
    Nothing waits inside a tool call. When you must wait for something outside (a pipeline, a
    release), tell the user with `ask` what you wait for and where to see it, and end your

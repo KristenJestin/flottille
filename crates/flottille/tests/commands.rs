@@ -1717,7 +1717,7 @@ fn rerun_setup(pipelines: Value) -> (User, Mcp, Value) {
     user.bkt_script(json!({"pipelines": {"acme/app": pipelines}}));
     command(&user, "rerun");
     let (_, mcp) = run(&user, "rerun");
-    (user, mcp, json!({"action": "checks", "repository": "."}))
+    (user, mcp, json!({"action": "rerun", "repository": "."}))
 }
 
 #[test]
@@ -1843,6 +1843,76 @@ fn bitbucket_rerun_is_refused_when_nothing_of_the_branch_failed() {
     assert_eq!(bkt_calls_starting(&user, "pipeline run"), 0);
 }
 
+/// `forge checks` of the workspace's failed pull request: it says the state read now, that it
+/// started nothing and what does, and asks nobody.
+fn checks_only_read(mcp: &Mcp) {
+    let answer = mcp.call("forge", json!({"action": "checks", "repository": "."}));
+
+    assert!(!answer.error, "{}", answer.text);
+    for said in [
+        "checks: failing (build failing)",
+        "Nothing was started again: forge checks only reads. forge {\"action\": \"rerun\"} starts \
+         the failed jobs again.",
+    ] {
+        assert!(answer.text.contains(said), "{said:?} in {}", answer.text);
+    }
+}
+
+#[test]
+fn checks_reads_and_rerun_starts_the_failed_jobs_again_on_github() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user);
+    command(&user, "rerun");
+    let (_, mcp) = run(&user, "rerun");
+    let mut script = github_script(json!([check_run("build", "COMPLETED", "FAILURE", 1)]), None);
+    script["runs"] = json!({"acme/app": [{"databaseId": 102, "headSha": "abc1234",
+        "headBranch": "app/login", "workflowName": "build", "conclusion": "failure",
+        "status": "completed", "createdAt": "2026-01-01T10:01:00Z"}]});
+    user.gh_script(script);
+    let reruns = || {
+        gh_calls(&user)
+            .into_iter()
+            .filter(|call| call.starts_with("run rerun"))
+            .collect::<Vec<_>>()
+    };
+
+    checks_only_read(&mcp);
+    assert_eq!(reruns(), Vec::<String>::new());
+
+    let rerun = write(&user, &mcp, json!({"action": "rerun", "repository": "."}));
+    assert!(
+        rerun
+            .text
+            .contains("The failed jobs of build (102) were started again"),
+        "{}",
+        rerun.text
+    );
+    assert_eq!(reruns(), ["run rerun 102 -R github.com/acme/app --failed"]);
+}
+
+#[test]
+fn checks_reads_and_rerun_starts_the_failed_pipeline_again_on_bitbucket() {
+    let (user, mcp, rerun) = rerun_setup(json!([]));
+    user.bkt_script(json!({
+        "pulls": {"acme/app": [cloud_pull(12, "acme/app", "acme/app", "main")]},
+        "checks": {"acme/app": {"12": [{"state": "FAILED", "name": "build"}]}},
+        "pipelines": {"acme/app": [pull_request_pipeline(8, "app/login", "FAILED")]},
+        "api": {"/repositories/acme/app/pullrequests/12": cloud_page(&[])}}));
+
+    checks_only_read(&mcp);
+    assert_eq!(bkt_calls_starting(&user, "pipeline run"), 0);
+
+    let rerun = write(&user, &mcp, rerun);
+    assert!(
+        rerun
+            .text
+            .contains("The pipeline of app/login was started again"),
+        "{}",
+        rerun.text
+    );
+    assert_eq!(bkt_calls_starting(&user, "pipeline run"), 1);
+}
+
 #[test]
 fn a_data_center_repository_has_no_pipeline_bkt_can_run() {
     let user = User::with_fake_agent().with_fake_bkt();
@@ -1851,7 +1921,7 @@ fn a_data_center_repository_has_no_pipeline_bkt_can_run() {
     command(&user, "rerun");
     let (_, mcp) = run(&user, "rerun");
 
-    let answer = write(&user, &mcp, json!({"action": "checks", "repository": "."}));
+    let answer = write(&user, &mcp, json!({"action": "rerun", "repository": "."}));
 
     assert!(answer.error, "{}", answer.text);
     assert!(
@@ -1964,7 +2034,7 @@ fn a_lone_stopped_build_refuses_the_merge_and_says_how_to_run_it_again() {
     assert!(
         answer
             .text
-            .contains("its checks were stopped (build): run them again with forge checks"),
+            .contains("its checks were stopped (build): run them again with forge rerun"),
         "{}",
         answer.text
     );
@@ -2434,7 +2504,7 @@ fn show_checks_and_merge_agree_on_the_same_head() {
         "{}",
         merged.text
     );
-    let rerun = write(&user, &mcp, json!({"action": "checks", "repository": "."}));
+    let rerun = write(&user, &mcp, json!({"action": "rerun", "repository": "."}));
     assert!(!rerun.error, "{}", rerun.text);
     assert_eq!(reruns(), ["run rerun 102 -R github.com/acme/app --failed"]);
 
@@ -2450,7 +2520,7 @@ fn show_checks_and_merge_agree_on_the_same_head() {
         ]),
     );
     assert_eq!(shown_checks(&mcp), "checks: passing (privacy passing)");
-    let rerun = write(&user, &mcp, json!({"action": "checks", "repository": "."}));
+    let rerun = write(&user, &mcp, json!({"action": "rerun", "repository": "."}));
     assert!(rerun.text.contains("nothing to re-run"), "{}", rerun.text);
     assert_eq!(reruns().len(), 1);
     let merged = write(&user, &mcp, json!({"action": "merge", "repository": "."}));

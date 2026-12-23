@@ -1175,7 +1175,7 @@ fn pipeline_of(pipeline: &Value) -> Pipeline {
 /// build older than the 50 newest pipelines) is kept.
 ///
 /// A rerun is a new build of the same pipeline with new statuses, and the earlier build's stay on
-/// the commit: they are what made a fixed run still count as failed. A run that `forge` `checks`
+/// the commit: they are what made a fixed run still count as failed. A run that `forge` `rerun`
 /// started again has no destination: it replaces the run of the one pull request pipeline of its
 /// pattern, and with two (two destinations) it is not known which it ran for, so it replaces
 /// none and the failed one still counts.
@@ -1391,7 +1391,7 @@ pub(super) struct Built {
     /// A step in `ERROR` (Bitbucket's system error) or a pipeline that ended outside any step is
     /// the CI's, not the code's; a pipeline that was stopped, by whom when it says it.
     pub ending: Option<Ending>,
-    /// The call that runs the build's pipeline again, when the build failed (`forge` `checks`
+    /// The call that runs the build's pipeline again, when the build failed (`forge` `rerun`
     /// refuses a pipeline that did not) and the tool accepts a call for that pipeline.
     pub rerun: Option<Rerun>,
 }
@@ -1471,9 +1471,9 @@ pub(super) async fn failed_step_log(forge: &Forge, context: &str, build: u64) ->
 }
 
 /// The call that runs the failed `pipeline` again. Bitbucket runs a whole pipeline, never a step.
-/// A pull request's pipeline (`bkt` starts one only as the branch run `forge` `checks` makes);
+/// A pull request's pipeline (`bkt` starts one only as the branch run `forge` `rerun` makes);
 /// another one (a branch's push, a custom one) is `forge` `run` of its selector on its branch.
-/// None when it did not fail (`checks` refuses it), or when `forge` `run` would refuse it or run
+/// None when it did not fail (`rerun` refuses it), or when `forge` `run` would refuse it or run
 /// something else: a tag's pipeline, which `bkt pipeline run` starts as a branch run.
 fn rerun_of(pipeline: &Value) -> Option<Rerun> {
     if !matches!(
@@ -1486,7 +1486,7 @@ fn rerun_of(pipeline: &Value) -> Option<Rerun> {
     if target["type"] == "pipeline_pullrequest_target"
         || target["selector"]["type"] == "pull-requests"
     {
-        return Some(Rerun::Checks);
+        return Some(Rerun::Failed);
     }
     let branch = target["ref_name"]
         .as_str()
@@ -1991,7 +1991,7 @@ pub(super) async fn open_pulls(
     Ok(opened(&open, cut, number))
 }
 
-/// `forge` `create`, `merge` and `checks` for a Bitbucket repository, once the gate let it
+/// `forge` `create`, `merge` and `rerun` for a Bitbucket repository, once the gate let it
 /// through and the remote was found where the workspace was created: the same actions and the
 /// same checks as for GitHub, through `bkt`. `gone` is a stacked base gone from the forge, and
 /// where it went.
@@ -2270,7 +2270,7 @@ pub(super) async fn write(
                 )),
             }
         }
-        "checks" => {
+        "rerun" => {
             if !cloud(forge) {
                 return Outcome::Refused(format!(
                     "refused: Bitbucket Data Center has no pipelines bkt can run, and {slug} is \

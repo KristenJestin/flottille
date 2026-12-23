@@ -539,7 +539,7 @@ fn rollup(value: &Value) -> Vec<&Value> {
     };
     let all = value["statusCheckRollup"].as_array().into_iter().flatten();
     // A job is a check of its workflow, a commit status one of its own: the same name in two
-    // workflows, or as a status and a run, is two checks (as `forge checks` groups by workflow).
+    // workflows, or as a status and a run, is two checks (as `forge rerun` groups by workflow).
     let key = |check: &&Value| match check["__typename"].as_str() {
         Some("StatusContext") => format!("status\0{}", check["context"].as_str().unwrap_or("")),
         _ => format!(
@@ -1456,7 +1456,8 @@ pub(crate) struct ForgeCall {
     /// Flottille before the gate; an agent's own is dropped.
     branch_from: Option<String>,
     detail: Option<String>,
-    /// show: read the pull request again even if it was read in the last 30 s.
+    /// show: read the pull request again even if it was read in the last 30 s; list: read the
+    /// forge, not what the rounds keep.
     #[serde(default)]
     fresh: bool,
     title: Option<String>,
@@ -1886,6 +1887,10 @@ fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String])
     format!("{slug} does not allow merging by {method}: it allows {allowed}; nothing was merged")
 }
 
+/// What `forge checks` says after the state it read.
+const ONLY_READ: &str = "\nNothing was started again: forge checks only reads. forge \
+    {\"action\": \"rerun\"} starts the failed jobs again.\n";
+
 /// `forge`, once the gate let it through: the pull requests of the project's repositories, read
 /// and written through the user's own `gh` or `bkt`. Never a repository outside the agent's
 /// place. `pinned` is what the gate read of the call when it let it through (`gate::Ask::pin`).
@@ -1911,13 +1916,19 @@ pub async fn forge(
     match (asked.action.as_str(), asked.number) {
         ("list", _) => forge_list(daemon, place, asked).await,
         ("people", _) => forge_people(daemon, place, asked).await,
-        ("show", number) => {
+        ("show" | "checks", number) => {
+            // Until 0.7.3 `checks` started the failed jobs again: it says that it only read.
+            let checks = asked.action == "checks";
+            asked.fresh |= checks;
             let shown = match number {
                 None => forge_read(daemon, place, asked).await,
                 Some(number) => forge_show(daemon, place, asked, number).await,
             };
             match shown {
-                Outcome::Done(text) => Outcome::Done(text + &subscriptions_text(daemon, agent)),
+                Outcome::Done(text) => {
+                    let read = if checks { ONLY_READ } else { "" };
+                    Outcome::Done(text + read + &subscriptions_text(daemon, agent))
+                }
                 other => other,
             }
         }
@@ -1939,7 +1950,7 @@ pub async fn forge(
                 other => other,
             }
         }
-        ("merge" | "checks", _) => {
+        ("merge" | "rerun", _) => {
             let mut asked = asked;
             if asked.action == "merge"
                 && let Some(held) = crate::exceptions::merge_held(daemon, agent)
@@ -2614,8 +2625,8 @@ pub(crate) struct Listed {
 }
 
 /// `forge list`: the pull requests of the place's repositories, by state and source branch, as
-/// the items' rounds keep them, with their age; read from the forge only for a repository no
-/// round read yet.
+/// the items' rounds keep them, with their age; read from the forge for a repository no round read
+/// yet, and with `fresh`.
 async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome {
     let state = asked.state.as_deref().unwrap_or("open");
     if !["open", "closed", "merged", "all"].contains(&state) {
@@ -2650,7 +2661,7 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
         let cursor = cursors
             .iter()
             .find(|c| c.kind == "pull" && c.target == checkout.path)
-            .filter(|c| c.cursor.is_some() && checkout.declared.is_some());
+            .filter(|c| !asked.fresh && c.cursor.is_some() && checkout.declared.is_some());
         if let Some(cursor) = cursor {
             text.push_str(&stored_list(daemon, place, checkout, cursor, state, branch));
             continue;
@@ -2738,7 +2749,10 @@ fn stored_list(
         .filter(|pull| branch.is_none_or(|b| pull.details["head"] == b))
         .take(LISTED.parse().unwrap_or(100))
         .collect();
-    let mut age = crate::items::as_of(cursor.cursor.unwrap_or_default());
+    let mut age = format!(
+        "{}; \"fresh\": true reads it again",
+        crate::items::as_of(cursor.cursor.unwrap_or_default())
+    );
     if let Some(problem) = &cursor.problem {
         age.push_str(&format!("; its last read failed: {problem}"));
     }
@@ -2806,7 +2820,7 @@ async fn forge_show(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall, numbe
     };
     let checkout = match place_checkouts(daemon, place)
         .await
-        .and_then(|all| chosen(all, asked.repository.as_deref(), "show", true))
+        .and_then(|all| chosen(all, asked.repository.as_deref(), &asked.action, true))
     {
         Ok(mut checkouts) => checkouts.remove(0),
         Err(refusal) => return refusal,
@@ -3710,7 +3724,7 @@ fn blocks(
     }
     if let Some(names) = named("stopped") {
         blocks.push(format!(
-            "its checks were stopped ({names}): run them again with forge checks"
+            "its checks were stopped ({names}): run them again with forge rerun"
         ));
     }
     if let Some(names) = named("pending") {
@@ -3753,7 +3767,7 @@ async fn on_remote(folder: &Path, remote: &str, branch: &str) -> Result<(), Stri
     }
 }
 
-/// `forge` `create`, `merge` and `checks` (`forge_written`), whose answer, a refusal or a failure
+/// `forge` `create`, `merge` and `rerun` (`forge_written`), whose answer, a refusal or a failure
 /// too, says the base the workspace took from its pull request on the way.
 async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> Outcome {
     let mut rebased = None;
@@ -4243,7 +4257,7 @@ async fn forge_written(
                 }
             }
         }
-        "checks" => {
+        "rerun" => {
             let runs = match gh_json(&[
                 "run",
                 "list",
@@ -5186,13 +5200,13 @@ mod tests {
         };
         assert_eq!(
             blocked(&[("build", "stopped"), ("lint", "passing")]).as_deref(),
-            Some("its checks were stopped (build): run them again with forge checks")
+            Some("its checks were stopped (build): run them again with forge rerun")
         );
         // A stop is not a failure, nor a check that runs.
         assert_eq!(
             blocked(&[("build", "stopped"), ("lint", "pending")]).as_deref(),
             Some(
-                "its checks were stopped (build): run them again with forge checks, \
+                "its checks were stopped (build): run them again with forge rerun, \
                  its checks are still running (lint)"
             )
         );

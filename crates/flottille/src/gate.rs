@@ -898,8 +898,8 @@ fn forge(call: &Call) -> Verdict {
     };
     let merged = format!("it merges a pull request on the forge, by {by}");
     let said = match action {
-        "list" | "show" | "people" | "subscribe" | "unsubscribe" | "pipelines" | "runs"
-        | "run_view" | "run_logs" | "follow_run" => return Verdict::Allow,
+        "list" | "show" | "checks" | "people" | "subscribe" | "unsubscribe" | "pipelines"
+        | "runs" | "run_view" | "run_logs" | "follow_run" => return Verdict::Allow,
         "create" => "it opens a pull request on the forge",
         "comment" => "it comments on a pull request on the forge",
         "reply" => "it replies in a review thread on the forge",
@@ -923,7 +923,7 @@ fn forge(call: &Call) -> Verdict {
              draft, its reviewers, its labels or its base"
         }
         "merge" => merged.as_str(),
-        "checks" => "it re-runs the failed jobs of a pipeline on the forge",
+        "rerun" => "it re-runs the failed jobs of a pipeline on the forge",
         "close" => "it closes a pull request on the forge",
         "reopen" => "it reopens a pull request on the forge",
         "run" => "it runs a pipeline on the forge",
@@ -939,7 +939,7 @@ fn forge(call: &Call) -> Verdict {
         "comment" | "review" | "reply" => &["title", "comment", "message"],
         "resolve" => &["title", "body", "comment", "message"],
         "merge" => &["title", "body", "comment"],
-        "checks" | "run" | "stop" | "step" => &["title", "body", "comment", "message"],
+        "rerun" | "run" | "stop" | "step" => &["title", "body", "comment", "message"],
         "close" | "reopen" => &["title", "body", "message"],
         _ => &["comment", "message"],
     };
@@ -1028,8 +1028,8 @@ const FORGE_ONLY: [(&str, &[&str]); 16] = [
 ];
 
 /// The actions of `forge`, as a refusal names them.
-pub const FORGE_ACTIONS: &str = "list, show, people, subscribe, unsubscribe, create, comment, reply, resolve, review, edit, \
-     merge, checks, close, reopen, pipelines, runs, run_view, run_logs, run, follow_run, stop and \
+pub const FORGE_ACTIONS: &str = "list, show, checks, people, subscribe, unsubscribe, create, comment, reply, resolve, review, \
+     edit, merge, rerun, close, reopen, pipelines, runs, run_view, run_logs, run, follow_run, stop and \
      step";
 /// The actions of `tickets`, as a refusal names them.
 pub const TICKET_ACTIONS: &str = "list, search, show, people, me, types, fields, link_types, sprints, milestones, subscribe, \
@@ -6599,6 +6599,7 @@ mod tests {
             for (tool, action) in [
                 ("forge", "list"),
                 ("forge", "show"),
+                ("forge", "checks"),
                 ("forge", "subscribe"),
                 ("forge", "unsubscribe"),
                 ("forge", "pipelines"),
@@ -6821,8 +6822,7 @@ mod tests {
     fn to_judge_forge_writes_are_judged() {
         let fixture = Fixture::workspace();
         for action in [
-            "create", "comment", "edit", "merge", "checks", "close", "reopen", "run", "stop",
-            "step",
+            "create", "comment", "edit", "merge", "rerun", "close", "reopen", "run", "stop", "step",
         ] {
             let verdict = fixture.judge(
                 "forge",

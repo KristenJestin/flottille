@@ -805,8 +805,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   ask), in every mode the session is switched to, Full included, whatever the prompt says; reads
   go through as usual (the files, the tracker's and the forge's reads, a `GET` with no header
   and no vault entry). It is checked before the call's class and before anything is read for the
-  call, against a list of what reads, each action checked against its code (`forge checks`
-  reruns failed runs: it is a write): a tool or an action it does not list is a write. The session
+  call, against a list of what reads, each action checked against its code (`forge rerun`
+  starts failed runs again: it is a write): a tool or an action it does not list is a write. The session
   is marked read only on its own row when the run starts, and so is any child it makes: removing
   the routine or its runs never lifts it. This is what makes "change nothing in the tracker"
   true. **Ask** or **Auto**: the gate
