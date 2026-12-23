@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.RemoteInput
 import android.content.Context
 import android.service.notification.StatusBarNotification
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
+import org.flottille.core.Bot
 import org.flottille.core.Dismissed
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -47,7 +49,7 @@ class NotificationsOnThePhoneTest {
     private lateinit var phone: PlayedPhone
     private val application get() = context.applicationContext as FlottilleApplication
 
-    private val request = Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1")
+    private val request = Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1", allows = true, denies = true)
     private val question = Notice("server", 13, "question", "a1", "Asks you a question", "Which branch?", 0)
 
     @Before
@@ -213,6 +215,69 @@ class NotificationsOnThePhoneTest {
             public.extras.getCharSequence(Notification.EXTRA_TEXT),
         ).joinToString(" ")
         assertTrue(shown, "Run make" !in shown)
+    }
+
+    private val choices = question.copy(choices = listOf("main", "dev"), written = "Answer", placeholder = "Your answer", question = 3)
+
+    /** The user writes [text] in the field of the button [label], the phone unlocked. */
+    private fun write(drawn: Notification, label: String, text: String) {
+        val action = drawn.actions.single { it.title.toString() == label }
+        assertTrue(action.isAuthenticationRequired)
+        val field = action.remoteInputs.single()
+        val written = android.content.Intent()
+        RemoteInput.addResultsToIntent(action.remoteInputs, written, android.os.Bundle().apply { putCharSequence(field.resultKey, text) })
+        action.actionIntent.send(context, 0, written)
+    }
+
+    @Test
+    fun a_choice_from_the_notification_answers_the_question_once_unlocked() {
+        val drawn = told(choices)
+        assertEquals(listOf("main", "dev", "Answer"), drawn.titles())
+        assertTrue(drawn.actions.all { it.isAuthenticationRequired })
+        drawn.actions.single { it.title.toString() == "dev" }.actionIntent.send()
+        until("the question answered") { phone.said.isNotEmpty() }
+        assertEquals(listOf("server:a1:3: [dev] "), phone.said.toList())
+        until("the notification gone") { drawn(choices) == null }
+    }
+
+    @Test
+    fun a_written_answer_from_the_notification_answers_the_question() {
+        val drawn = told(choices)
+        assertEquals("Your answer", drawn.actions.last().remoteInputs.single().label.toString())
+        write(drawn, "Answer", "Neither")
+        until("the question answered") { phone.said.isNotEmpty() }
+        assertEquals(listOf("server:a1:3: [] Neither"), phone.said.toList())
+        until("the notification gone") { drawn(choices) == null }
+    }
+
+    @Test
+    fun a_reply_from_the_notification_of_a_bot_is_sent_to_it_with_its_face_on_it() {
+        phone.state.value = phone.state.value.copy(bots = listOf(Bot("server", "b1", "Ada", faceHead = "dome", faceColour = "teal")))
+        val message = Notice("server", 14, "report", "b1", "Ada", "Merged.", written = "Reply", placeholder = "Message Ada")
+        val drawn = told(message)
+        assertNotNull(drawn.getLargeIcon())
+        write(drawn, "Reply", "Now the export")
+        until("the message read") { phone.said.size == 2 }
+        assertEquals(listOf("server:b1: Now the export", "read server:14"), phone.said.toList())
+        until("the notification gone") { drawn(message) == null }
+    }
+
+    @Test
+    fun a_refused_answer_from_the_notification_is_told() {
+        phone.refusal = "question 3 does not wait for an answer"
+        write(told(choices), "Answer", "Neither")
+        until("the refusal said") {
+            drawn(choices)?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT).toString() ==
+                "Not answered: question 3 does not wait for an answer"
+        }
+        assertTrue(drawn(choices)!!.notification.titles().isEmpty())
+    }
+
+    @Test
+    fun a_question_of_more_choices_than_android_shows_only_opens() {
+        val drawn = told(choices.copy(choices = listOf("main", "dev", "next", "stable")))
+        assertTrue(drawn.titles().isEmpty())
+        assertNotNull(drawn.contentIntent)
     }
 
     @Test

@@ -22,6 +22,7 @@ use flottille_link::{
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
 use flottille_protocol::attached;
+use flottille_protocol::offers::Offers;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -816,6 +817,18 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move { inner.call(&machine, "agent.answer", params).await.map(drop) })
+            .await
+    }
+
+    /// The notification `notification` of `machine` is read: the user answered it from the phone's.
+    pub async fn read_notice(&self, machine: String, notification: u64) -> Result<(), MobileError> {
+        let read = json!({"ids": [notification]});
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let read = inner.call(&machine, "notifications.read", read).await;
+                read.map(drop)
+            })
             .await
     }
 
@@ -1891,20 +1904,37 @@ impl Inner {
             _ => None,
         }
         .unwrap_or_else(|| said("title"));
+        // The row's own request, fixed now: Allow answers it or nothing, never another request
+        // that waits later in the same session.
+        let request = match kind {
+            "request" => row["request"].as_u64().unwrap_or_default(),
+            _ => 0,
+        };
+        // A runner of before does not say what it offers: a request was answered with both.
+        let offers: Offers = match row.get("offers") {
+            Some(offers) => serde_json::from_value(offers.clone()).unwrap_or_default(),
+            None if request > 0 => Offers::request(true),
+            None => Offers::default(),
+        };
+        let written = offers.written.unwrap_or_default();
         state.view.noticed(NoticeView {
             machine,
             notification: number,
             kind: kind.to_owned(),
             session,
             title,
-            excerpt: said("excerpt"),
-            // The row's own request, fixed now: Allow answers it or nothing, never another
-            // request that waits later in the same session.
-            request: match kind {
-                "request" => row["request"].as_u64().unwrap_or_default(),
-                _ => 0,
+            excerpt: match row["whole"].as_str() {
+                Some(whole) => whole.to_owned(),
+                None => said("excerpt"),
             },
+            request,
             words: said("words"),
+            allows: offers.allow,
+            denies: offers.deny,
+            choices: offers.choices,
+            written: written.label,
+            placeholder: written.placeholder,
+            question: row["question"].as_u64().unwrap_or_default(),
         });
         drop(state);
         self.note(Note::Changed);

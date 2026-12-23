@@ -587,8 +587,8 @@ pub struct NoticeView {
     pub kind: String,
     /// The root agent of the session it is about; empty when it is no session's.
     pub session: String,
-    /// The row's title and excerpt (`Request #3 waits for you`, `Run npm test`); empty when the
-    /// row could not be read.
+    /// The row's title and excerpt (`Request #3 waits for you`, `Run npm test`), the whole call and
+    /// why it was held when the runner says them; empty when the row could not be read.
     pub title: String,
     pub excerpt: String,
     /// For a request: the request the runner's row names, what Allow and Deny answer; 0 when the
@@ -597,6 +597,16 @@ pub struct NoticeView {
     /// The words of that request as the row was read: what Allow is to. Empty from a machine of
     /// before.
     pub words: String,
+    /// What the runner says may be answered from it (`offers`): Allow and Deny, a button for each
+    /// of the `choices`, and the user's own words, in a field whose button is `written` (empty:
+    /// none) and which says `placeholder` while it is empty.
+    pub allows: bool,
+    pub denies: bool,
+    pub choices: Vec<String>,
+    pub written: String,
+    pub placeholder: String,
+    /// The question of `session` they answer; 0 for a bot's message, which they are sent back to.
+    pub question: u64,
 }
 
 /// A notice the runner dismissed: answered or seen elsewhere.

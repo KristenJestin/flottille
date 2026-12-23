@@ -428,6 +428,15 @@ data class Notice(
     val request: Long = 0,
     /** The words of the request as it was told: what Allow is to; empty when they are not known. */
     val words: String = "",
+    /** What the runner says may be answered from it: [choices] are a question's, a button each. */
+    val allows: Boolean = false,
+    val denies: Boolean = false,
+    val choices: List<String> = emptyList(),
+    /** The button of the field the user writes in, none when empty, and what the field says while it is. */
+    val written: String = "",
+    val placeholder: String = "",
+    /** The question of [session] they answer; 0 for a bot's message, which they are sent back to. */
+    val question: Long = 0,
 )
 
 /** A notice the runner dismissed: answered or seen elsewhere. */
@@ -539,6 +548,9 @@ interface Phone {
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
+
+    /** The notification of [machine] is read: the user answered it from the phone's. */
+    suspend fun readNotice(machine: String, notification: Long)
 
     /** Allow ([allow]) or Deny for the request [number] of [machine]; an Allow from a card is to its [words]. */
     suspend fun answer(machine: String, number: Long, allow: Boolean, words: String? = null)

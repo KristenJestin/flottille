@@ -10,10 +10,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -22,8 +26,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.flottille.app.face.Head
+import org.flottille.app.face.facePicture
+import org.flottille.app.face.faceShadeOf
+import org.flottille.core.Bot
 import org.flottille.core.Notice
 import org.flottille.core.Phone
+import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 
 /**
@@ -68,11 +77,22 @@ class HubService : Service() {
                 stop()
                 return@collect
             }
-            app.notices.show(view)
+            app.notices.show(view) { notice, bot -> scope.launch { picture(notice, bot) } }
             if (view.hub to view.reconnecting != said) {
                 getSystemService(NotificationManager::class.java).notify(CONNECTED_ID, connected(view.hub, view.reconnecting))
             }
         }
+    }
+
+    /** The picture of a bot whose look is one, read from its machine, on its notification once it is in. */
+    private suspend fun picture(notice: Notice, bot: Bot) {
+        val bytes = try {
+            phone.botPicture(bot.machine, bot.bot)
+        } catch (refused: PhoneException) {
+            return
+        }
+        val picture = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        app.notices.pictured(notice, picture, phone.view)
     }
 
     private fun connected(hub: String, reconnecting: Boolean): Notification {
@@ -148,18 +168,20 @@ class StartReceiver : BroadcastReceiver() {
 
 /**
  * What the runners told, drawn once each, for the life of the process (`docs/remote.md`,
- * "Notifications"): a request with Allow and Deny (Deny only on a proposal to write a connection,
- * neither on a `viewer`), a question, a report or a failure that opens its session. A dismissed one
- * is removed; one answered from its notification, swiped away or tapped is not drawn again. Allow
- * and Deny need the phone unlocked, and the lock screen shows no excerpt.
+ * "Notifications"): each with what its runner says it offers (Allow and Deny, a question's choices,
+ * the user's own words), none on a `viewer`, and opening its session; a bot's has its face, or its
+ * picture. A dismissed one is removed; one answered from its notification, swiped away or tapped is
+ * not drawn again. An answer needs the phone unlocked, and the lock screen shows no excerpt.
  */
 class Notices(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val drawn = mutableMapOf<String, Notice>()
     private val done = mutableSetOf<String>()
+    private val pictures = mutableMapOf<String, Bitmap>()
 
+    /** Draws what is new in [view]; [picture] is asked for that of a bot whose look is one. */
     @Synchronized
-    fun show(view: PhoneView) {
+    fun show(view: PhoneView, picture: (Notice, Bot) -> Unit = { _, _ -> }) {
         HubService.channels(context)
         view.dismissed.forEach { handled(it.machine, it.notification) }
         view.notices.forEach { notice ->
@@ -168,20 +190,45 @@ class Notices(private val context: Context) {
             if (key in done || key in drawn) return@forEach
             drawn[key] = notice
             manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = null))
+            botOf(notice, view)?.takeIf { it.picture && it.faceHead.isEmpty() }?.let { picture(notice, it) }
         }
     }
+
+    /** The picture of a bot is in: on its notification, silently, unless it left the screen. */
+    @Synchronized
+    fun pictured(notice: Notice, picture: Bitmap, view: PhoneView) {
+        val key = key(notice.machine, notice.notification)
+        val shown = manager.activeNotifications.any { it.tag == notice.machine && it.id == notice.notification.toInt() }
+        if (key in done || !shown) return
+        pictures[key] = picture
+        manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = null))
+    }
+
+    private fun botOf(notice: Notice, view: PhoneView): Bot? =
+        view.bots.firstOrNull { it.machine == notice.machine && it.bot == notice.session }
 
     /** Answered, opened or dismissed: removed, and not drawn again. */
     @Synchronized
     fun handled(machine: String, notification: Long) {
+        pictures.remove(key(machine, notification))
         if (done.add(key(machine, notification))) manager.cancel(machine, notification.toInt())
     }
 
-    /** Allow or Deny did not reach the machine: the notification says why and opens the session. */
+    /**
+     * What the user wrote is sent. Android keeps on the screen a notification written in until it is
+     * drawn again: it is, then removed.
+     */
     @Synchronized
-    fun failed(machine: String, notification: Long, why: String, view: PhoneView) {
-        val notice = drawn[key(machine, notification)] ?: return
-        manager.notify(machine, notification.toInt(), build(notice, view, said = "Not answered: $why"))
+    fun written(notice: Notice, view: PhoneView) {
+        manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = "Sent"))
+        handled(notice.machine, notice.notification)
+    }
+
+    /** An answer did not reach the machine, or was refused: the notification says why and opens the session. */
+    @Synchronized
+    fun failed(notice: Notice, why: String, view: PhoneView) {
+        val what = if (notice.request == 0L && notice.question == 0L) "Not sent" else "Not answered"
+        manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = "$what: $why"))
     }
 
     private fun build(notice: Notice, view: PhoneView, said: String?): Notification {
@@ -210,19 +257,46 @@ class Notices(private val context: Context) {
             )
             .setOnlyAlertOnce(true)
             .setCategory(if (notice.kind == "request" || notice.kind == "question") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
-        val answerable = said == null && notice.kind == "request" && notice.request > 0 && view.role != "viewer"
-        if (answerable) {
-            val proposal = view.requests.any { it.machine == notice.machine && it.number == notice.request && it.proposesAConnection }
-            // A proposal to write a connection is read on a computer before it is allowed, as in the window.
-            if (!proposal) builder.addAction(unlocked("Allow", AnswerReceiver.pending(context, notice, allow = true)))
-            builder.addAction(unlocked("Deny", AnswerReceiver.pending(context, notice, allow = false)))
-        }
+        // A call said whole is read whole: on as many lines as it takes.
+        if (said == null && notice.allows) builder.setStyle(NotificationCompat.BigTextStyle().bigText("${notice.machine} · ${notice.excerpt}"))
+        faceOf(notice, view)?.let { builder.setLargeIcon(it) }
+        if (said == null && view.role != "viewer") answers(notice, view).forEach { builder.addAction(it) }
         return builder.build()
+    }
+
+    /** The face of the bot it is of, as it is now, or its picture once it was read. */
+    private fun faceOf(notice: Notice, view: PhoneView): Bitmap? {
+        val bot = botOf(notice, view) ?: return null
+        if (bot.faceHead.isEmpty()) return pictures[key(notice.machine, notice.notification)]
+        val face = facePicture(Head.of(bot.faceHead), faceShadeOf(bot.faceColour), faceExpression(bot.expression), bot.faceMouth, FACE_SIDE)
+        return face.asAndroidBitmap()
+    }
+
+    /**
+     * A button for each answer its runner offers. Android shows [SHOWN] at most: a question of more
+     * choices is answered in its session, and a written answer goes after the choices when there is
+     * room.
+     */
+    private fun answers(notice: Notice, view: PhoneView): List<NotificationCompat.Action> = buildList {
+        // From a runner of before, which offers Allow on it too: a proposal to write a connection is
+        // read on a computer before it is allowed, as in the window.
+        val proposal = view.requests.any { it.machine == notice.machine && it.number == notice.request && it.proposesAConnection }
+        if (notice.allows && !proposal) add(unlocked("Allow", AnswerReceiver.pending(context, notice, "allow")).build())
+        if (notice.denies) add(unlocked("Deny", AnswerReceiver.pending(context, notice, "deny")).build())
+        if (notice.choices.size > SHOWN) return@buildList
+        notice.choices.forEachIndexed { at, choice ->
+            add(unlocked(choice, AnswerReceiver.pending(context, notice, "choice-$at", choice)).build())
+        }
+        if (notice.written.isNotEmpty() && size < SHOWN) {
+            val field = RemoteInput.Builder(AnswerReceiver.WRITTEN).setLabel(notice.placeholder).build()
+            val answer = AnswerReceiver.pending(context, notice, AnswerReceiver.WRITE)
+            add(unlocked(notice.written, answer).addRemoteInput(field).setAllowGeneratedReplies(false).build())
+        }
     }
 
     /** An answer that a phone left on a table does not give: Android asks for its unlock first. */
     private fun unlocked(title: String, answer: PendingIntent) =
-        NotificationCompat.Action.Builder(0, title, answer).setAuthenticationRequired(true).build()
+        NotificationCompat.Action.Builder(0, title, answer).setAuthenticationRequired(true)
 
     /** Its session's page, through the app's own entry point; the app, for what is no session's. */
     private fun opening(notice: Notice): PendingIntent {
@@ -243,10 +317,18 @@ class Notices(private val context: Context) {
     }
 
     private fun key(machine: String, notification: Long) = "$machine:$notification"
+
+    private companion object {
+        /** The most buttons Android shows. */
+        const val SHOWN = 3
+
+        /** The side of a bot's face on its notification, in pixels: the desktop's. */
+        const val FACE_SIDE = 96
+    }
 }
 
 /**
- * What tells one notice's intents apart (`what` is `open`, `allow` or `deny`): Android keeps one
+ * What tells one notice's intents apart (`what` is `open`, or its answer): Android keeps one
  * pending intent per intent and request code, and a code made from a hash could be another
  * notice's.
  */
