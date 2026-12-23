@@ -25,7 +25,7 @@ const EVENTS: usize = 500;
 
 /// The first words of a text, as one line: the words of its Markdown, without its marks.
 fn opening(text: &str) -> Option<String> {
-    let line = flottille_core::notification::plain(&flottille_core::notification::preview(text));
+    let line = flottille_core::notification::preview(text);
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut said: String = line.chars().take(DETAIL_CHARS).collect();
     if said.len() < line.len() {

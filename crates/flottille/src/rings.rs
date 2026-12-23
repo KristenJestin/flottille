@@ -255,7 +255,6 @@ pub fn preview(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
         let outgoing = Outgoing {
             summary: "Flottille".into(),
             body: "This is the sound of your desktop.".into(),
-            marked: None,
             image: None,
             allows: false,
             denies: false,
@@ -291,8 +290,7 @@ async fn to_the_desktop(
         // A bot's message: its name, the start of what it said, its face.
         Some(told) => Outgoing {
             summary: told.name,
-            body: waited_line(notification::plain(&told.preview), waited),
-            marked: Some(waited_line(notification::markup(&told.preview), waited)),
+            body: waited_line(told.preview, waited),
             image: told.image,
             allows: false,
             denies: false,
@@ -310,7 +308,6 @@ async fn to_the_desktop(
                 ),
                 waited,
             ),
-            marked: None,
             image: None,
             allows,
             denies: request.is_some(),
@@ -349,7 +346,7 @@ fn title_of(daemon: &Arc<Daemon>, notification: &Notification) -> String {
 /// What the desktop says of a bot's message: the bot's name, the start of its message, its face.
 struct Told {
     name: String,
-    preview: Vec<notification::Run>,
+    preview: String,
     image: Option<std::path::PathBuf>,
 }
 
@@ -521,9 +518,11 @@ fn body_of(daemon: &Arc<Daemon>, notification: &Notification, whole: Option<&str
         .filter(|part| !part.trim().is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+    // An agent's text is said in plain words, as the window says it; a request's call as it is.
+    let excerpt = notification::shown(&notification.kind, &notification.excerpt);
     let excerpt = match &notification.link {
-        Some(link) => format!("{}\n{link}", notification.excerpt),
-        None => notification.excerpt.clone(),
+        Some(link) => format!("{excerpt}\n{link}"),
+        None => excerpt,
     };
     let said = whole.unwrap_or(&excerpt);
     let body = match (place.is_empty(), said.is_empty()) {
@@ -609,7 +608,6 @@ async fn refused(daemon: &Arc<Daemon>, number: u64, why: &str) {
     let outgoing = Outgoing {
         summary: format!("Request #{number} was not answered"),
         body: why,
-        marked: None,
         image: None,
         allows: false,
         denies: false,
