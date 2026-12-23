@@ -467,7 +467,9 @@ task, but a note, a memory or a routine.
   change, a forge's change included (`bot.tasks`, `docs/protocol.md`). A session's link opens its
   page on the machine it runs on.
 - **Every session it launches serves a task**: `agent_launch` requires `task`, and the session is
-  attached to it; `attach` adds others it works with, `detach` takes them off.
+  attached to it; `attach` adds others it works with, `detach` takes them off. The answer of
+  `attach` lists the questions each session it names has open to the user, by their numbers, and how
+  the bot passes the user's answer on (`session_send` with `answers`).
 - **A session attached works for the bot** (#2127): one it did not launch (the user's, or one
   another session handed to the user) is led by the bot from then on, as if it had launched it: its
   `report`, its `ask`, its end and its failure wake the bot, and its questions go to it. The
