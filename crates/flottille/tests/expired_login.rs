@@ -271,6 +271,32 @@ fn messages_queued_behind_a_failed_turn_wait_for_the_next_message() {
     }
 }
 
+#[test]
+fn a_waiting_message_sent_now_wakes_a_session_that_was_signed_out() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "check", "error": EXPIRED, "times": 1}]}));
+    project(&user);
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, &["agent.turn_ended", "agent.failed"]);
+    let sent = user
+        .call("agent.send", json!({"agent": id, "message": "check"}))
+        .unwrap();
+    let after = sent["after"].as_u64().unwrap();
+    let events = events_until(&user, &id, after, &["agent.released", "agent.failed"]);
+    let released = events.last().unwrap()["seq"].as_u64().unwrap();
+    assert_eq!(show(&user, &id)["state_reason"], LOGIN_LINE);
+
+    user.call(
+        "agent.send_now",
+        json!({"agent": id, "delivery": sent["delivery"]}),
+    )
+    .unwrap();
+
+    let events = events_until(&user, &id, released, &["agent.turn_ended", "agent.failed"]);
+    assert_eq!(events.last().unwrap()["data"]["stop_reason"], "end_turn");
+    assert_eq!(show(&user, &id)["state_reason"], Value::Null);
+}
+
 /// What the session's state line says when Codex's login is gone.
 const CODEX_LOGIN_LINE: &str = "Codex's login expired: sign in again (run codex login)";
 
