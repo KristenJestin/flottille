@@ -822,6 +822,18 @@ not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the
 `unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
 delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
 
+### `remote.mode_waiting`, `remote.mode_settled`
+
+An agent of a tree of this machine, on another machine, has not taken the mode its tree is in now
+(`docs/remote.md`, "Starting a session on another machine"), and it is over: it took it, its tree is
+back in that mode, or it ended. The first: `id` (the notice's), `replaces` (the notice whose place
+it takes, or `null`), `machine` (its name), `launch`, `agent` and `title` (the agent there), `mode`
+(the one it still has) and `why`: `off` or `slow` (that machine is not linked, or has not answered;
+said of an agent left in Full alone), `older` (it runs a Flottille that does not follow) or
+`refused` (its `reason`). The second: the `id` of the notice, `launch` and `agent`. The inbox lists
+the first, of kind `dropped`, `resolved` once it is over; the notification centre makes a row of it,
+of the same kind, and resolves it with the second.
+
 ### `incident.opened`, `incident.resolved`
 
 An outside service's status page listed an incident the daemon did not know open, or no longer

@@ -3107,7 +3107,10 @@ agent started (a root of the user's, a child) and for one already detached. Ther
 call to judge and every base call passes without a request, and what the gate refuses stays
 refused. A tree has one mode, its root's: a
 child named switches its root, and every agent of the tree reads the root's mode at each call
-(an agent's `gate_mode` is its root's). A new session starts in the default mode of new sessions (Auto
+(an agent's `gate_mode` is its root's). Its agents on other machines take it too: the answer
+comes once the linked ones did, 5 seconds at most, and one that is off takes it when it is back.
+The user is told of each agent still in Full there while its tree left it (`remote.mode_waiting`)
+(`docs/remote.md`, "Starting a session on another machine"). A new session starts in the default mode of new sessions (Auto
 unless set) unless the user's `agent.start` names its `gate_mode`, and a session an agent starts takes the mode of the tree that started it
 (no tool of an agent names one); the mode is kept when it resumes. Answers `{"agent"}`, the root, with its `gate_mode`, and emits
 `agent.gate_mode_changed` for the root (`docs/events.md`).
@@ -3844,6 +3847,7 @@ bot's conversation.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
+| `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, or ended (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
