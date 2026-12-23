@@ -15,6 +15,7 @@ use flottille_window::link::Connect;
 use flottille_window::project_settings::ProjectSettingsPage;
 use flottille_window::shell::Selection;
 use flottille_window::vault::VaultSection;
+use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -46,6 +47,12 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(1600.)));

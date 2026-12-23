@@ -1484,6 +1484,35 @@ Build the login page
 That is all for now; later, read on with `flottille agent read bd7ed8152969 --after 19`.
 ```
 
+### `flottille agent messages <agent>`
+
+The last messages of a session or of a bot, oldest first, as the window shows them with **Show its
+work** off: what you wrote, what it answered (a bot: what it told you), what it asked you and what
+you answered; never its steps. `<agent>` is an id, or a bot's name; with `--machine`, one of that
+machine. `--last <n>` says how many (20 when left out, 1000 at most), `--before <seq>` gives the last
+ones before that number: the page before.
+
+`--json` prints `agent.messages` (`docs/protocol.md`): `{"agent", "messages", "more"}`, each message
+`{"seq", "at", "from", "kind", "text"}`: `from` is `user`, `agent`, or the name of the bot or the
+session that wrote; `kind` is `message`, `question` or `answer`; `text` is whole, in Markdown,
+masked. `more` says whether older ones remain.
+
+A program that follows a conversation reads it once, then watches (`flottille watch`):
+`agent.told` (a bot told you something), `agent.asked` (a question, `to` `user`) and
+`agent.prompted` (your message reached it) say a new one; a session's answer comes in pieces
+(`agent.message`) and is whole at `agent.turn_ended`.
+
+```
+$ flottille agent messages Ada --last 2
+#38 user, 2026-12-23T09:12:04Z
+Is the export merged?
+
+#41 agent, 2026-12-23T09:12:31Z
+The export is **merged**.
+
+Older ones: flottille agent messages 5d2c0f1a9b3e --before 38
+```
+
 ### `flottille agent show <agent>`
 
 The agent, and its conversation in full as events (`docs/events.md`): the agent's state and
@@ -1762,8 +1791,10 @@ and their glints, and its mouth when its look has one, in the expression it show
 draws with reduced motion, by the window's own code, tuned for its size as the window's (one
 glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
-not a face is refused, and so is an expression it does not know, with the list. For scripts: the
-window draws the face live where the bot is.
+not a face is refused, and so is an expression it does not know, with the list. `<bot>` is any
+bot of `flottille bot list`, another machine's too, on or off (`offline` then); of several of one
+name, this machine's own is drawn, else its id is asked for. For scripts: the window draws the face
+live where the bot is.
 
 ## Routines
 
@@ -2324,13 +2355,23 @@ click outside closes.
 Below 1240 pixels wide, the session page's rail of agents becomes a drawer from the right; below
 860, the tree of projects becomes a drawer from the left, opened by the menu button of the top bar.
 
-### `flottille open <agent>`
+### `flottille open <id>`
 
-Brings the window forward on an agent's session, or starts it there: the session is the root's of
-the agent named (its id; a sub-agent's is its root's). It says `open <session>` on the open
-window's socket (`window.sock`, as `flottille window` does to raise it), and the window comes to
-the front on that session; with no window open it starts `flottille window` on it. It is also the
-default action of a desktop notification (`docs/design.md`, §11): a click on it does the same.
+Brings the window forward on a bot's page or an agent's session, or starts it there. It says what
+it did, and fails when there is no such bot nor session.
+
+- **A bot** is named by its name or its id, whichever of your machines it runs on: the same
+  command, with no `--machine`. Several bots of one name are refused with their ids. While its
+  machine is off, the window says so, as it does on a click on the bot's row.
+- **An agent** of this machine is named by its id: the session is its root's, and an agent of a
+  bot's is on that bot's page.
+
+It says `open <session>` or `open bot:<id>` on the open window's socket (`window.sock`, as
+`flottille window` does to raise it), and the window comes to the front there; with no window open
+it starts `flottille window` on it. The window answers `ok` to a bot's: one of an earlier version,
+still open after an update, does not, and is only brought to the front, which the command says. It
+is also the default action of a desktop notification (`docs/design.md`, §11): a click on it does
+the same.
 
 ## The pilot door
 

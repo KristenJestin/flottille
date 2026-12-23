@@ -475,6 +475,38 @@ fn the_default_action_opens_the_session() {
 }
 
 #[test]
+fn the_default_action_opens_the_page_of_a_bot() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    let made = desk
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = desk.user.received_requests("session/new").len();
+    desk.user
+        .call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&desk.user, opened);
+    eventually("the bot's answer", || state(&desk.user, &bot) == "idle");
+    let mcp = Mcp::initialize(&url, &authorization);
+    let window = UnixListener::bind(desk.user.path("runtime/flottille/window.sock")).unwrap();
+    held_number(mcp.call("session_read", json!({"session": desk.root, "last": 6})));
+    let told = desk.server.wait_for(1);
+
+    desk.server.invoke(told[0].id, "default");
+
+    let (stream, _) = window.accept().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut line).unwrap();
+    assert_eq!(line.trim(), format!("open bot:{bot}"));
+}
+
+#[test]
 fn without_a_notification_server_the_daemon_says_it_once() {
     let user = User::with_fake_agent();
     let Some(_bus) = Bus::start(&user) else {

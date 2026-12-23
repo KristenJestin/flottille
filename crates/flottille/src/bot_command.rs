@@ -342,8 +342,19 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             svg: _,
             png,
         } => {
-            let shown = client()?.request("bot.show", json!({"bot": bot}))?;
-            let still = still_of(&shown["bot"], expression.as_deref(), size)?;
+            // What the list knows of it draws it: its machine may be another, on or off.
+            let listed = client()?.request("bot.list", json!({}))?;
+            let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+            // Of several of that name, the machine asked draws its own, as `bot show` shows it.
+            let own: Vec<String> = bots
+                .iter()
+                .filter(|bot| bot["machine"].is_null())
+                .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
+                .collect();
+            let found = named(&listed, &bot, &own)?
+                .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
+                .ok_or_else(|| format!("there is no bot {bot}"))?;
+            let still = still_of(found, expression.as_deref(), size)?;
             let mut out = std::io::stdout().lock();
             if png {
                 std::io::Write::write_all(&mut out, &still.png()?)?;
@@ -380,9 +391,11 @@ fn still_of(
         .into());
     };
     let text = |key: &str| face.get(key).and_then(Value::as_str).unwrap_or_default();
+    // A bot of a machine of before says no expression: its state gives it.
+    let state = bot["state"].as_str().unwrap_or_default();
     let expression = expression
         .or_else(|| bot["expression"].as_str())
-        .unwrap_or("awake");
+        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false, false, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
     Ok(flottille_window::face::Still::named(
         text("head"),
@@ -410,9 +423,9 @@ fn scope_of(given: &str) -> Value {
 /// The id and the name of the bot `given` names, by its id or its name (its case aside, as the
 /// other bot commands take it), among those `bot.list` gave: every machine's, so that one of
 /// another machine is hidden by the key of its row. Among several of that name, those of
-/// `among` (the hidden ones, for `unhide`) are taken first; still several, they are refused
-/// with their ids and machines. `None`: no bot of that name or id.
-fn named(
+/// `among` (the hidden ones for `unhide`, the machine's own for `face`) are taken first; still
+/// several, they are refused with their ids and machines. `None`: no bot of that name or id.
+pub fn named(
     listed: &Value,
     given: &str,
     among: &[String],

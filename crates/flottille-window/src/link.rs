@@ -2086,7 +2086,8 @@ mod tests {
         watcher.join().unwrap();
     }
 
-    /// Another machine's list told again names no bot: it says a state, at each of its turns.
+    /// Another machine's list told again is no change of settings, the bot it is about named or
+    /// not: it says a state, at each of its turns.
     #[test]
     fn a_bot_whose_settings_changed_is_said_and_a_list_told_again_is_not() {
         let changed = event("bot.updated", json!({"bot": {"id": "b1", "name": "Ada"}}));
@@ -2096,6 +2097,8 @@ mod tests {
         );
         let told = event("bot.updated", json!({"machine": "server"}));
         assert_eq!(settings_changed(&told), None);
+        let one = event("bot.updated", json!({"machine": "server", "bot": "b1"}));
+        assert_eq!(settings_changed(&one), None);
     }
 
     #[test]

@@ -102,6 +102,20 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// The last messages of a session or a bot, oldest first: what you wrote, what it answered or
+    /// told you, and what it asked you, never its steps
+    Messages {
+        /// Its id, or a bot's name
+        agent: String,
+        /// How many, 1000 at most (default: 20)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        last: Option<u32>,
+        /// The last ones before this event number: the page before
+        #[arg(long, value_name = "SEQ")]
+        before: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop a root agent and its tree, the deepest first
     Stop {
         agent: String,
@@ -423,6 +437,23 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        AgentAction::Messages {
+            agent,
+            last,
+            before,
+            json,
+        } => {
+            let page = Client::connect_or_start(paths)?.request(
+                "agent.messages",
+                serde_json::json!({"agent": agent, "last": last, "before": before}),
+            )?;
+            if json {
+                println!("{page}");
+            } else {
+                print!("{}", messages_text(&page));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         AgentAction::Stop { agent, json } => {
             let stopped = Client::connect_or_start(paths)?.request(
                 "agent.stop",
@@ -658,24 +689,59 @@ fn run_agent(paths: &Paths, asked: AgentRun, json: bool) -> Result<ExitCode> {
     Ok(code)
 }
 
-/// `flottille open <agent>`: the window comes forward on the agent's session (its root's), or
-/// starts there when none is open.
-pub fn open(paths: &Paths, agent: &str) -> Result<ExitCode> {
+/// `flottille open <id>`: the window comes forward on a bot's page, whichever machine it runs on,
+/// or on an agent's session (its root's), or starts there when none is open.
+pub fn open(paths: &Paths, asked: &str) -> Result<ExitCode> {
     let mut client = Client::connect_or_start(paths)?;
-    let mut id = agent.to_owned();
-    // A sub-agent's session is its root's: a page is a root's.
-    for _ in 0..64 {
-        let shown = shown_agent(&mut client, &id)?;
-        match shown["parent"].as_str() {
-            Some(parent) => id = parent.to_owned(),
-            None => {
-                id = shown["id"].as_str().unwrap_or(&id).to_owned();
-                break;
+    let bots = client.request("bot.list", serde_json::json!({}))?;
+    let mut bot = crate::bot_command::named(&bots, asked, &[])?;
+    let mut id = asked.to_owned();
+    if bot.is_none() {
+        // A sub-agent's session is its root's: a page is a root's.
+        for _ in 0..64 {
+            let shown = match shown_agent(&mut client, &id) {
+                Ok(shown) => shown,
+                Err(error) => {
+                    let refused = error.downcast_ref::<crate::client::DaemonError>();
+                    if id == asked && refused.is_some_and(|refused| refused.code == "not-found") {
+                        return Err(format!("there is no bot and no session {asked}").into());
+                    }
+                    return Err(error);
+                }
+            };
+            match shown["parent"].as_str() {
+                Some(parent) => id = parent.to_owned(),
+                None => {
+                    id = shown["id"].as_str().unwrap_or(&id).to_owned();
+                    break;
+                }
             }
         }
+        // A bot's sub-agent is on its bot's page.
+        bot = crate::bot_command::named(&bots, &id, &[])?;
     }
-    crate::rings::open_session(paths, &id);
-    println!("Asked the window to show the session of {agent}.");
+    let is_bot = bot.is_some();
+    let page = match bot {
+        Some((bot, name)) => {
+            id = bot;
+            format!("{name}'s page")
+        }
+        None => format!("the session of {asked}"),
+    };
+    use flottille_window::instance::Taken;
+    println!(
+        "{}",
+        match crate::rings::open_page(paths, &id, is_bot)
+            .map_err(|error| format!("the window cannot be started: {error}"))?
+        {
+            Taken::Shown => format!("Asked the window to show {page}."),
+            Taken::Raised => format!(
+                "The open window is of an earlier version, which cannot be asked for {page}: it \
+                 was only asked to come to the front. Close it and run this again."
+            ),
+            Taken::NoWindow => format!("No window was open: started one on {page}."),
+        }
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -919,6 +985,37 @@ fn read_text(page: &Value) -> String {
     } else {
         out.push_str(&format!(
             "That is all for now; later, read on with `flottille agent read {id} --after {after}`.\n"
+        ));
+    }
+    out
+}
+
+/// The last messages of a conversation, each under who wrote it and when, and how to read the ones
+/// before.
+fn messages_text(page: &Value) -> String {
+    let messages = page["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    if messages.is_empty() {
+        return "No message.\n".into();
+    }
+    let mut out = String::new();
+    for message in messages {
+        let kind = match text(message, "kind") {
+            "message" => String::new(),
+            kind => format!(", {kind}"),
+        };
+        out.push_str(&format!(
+            "#{} {}{kind}, {}\n{}\n\n",
+            message["seq"],
+            text(message, "from"),
+            crate::session_read::shown_date(message["at"].as_u64().unwrap_or_default()),
+            text(message, "text"),
+        ));
+    }
+    if page["more"] == true {
+        out.push_str(&format!(
+            "Older ones: flottille agent messages {} --before {}\n",
+            text(page, "agent"),
+            messages[0]["seq"]
         ));
     }
     out

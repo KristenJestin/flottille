@@ -29,6 +29,12 @@ fn window<'a>(
     machine: &Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    std::fs::write(machine.user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let env = Environment {
+        os_release: machine.user.path("os-release"),
+        state_home: machine.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(machine.user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2000.)));
