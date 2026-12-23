@@ -182,6 +182,9 @@ pub fn record(paths: &Paths) -> bool {
 #[derive(Default)]
 pub struct Live {
     state: Mutex<State>,
+    /// Held from the reading of what is said to its saying: two changes at once would else be
+    /// told in either order, and the last event could be the older of the two.
+    saying: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -417,6 +420,7 @@ fn shown(daemon: &Daemon, notes: Option<(&str, &[Value])>) -> Value {
 }
 
 fn changed(daemon: &Daemon) {
+    let _saying = daemon.whatsnew.saying.lock().unwrap();
     if let Err(error) = daemon.emit("whatsnew.changed", shown(daemon, None)) {
         eprintln!("flottille daemon: whatsnew.changed was not stored: {error}");
     }
@@ -516,9 +520,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(shown(&daemon, Some((&since, &notes))))
         }
         "whatsnew.seen" => {
-            if let Some(mut kept) = read(&daemon.paths).filter(|kept| !kept.seen) {
-                kept.seen = true;
-                write(&daemon.paths, &kept);
+            let unseen = {
+                // The notes may be written meanwhile (`fetch`), which this would undo.
+                let _state = daemon.whatsnew.state.lock().unwrap();
+                let unseen = read(&daemon.paths).filter(|kept| !kept.seen);
+                unseen.map(|mut kept| {
+                    kept.seen = true;
+                    write(&daemon.paths, &kept);
+                })
+            };
+            if unseen.is_some() {
                 changed(&daemon);
             }
             Ok(shown(&daemon, None))

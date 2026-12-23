@@ -6052,13 +6052,11 @@ impl Shell {
                     self.open_connection_request_on(number, machine, cx);
                 }
             }
-            Outcome::Update { method, answer } if method.starts_with("whatsnew.") => {
-                // What is new is asked through the update's command: it is the same kind of
-                // request, answered by what `whatsnew.show` says.
-                if let Ok(shown) = &answer {
-                    self.whats_new_shown(shown, cx);
-                }
-            }
+            // What is new is asked through the update's command. Its answer says nothing: every
+            // change is told by `whatsnew.changed`, on a connection of its own, and an answer
+            // that came after it would bring back what was true before (the page read again for
+            // ever, #2346).
+            Outcome::Update { method, .. } if method.starts_with("whatsnew.") => {}
             Outcome::Update { method, answer } => {
                 if let Ok(shown) = &answer {
                     self.update_shown(shown, cx);

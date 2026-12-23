@@ -409,19 +409,23 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
         };
         name
     });
-    let (mut asked, mut blinks, mut tilts) = (
+    // Watched for longer than it is judged: what a frame belongs to may have begun before the
+    // twenty seconds (a double blink lasts 40 steps, a glance 49) or show after them.
+    const AROUND: usize = 64;
+    const JUDGED: std::ops::Range<usize> = AROUND..AROUND + 1250;
+    let (mut asked, mut blinks, mut drawn) = (
         Vec::new(),
         [Vec::new(), Vec::new()],
         [Vec::new(), Vec::new()],
     );
-    for _ in 0..1250 {
+    for _ in 0..JUDGED.end + AROUND {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         asked.push(cx.update(|window, cx| window.simulate_next_frame(cx)));
         cx.run_until_parked();
-        for ((blink, tilt), name) in blinks.iter_mut().zip(tilts.iter_mut()).zip(&names) {
+        for ((blink, built), name) in blinks.iter_mut().zip(drawn.iter_mut()).zip(&names) {
             blink.push(seen(format!("{name}-blink")).unwrap_or(0.0));
-            tilt.push(seen(format!("{name}-tilt")).unwrap_or(0.0));
+            built.push(seen(format!("{name}-builds")).unwrap_or(0.0));
         }
     }
     let starts = blinks.each_ref().map(|b| blink_starts(b));
@@ -430,40 +434,35 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
         "each bot at rest blinks: {starts:?}"
     );
     assert_ne!(starts[0], starts[1], "two bots never in step");
-    let moves = tilts.each_ref().map(|t| {
-        (1..t.len())
-            .filter(|&i| (t[i] - t[i - 1]).abs() > 1e-4)
+    // The steps where a face is drawn otherwise than the step before: its lids, its eyes or its
+    // head moved, by however little. Its tilt alone does not say it: a glance close to where the
+    // eyes were hardly turns the head.
+    let moves = drawn.each_ref().map(|built| {
+        (1..built.len())
+            .filter(|&i| built[i] != built[i - 1])
             .collect::<Vec<usize>>()
     });
-    for (i, &n) in asked.iter().enumerate() {
-        // A blink asks for the frame that starts it and the one that ends it, and a double
-        // blink for the 8 frames between its two; a glance for each frame the head moves, the
-        // one after, and those of the eyes leading it.
-        let blinking = blinks.iter().any(|l| {
-            l[i.saturating_sub(8)..(i + 3).min(l.len())]
-                .iter()
-                .any(|lid| *lid > 0.0)
-        });
+    for i in JUDGED {
+        // The frame that starts a move comes a step before it, the one that ends it a step after;
+        // a double blink asks for the 8 frames between its two.
         let moving = moves
             .iter()
-            .any(|m| m.iter().any(|&m| m + 2 >= i && m <= i + 10));
+            .any(|m| m.iter().any(|&m| m + 9 >= i && m <= i + 2));
         assert!(
-            n == 0 || blinking || moving,
+            asked[i] == 0 || moving,
             "a frame asked at step {i}, out of a blink or a glance"
         );
     }
     // No more frames than their blinks (a double one: 0.64 s and the frames around it, 42) and
-    // their glances (the eyes, then the head over 0.78 s, 52) take.
-    let glances: usize = moves
-        .iter()
-        .map(|m| m.windows(2).filter(|w| w[1] > w[0] + 10).count() + usize::from(!m.is_empty()))
-        .sum();
+    // their glances (the eyes, then the head over 0.78 s, 52; one every 3 s at most) take: a face
+    // that never stopped moving would ask for one at each step.
+    let glances = starts.len() * (JUDGED.len() * 16).div_ceil(3000);
     let blinked: usize = starts.iter().map(Vec::len).sum();
-    let total: usize = asked.iter().sum();
+    let total: usize = asked[JUDGED].iter().sum();
     assert!(total > 0, "the faces live");
     assert!(
         total <= blinked * 42 + glances * 52,
-        "{total} frames for {blinked} blinks and {glances} glances"
+        "{total} frames for {blinked} blinks and {glances} glances at most"
     );
     assert_eq!(
         renders(&shell, cx),
