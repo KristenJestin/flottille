@@ -6075,6 +6075,22 @@ fn selection(
     deleted: &[&str],
     body: &str,
 ) -> std::process::Output {
+    pr_tests(&[], base, changed, deleted, body)
+}
+
+/// What `.github/scripts/pr-tests.sh guards` chooses: the arguments of the job `guards`.
+fn guard_tests(base: &[&str], changed: &[&str], deleted: &[&str], body: &str) -> String {
+    let output = pr_tests(&["guards"], base, changed, deleted, body);
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn pr_tests(
+    arguments: &[&str],
+    base: &[&str],
+    changed: &[&str],
+    deleted: &[&str],
+    body: &str,
+) -> std::process::Output {
     let repo = Repo::new();
     // A file is `path`, or `path::text` when the text it holds matters.
     let write = |paths: &[&str], content: &str| {
@@ -6097,6 +6113,7 @@ fn selection(
     repo.git(&["commit", "--quiet", "--allow-empty", "-m", "change"]);
     let output = Command::new("bash")
         .arg(tool(".github/scripts/pr-tests.sh"))
+        .args(arguments)
         .current_dir(repo.dir.path())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -6766,15 +6783,95 @@ fn a_pull_request_runs_the_guards_whatever_it_changes() {
     // build the Rust code.
     assert!(!holds(&condition, &context("true", "")));
     assert!(!holds(&condition, &context("false", "false")));
-    for guard in [
-        "--bin flottille",
-        "--test window_rules",
-        "--test group_daemon",
-        "test(/^window_parity::/)",
+    assert!(guards.contains("--profile ci $GUARDS"), "{guards}");
+    assert!(
+        guards.contains("GUARDS: ${{ needs.changes.outputs.guards }}"),
+        "{guards}"
+    );
+    let changes = ci_job("changes");
+    for part in [
+        "guards: ${{ steps.tests.outputs.guards }}",
+        "guards=$(.github/scripts/pr-tests.sh guards)",
+        "echo \"guards=$guards\"",
     ] {
-        assert!(guards.contains(guard), "{guard}: {guards}");
+        assert!(changes.contains(part), "{part}: {changes}");
     }
-    assert!(guards.contains("--profile ci"), "{guards}");
+}
+
+/// `vault.ask` and `provider.limits` were not catalogued, and `the_pointer` kept dev red for
+/// hours: their pull requests were green, as `Tests:` did not list those tests (#2205).
+#[test]
+fn a_changed_rs_file_selects_the_rules_that_read_the_sources() {
+    let base = [
+        "crates/flottille-window/tests/window_rules.rs",
+        "crates/flottille-window/tests/the_rule.rs",
+        "crates/flottille-window/tests/the_pointer.rs",
+        "crates/flottille/src/daemon.rs",
+        "crates/flottille/src/gone.rs",
+    ];
+    let all = "--bin flottille --test group_daemon --test window_rules --test the_pointer \
+--test the_rule -E !binary(=group_daemon)|test(/^window_parity::/)\
+|test(=protocol::every_method_the_sources_name_is_catalogued)\
+|test(=protocol::every_method_has_a_class)\
+|test(=release::every_test_file_is_declared_by_exactly_one_group)\
+|test(=release::every_path_a_group_declares_is_a_file_that_exists)";
+    // Whatever the description says, for any crate's file, a deleted one too.
+    let source = ["docs/a.md", "crates/flottille/src/daemon.rs"];
+    for body in ["", "Tests: families"] {
+        assert_eq!(guard_tests(&base, &source, &[], body), all, "{body:?}");
+    }
+    assert_eq!(
+        guard_tests(&base, &["crates/flottille-core/src/a.rs"], &[], ""),
+        all
+    );
+    assert_eq!(
+        guard_tests(&base, &[], &["crates/flottille/src/gone.rs"], ""),
+        all
+    );
+}
+
+#[test]
+fn a_documentation_change_does_not_select_the_rules_that_read_the_sources() {
+    let base = ["crates/flottille-window/tests/the_pointer.rs"];
+    assert_eq!(
+        guard_tests(&base, &["docs/a.md", "docs/a.rs.md"], &[], ""),
+        "--bin flottille --test group_daemon --test window_rules \
+-E !binary(=group_daemon)|test(/^window_parity::/)"
+    );
+}
+
+#[test]
+fn every_source_rule_the_guards_name_is_a_test_of_group_daemon() {
+    // A filter that names no test selects nothing and says nothing: a test renamed would be lost.
+    let script = std::fs::read_to_string(tool(".github/scripts/pr-tests.sh")).unwrap();
+    let (_, list) = script.split_once("source_rules=(\n").unwrap();
+    let (list, _) = list.split_once("\n)").unwrap();
+    let declared = declared_by_the_groups();
+    for name in list.lines().map(str::trim) {
+        let (file, test) = name.split_once("::").unwrap();
+        assert!(
+            declared.contains(&("daemon".into(), format!("{file}.rs"))),
+            "{name}"
+        );
+        let text =
+            std::fs::read_to_string(tool(&format!("crates/flottille/tests/{file}.rs"))).unwrap();
+        assert!(text.contains(&format!("#[test]\nfn {test}() {{")), "{name}");
+    }
+}
+
+/// #2286 changed the fake `bkt` and broke one of its tests: its pull request was green, dev went
+/// red (#2303).
+#[test]
+fn a_changed_fake_program_selects_its_own_tests() {
+    let base = [
+        "crates/flottille-fake-bkt/src/main.rs",
+        "crates/flottille-fake-bkt/tests/fake_bkt.rs",
+        "crates/flottille-fake-gh/tests/fake_gh.rs",
+    ];
+    assert_eq!(
+        selected_tests(&base, &["crates/flottille-fake-bkt/src/main.rs"], &[], ""),
+        "--test fake_bkt"
+    );
 }
 
 #[test]

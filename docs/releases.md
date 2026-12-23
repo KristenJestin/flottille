@@ -230,13 +230,20 @@ about five minutes, not twenty.
   it runs the **unit tests** of each crate whose `src/` it changes and that has a library (`-p
   <crate> --lib`, the window's included: #991 broke one of them unseen, #1680); each selected
   binary's crate is then named too, so that `--lib` builds those crates' libraries and no other.
+  A change of a fake program's `src/` runs that fake's own tests.
   `flottille` has no library: the unit tests of its binary are the guards' (below), and no other
   binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the files
   and the description, nothing else. A pull request that touches no test and no such source runs `check` alone.
   Beside them, **the guards** (`guards`) run on every pull request the Rust suite runs for,
   whatever it changes: the tests that hold a rule over the whole repository, which no pull
   request's files select (the unit tests of the `flottille` binary, every command's section of
-  `docs/cli.md` among them, `window_parity`, and the window's `window_rules`). A push
+  `docs/cli.md` among them, `window_parity`, and the window's `window_rules`). When a `.rs` file
+  changes, they also run every other test that reads the sources and starts nothing, whatever
+  `Tests:` says: the binaries of `crates/flottille-window/tests/` (`the_pointer`, `the_rule`…, a
+  new one included), and of `group_daemon` those `source_rules` names in
+  `.github/scripts/pr-tests.sh`, which chooses them (`pr-tests.sh guards`): the two of `protocol`
+  that hold the catalogue of methods, the two of `release` that hold the groups' files. Such a test
+  added to `group_daemon` is added to that list. A push
   to a feature branch (`feat/**`, `fix/**`) runs **nothing**: its pull request's run is its run.
   That run builds no package, unless the pull request holds the label `alpha` ("What CI
   publishes").
