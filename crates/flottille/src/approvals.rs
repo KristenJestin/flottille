@@ -14,7 +14,7 @@ use std::sync::Arc;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Decision, Judgement, Kind, Request, RequestState};
 use flottille_core::store::Store;
-use flottille_protocol::words::{ASKED_AGAIN, asked_again};
+use flottille_protocol::words::{self, ASKED_AGAIN, asked_again};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -35,6 +35,37 @@ pub fn waiting(number: u64) -> String {
          not assume it did. Continue with work that does not depend on it, or end your turn \
          saying you wait. The answer will be handed to you when the user gives it."
     )
+}
+
+/// What one line of a removal's held answer keeps of what it names, in characters.
+const LOSS_CHARS: usize = 300;
+
+/// What the agent is told of a removal held because it would lose something: the first lines of
+/// its card, as the user reads them, so that it can save them or say why they can go. `None` for
+/// any other request.
+fn would_lose(request: &Request) -> Option<String> {
+    let lines = match request.tool == "workspace" {
+        true => words::losses(&request.says),
+        false => &[],
+    };
+    if lines.is_empty() {
+        return None;
+    }
+    let (mut shown, left) = words::first_losses(&words::loss_groups(lines));
+    for line in shown.iter_mut().flat_map(|group| &mut group.lines) {
+        line.said = mcp::cut(&line.said, LOSS_CHARS);
+        line.commits = mcp::cut(&line.commits, LOSS_CHARS);
+    }
+    let more = match left {
+        0 => String::new(),
+        left => format!("({left} more on the user's card)\n"),
+    };
+    Some(format!(
+        "The removal would take what is saved nowhere else, as the user's card says:\n{}{more}\
+         Commit and push what is worth keeping, then ask for the removal again, or tell the user \
+         why it can go.",
+        words::losses_text(&shown)
+    ))
 }
 
 /// The text a child is answered with, at once, when its call is held for its parent.
@@ -192,6 +223,10 @@ pub fn ask(
             {
                 said.push(' ');
                 said.push_str(&note);
+            }
+            if let Some(lost) = would_lose(&request) {
+                said.push_str("\n\n");
+                said.push_str(&lost);
             }
             (Outcome::Held(said), Some(request.number))
         }

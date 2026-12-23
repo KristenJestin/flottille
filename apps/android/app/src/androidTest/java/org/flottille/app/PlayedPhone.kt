@@ -107,7 +107,30 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
         seen: List<Long>,
     ) = Unit
 
+    /** What the user wrote to a bot, the question's answers and the notifications read, in order. */
+    val said = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    /** Why the core refuses the next answers and messages. */
+    @Volatile
+    var refusal: String? = null
+
+    /** Whether it answers nothing instead of refusing. */
+    @Volatile
+    var unanswered = false
+
+    private fun say(what: String) {
+        refusal?.let { throw PhoneException(it, unanswered = unanswered) }
+        said += what
+    }
+
     override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) {
+        check(Regex("user-[0-9a-f]{32}").matches(delivery)) { delivery }
+        say("$machine:$bot: $text")
+    }
+
+    override suspend fun readNotice(machine: String, notification: Long) = say("read $machine:$notification")
 
     override suspend fun botPicture(machine: String, bot: String): ByteArray = throw PhoneException("no picture on the played phone")
 
@@ -123,7 +146,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun removeBot(machine: String, bot: String) = Unit
 
-    override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
+    override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
+        say("$machine:$agent:$asked: ${replies.single().choices} ${replies.single().text}")
 
     override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) {
         answers += Answered(machine, number, allow, holds, words)

@@ -488,6 +488,27 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
 }
 
 #[test]
+fn a_session_send_to_the_id_of_its_bot_of_another_machine_is_told_to_report_or_ask() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (ada, _) = launched_by_bot(&pc, &server, "Finish the export.");
+    let (url, authorization) = server_of(&server.user, opened);
+    let session = Mcp::initialize(&url, &authorization);
+
+    // Once the server lists the bots of pc.
+    eventually("the way to its bot said", || {
+        let refused = session.call("session_send", json!({"session": ada, "text": "Done."}));
+        assert!(refused.error, "{}", refused.text);
+        refused.text.contains("report your result with report")
+            && refused.text.contains("ask what you need with ask")
+    });
+}
+
+#[test]
 fn a_bot_of_another_machine_s_message_names_it_by_its_name_alone_as_on_one_machine() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(

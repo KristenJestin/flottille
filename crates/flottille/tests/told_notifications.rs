@@ -1,6 +1,6 @@
 //! What a bot tells the user, notified (#2109): the desktop's notification is titled by the bot
-//! with its face as the picture, and says the start of its message as plain words, to every server
-//! (#2313); a message told while the bot's page is in front of the
+//! with its face as the picture, and says the start of its message, bold and in italics where the
+//! server says it draws them (`body-markup`, #2323), else as plain words; a message told while the bot's page is in front of the
 //! user is read as it arrives and rings nothing; the centre keeps its words without Markdown, and
 //! forgets what was read once it is a day old. A private `dbus-daemon` and a fake notification
 //! server on it, a fake audio sink, the fake ACP agent and a throwaway user.
@@ -19,6 +19,10 @@ const TOLD: &str = "**ABC-12 – Export ready:**\n\n- the `csv` file\n- *its* co
 
 /// What the user reads of it, plain.
 const PLAIN: &str = "ABC-12 – Export ready: the csv file its columns named make export";
+
+/// The same for a server that draws the bold and the italics, cut at the same word.
+const MARKED: &str =
+    "<b>ABC-12 – Export ready:</b> the csv file <i>its</i> columns named make export";
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -127,31 +131,50 @@ fn a_bots_message_is_titled_by_the_bot_and_says_the_plain_start_of_its_text() {
 const SERVERS: [&[&str]; 2] = [&["actions", "body"], &["actions", "body", "body-markup"]];
 
 #[test]
-fn a_message_s_bold_is_sent_as_plain_words_to_every_server() {
-    for capabilities in SERVERS {
+fn a_message_s_bold_is_sent_to_a_server_that_draws_it_and_as_plain_words_to_any_other() {
+    for (at, capabilities) in SERVERS.into_iter().enumerate() {
         let Some(desk) = desk(capabilities) else {
             return;
         };
 
-        for (at, (asked, said)) in [
-            ("say it bold", "The report is checked."),
-            ("say it slanted", "The report is checked."),
-            ("say it both ways", "The report is checked, all of it."),
-            ("status", PLAIN),
+        for (count, (asked, said)) in [
+            (
+                "say it bold",
+                ["The report is checked.", "<b>The report</b> is checked."],
+            ),
+            (
+                "say it slanted",
+                ["The report is checked.", "The <i>report</i> is checked."],
+            ),
+            (
+                "say it both ways",
+                [
+                    "The report is checked, all of it.",
+                    "<b>The report</b> is <i>checked</i>, <b><i>all of it</i></b>.",
+                ],
+            ),
+            ("status", [PLAIN, MARKED]),
         ]
         .into_iter()
         .enumerate()
         {
             tell(&desk.user, &desk.bot, asked);
-            let told = desk.server.wait_for(at + 1);
-            assert_eq!(told[at].body, said, "{capabilities:?}: {:?}", told[at]);
+            let told = desk.server.wait_for(count + 1);
+            assert_eq!(
+                told[count].body, said[at],
+                "{capabilities:?}: {:?}",
+                told[count]
+            );
         }
     }
 }
 
 #[test]
-fn an_ampersand_and_a_lone_less_than_are_sent_as_they_are() {
-    for capabilities in SERVERS {
+fn an_ampersand_and_a_lone_less_than_are_escaped_only_for_a_server_that_reads_markup() {
+    for (capabilities, said) in SERVERS.into_iter().zip([
+        "R&D is done: a & b, and 1 < 2.",
+        "R&amp;D is done: a &amp; b, and 1 &lt; 2.",
+    ]) {
         let Some(desk) = desk(capabilities) else {
             return;
         };
@@ -159,11 +182,7 @@ fn an_ampersand_and_a_lone_less_than_are_sent_as_they_are() {
         tell(&desk.user, &desk.bot, "say the signs");
 
         let told = desk.server.wait_for(1);
-        assert_eq!(
-            told[0].body, "R&D is done: a & b, and 1 < 2.",
-            "{capabilities:?}: {:?}",
-            told[0]
-        );
+        assert_eq!(told[0].body, said, "{capabilities:?}: {:?}", told[0]);
     }
 }
 
@@ -171,7 +190,7 @@ fn an_ampersand_and_a_lone_less_than_are_sent_as_they_are() {
 fn what_a_server_would_read_as_a_tag_is_escaped() {
     for (capabilities, said) in SERVERS.into_iter().zip([
         "Write <b>, </b> and &lt; in the page.",
-        "Write &lt;b>, &lt;/b> and &amp;lt; in the page.",
+        "Write &lt;b&gt;, &lt;/b&gt; and &amp;lt; in the page.",
     ]) {
         let Some(desk) = desk(capabilities) else {
             return;

@@ -11,6 +11,18 @@ use crate::client::Client;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// The notes that ended `memory notes` lists, the newest first.
+const ENDED: usize = 10;
+
+/// What became of a note, with its date: when it was taken while it waits, then when it ended.
+fn note_line(note: &Value) -> String {
+    format!(
+        "{}  {}",
+        local(&note["at"]),
+        note["said"].as_str().unwrap_or_default()
+    )
+}
+
 // Parsed once per run, and boxed by `Command` already: the filters of `list` cost nothing kept
 // inline.
 #[allow(clippy::large_enum_variant)]
@@ -61,7 +73,7 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
-    /// One entry whole
+    /// One entry whole, or what became of a note (N-12)
     Show {
         id: String,
         #[arg(long)]
@@ -224,7 +236,7 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
-    /// The notes the memory writer has not filed yet, and why they wait
+    /// The notes the memory writer has not filed yet, why they wait, and what became of the last
     Notes {
         #[arg(long)]
         project: Option<String>,
@@ -470,7 +482,10 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         }
         MemoryAction::Show { id, json } => {
             let shown_entry = client()?.request("memory.show", json!({"id": id}))?;
-            say(json, &shown_entry, || shown(&shown_entry["entry"]));
+            say(json, &shown_entry, || match shown_entry.get("note") {
+                Some(note) => note_line(note),
+                None => shown(&shown_entry["entry"]),
+            });
         }
         MemoryAction::Set {
             project,
@@ -717,9 +732,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             let notes = client()?.request("memory.notes", json!({"project": project}))?;
             say(json, &notes, || {
                 let listed = notes["notes"].as_array().map_or(&[][..], Vec::as_slice);
-                if listed.is_empty() {
-                    return "No note waiting.".into();
-                }
+                let ended = notes["ended"].as_array().map_or(&[][..], Vec::as_slice);
                 let mut lines: Vec<String> = listed
                     .iter()
                     .map(|note| {
@@ -743,6 +756,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                             lines.push(format!("{name}: waiting: {why}"));
                         }
                     }
+                }
+                if listed.is_empty() {
+                    lines.push("No note waiting.".into());
+                }
+                if !ended.is_empty() {
+                    lines.push("The last ones that ended:".into());
+                    lines.extend(ended.iter().take(ENDED).map(note_line));
                 }
                 lines.join("\n")
             });

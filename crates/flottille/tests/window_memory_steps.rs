@@ -516,3 +516,37 @@ fn the_steps_of_an_agent_that_sends_no_call_key_say_their_note_and_count(cx: &mu
         "waits for the memory writer",
     );
 }
+
+#[gpui_kit::test]
+fn a_dropped_note_s_step_says_why_in_a_window_opened_later(cx: &mut TestAppContext) {
+    let user = user(json!([
+        {"when": BATCH, "do": [{"mcp": {"tool": "memory", "arguments": {"action": "drop",
+            "notes": ["N-1"], "why": "a plan, not a why"}}}]},
+        {"when": "NOTE", "do": [
+            {"mcp": {"tool": "memory", "keyed": true, "arguments": {"action": "note",
+                "text": "Next I will write the tests"}}},
+            {"say": "noted"}]}
+    ]));
+    let id = root(&user, "NOTE");
+    eventually("the note is dropped", || {
+        user.call("memory.notes", json!({})).unwrap()["notes"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    });
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    until(&shell, cx, "the note's id", |cx| {
+        memory_step(&page, cx, |call| {
+            matches!(call, MemoryCall::Note { note: Some(_) })
+        })
+        .is_some()
+    });
+    settle(cx);
+    let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
+    open_steps(&shell, &page, at, cx);
+    shows(
+        &shell,
+        cx,
+        &format!("step-{at}-{n}-memory"),
+        "dropped: a plan, not a why",
+    );
+}

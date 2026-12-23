@@ -1946,6 +1946,14 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
+A note's id (`N-12`) says what became of it: filed as an entry, merged into one, dropped and why,
+or waiting and why. What became of a note is kept 90 days, the last 2,000 at most.
+
+```
+$ flottille memory show N-12
+2026-11-12 14:42  N-12 was dropped: a plan, not a why
+```
+
 ### `flottille memory write (--project <project> | --global | --bot <bot>) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
 
 Writes an entry of your own, of any type you write (`memo`, `decision`, `lesson`, `preference`,
@@ -2017,12 +2025,15 @@ until it is set; 0: none), this machine's (`docs/memory.md`, "The digest").
 ### `flottille memory notes [--project <project>] [--json]`
 
 The notes agents took that the memory writer has not filed yet, oldest first: their id, date,
-agent and first line, then why each project's wait, when they do.
+agent and first line, then why each project's wait, when they do, then the last ten that ended and
+what became of each.
 
 ```
 $ flottille memory notes
 N-3    2026-11-12 14:41  3f2a9c1b7d4e  Uploads retry with a fixed 20 s backoff
 web: waiting: claude is not signed in
+The last ones that ended:
+2026-11-12 14:42  N-2 was filed as M-230
 ```
 
 ### `flottille memory file [--json]`
@@ -2069,7 +2080,7 @@ session did to a ticket or a pull request, a report, a failure. Oldest first, ea
 the unread: `1 need you · 4 new`, those that wait for you (a request, a question, a vault entry)
 and the others, apart. `--unread` lists only the unread ones; `--json` prints `notifications.list`:
 `{"notifications": [{"id", "at", "kind", "session", "project", "workspace", "title", "excerpt",
-"read_at", "resolved", "needs_you"}], "unread": {"needs_you", "new"}}`.
+"read_at", "resolved", "needs_you", "offers"}], "unread": {"needs_you", "new"}}`.
 
 ```
 $ flottille notifications --unread

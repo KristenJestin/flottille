@@ -326,8 +326,9 @@ Paths are shown relative to the place's top.
 **Images.** A file whose first bytes are those of a PNG, a JPEG, a GIF or a WebP (its
 name does not matter: a text file named `.png` is read as text) is answered as the image itself, as
 the MCP `image` content of the result, beside one text line that names it: `[image: photo.jpg,
-3.1 MB JPEG, 4032×3024; scaled to 410 KB JPEG, 2000×1500, is attached]`, or `[image: piano.png,
-12 KB PNG, 800×600, is attached]` when it was sent as it is. The agent sees it as it sees a
+3.1 MB JPEG, 4032×3024; scaled to 410 KB JPEG, 2000×1500, is attached; use its file <path>]`, or
+`[image: piano.png, 12 KB PNG, 800×600, is attached; use its file <path>]` when it was sent as it
+is. The agent sees it as it sees a
 picture pasted in the conversation. The same gate and places apply as to any `fs_read`.
 
 - **The bound** is the one of a connection's images (`docs/extensions.md`, "Connections", "A
@@ -354,7 +355,10 @@ picture pasted in the conversation. The same gate and places apply as to any `fs
   whatever the length asked: `run "head -n 3 logo.png"`, which becomes an `fs_read` with offset 0
   and a length, answers the image. Any other file, binary or not, is read as before.
 - The image is kept as a connection's is (a file of the agent's folder of images, its name in
-  `pictures` of the call's `agent.tool_served`, `docs/events.md`). **It is not scanned for
+  `pictures` of the call's `agent.tool_served`, `docs/events.md`), and `<path>` is that file, which
+  the agent reads, copies and shows at once ("The gate"): the agent's program may save a copy of
+  its own and name it to the agent, in a login's place (`~/.claude`), which stays refused. A
+  picture read on another machine is that machine's, read there again by the same path. **It is not scanned for
   secrets**: masking reads text.
 
 **Unchanged files.** `fs_read` of the same range of a file (the same `range.offset` and
@@ -1952,7 +1956,7 @@ writes" and "Recall"), roots and children alike; it comes and goes with the memo
 
 | Tool | |
 |---|---|
-| `memory {action: note \| recall \| show \| types, text?, why?, sources?, asked_by_user?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?, state?, cursor?, id?}` | `note {text, why?, sources?, asked_by_user?}` hands the memory what the code does not say (2,000 characters, its why 1,000, `sources` `{kind: ticket \| pull \| file \| commit, value}`): kept before it is answered (`noted (N-3): …`), filed by the memory writer when the turn ends; 20 per agent and 20 per session (a root and the agents of its tree together), refused past them (`you have noted 20 things in this session: put what is left in your report`), but a note the user asked for: `asked_by_user` quotes their words, checked against the messages the running turn answers, and the note is kept and not counted. The daemon adds the agent, its session and title, its role, place and branch, the time, and whether the turn read a text from outside Flottille (a `web`, `tickets` or `forge` call, or a connection's, done since the agent's last turn ended). `recall` reads the project's entries and the global ones, as `memory.list` does, 20 a page; `show {id}` one whole, of this project or global, any other id unknown. A bot's (`docs/memory.md`, "A bot's memory") reads the projects of its scope, the global entries and its own (`scope` `project`, `global`, `bot` or `both`), and no other bot's; its notes are not counted; `types` the types with what each is for. Every answer is framed as data, `<flottille_memory project=… as_of=…>`, every `<` escaped. Harmless in every mode; in a read-only routine's run, `note` is refused as every write is. Listed short, its guide read on demand ("Guides read on demand"). |
+| `memory {action: note \| recall \| show \| types, text?, why?, sources?, asked_by_user?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?, state?, cursor?, id?}` | `note {text, why?, sources?, asked_by_user?}` hands the memory what the code does not say (2,000 characters, its why 1,000, `sources` `{kind: ticket \| pull \| file \| commit, value}`): kept before it is answered (`noted (N-3): …; show N-3 says what became of it`), filed by the memory writer when the turn ends; 20 per agent and 20 per session (a root and the agents of its tree together), refused past them (`you have noted 20 things in this session: put what is left in your report`), but a note the user asked for: `asked_by_user` quotes their words, checked against the messages the running turn answers, and the note is kept and not counted. The daemon adds the agent, its session and title, its role, place and branch, the time, and whether the turn read a text from outside Flottille (a `web`, `tickets` or `forge` call, or a connection's, done since the agent's last turn ended). `recall` reads the project's entries and the global ones, as `memory.list` does, 20 a page; `show {id}` one whole, of this project or global, any other id unknown; of a note of this project (`N-3`), what became of it: filed as `M-…`, merged into `M-…`, dropped and why, or waiting and why. When notes of the agent were dropped since its last call, the answer starts with one line that names them, said once; no turn is started to tell it. A bot's (`docs/memory.md`, "A bot's memory") reads the projects of its scope, the global entries and its own (`scope` `project`, `global`, `bot` or `both`), and no other bot's; its notes are not counted; `types` the types with what each is for. Every answer is framed as data, `<flottille_memory project=… as_of=…>`, every `<` escaped. Harmless in every mode; in a read-only routine's run, `note` is refused as every write is. Listed short, its guide read on demand ("Guides read on demand"). |
 
 The memory writer's runs are served a `memory` of their own, and nothing else: `types`, `recall`,
 `show`, `write`, `define_type`, `drop` (`docs/memory.md`, "The memory writer"). Its calls reach the
@@ -2702,7 +2706,8 @@ a page at a time, never all of it at once.
   it waits for, masked, cut and escaped as a message is (`Open question #<number>, asked at
   2026-10-31T14:05:09Z, waits for the user:`, `…, waits for its pilot:`), counted in the page's
   size: half a page of them at most, the others counted (`(2 more open questions wait for an
-  answer: …)`). The agent that started the session can relay it to the user or answer what it
+  answer: …)`); a longer one gives under it the cursor that reads the rest, as a message does
+  (`(5000 more characters of this question: session_read {…})`). The agent that started the session can relay it to the user or answer what it
   knows with `session_send`.
 - **A page**: without dates, the last `last` messages (20 by default, 1 to 50), ending with a
   cursor to the page before them (`Earlier messages: …`), or saying it reached the start; with
@@ -2903,7 +2908,7 @@ turn it runs anyway, and costs no quota.
   shown)`). The answer names the final URL and the page's title. A page that is a PNG, a JPEG,
   a GIF or a WebP is answered as the image, as `fs_read` answers an image file ("Files",
   "Images": the same bound, scaling and line), inside the web's own frame: `[image: <url>, 12 KB
-  PNG, 60×20, is attached]`. Another kind of content (an archive, an SVG's like) fails, saying
+  PNG, 60×20, is attached; use its file <path>]`. Another kind of content (an archive, an SVG's like) fails, saying
   which kinds are read. The image is decoded by the daemon, not by the reader's process: the
   bytes of a page are at most the web's download cap, and the decoding runs in a blocking thread,
   never on the async runtime. What it decodes is bounded by the header, read before a byte is
@@ -3155,7 +3160,7 @@ agent writes Markdown, and the daemon checks it.
 
 - **When the message ends**, the daemon reads its pictures with the parser the window's Markdown
   view uses, each source once, and checks each one with the very checks of `show_link` on a file
-  (above: inside the place where it really leads, no link followed out of it, a regular file, no
+  (above: inside the place where it really leads or a file Flottille gave the agent, no link followed out of it, a regular file, no
   execute bit, no extension a desktop runs, checked on the file opened), then as a picture: a
   `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` whose first bytes say so, at most 20 MiB, at most
   2,000 pixels on a side by its header (only its first 256 KiB are read). The checks run on a
@@ -3469,12 +3474,14 @@ says who answers a call to judge (`docs/design.md` §7.1).
      `.local/share/opencode` wherever they sit along the path, the agents' folders of the home
      (`~/.claude`, `~/.claude.json`, `~/.codex`), `/etc/shadow`, `/etc/sudoers`, `/etc/sudoers.d`
      (all refused above, read or written), and Flottille's own folders (data, configuration, state, runtime), which are
-     base to read and refused to write. Two kinds of file of them are harmless to read: an agent's
-     own pasted text (#848), `<data>/images/<that agent>/<stamp>-text-<n>.txt`, and a file the user
-     attached to its message (#2132), `<stamp>-file-<n>.<ext>` and its extracted text, which the message
-     tells it to read, by `fs_read` alone, the path as written and where it leads both right in
-     that folder (no link, no `..` out of it); another agent's, a picture of the folder and any
-     other file of the data folder stay base. Inside the place only what sits below it counts. A path
+     base to read and refused to write. What Flottille gave an agent is that agent's own to read,
+     copy and show: every file of `<data>/images/<that agent>/` (a pasted text, #848; a file the
+     user attached, #2132; a picture a tool gave it, #2355), the path as written and where it leads
+     both right in that folder (no link, no `..` out of it). So is what was given to an agent of
+     its tree. A line copies one with a plain `cp <file>… <to>`, judged as a copy of a file of the
+     place is; any other line that may write it is refused. What was given to an agent of another
+     tree and any other file of the data folder stay base. Inside the place only what sits below
+     it counts. A path
      outside is checked as written and where it leads (a link anyone made, a configuration
      folder that is a link, a `..` after a link), against Flottille's folders as named and
      resolved;
@@ -3642,6 +3649,10 @@ answered at once, not as an error; a root is answered:
 > Waiting for the user's approval, request #n. This action has not happened; do not assume it
 > did. Continue with work that does not depend on it, or end your turn saying you wait. The answer
 > will be handed to you when the user gives it.
+
+The removal of a workspace that would lose something is told what, too: the first lines of its
+card, as the user reads them there, then how many more there are, and that the agent commits and
+pushes what is worth keeping, then asks again, or tells the user why it can go.
 
 and a child, whose request goes to its parent:
 

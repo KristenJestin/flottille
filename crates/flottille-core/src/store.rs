@@ -66,7 +66,8 @@ mod memory_corrections;
 mod routines;
 pub use bots::WatchElsewhere;
 pub use memory::{
-    Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain, written_plain,
+    Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
+    written_plain,
 };
 pub use routines::{Listed, NewRun};
 
@@ -2019,6 +2020,39 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE workspaces ADD COLUMN removal TEXT;
     -- The folders of removed projects, renamed and not deleted yet, wherever they are.
     CREATE TABLE left_folders (path TEXT PRIMARY KEY) STRICT;
+"#,
+    ),
+    (
+        "memory_note_ends",
+        r#"
+    -- What became of each note once it left `memory_notes` (#2357): filed in `entry`, merged into
+    -- it (`updated`) or dropped and `why`; never its text again. `told`: its agent was told it was
+    -- dropped. Bounded in time and number (`NOTE_ENDS`).
+    CREATE TABLE memory_note_ends (
+        note    INTEGER PRIMARY KEY,
+        project TEXT NOT NULL,
+        agent   TEXT NOT NULL,
+        session TEXT NOT NULL,
+        at      INTEGER NOT NULL,
+        state   TEXT NOT NULL,
+        entry   TEXT,
+        why     TEXT,
+        told    INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE INDEX memory_note_ends_by_agent ON memory_note_ends (agent, told);
+    -- The failed tries to file a batch, on each of its notes: how many, the last one's error and
+    -- when, and, after three, the writer's settings it waits to see changed. What a project's
+    -- writer had failed at was its oldest batch.
+    ALTER TABLE memory_notes ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE memory_notes ADD COLUMN error TEXT;
+    ALTER TABLE memory_notes ADD COLUMN tried_at INTEGER;
+    ALTER TABLE memory_notes ADD COLUMN blocked TEXT;
+    UPDATE memory_notes SET (failures, error, blocked) =
+        (SELECT w.failures, w.error, w.blocked FROM memory_writer w
+         WHERE w.project = memory_notes.project)
+        WHERE project IN (SELECT project FROM memory_writer)
+        AND batch = (SELECT min(o.batch) FROM memory_notes o
+                     WHERE o.project = memory_notes.project);
 "#,
     ),
 ];
@@ -8464,6 +8498,9 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
                 .and_then(|seq| seq.parse().ok()),
             false => None,
         },
+        question: source
+            .strip_prefix("question:")
+            .and_then(|of| of.rsplit(':').next()?.parse().ok()),
     })
 }
 

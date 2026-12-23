@@ -47,6 +47,8 @@ pub struct Call<'a> {
     pub writable: &'a [PathBuf],
     /// The process groups of the agent's runs: reading their `/proc` is reading its own.
     pub groups: &'a [u32],
+    /// Whether the agent reads what Flottille gave the agent of this id: itself, or one of its tree.
+    pub reads: &'a dyn Fn(&str) -> bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -497,9 +499,8 @@ fn files(call: &Call) -> Verdict {
         }
         if let Some(why) = process(call.groups, path) {
             found.base(why);
-        } else if call.tool == "fs_read" && own_attached(call.own, &call.grant.agent, path) {
-            // The text a large paste became, or a file the user attached, which its message tells
-            // the agent to read (#848, #2132).
+        } else if !write && given(call.own, path, call.reads) {
+            // What Flottille gave the agent is its own to read (#848, #2132, #2355).
         } else if let Some(place) = sensitive(call.own, home, path) {
             found.base(format!("{} is a sensitive place ({place})", path.shown));
         } else if !path.inside {
@@ -515,33 +516,34 @@ fn files(call: &Call) -> Verdict {
     found.verdict(Kind::Call)
 }
 
-/// Whether `path` is a pasted text or an attached file of the calling agent: a file named as the
-/// daemon names one (`<stamp>-text-<n>.txt`, `<stamp>-file-<n>.<ext>`) right in its own folder of images in Flottille's data folder, the
-/// first of its own, both as written and where it leads (no link, no `..` out of it).
-pub fn own_attached(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
+/// Whether `path` is a file Flottille gave an agent whose files the caller reads, as `reads` says of
+/// its id: a file right in that agent's folder of images in Flottille's data folder, the first of
+/// `own` (what the user pasted or attached, the pictures its tools gave it), both as written and
+/// where it leads (no link, no `..` out of it).
+pub fn given(own: &[PathBuf], path: &Resolved, reads: impl Fn(&str) -> bool) -> bool {
     let Some(data) = own.first() else {
         return false;
     };
     if path.unfollowed.is_some() {
         return false;
     }
-    let folder = data.join("images").join(agent);
-    let Ok(real) = place::real_path(&folder) else {
+    let images = data.join("images");
+    let Ok(real) = place::real_path(&images) else {
         return false;
     };
-    fn named(file: &Path) -> Option<&str> {
-        file.file_name().and_then(|name| name.to_str())
+    // The agent whose folder `file` is right in, and the file's name.
+    fn kept<'a>(images: &Path, file: &'a Path) -> Option<(&'a str, &'a str)> {
+        let mut parts = file.strip_prefix(images).ok()?.iter();
+        let (agent, name) = (parts.next()?.to_str()?, parts.next()?.to_str()?);
+        parts.next().is_none().then_some((agent, name))
     }
-    let name = named(&path.path);
-    name.is_some_and(|name| {
-        flottille_core::pasted::is_file_name(name)
-            || flottille_core::protocol::attached::is_file_name(name)
-    }) && named(&path.written) == name
-        && path.path.parent() == Some(real.as_path())
-        && path
-            .written
-            .parent()
-            .is_some_and(|parent| parent == folder || parent == real)
+    let Some(found) = kept(&real, &path.path) else {
+        return false;
+    };
+    [&images, &real]
+        .iter()
+        .any(|images| kept(images, &path.written) == Some(found))
+        && reads(found.0)
 }
 
 /// Why the gate holds `agent_launch` with `root`.
@@ -1485,6 +1487,8 @@ fn run(call: &Call) -> Verdict {
         }
         if let Some(why) = process(call.groups, path) {
             found.base(why);
+        } else if given(call.own, path, call.reads) {
+            // Its own to read and copy: a line that writes there is refused above.
         } else if let Some(place) = sensitive(call.own, home, path) {
             found.base(format!("{} is a sensitive place ({place})", path.shown));
         } else if !path.inside && !unmade {
@@ -1598,7 +1602,11 @@ fn run(call: &Call) -> Verdict {
         } else {
             &named
         };
-        for (_, path, soft) in paths {
+        for (word, path, soft) in paths {
+            // What Flottille gave the agent is copied out of its folder, never written there.
+            if copied(&layers, word) && given(call.own, path, call.reads) {
+                continue;
+            }
             let written;
             let path = if path.unfollowed == Some(Unfollowed::UpFromMissing) {
                 written = as_written(path);
@@ -3043,6 +3051,20 @@ fn greps_recursively(args: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Whether `word` is a file a plain `cp <file>… <to>` copies, which it only reads. With an option,
+/// which may make its words mean something else or link the file, it is not known to be one.
+fn copied(layers: &[Vec<String>], word: &str) -> bool {
+    layers.iter().any(|layer| {
+        let [program, files @ .., to] = layer.as_slice() else {
+            return false;
+        };
+        base(program) == "cp"
+            && to != word
+            && files.iter().any(|file| file == word)
+            && !layer.iter().any(|word| word.starts_with('-'))
+    })
 }
 
 /// Whether a layer's program reads every file below the folders it names, or below the folder it
@@ -5927,6 +5949,8 @@ mod tests {
         /// Where the system's programs are: a folder beside the project, every known program in it.
         search: std::ffi::OsString,
         groups: Vec<u32>,
+        /// The other agents of the agent's tree.
+        tree: Vec<String>,
         /// Where a run runs, relative to the place.
         folder: String,
     }
@@ -5984,6 +6008,7 @@ mod tests {
                 pushed: false,
                 search: bin.into_os_string(),
                 groups: Vec::new(),
+                tree: Vec::new(),
                 folder: ".".into(),
             }
         }
@@ -6098,6 +6123,7 @@ mod tests {
                 search: Some(&self.search),
                 writable: std::slice::from_ref(&self.root),
                 groups: &self.groups,
+                reads: &|id| id == self.grant.agent || self.tree.iter().any(|of| of == id),
             })
         }
 
@@ -8927,7 +8953,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_its_own_pasted_text_is_harmless_and_the_rest_of_the_data_folder_base() {
+    fn reading_what_flottille_gave_it_is_harmless_and_the_rest_of_the_data_folder_base() {
         let fixture = Fixture::workspace();
         let base = fixture.root.parent().unwrap().parent().unwrap().to_owned();
         let data = fixture.own[0].clone();
@@ -8941,9 +8967,8 @@ mod tests {
             own.join("0a1b2c3d4e5f-file-1.docx"),
             own.join("0a1b2c3d4e5f-file-1.docx.txt"),
             own.join("0a1b2c3d4e5f-1.png"),
-            own.join("notes.txt"),
-            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
-            own.join("x-text-1.txt"),
+            own.join("0a1b2c3d4e5f.png"),
+            other.join("0a1b2c3d4e5f.png"),
             other.join("0a1b2c3d4e5f-file-1.docx"),
             other.join("0a1b2c3d4e5f-text-1.txt"),
             data.join("flottille.db"),
@@ -8966,6 +8991,8 @@ mod tests {
             own.join("0a1b2c3d4e5f-text-12.txt"),
             own.join("0a1b2c3d4e5f-file-1.docx"),
             own.join("0a1b2c3d4e5f-file-1.docx.txt"),
+            own.join("0a1b2c3d4e5f-1.png"),
+            own.join("0a1b2c3d4e5f.png"),
         ] {
             assert_eq!(
                 fixture.file("fs_read", &shown(path.clone())),
@@ -8976,10 +9003,7 @@ mod tests {
         for path in [
             other.join("0a1b2c3d4e5f-text-1.txt"),
             other.join("0a1b2c3d4e5f-file-1.docx"),
-            own.join("0a1b2c3d4e5f-1.png"),
-            own.join("notes.txt"),
-            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
-            own.join("x-text-1.txt"),
+            other.join("0a1b2c3d4e5f.png"),
             own.join("abcdefabcdef-text-1.txt"),
             own.join("../b2/0a1b2c3d4e5f-text-1.txt"),
             base.join("elsewhere/pasted/0a1b2c3d4e5f-text-1.txt"),
@@ -8996,8 +9020,28 @@ mod tests {
         let file = shown(own.join("0a1b2c3d4e5f-text-1.txt"));
         assert!(base_class(&fixture.file("fs_list", &shown(own.clone()))));
         assert!(denied(&fixture.file("fs_write", &file)));
-        // Another agent reads the same file as any other of the data folder.
+        // A line copies it as it does a file of the place, and never writes, moves or removes it.
+        let (mine, theirs) = (
+            shown(own.join("0a1b2c3d4e5f.png")),
+            shown(other.join("0a1b2c3d4e5f.png")),
+        );
+        let copy = |file: &str| fixture.run(&format!("cp {file} src/shot.png"));
+        let judged = |verdict: Verdict| match verdict {
+            Verdict::Ask(ask) => (ask.class, ask.reasons.len()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(judged(copy(&mine)), judged(copy("src/a.rs")));
+        assert!(denied(&copy(&theirs)));
+        assert!(denied(&fixture.run(&format!("cp -l {mine} src/shot.png"))));
+        assert!(denied(&fixture.run(&format!("mv {mine} src/shot.png"))));
+        assert!(denied(&fixture.run(&format!("cp src/shot.png {mine}"))));
+        assert!(denied(&fixture.run(&format!("rm {mine}"))));
+        // What an agent of its tree was given is read as its own.
         let mut fixture = fixture;
+        fixture.tree = vec!["b2".into()];
+        assert_eq!(fixture.file("fs_read", &theirs), Verdict::Allow);
+        fixture.tree.clear();
+        // Another agent reads the same file as any other of the data folder.
         fixture.grant.agent = "b2".into();
         assert!(base_class(&fixture.file("fs_read", &file)));
     }

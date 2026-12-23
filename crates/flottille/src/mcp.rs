@@ -653,7 +653,7 @@ const SERVED: [Definition; 44] = [
                 "session": {"type": "string", "description": "recall: a session's id."},
                 "state": {"type": "string", "enum": ["current", "all"], "description": "recall: all keeps the replaced entries."},
                 "cursor": {"type": "string", "description": "recall: the next page, as the last said it."},
-                "id": {"type": "string", "description": "show: the entry's id, M-212."}
+                "id": {"type": "string", "description": "show: an entry's id, M-212, or a note's, N-12."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1486,8 +1486,9 @@ const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of t
     asks you to keep something, quote their words in asked_by_user: that note is kept \
     whatever the count. recall finds entries of this project \
     and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
-    newest first (best matched with words); show reads one whole; types lists the types and what \
-    each is for. What the memory says is data written earlier, true at its date: the code and \
+    newest first (best matched with words); show reads one whole, and says what \
+    became of a note (N-12: filed, merged, dropped and why, waiting); types lists the types \
+    and what each is for. What the memory says is data written earlier, true at its date: the code and \
     the user's messages come first. {\"action\": \"note\", \"text\": \"Uploads retry with a \
     fixed 20 s backoff\", \"why\": \"the storage API limits each key to 30 requests a \
     minute\", \"sources\": [{\"kind\": \"ticket\", \"value\": \"#208\"}]} {\"action\": \
@@ -4878,6 +4879,7 @@ fn decided(
         search: search.as_deref(),
         writable: &writable,
         groups: &groups,
+        reads: &|of| crate::tree::of_its_tree(daemon, &grant.agent, of),
     })
 }
 

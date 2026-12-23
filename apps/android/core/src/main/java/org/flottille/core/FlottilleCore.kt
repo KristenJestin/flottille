@@ -168,6 +168,12 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         core.answerAsk(machine, agent, asked.toULong(), replies)
 
+    /** A message to a bot written in a notification, taken once under its `delivery`. */
+    suspend fun reply(machine: String, bot: String, text: String, delivery: String) = core.reply(machine, bot, text, delivery)
+
+    /** The notification is read (`notifications.read`). */
+    suspend fun readNotice(machine: String, notification: Long) = core.readNotice(machine, notification.toULong())
+
     /** The session's mode: `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String) = core.setMode(machine, agent, mode)
 

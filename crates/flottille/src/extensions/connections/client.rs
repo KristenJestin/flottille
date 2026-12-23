@@ -37,7 +37,7 @@ use super::bounded::{ANSWER_LIMIT, Bounded, Cut, Lines};
 use super::{Declaration, Listing, Reach, State};
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
-use crate::pictures::{Pictures, Taken, kind_said, size_said};
+use crate::pictures::{Pictures, Taken, attached, kind_said, size_said};
 pub(super) use agent_browser::states_swept;
 
 /// How long a call has before it is cancelled.
@@ -4823,6 +4823,7 @@ fn picture_line(pictures: &mut Pictures, block: &Value) -> String {
             scaled_from: Some(before),
             mime: sent,
             bytes,
+            file,
             size,
         }) => {
             let what = match (before.first_frame, size == before.size) {
@@ -4832,14 +4833,19 @@ fn picture_line(pictures: &mut Pictures, block: &Value) -> String {
             };
             let (width, height) = size.unwrap_or_default();
             format!(
-                "[{what} {} {} to {} {}, {width}×{height}, is attached]",
+                "[{what} {} {} to {} {}, {width}×{height}, {}]",
                 size_said(before.bytes),
                 kind_said(&before.mime),
                 size_said(bytes),
                 kind_said(sent),
+                attached(&file),
             )
         }
-        Ok(taken) => format!("[an image ({mime}, {} bytes) is attached]", taken.bytes),
+        Ok(taken) => format!(
+            "[an image ({mime}, {} bytes) {}]",
+            taken.bytes,
+            attached(&taken.file)
+        ),
     }
 }
 

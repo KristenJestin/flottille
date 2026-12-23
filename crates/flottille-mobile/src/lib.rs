@@ -47,6 +47,10 @@ pub enum MobileError {
     Gone {
         why: String,
     },
+    /// No answer came: it may have been done.
+    Unanswered {
+        why: String,
+    },
 }
 
 impl MobileError {
@@ -58,7 +62,9 @@ impl MobileError {
 impl std::fmt::Display for MobileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MobileError::Refused { why } | MobileError::Gone { why } => f.write_str(why),
+            MobileError::Refused { why }
+            | MobileError::Gone { why }
+            | MobileError::Unanswered { why } => f.write_str(why),
         }
     }
 }

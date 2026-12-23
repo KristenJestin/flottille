@@ -1795,6 +1795,30 @@ fn in_auto_the_removal_goes_to_the_judge() {
 }
 
 #[test]
+fn a_removal_held_because_it_would_lose_something_names_it_to_the_agent() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    for n in 0..12 {
+        std::fs::write(folder.join(format!("notes-{n:02}.txt")), "notes\n").unwrap();
+    }
+    let (_, mcp) = root_in_login(&user);
+
+    let answered = mcp.call("workspace", json!({"action": "remove"}));
+
+    let text = answered.text.clone();
+    // As the card's short form: its first lines, then how many more.
+    assert!(
+        text.contains("Lost for good\n  Not committed\n    notes-00.txt\n"),
+        "{text}"
+    );
+    assert!(text.contains("(4 more"), "{text}");
+    assert!(!text.contains("notes-11.txt"), "{text}");
+    assert!(text.contains("Commit and push"), "{text}");
+    held(answered);
+}
+
+#[test]
 fn in_auto_a_removal_that_would_lose_work_is_held_without_the_judge() {
     let user = judged_user();
     project(&user);

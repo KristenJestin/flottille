@@ -675,9 +675,9 @@ pub struct SessionPage {
     asked_pictures: HashSet<String>,
     /// What became of each note its agents took for the memory, by the note's id.
     memory_notes: HashMap<String, crate::memory::session::NoteOutcome>,
-    /// The notes the memory writer dropped while the page was open, and why: a note dropped
-    /// leaves no entry to read it from.
-    memory_dropped: HashMap<String, String>,
+    /// The notes that ended for good, as the daemon keeps them, and those dropped while the page
+    /// was open: a note dropped leaves no entry to read it from.
+    memory_ended: HashMap<String, crate::memory::session::NoteOutcome>,
     memory_asked: u64,
     memory_started: bool,
     /// The picture of a bubble opened large.
@@ -989,7 +989,7 @@ impl SessionPage {
             pictures: HashMap::new(),
             asked_pictures: HashSet::new(),
             memory_notes: HashMap::new(),
-            memory_dropped: HashMap::new(),
+            memory_ended: HashMap::new(),
             memory_asked: 0,
             memory_started: false,
             viewer: cx.new(|_| PictureViewer::new()),
@@ -1342,9 +1342,15 @@ impl SessionPage {
         if name == "memory.filed"
             && let (Some(note), Some(why)) = (data["note"].as_str(), data["dropped"].as_str())
         {
-            self.memory_dropped.insert(note.to_owned(), why.to_owned());
+            self.memory_ended.insert(
+                note.to_owned(),
+                crate::memory::session::NoteOutcome::Dropped(why.to_owned()),
+            );
         }
-        if matches!(name, "memory.noted" | "memory.filed" | "memory.changed") {
+        if matches!(
+            name,
+            "memory.noted" | "memory.filed" | "memory.changed" | "memory.writer_waiting"
+        ) {
             self.read_memory(cx);
         }
     }
@@ -1361,17 +1367,12 @@ impl SessionPage {
         };
         let changed = crate::memory::session::apply(
             &mut self.memory_notes,
+            &mut self.memory_ended,
             &self.opened.id,
             then,
             self.memory_asked,
             &answer,
         );
-        for (note, why) in &self.memory_dropped {
-            self.memory_notes.insert(
-                note.clone(),
-                crate::memory::session::NoteOutcome::Dropped(why.clone()),
-            );
-        }
         if changed {
             self.memory_drawn(cx);
         }

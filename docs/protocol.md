@@ -3885,7 +3885,10 @@ A notification is:
   "read_at": null,
   "resolved": false,
   "needs_you": true,
-  "request": 3
+  "request": 3,
+  "words": "a1b2c3",
+  "whole": "Read .env\nit reads a file that holds secrets",
+  "offers": {"allow": true, "deny": true}
 }
 ```
 
@@ -3899,15 +3902,33 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row, and `words` those of that request while
 it waits, which an Allow given from the row gives back: what a client answers from the row (the
-phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
+phone's Allow), never another request of the same session; `whole` is its call and why it was held,
+when both can be said uncut; on a `question` row, the question and what its choices are described
+by, so. `question` is the number of the question a `question` row is about
+(`questions[].seq` of `agent.tree`), absent on every other row: an answer from the row is
+`agent.answer` with it and the row's `session`. `link` is an `incident` row's incident page, absent
 on every other row: what a client opens with the system's handler. `event` is the number of the
 event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
 bot's conversation.
 
+`offers`, while the row is not resolved, is what may be answered from a notification of it, decided
+here once for every client (`docs/design.md`, §11): a client draws it and works nothing out. What is
+not offered is absent, and `{}` is only opened:
+
+- `allow` and `deny`: a request's (`approval.approve` with `words`, `approval.deny`). `allow` only
+  with `whole`, which the client then shows: what is allowed is what is read.
+- `choices`: a question's, each a button by its label, which answers it (`agent.answer`,
+  `{"choices": [label]}`): one question alone with one choice to make, at most four of at most 24
+  characters, none named as a button of Flottille's, and only with `whole`, which the client shows.
+- `written`: `{"label", "placeholder"}`, the user's own words are taken, in a field of that button
+  (`Answer`, `Reply`) which says that while it is empty (`Your answer`, `Message Ada`): a
+  question's answer (`agent.answer`, `{"text"}`), or a message to the bot a `told` row is of
+  (`bot.send`), after which the row is read (`notifications.read`).
+
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question, as plain text | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first line of the first question, as plain text, ending with "…" when there is more | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
@@ -4564,6 +4585,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   version, `{"state": "waiting"}` while that version waits here to be given, `{"state":
   "not_shared", "why"}` when this machine held it back or the hub refused it (`memory.not_shared`);
   `null` without a hub.
+- `memory.show {id}` of a note (`N-12`) answers `{"note": {"id", "project", "agent", "session",
+  "at", "state", "entry", "why", "said"}}`: `state` is `waiting` (`why` says why, `at` when it was
+  taken), `filed` in `entry`, `updated` (merged into `entry`) or `dropped` (`why`), `at` then when
+  it ended, `said` the same in a sentence. `not-found` for a note there is none of, or whose end is
+  no longer kept (90 days, the last 2,000).
 - `memory.show {id}` answers `{"entry", "revisions"}`, whole, `revisions` the texts updates
   replaced, oldest first (`{at, by, title, body, fields}`; `by` says who wrote that text,
   `{"by", "noted_by"}`, and `"edited": true` when the user's edit replaced it); `not-found` when
@@ -4588,8 +4614,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 - `memory.notes {project?}` answers `{"notes": [...], "projects": {<name>: {"failures", "why",
   "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
   "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",
-  "why", "sources", "outside", "batch"}` (`batch` `null` while the turn it was taken in runs), and
-  why each project's wait (its last error, `the memory is off`). A bot's notes are of no project:
+  "why", "sources", "outside", "batch", "waits"}` (`batch` `null` while the turn it was taken in
+  runs; `waits` why it waits: its turn is not over, the memory is off, its last try failed and how),
+  and why each project's wait (its last error, `the memory is off`). It also answers `"ended"`, what
+  became of the last 200 notes that ended, the newest first, each `{"id", "project", "agent",
+  "session", "at", "state", "entry", "why", "said"}` as `memory.show` answers it. A bot's notes are of no project:
   their `project` is `""`, and so is the key of their wait, which follows the memory of the
   machine and its writer settings, never a project's switch.
 - `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
@@ -4687,8 +4716,10 @@ filed, never one the user wrote or corrected. A `user_said` is three words at le
 in a script written without spaces), part of a message the user wrote in the noting agent's session
 (or its root's), whenever it was sent. Each note is filed in an entry or dropped (`memory.filed`);
 an entry it writes is `by` `"writer"`, its `noted_by` the notes it was filed and updated from. A run
-that fails leaves its notes: tried again at the project's next batch, and after three failures once
-the writer's settings change or its provider is ready, or at `memory.file_now`
+that fails leaves its notes, and the batches after it are filed all the same: it is tried again at
+the project's next batch, or ten minutes after its first failure and an hour after its second, and
+after three failures once the writer's settings change or its provider is ready, or at
+`memory.file_now`
 (`memory.writer_waiting`). Its turns are counted under the purpose `memory` (`docs/usage.md`).
 
 ### `test.advance`

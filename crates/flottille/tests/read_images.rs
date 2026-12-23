@@ -418,3 +418,70 @@ fn an_image_is_refused_when_the_provider_takes_none() {
         "{text}"
     );
 }
+
+/// The file the line of an image names, for the agent to open it again by.
+fn file_named(text: &str) -> &str {
+    let (_, file) = text
+        .split_once("is attached; use its file ")
+        .unwrap_or_else(|| panic!("no file named: {text}"));
+    file.split_once(']').unwrap().0
+}
+
+#[test]
+fn an_agent_reads_the_picture_its_tool_gave_it() {
+    let user = user();
+    let folder = project(&user);
+    let png = picture(40, 30, image::ImageFormat::Png);
+    std::fs::write(folder.join("piano.png"), &png).unwrap();
+    std::fs::write(
+        folder.join("wide.png"),
+        picture(2400, 100, image::ImageFormat::Png),
+    )
+    .unwrap();
+    let mcp = session(&user);
+
+    for path in ["piano.png", "wide.png"] {
+        let (text, given) = read(&mcp, path);
+        let (text, images) = read(&mcp, file_named(&text));
+        assert_eq!(images, given, "{path}: {text}");
+    }
+    // And shows it to the user.
+    let (text, _) = read(&mcp, "piano.png");
+    let shown = done(mcp.call(
+        "web",
+        json!({"action": "show_link", "path": file_named(&text)}),
+    ));
+    assert!(shown.starts_with("Shown to the user"), "{shown}");
+    // The folder of the agent's program stays a login's place.
+    let refused = mcp.call(
+        "fs_read",
+        json!({"path": user.path("home/.claude/projects/app/tool-results/shot.png")}),
+    );
+    assert!(
+        refused.error && refused.text.contains("is in a login's place"),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn an_agent_of_another_tree_does_not() {
+    let user = user();
+    let folder = project(&user);
+    std::fs::write(
+        folder.join("piano.png"),
+        picture(40, 30, image::ImageFormat::Png),
+    )
+    .unwrap();
+    let (first, second) = (session(&user), session(&user));
+    let (text, _) = read(&first, "piano.png");
+
+    let (answer, images) = second.call_with_images("fs_read", json!({"path": file_named(&text)}));
+
+    assert!(images.is_empty(), "{}", answer.text);
+    assert!(
+        answer.text.contains("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+}

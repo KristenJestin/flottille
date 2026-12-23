@@ -8,8 +8,11 @@
 //!
 //! One notification of Flottille's is one of the desktop's, sent once and closed when it is
 //! answered or read elsewhere. The actions are asked for only when the server says it has them
-//! (`actions`): a request has Deny, and Allow when the notification says the whole call
-//! (`rings.rs`), and every notification's default action opens its session. The sound is
+//! (`actions`): the buttons it is given (`rings.rs`), and every notification's default action
+//! opens its session. The words of the user's own are taken where the server says so
+//! (`inline-reply`, which KDE made and others follow: the action of that name, the signal
+//! `NotificationReplied`). The bold and the italics go to a server that says `body-markup`. What a
+//! notification is goes in hints, some of Flottille's own (`docs/design.md`, §11). The sound is
 //! Flottille's own, played by the daemon, unless the user chose the desktop's: then, on a server
 //! that says it plays sounds (`sound`), the notification carries a sound hint.
 //!
@@ -24,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use flottille_protocol::offers::Written;
 use futures::StreamExt as _;
 use zbus::zvariant::Value;
 
@@ -39,17 +43,25 @@ const SOUND_NAME: &str = "message-new-instant";
 /// How long the bus and the server have to answer a call.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
+/// The action a server that says it draws as a field the user writes in, and its capability.
+const REPLY: &str = "inline-reply";
+
 /// What a notification says to the desktop.
+#[derive(Default)]
 pub struct Outgoing {
     pub summary: String,
-    /// Plain words, to every server: no bold, no italics.
+    /// Plain words.
     pub body: String,
+    /// The same for a server that reads markup, the body escaped when there is none.
+    pub markup: Option<String>,
     /// A picture of what it is about (a bot's face), as a file: shown where the server shows one.
     pub image: Option<std::path::PathBuf>,
-    /// Allow: a request whose whole call the body says.
-    pub allows: bool,
-    /// Deny: a request.
-    pub denies: bool,
+    /// The buttons beside Open: the key each is told back with, and its label.
+    pub buttons: Vec<(String, String)>,
+    /// The field the user writes in, where the server has one.
+    pub written: Option<Written>,
+    /// What it is, in the hints: a name, and a word or a number.
+    pub hints: Vec<(&'static str, Value<'static>)>,
     /// Whether it stays until it is answered, rather than leaving after the desktop's own time.
     pub stays: bool,
     /// Whether the desktop plays its own sound for it.
@@ -62,11 +74,17 @@ pub struct Outgoing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
     /// The user chose an action of the notification `number` of `server` (a bus's unique name):
-    /// `allow`, `deny` or `default`.
+    /// `default`, or the key of one of its buttons.
     Action {
         server: String,
         number: u32,
         key: String,
+    },
+    /// The user wrote `text` in the notification `number` of `server`.
+    Replied {
+        server: String,
+        number: u32,
+        text: String,
     },
     /// The notification `number` of `server` is gone: closed by the user, expired, or by the
     /// daemon.
@@ -83,8 +101,9 @@ struct Link {
     connection: zbus::Connection,
     /// Whether the server supports actions.
     actions: bool,
-    /// Whether the server says it reads markup in a body (`body-markup`): a tag or an entity
-    /// in it is escaped.
+    /// Whether the server takes the user's words (`inline-reply`).
+    replies: bool,
+    /// Whether the server says it reads markup in a body (`body-markup`).
     markup: bool,
     /// Whether the server plays sounds (`sound`).
     sounds: bool,
@@ -169,24 +188,36 @@ impl Desktop {
         if !self.connect(hears).await {
             return None;
         }
-        let (connection, actions, markup) = {
+        let (connection, actions, replies, markup) = {
             let link = self.link.lock().await;
             let link = link.as_ref()?;
-            (link.connection.clone(), link.actions, link.markup)
+            let connection = link.connection.clone();
+            (connection, link.actions, link.replies, link.markup)
         };
-        let body = body_for(&outgoing.body, markup);
+        let body = match (markup, &outgoing.markup) {
+            (false, _) => outgoing.body.clone(),
+            (true, Some(markup)) => markup.clone(),
+            (true, None) => flottille_core::notification::escaped(&outgoing.body),
+        };
         let mut offered: Vec<&str> = Vec::new();
+        let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+        hints.insert("desktop-entry", Value::from(ENTRY));
+        for (name, value) in &outgoing.hints {
+            hints.insert(*name, value.try_clone().ok()?);
+        }
         if actions {
-            if outgoing.allows {
-                offered.extend(["allow", "Allow"]);
+            for (key, label) in &outgoing.buttons {
+                offered.extend([key.as_str(), label.as_str()]);
             }
-            if outgoing.denies {
-                offered.extend(["deny", "Deny"]);
+            if let Some(written) = outgoing.written.as_ref().filter(|_| replies) {
+                offered.extend([REPLY, written.label.as_str()]);
+                hints.insert(
+                    "x-kde-reply-placeholder-text",
+                    Value::from(written.placeholder.as_str()),
+                );
             }
             offered.extend(["default", "Open"]);
         }
-        let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
-        hints.insert("desktop-entry", Value::from(ENTRY));
         if let Some(image) = &outgoing.image {
             hints.insert(
                 "image-path",
@@ -260,15 +291,6 @@ impl Desktop {
             &(*number,),
         ))
         .await;
-    }
-}
-
-/// The body a server is given: as it is, but for what a server that says it reads markup would
-/// take for a tag or an entity.
-fn body_for(body: &str, markup: bool) -> String {
-    match markup {
-        true => flottille_core::notification::escaped(body),
-        false => body.to_owned(),
     }
 }
 
@@ -354,61 +376,59 @@ async fn open(hears: &Hears) -> Result<Link, String> {
     ))
     .await
     .map_err(no_server)?;
+    let says = |capability: &str| capabilities.iter().any(|name| name == capability);
+    let replies = says(REPLY);
     // zbus hears these signals only from the connection that owns the name at the time, and
-    // follows a change of owner: a program that only says them is not heard.
-    let mut invoked = within(proxy.receive_signal("ActionInvoked"))
+    // follows a change of owner: a program that only says them is not heard. All on one stream:
+    // what the user did with a notification is heard before the end that follows it.
+    let mut signals = within(proxy.receive_all_signals())
         .await
         .map_err(no_server)?;
-    let mut closed = within(proxy.receive_signal("NotificationClosed"))
-        .await
-        .map_err(no_server)?;
-    let on_action = hears.clone();
+    let hears = hears.clone();
     tokio::spawn(async move {
-        while let Some(message) = invoked.next().await {
-            if let (Ok((number, key)), Some(server)) = (
-                message.body().deserialize::<(u32, String)>(),
-                sender_of(&message),
-            ) {
-                on_action(Heard::Action {
-                    server,
-                    number,
-                    key,
-                });
-            }
-        }
-    });
-    let on_close = hears.clone();
-    tokio::spawn(async move {
-        while let Some(message) = closed.next().await {
-            if let (Ok((number, _reason)), Some(server)) = (
-                message.body().deserialize::<(u32, u32)>(),
-                sender_of(&message),
-            ) {
-                on_close(Heard::Closed { server, number });
+        while let Some(message) = signals.next().await {
+            if let Some(heard) = heard_in(&message, replies) {
+                hears(heard);
             }
         }
     });
     Ok(Link {
         connection,
-        actions: capabilities.iter().any(|name| name == "actions"),
-        markup: capabilities.iter().any(|name| name == "body-markup"),
-        sounds: capabilities.iter().any(|name| name == "sound"),
+        actions: says("actions"),
+        replies,
+        markup: says("body-markup"),
+        sounds: says("sound"),
         server,
         bus,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_what_a_server_with_body_markup_would_read_as_markup_is_escaped() {
-        let body = "app\nRun a < b && grep <b> &lt;\n3 new while quiet";
-        assert_eq!(
-            body_for(body, true),
-            "app\nRun a < b && grep &lt;b> &amp;lt;\n3 new while quiet"
-        );
-        assert_eq!(body_for(body, false), body);
+/// What a signal of the server says of a notification; the words of the user's own only from one
+/// that `replies`, which was offered the field.
+fn heard_in(message: &zbus::Message, replies: bool) -> Option<Heard> {
+    let server = sender_of(message)?;
+    let (header, body) = (message.header(), message.body());
+    match header.member()?.as_str() {
+        "ActionInvoked" => {
+            let (number, key) = body.deserialize::<(u32, String)>().ok()?;
+            Some(Heard::Action {
+                server,
+                number,
+                key,
+            })
+        }
+        "NotificationReplied" if replies => {
+            let (number, text) = body.deserialize::<(u32, String)>().ok()?;
+            Some(Heard::Replied {
+                server,
+                number,
+                text,
+            })
+        }
+        "NotificationClosed" => {
+            let (number, _reason) = body.deserialize::<(u32, u32)>().ok()?;
+            Some(Heard::Closed { server, number })
+        }
+        _ => None,
     }
 }

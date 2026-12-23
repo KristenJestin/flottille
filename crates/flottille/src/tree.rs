@@ -1301,12 +1301,11 @@ pub fn session_of(
             )));
         }
         Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
+            let name = crate::bot_sessions::bot_named(daemon, &agent.id)
+                .unwrap_or_else(|| "the bot".to_owned());
             return Err(refused(format!(
                 "refused: {id} is a bot, not a session: {}",
-                match crate::bots::is_bot(daemon, &caller.id) {
-                    true => "bot_send writes to a bot",
-                    false => "only the user writes to a bot",
-                }
+                crate::session_name::way_to_bot(daemon, caller, &name)
             )));
         }
         Some(agent)
@@ -3841,6 +3840,14 @@ pub fn root_in(store: &Store, id: &str) -> String {
         }
     }
     id
+}
+
+/// Whether `other` is `agent` or an agent of the tree it is in, as [`Store::tree_agents`] reads it.
+pub fn of_its_tree(daemon: &Daemon, agent: &str, other: &str) -> bool {
+    agent == other
+        || daemon
+            .read(|store| store.tree_agents(&root_in(store, agent)))
+            .is_ok_and(|tree| tree.iter().any(|found| found.id == other))
 }
 
 /// Whether the agent's session is kept for `agent.resume`: a root that ended or failed (a failure

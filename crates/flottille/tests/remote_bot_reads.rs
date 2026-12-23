@@ -533,3 +533,24 @@ fn a_project_no_machine_has_is_said_unknown() {
         );
     }
 }
+
+#[test]
+fn a_picture_of_another_machine_is_read_from_here() {
+    let (_hub, pc, server) = machines();
+    std::fs::write(site(&server).join("login.png"), png(24)).unwrap();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let read =
+        |path: &str| mcp.call_with_images("fs_read", json!({"project": "site", "path": path}));
+
+    let (answer, given) = read("login.png");
+    let (_, file) = passed(&answer)
+        .split_once("is attached; use its file ")
+        .unwrap_or_else(|| panic!("no file named: {}", answer.text));
+    let (again, images) = read(file.split_once(']').unwrap().0);
+
+    passed(&again);
+    assert_eq!(given.len(), 1, "{}", answer.text);
+    assert!(images == given, "another picture: {}", again.text);
+    assert!(no_request(&server), "{:#?}", server.requests());
+    assert!(no_request(&pc), "{:#?}", pc.requests());
+}

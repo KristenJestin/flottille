@@ -15,7 +15,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas as PictureCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -135,6 +138,24 @@ private class FaceHolder(val life: Life, var alive: Boolean) {
         version += 1
         frames?.invoke(drawing)
     }
+}
+
+/** A face still, [side] px a side, as a picture: a notification's, where nothing is composed. */
+fun facePicture(head: Head, colour: Color, expression: Expression, mouth: Boolean, side: Int): ImageBitmap {
+    val life = Life(seedOf("picture"), expression, head, rgbOf(colour), FaceSize.Large).apply { setMouth(mouth, 0.0, true) }
+    val holder = FaceHolder(life, alive = false)
+    holder.still = true
+    holder.tick(0)
+    val picture = ImageBitmap(side, side)
+    val canvas = PictureCanvas(picture)
+    val unit = (side / VIEW[2]).toFloat()
+    canvas.scale(unit, unit)
+    val paint = Paint()
+    for (fill in holder.fills()) {
+        paint.color = fill.colour
+        canvas.drawPath(fill.path, paint)
+    }
+    return picture
 }
 
 /**

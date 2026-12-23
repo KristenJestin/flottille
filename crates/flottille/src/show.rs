@@ -122,12 +122,22 @@ enum Unshown {
     NoDocument(String),
 }
 
-/// A file of the place that may be shown, where it really leads, as it is said, and the file
-/// opened on the checks (no link followed), or why not: what a picture written in a message
-/// checks. What is recorded of it is read from that handle, never from the path again.
-fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String, std::fs::File), Unshown> {
+/// A file of the place, or one Flottille gave the agent (`gate::given`), that may be shown, where
+/// it really leads, as it is said, and the file opened on the checks (no link followed), or why
+/// not: what a picture written in a message checks. What is recorded of it is read from that handle, never from the path again.
+fn of_place(
+    daemon: &Daemon,
+    grant: &Grant,
+    named: &str,
+) -> Result<(PathBuf, String, std::fs::File), Unshown> {
+    let place = &grant.place;
     let resolved = place.resolve(&place.root, named);
-    if !resolved.inside || resolved.unfollowed.is_some() {
+    let given = || {
+        crate::gate::given(&own_folders(daemon), &resolved, |of| {
+            crate::tree::of_its_tree(daemon, &grant.agent, of)
+        })
+    };
+    if resolved.unfollowed.is_some() || !(resolved.inside || given()) {
         return Err(Unshown::Outside(format!(
             "{} is not inside your place ({})",
             resolved.shown,
@@ -373,13 +383,12 @@ pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
     if written.is_empty() {
         return Vec::new();
     }
-    let place = daemon
+    let grant = daemon
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
         .ok_or_else(|| "the session is gone".to_owned())
-        .and_then(|agent| crate::mcp::grant_of(daemon, &agent))
-        .map(|grant| grant.place);
+        .and_then(|agent| crate::mcp::grant_of(daemon, &agent));
     let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
     let mut said: Vec<Value> = Vec::new();
     let mut beyond = Vec::new();
@@ -388,8 +397,8 @@ pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
             beyond.push(src);
             continue;
         }
-        let mut data = match &place {
-            Ok(place) => picture(place, &src),
+        let mut data = match &grant {
+            Ok(grant) => picture(daemon, grant, &src),
             Err(why) => json!({"refused": why}),
         };
         // The same file written another way (`a.png`, `./a.png`) is one picture.
@@ -413,16 +422,16 @@ pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
     said
 }
 
-/// A picture of the place named `src`: where it is, its size and its pixels, or why it is not
-/// shown.
-fn picture(place: &Place, src: &str) -> Value {
-    match picture_of(place, src) {
+/// A picture of the place, or given to the agent, named `src`: where it is, its size and its pixels,
+/// or why it is not shown.
+fn picture(daemon: &Daemon, grant: &Grant, src: &str) -> Value {
+    match picture_of(daemon, grant, src) {
         Ok(found) => found,
         Err(why) => json!({"refused": why}),
     }
 }
 
-fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
+fn picture_of(daemon: &Daemon, grant: &Grant, src: &str) -> Result<Value, String> {
     use std::io::Read as _;
     if Url::parse(src).is_ok() || src.starts_with("//") {
         return Err(format!(
@@ -430,7 +439,7 @@ fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
              file of your place"
         ));
     }
-    let (real, shown, file) = of_place(place, src).map_err(|why| match why {
+    let (real, shown, file) = of_place(daemon, grant, src).map_err(|why| match why {
         Unshown::Outside(why) | Unshown::NoDocument(why) => why,
     })?;
     let mime = media_type(&shown)

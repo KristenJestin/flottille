@@ -18,10 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flottille_link::{
-    Action, Ask, Change, Device, DeviceKey, Endpoint, Link, MachineKey, Message, Notice,
+    Action, Ask, Change, Device, DeviceKey, Endpoint, Link, LinkError, MachineKey, Message, Notice,
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
 use flottille_protocol::attached;
+use flottille_protocol::offers::Offers;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -819,6 +820,46 @@ impl Core {
             .await
     }
 
+    /// A message of the user to the bot `bot` of `machine`, written in a notification (`bot.send`).
+    /// When no answer comes, it is sent once more over the next link: `delivery` (`user-` and
+    /// hexadecimal digits) names it, so that it is taken once.
+    pub async fn reply(
+        &self,
+        machine: String,
+        bot: String,
+        text: String,
+        delivery: String,
+    ) -> Result<(), MobileError> {
+        let words = json!({"bot": bot, "message": text, "delivery": delivery});
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let sent = inner.call(&machine, "bot.send", words.clone()).await;
+                let sent = match sent {
+                    // Refused now, the first may have been taken all the same.
+                    Err(MobileError::Unanswered { .. }) => {
+                        let again = inner.linked_call(&machine, "bot.send", words).await;
+                        again.or(sent)
+                    }
+                    sent => sent,
+                };
+                sent.map(drop)
+            })
+            .await
+    }
+
+    /// The notification `notification` of `machine` is read: the user answered it from the phone's.
+    pub async fn read_notice(&self, machine: String, notification: u64) -> Result<(), MobileError> {
+        let read = json!({"ids": [notification]});
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let read = inner.call(&machine, "notifications.read", read).await;
+                read.map(drop)
+            })
+            .await
+    }
+
     /// Puts the session `agent`'s tree in `mode`: `ask`, `auto` or `full`.
     pub async fn set_mode(
         &self,
@@ -1439,10 +1480,15 @@ impl Inner {
                 }
                 None => Ok(answer["result"].clone()),
             },
-            Some(Err(error)) => Err(MobileError::new(error.to_string())),
-            None => Err(MobileError::new(format!(
-                "the link to {machine} ended before it answered"
-            ))),
+            Some(Err(error @ LinkError::Declined { .. })) => {
+                Err(MobileError::new(error.to_string()))
+            }
+            Some(Err(error)) => Err(MobileError::Unanswered {
+                why: error.to_string(),
+            }),
+            None => Err(MobileError::Unanswered {
+                why: format!("the link to {machine} ended before it answered"),
+            }),
         }
     }
 
@@ -1891,20 +1937,37 @@ impl Inner {
             _ => None,
         }
         .unwrap_or_else(|| said("title"));
+        // The row's own request, fixed now: Allow answers it or nothing, never another request
+        // that waits later in the same session.
+        let request = match kind {
+            "request" => row["request"].as_u64().unwrap_or_default(),
+            _ => 0,
+        };
+        // A runner of before does not say what it offers: a request was answered with both.
+        let offers: Offers = match row.get("offers") {
+            Some(offers) => serde_json::from_value(offers.clone()).unwrap_or_default(),
+            None if request > 0 => Offers::request(true),
+            None => Offers::default(),
+        };
+        let written = offers.written.unwrap_or_default();
         state.view.noticed(NoticeView {
             machine,
             notification: number,
             kind: kind.to_owned(),
             session,
             title,
-            excerpt: said("excerpt"),
-            // The row's own request, fixed now: Allow answers it or nothing, never another
-            // request that waits later in the same session.
-            request: match kind {
-                "request" => row["request"].as_u64().unwrap_or_default(),
-                _ => 0,
+            excerpt: match row["whole"].as_str() {
+                Some(whole) => whole.to_owned(),
+                None => said("excerpt"),
             },
+            request,
             words: said("words"),
+            allows: offers.allow,
+            denies: offers.deny,
+            choices: offers.choices,
+            written: written.label,
+            placeholder: written.placeholder,
+            question: row["question"].as_u64().unwrap_or_default(),
         });
         drop(state);
         self.note(Note::Changed);

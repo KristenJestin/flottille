@@ -560,8 +560,10 @@ toast of its own. `id` (the notification's number, `notifications.list`), `in` (
 `session` (`<id>@<machine>` for another machine's), `project`, `workspace`, `title`, `excerpt` (masked, as the centre keeps them),
 `needs_you`, `request` (the request's number for a request, what Deny answers; `null` for the
 others), and `whole`: the call and why the gate held it, one line each and uncut, when they can
-be said whole (`docs/design.md`, §11), the toast's text then and the only case it offers Allow;
-`null` otherwise; `words`, those of the request said whole, which its Allow gives back; `waited`, how many notifications the quiet hours or Do not disturb held since the
+be said whole (`docs/design.md`, §11), the toast's text then; `null` otherwise; `question` (the
+question's number, for a question) and `event` (the event a bot's message is), `null` for the
+others; `offers`, what may be answered from it, as `notifications.list` says it, which the toast
+draws; `words`, those of the request said whole, which its Allow gives back; `waited`, how many notifications the quiet hours or Do not disturb held since the
 last that rang (`0` for none), which the toast says (`3 new while quiet`); `missed`, how many that
 wait for no answer came from that machine while this one was off (`3 new while away`). A notification that
 rings with no window focused is sent to the desktop and says

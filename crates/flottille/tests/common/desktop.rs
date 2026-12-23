@@ -98,7 +98,7 @@ pub struct Notified {
     pub summary: String,
     pub body: String,
     pub actions: Vec<String>,
-    /// The names of the hints, and the ones that are text, as text.
+    /// The names of the hints, and the ones that are text or a whole number, as text.
     pub hints: HashMap<String, Option<String>>,
     pub expire_timeout: i32,
 }
@@ -110,6 +110,29 @@ impl Notified {
             .chunks(2)
             .find(|pair| pair[0] == key)
             .map(|pair| pair[1].as_str())
+    }
+
+    /// The labels of its buttons, in order: every action but the default one.
+    pub fn buttons(&self) -> Vec<&str> {
+        self.actions
+            .chunks(2)
+            .filter(|pair| pair[0] != "default")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    /// The key of the button `label`.
+    pub fn key_of(&self, label: &str) -> &str {
+        self.actions
+            .chunks(2)
+            .find(|pair| pair[1] == label)
+            .map(|pair| pair[0].as_str())
+            .unwrap_or_else(|| panic!("no button {label}: {self:?}"))
+    }
+
+    /// What the hint `name` says, as text.
+    pub fn hint(&self, name: &str) -> Option<&str> {
+        self.hints.get(name)?.as_deref()
     }
 }
 
@@ -166,7 +189,8 @@ impl Server {
             .into_iter()
             .map(|(name, value)| {
                 let text = <&str>::try_from(&value).ok().map(str::to_owned);
-                (name, text)
+                let number = || u64::try_from(&value).ok().map(|number| number.to_string());
+                (name, text.or_else(number))
             })
             .collect();
         state.notified.push(Notified {
@@ -285,20 +309,36 @@ impl Notifications {
 
     /// What the user does with a notification: `ActionInvoked`, as the desktop's server says it.
     pub fn invoke(&self, id: u32, key: &str) {
+        self.emit("ActionInvoked", &(id, key));
+    }
+
+    fn emit<B: serde::Serialize + zbus::zvariant::DynamicType>(&self, signal: &str, body: &B) {
         self.connection
             .emit_signal(
                 None::<&str>,
                 "/org/freedesktop/Notifications",
                 "org.freedesktop.Notifications",
-                "ActionInvoked",
-                &(id, key),
+                signal,
+                body,
             )
             .unwrap();
+    }
+
+    /// What the user writes in a notification: `NotificationReplied`, and then its end, as a server
+    /// that says `inline-reply` says both.
+    pub fn reply(&self, id: u32, text: &str) {
+        self.emit("NotificationReplied", &(id, text));
+        self.emit("NotificationClosed", &(id, 2u32));
     }
 
     /// `ActionInvoked` said by another connection of the bus, one that does not own the
     /// server's name: what any program of the session could send.
     pub fn forge(bus: &Bus, id: u32, key: &str) {
+        Notifications::forge_signal(bus, "ActionInvoked", id, key);
+    }
+
+    /// Any signal of a notification, with its text, said by such a connection.
+    pub fn forge_signal(bus: &Bus, signal: &str, id: u32, text: &str) {
         let forger = zbus::blocking::connection::Builder::address(bus.address())
             .unwrap()
             .build()
@@ -308,8 +348,8 @@ impl Notifications {
                 None::<&str>,
                 "/org/freedesktop/Notifications",
                 "org.freedesktop.Notifications",
-                "ActionInvoked",
-                &(id, key),
+                signal,
+                &(id, text),
             )
             .unwrap();
     }

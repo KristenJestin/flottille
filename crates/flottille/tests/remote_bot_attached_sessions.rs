@@ -243,6 +243,15 @@ fn what_another_machine_says_of_a_bots_answer_is_told_to_the_bot() {
     eventually("the question", || open_there(&server, &session).len() == 1);
     let asked = open_there(&server, &session)[0];
     attached_there(&pc, &server, &mcp, &bot, task, &session);
+    // Attaching it says its open question, as on one machine, once this machine holds it.
+    eventually("the open question said", || {
+        mcp.call(
+            "bot_task",
+            json!({"action": "attach", "task": task, "sessions": [session]}),
+        )
+        .text
+        .contains(&format!("#{asked}: Cover the timeout too?"))
+    });
     let writes = |arguments: serde_json::Value| {
         let sent = mcp.call("session_send", arguments);
         assert!(!sent.error, "{}", sent.text);
