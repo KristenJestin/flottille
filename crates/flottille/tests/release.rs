@@ -5407,8 +5407,8 @@ fn a_line_s_release_below_the_latest_is_not() {
 }
 
 /// A `docker` and a `skopeo` whose registry fails the first `$FAKE_PUSH_FAILS` pushes and the
-/// first `$FAKE_JOIN_FAILS` joins of the two architectures, and holds no version yet. Each call is
-/// noted in `registry.log`. A `docker push` is refused: it fails on a layer the registry took and
+/// first `$FAKE_JOIN_FAILS` joins of the two architectures, and holds no version yet, or the
+/// release's with `$FAKE_PUSHED`. Each call is noted in `registry.log`. A `docker push` is refused: it fails on a layer the registry took and
 /// does not list yet.
 const FAKE_REGISTRY: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -5419,7 +5419,7 @@ fails() { if [ "$(grep -c "^$1 " "$log")" -le "$2" ]; then echo "unknown blob" >
 case "$call" in
   "skopeo copy "*) fails "skopeo copy" "${FAKE_PUSH_FAILS:-0}" ;;
   "docker buildx imagetools create "*) fails "docker buildx imagetools create" "${FAKE_JOIN_FAILS:-0}" ;;
-  "docker buildx imagetools inspect "*) exit 1 ;;
+  "docker buildx imagetools inspect "*) [ -n "${FAKE_PUSHED:-}" ] ;;
   "docker login "*) cat > /dev/null ;;
   *) echo "unexpected $call" >&2; exit 2 ;;
 esac
@@ -5449,7 +5449,7 @@ fn push_hub_image(env: &[(&str, &str)]) -> (Output, Vec<String>) {
     all.extend_from_slice(env);
     let output = fake.run(&step_script(".github/workflows/ci.yml", "push-image"), &all);
     let sent = std::fs::read_to_string(fake.dir.path().join("registry.log"))
-        .unwrap()
+        .unwrap_or_default()
         .lines()
         .filter(|l| l.starts_with("skopeo copy ") || l.contains(" imagetools create "))
         .map(str::to_owned)
@@ -5496,6 +5496,56 @@ fn a_push_of_the_hub_image_that_always_fails_is_red_and_says_the_release_is_out(
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(
             said.contains("::error::") && said.contains("the release v0.4.0-beta.3 itself is out"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn the_hub_image_of_the_latest_release_is_tagged_latest() {
+    let (output, sent) = push_hub_image(&[("FAKE_LATEST", "v0.4.0-beta.3")]);
+    assert!(output.status.success(), "{output:?}");
+    let join = JOIN.replace(
+        " --tag ghcr.io/o/r-hub:0.4.0-beta.3 ",
+        " --tag ghcr.io/o/r-hub:0.4.0-beta.3 --tag ghcr.io/o/r-hub:latest ",
+    );
+    assert_eq!(sent, [PUSH_AMD64, PUSH_ARM64, &join]);
+
+    // The job run again on an image already pushed: only the tag is put.
+    let pushed = ("FAKE_PUSHED", "1");
+    let (output, sent) = push_hub_image(&[("FAKE_LATEST", "v0.4.0-beta.3"), pushed]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        sent,
+        [
+            "docker buildx imagetools create --tag ghcr.io/o/r-hub:latest ghcr.io/o/r-hub:0.4.0-beta.3"
+        ]
+    );
+}
+
+#[test]
+fn the_hub_image_of_another_release_than_the_latest_is_not_tagged_latest() {
+    // Another release is the latest, or none is yet (only betas are out).
+    for latest in ["v0.3.9", "v0.4.0", ""] {
+        let (output, sent) = push_hub_image(&[("FAKE_LATEST", latest)]);
+        assert!(output.status.success(), "{latest}: {output:?}");
+        assert_eq!(sent, [PUSH_AMD64, PUSH_ARM64, JOIN], "{latest}");
+
+        let (output, sent) = push_hub_image(&[("FAKE_LATEST", latest), ("FAKE_PUSHED", "1")]);
+        assert!(output.status.success(), "{latest}: {output:?}");
+        assert!(sent.is_empty(), "{latest}: {sent:?}");
+    }
+}
+
+#[test]
+fn the_hub_image_job_that_cannot_read_the_latest_release_is_red() {
+    // Nothing is sent: run again, it is, with its tags.
+    for pushed in ["", "1"] {
+        let (output, sent) = push_hub_image(&[("FAKE_LATEST", "error"), ("FAKE_PUSHED", pushed)]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("HTTP 502"),
             "{output:?}"
         );
     }
