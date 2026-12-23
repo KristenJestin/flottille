@@ -1204,8 +1204,8 @@ async fn unmade(daemon: &Daemon, made: Made) {
         match taken {
             Ok(left) => {
                 drop(making);
-                if let Some(left) = left
-                    && let Err(why) = delete_left(daemon, left).await
+                if let Some((left, made)) = left
+                    && let Err(why) = delete_left(daemon, left, made).await
                 {
                     eprintln!(
                         "flottille daemon: the folder of the project {name}, made for launch \
@@ -1238,7 +1238,10 @@ const LEFT: &str = ".flottille-removed-";
 /// Removes the project `made`, once unused. Its folder is renamed beside itself ([`LEFT`]) and
 /// given, to be deleted: its name is free at once, whatever that takes. One that holds anything
 /// else than what came is left where it is, which the user is told, and none is given.
-async fn taken_away(daemon: &Daemon, made: &Made) -> Result<Option<Taken>, projects::Failure> {
+async fn taken_away(
+    daemon: &Daemon,
+    made: &Made,
+) -> Result<Option<(Taken, Made)>, projects::Failure> {
     let aside = set_aside(daemon, made)
         .await
         .map_err(|why| projects::Failure::new("unavailable", why))?;
@@ -1260,15 +1263,15 @@ async fn taken_away(daemon: &Daemon, made: &Made) -> Result<Option<Taken>, proje
             Ok(None)
         }
         Aside::Renamed(left, looked) => {
-            looked_at(daemon, &left, made, looked);
-            Ok(Some(left))
+            let made = looked_at(daemon, &left, made, looked);
+            Ok(Some((left, made)))
         }
     }
 }
 
 /// Keeps that `left`, the folder of `made`, held nothing but what came when it was `looked` at:
-/// only its deletion is left to do, after a restart too.
-fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: u64) {
+/// only its deletion is left to do, after a restart too. `made`, so looked at.
+fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: u64) -> Made {
     let made = Made {
         looked: Some(looked),
         ..made.clone()
@@ -1279,6 +1282,7 @@ fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: u64) {
             left.0.display()
         );
     }
+    made
 }
 
 /// Says that `at`, the folder of the project `name`, stays there for what was `found` in it.
@@ -1533,7 +1537,8 @@ pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
         tokio::spawn(async move {
             match made {
                 Some(made) if made.looked.is_none() => go_on(&daemon, left, made).await,
-                _ => delete_left(&daemon, left).await,
+                Some(made) => delete_left(&daemon, left, made).await,
+                None => left_before(&daemon, left).await,
             }
         });
     }
@@ -1545,11 +1550,7 @@ pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
 async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     // No launch finds the project without its folder meanwhile.
     let making = daemon.making_projects.lock().await;
-    let at = left.0.clone();
-    let there = git::held::read_in(&left.0, Class::Read, move || {
-        std::fs::symlink_metadata(at).is_ok()
-    })
-    .await?;
+    let there = is_there(&left).await?;
     let listed = projects::exists(daemon, &made.project);
     if !there || (listed && std::fs::rename(&left.0, &made.folder).is_ok()) {
         forget_left(daemon, &left.0);
@@ -1562,8 +1563,8 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     drop(making);
     match look_at(&left.0, (&made.repositories, &made.laid)).await {
         Ok(looked) => {
-            looked_at(daemon, &left, &made, looked);
-            delete_left(daemon, left).await
+            let made = looked_at(daemon, &left, &made, looked);
+            delete_left(daemon, left, made).await
         }
         Err(found) => {
             forget_left(daemon, &left.0);
@@ -1573,20 +1574,56 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     }
 }
 
-/// Deletes `left`, what is left of a removed project: kept for the next sweep when it cannot.
-async fn delete_left(daemon: &Daemon, left: Taken) -> Result<(), String> {
+async fn is_there(left: &Taken) -> Result<bool, String> {
+    let at = left.0.clone();
+    git::held::read_in(&left.0, Class::Read, move || {
+        std::fs::symlink_metadata(at).is_ok()
+    })
+    .await
+}
+
+/// A folder left by a version that kept no more than its path: what was put in it since cannot be
+/// told from what came, so it stays, which the user is told.
+async fn left_before(daemon: &Daemon, left: Taken) -> Result<(), String> {
+    let there = is_there(&left).await?;
+    forget_left(daemon, &left.0);
+    if there {
+        let name = left.0.file_name().unwrap_or_default().to_string_lossy();
+        let found = "what was put in it since it was removed is not known: all of it";
+        say_kept(daemon, &name, &left.0, found);
+    }
+    Ok(())
+}
+
+/// Deletes `left`, the folder of `made`: kept for the next sweep when it cannot. Looked at before
+/// each try: what was put there since it was `looked` at is the user's, and it stays. The objects of
+/// the repositories that came are not looked at, as before (`as_new`): git may still write some.
+async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     let of = left.0.clone();
     let root = left.0.parent().unwrap_or(&left.0);
-    git::held::read_in(root, Class::Work, move || {
+    let looked = made.looked.unwrap_or_default();
+    let objects: Vec<PathBuf> = made
+        .repositories
+        .iter()
+        .map(|path| of.join(path).join(".git/objects"))
+        .collect();
+    let put = git::held::read_in(root, Class::Work, move || {
+        if let Some(put) = crate::workspaces::written_since(&of, looked, &objects)? {
+            return Ok(Some(put));
+        }
         match std::fs::remove_dir_all(&of) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("{}: {error}", of.display()))
             }
-            _ => Ok(()),
+            _ => Ok(None),
         }
     })
     .await??;
     forget_left(daemon, &left.0);
+    if let Some(put) = put {
+        let found = inside(&left.0, &put.display().to_string());
+        say_kept(daemon, &made.project, &left.0, &found);
+    }
     Ok(())
 }
 

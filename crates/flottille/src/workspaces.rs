@@ -3002,7 +3002,7 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
             let deleting = Arc::new(AtomicBool::new(false));
             let begun = deleting.clone();
             let delete = move || {
-                if let Some(file) = written_since(&folder, since)? {
+                if let Some(file) = written_since(&folder, since, &[])? {
                     return Err(format!(
                         "{} was put there since the removal began",
                         file.display()
@@ -3049,9 +3049,16 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
 /// The first of `at` and what it holds that was put there at `since` or later, never through a
 /// link. A file moved, copied or unpacked there may keep an old date, never an old change of its
 /// inode, which no program sets. Nor does a folder moved there: only its inode changed, when one
-/// the deletion took something from was modified too.
-fn written_since(at: &Path, since: u64) -> Result<Option<PathBuf>, String> {
+/// the deletion took something from was modified too. The folders `but` are not looked at.
+pub(crate) fn written_since(
+    at: &Path,
+    since: u64,
+    but: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
     use std::os::unix::fs::MetadataExt as _;
+    if but.iter().any(|but| but == at) {
+        return Ok(None);
+    }
     let failed = |error: std::io::Error| format!("cannot read {}: {error}", at.display());
     let meta = match std::fs::symlink_metadata(at) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -3071,7 +3078,7 @@ fn written_since(at: &Path, since: u64) -> Result<Option<PathBuf>, String> {
     }
     if meta.is_dir() {
         for entry in std::fs::read_dir(at).map_err(failed)? {
-            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since)? {
+            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since, but)? {
                 return Ok(Some(put));
             }
         }
