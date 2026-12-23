@@ -2961,7 +2961,7 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 // Removal.
 
 /// The time by the clock the files are dated with, in milliseconds.
-fn file_time() -> u64 {
+pub(crate) fn file_time() -> u64 {
     std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |since| since.as_millis() as u64)

@@ -2055,6 +2055,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
                      WHERE o.project = memory_notes.project);
 "#,
     ),
+    (
+        "left_folders_made",
+        r#"
+    -- What finishes the removal of the project a left folder was of (#2326), as JSON, kept before
+    -- it is renamed. NULL for a folder left by a version before it.
+    ALTER TABLE left_folders ADD COLUMN made TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2684,21 +2692,31 @@ impl Store {
         .collect()
     }
 
-    /// Keeps `folder`, what is left of a removed project, until it is deleted.
-    pub fn add_left_folder(&mut self, folder: &Path) -> Result<()> {
+    /// Keeps `folder`, what is left of a removed project, until it is deleted, with what finishes
+    /// that removal (`made`), which takes the place of what was kept of it.
+    pub fn keep_left_folder(&mut self, folder: &Path, made: &Value) -> Result<()> {
         self.connection.execute(
-            "INSERT OR IGNORE INTO left_folders (path) VALUES (?1)",
-            params![path_text(folder)?],
+            "INSERT OR REPLACE INTO left_folders (path, made) VALUES (?1, ?2)",
+            params![path_text(folder)?, made.to_string()],
         )?;
         Ok(())
     }
 
-    pub fn left_folders(&self) -> Result<Vec<PathBuf>> {
+    /// The folders left ([`Store::keep_left_folder`]), each with what finishes its removal; none
+    /// for one an older version left.
+    pub fn left_folders(&self) -> Result<Vec<(PathBuf, Option<Value>)>> {
         let mut statement = self
             .connection
-            .prepare_cached("SELECT path FROM left_folders ORDER BY path")?;
-        let rows = statement.query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+            .prepare_cached("SELECT path, made FROM left_folders ORDER BY path")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        rows.map(|row| {
+            let (path, made) = row?;
+            let made = made.map(|made| serde_json::from_str(&made)).transpose()?;
+            Ok((PathBuf::from(path), made))
+        })
+        .collect()
     }
 
     pub fn forget_left_folder(&mut self, folder: &Path) -> Result<()> {
