@@ -637,6 +637,7 @@ async fn written_says(
     if !TOOLS.contains(&tool) {
         return Ok(Vec::new());
     }
+    only_done_takes(tool, args)?;
     if lists_machines(tool, args) || says_done(tool, args) {
         return Ok(Vec::new());
     }
@@ -3153,6 +3154,22 @@ fn lists_machines(tool: &str, args: &Value) -> bool {
 /// makes it of its scope.
 fn says_done(tool: &str, args: &Value) -> bool {
     tool == "project" && args["action"] == "done"
+}
+
+/// Refuses an argument of `done` given to another action of `project`: dropped without a word, a
+/// `project` would leave the call acting on the agent's own while it named another.
+fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
+    if tool != "project" || says_done(tool, args) {
+        return Ok(());
+    }
+    let done = ["project", "from", "to", "by", "by_ticket", "fresh"];
+    match done.into_iter().find(|name| args.get(name).is_some()) {
+        Some(name) => Err(Outcome::Invalid(format!(
+            "refused: the arguments do not fit project: only done takes `{name}`; see its input \
+             schema"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
