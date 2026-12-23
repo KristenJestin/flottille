@@ -610,6 +610,43 @@ fn a_launch_said_never_come_while_its_code_is_taken_leaves_nothing_there() {
     eventually("its record gone", || travels().is_empty());
 }
 
+/// The end of a transfer looks at every launch of that machine, not only at the one whose code came
+/// (#2311).
+#[test]
+fn a_launch_never_come_frees_its_slot_after_another_transfer() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    let taking = server.user.path("held-receive");
+    std::fs::write(&taking, "").unwrap();
+    mcp.call_given_up("agent_launch", on_server(), || {
+        server.log().contains("holds the code of launch")
+    });
+    // Another launch of pc's, which it was told never came while that code is taken.
+    let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "INSERT INTO launches (way, machine, launch, caller, kind, project, state, asked, at) \
+             SELECT way, machine, 'lost1', caller, kind, project, state, asked, at FROM launches \
+             WHERE way = 'in';
+         INSERT INTO served_calls (caller, id, answer, at) \
+             SELECT caller || '@' || machine, launch, '{\"never\":true}', at FROM launches \
+             WHERE launch = 'lost1';",
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(waiting_there(&server), 2);
+
+    std::fs::remove_file(&taking).unwrap();
+
+    eventually("the other started", || {
+        server
+            .agents()
+            .iter()
+            .any(|agent| agent["title"] == "Prepare the export")
+    });
+    eventually("the lost one forgotten", || waiting_there(&server) == 0);
+}
+
 #[test]
 fn a_launch_is_known_after_this_machine_restarts_before_it_is_recorded() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
