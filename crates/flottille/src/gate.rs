@@ -963,6 +963,9 @@ fn forge(call: &Call) -> Verdict {
              for a merge by squash; leave it out, and the forge writes its own"
         ));
     }
+    if let Some(why) = crate::given::untaken("forge", call.args) {
+        return Verdict::Deny(why);
+    }
     let mut found = Found::default();
     found.judge(said.into());
     // What blocks or approves a pull request is the user's to decide, never a judge's.
@@ -1180,6 +1183,9 @@ fn tickets(call: &Call) -> Verdict {
             "refused: tickets close has no reason {reason:?}: its reasons are completed and not \
              planned"
         ));
+    }
+    if let Some(why) = crate::given::untaken("tickets", call.args) {
+        return Verdict::Deny(why);
     }
     let mut found = Found::default();
     found.judge(said);
