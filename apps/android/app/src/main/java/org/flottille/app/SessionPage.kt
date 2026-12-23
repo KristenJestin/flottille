@@ -972,6 +972,8 @@ private fun ConversationList(
     }
     // One page of earlier messages is asked at a time, and the page says so when it takes time.
     var asking by remember(key) { mutableStateOf(false) }
+    // How many were answered: one answered within a frame is seen too.
+    var answered by remember(key) { mutableStateOf(0) }
     var long by remember(key) { mutableStateOf(false) }
     val older: () -> Unit = {
         if (!asking) {
@@ -981,6 +983,7 @@ private fun ConversationList(
                     onOlder()
                 } finally {
                     asking = false
+                    answered += 1
                 }
             }
         }
@@ -998,7 +1001,7 @@ private fun ConversationList(
     val askedFrom = remember(key) { arrayOf<Any?>(Unit) }
     var filling by remember(key) { mutableStateOf(true) }
     val margin = with(LocalDensity.current) { MARGIN.toPx() }
-    LaunchedEffect(key, page.more, oldest, asking) {
+    LaunchedEffect(key, page.more, oldest, asking, answered) {
         if (!page.more || asking) return@LaunchedEffect
         // Once what came is laid out.
         withFrameNanos { }
