@@ -150,6 +150,11 @@ pub enum MachineMessage {
     /// receiver beside them. A message of its own for the reason of `projects`: a machine of
     /// before refuses it alone and still takes the bots. Answered `{}`, or refused.
     Faces(crate::FaceList),
+    /// What a bot's face plays once, now (`docs/bots.md`, "Its face"): of a bot of the sender's,
+    /// for the receiver's clients, or of the receiver's, whose session or pull request is on the
+    /// sender. Sent once and never kept: a machine that is off, or one of before, which refuses it
+    /// as a kind it does not know, plays nothing. Answered `{}`, or refused.
+    Reaction(crate::BotReaction),
     /// What each of the sender's bots is to the user's other bots (`docs/bots.md`, "Bots between
     /// them"): its role in one sentence, the projects it covers, whether it is set apart. Sent by a
     /// runner after its bots and again when one changes, kept by the receiver beside them and given

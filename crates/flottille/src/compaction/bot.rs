@@ -86,11 +86,15 @@ fn of_bot(daemon: &Daemon, agent: &str, settings: &Settings) -> Settings {
 
 /// Whether the bot reads at rest though a turn runs or its session starts: its compaction's.
 pub fn at_rest_meanwhile(daemon: &Daemon, agent: &str) -> bool {
-    let compacting = matches!(
+    compacts(daemon, agent) || daemon.compactions.quiet.lock().unwrap().contains(agent)
+}
+
+/// Whether the bot's compaction is under way.
+pub fn compacts(daemon: &Daemon, agent: &str) -> bool {
+    matches!(
         daemon.compactions.phases.lock().unwrap().get(agent),
         Some(Phase::Remembering | Phase::Running)
-    );
-    compacting || daemon.compactions.quiet.lock().unwrap().contains(agent)
+    )
 }
 
 /// The agent takes the deliveries `kinds` (kind, id) as its next prompt: a bot's turn is quiet

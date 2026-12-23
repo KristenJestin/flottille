@@ -1,6 +1,6 @@
 //! A face as a bot's look (#2026, `docs/bots.md`, "Its settings"): one of ten heads in a colour of
 //! Flottille's palette or any colour picked in the custom swatch (#2064), drawn by the window's own face, whose expression follows the bot's state:
-//! awake at rest, busy in a turn (thinking while it streams a thought), asking while a question
+//! awake at rest, busy in a turn, unread while a message of it was not seen, asking while a question
 //! waits, offline. Still in the
 //! sidebar's rows, at 36 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
@@ -28,9 +28,6 @@ fn user() -> User {
     user.fake_script(json!({"turns": [
         // It answers the user with `tell` (#2048): no reminder wakes it again.
         {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
-            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
-        {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
-            {"say": "Reading the export."}, {"hold": "release"},
             {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
@@ -320,8 +317,8 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
         says(cx, &id).as_deref() == Some("Busy")
     });
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "awake after its turn", |cx| {
-        says(cx, &id).as_deref() == Some("Awake")
+    until(&shell, cx, "its message not seen after its turn", |cx| {
+        says(cx, &id).as_deref() == Some("Has a message for you")
     });
 
     // A question waits for the user: asking.
@@ -331,7 +328,7 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
         says(cx, &id).as_deref() == Some("Asking a question")
     });
 
-    // Its process killed: offline, until it comes back by itself.
+    // Its process killed: error, until it comes back by itself.
     user.call("bot.send", json!({"bot": other, "message": "hello"}))
         .unwrap();
     // Its turn ended, not only its answer told: what it tells comes before the turn's end.
@@ -344,7 +341,7 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
                         events.iter().any(|e| e["name"] == "agent.turn_ended")
                     })
             });
-        ended && says(cx, &other).as_deref() == Some("Awake")
+        ended && says(cx, &other).as_deref() == Some("Has a message for you")
     });
     let pid = user
         .received()
@@ -354,8 +351,8 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
         .and_then(|record| record["pid"].as_i64())
         .unwrap();
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    until(&shell, cx, "offline once its agent died", |cx| {
-        says(cx, &other).as_deref() == Some("Offline")
+    until(&shell, cx, "an error once its agent died", |cx| {
+        says(cx, &other).as_deref() == Some("Error")
     });
 
     // A state not read yet: loading.
@@ -442,27 +439,24 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
             .filter(|&i| built[i] != built[i - 1])
             .collect::<Vec<usize>>()
     });
-    for i in JUDGED {
-        // The frame that starts a move comes a step before it, the one that ends it a step after;
-        // a double blink asks for the 8 frames between its two.
-        let moving = moves
-            .iter()
-            .any(|m| m.iter().any(|&m| m + 9 >= i && m <= i + 2));
-        assert!(
-            asked[i] == 0 || moving,
-            "a frame asked at step {i}, out of a blink or a glance"
-        );
-    }
-    // No more frames than their blinks (a double one: 0.64 s and the frames around it, 42) and
-    // their glances (the eyes, then the head over 0.78 s, 52; one every 3 s at most) take: a face
-    // that never stopped moving would ask for one at each step.
-    let glances = starts.len() * (JUDGED.len() * 16).div_ceil(3000);
-    let blinked: usize = starts.iter().map(Vec::len).sum();
-    let total: usize = asked[JUDGED].iter().sum();
+    // A frame is asked for by a move: about none draws the same face again.
+    let total: usize = asked[JUDGED]
+        .iter()
+        .map(|asked| usize::from(*asked > 0))
+        .sum();
+    let moved: usize = moves.iter().map(Vec::len).sum();
+    assert!(total < moved * 2, "{total} frames for {moved} moves");
+    // At rest each moves about a third of the time, by its acts and its blinks: a face that never
+    // stopped would ask for a frame at each step.
+    let total: usize = asked[JUDGED]
+        .iter()
+        .map(|asked| usize::from(*asked > 0))
+        .sum();
     assert!(total > 0, "the faces live");
     assert!(
-        total <= blinked * 42 + glances * 52,
-        "{total} frames for {blinked} blinks and {glances} glances at most"
+        total < JUDGED.len() * 9 / 10,
+        "{total} frames of {}",
+        JUDGED.len()
     );
     assert_eq!(
         renders(&shell, cx),
@@ -649,71 +643,69 @@ fn the_faces_the_daemon_keeps_are_the_windows(_: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bot_in_a_turn_shows_busy_and_thinking_while_it_streams_a_thought(cx: &mut TestAppContext) {
+fn a_message_seen_changes_one_face_and_reads_nothing_of_the_bots_again(cx: &mut TestAppContext) {
     let user = user();
-    let id = made(&user, "Ada", "circle", "red", true);
+    let id = made(&user, "Ada", "circle", "red", false);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
-    let says =
-        |cx: &mut VisualTestContext| (label(cx, row_face_id(&id)), label(cx, page_face_id(&id)));
-    let both = |said: &str| (Some(said.to_owned()), Some(said.to_owned()));
-
-    // Its turn streams a thought: thinking, in its row and on its page.
-    user.call("bot.send", json!({"bot": id, "message": "ponder"}))
-        .unwrap();
-    until(&shell, cx, "thinking while it streams a thought", |cx| {
-        says(cx) == both("Thinking")
-    });
-
-    // It acts again: busy.
-    std::fs::write(user.path("fake").join("thought"), "").unwrap();
-    until(&shell, cx, "busy once it acts", |cx| {
-        says(cx) == both("Busy")
-    });
-
+    until(&shell, cx, "its face", |cx| present(cx, row_face_id(&id)));
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "awake after its turn", |cx| {
-        says(cx) == both("Awake")
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    until(&shell, cx, "a message waits for the user", |cx| {
+        label(cx, row_face_id(&id)).as_deref() == Some("Has a message for you")
+    });
+    // Its page opened, in front: seen.
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
+    until(&shell, cx, "awake once it is seen", |cx| {
+        label(cx, row_face_id(&id)).as_deref() == Some("Awake")
+            && label(cx, page_face_id(&id)).as_deref() == Some("Awake")
     });
 }
 
 #[gpui_kit::test]
-fn a_thought_changes_one_face_and_reads_nothing_again(cx: &mut TestAppContext) {
+fn a_reaction_plays_on_each_face_of_its_bot(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", "circle", "red", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
-    let reads = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |shell, _| {
-            shell
-                .seen()
-                .snapshots
-                .load(std::sync::atomic::Ordering::SeqCst)
-        })
+    let shows = |face: ElementId| {
+        let ElementId::Name(name) = face else {
+            unreachable!()
+        };
+        seen(format!("{name}-shows")).map(|at| Expression::ALL[at as usize])
     };
-
-    user.call("bot.send", json!({"bot": id, "message": "ponder"}))
-        .unwrap();
-    until(&shell, cx, "thinking", |cx| {
-        label(cx, row_face_id(&id)).as_deref() == Some("Thinking")
-    });
-    for _ in 0..4 {
-        settle(&shell, cx);
-    }
-    let before = reads(&shell, cx);
-
-    // It acts again: its face alone is busy, in its row and on its page, with no read.
-    std::fs::write(user.path("fake").join("thought"), "").unwrap();
-    until(&shell, cx, "busy", |cx| {
-        label(cx, row_face_id(&id)).as_deref() == Some("Busy")
-            && label(cx, page_face_id(&id)).as_deref() == Some("Busy")
-    });
-    settle(&shell, cx);
-    assert_eq!(reads(&shell, cx), before, "no read of the shell for a face");
-
+    let opened = user.received_requests("session/new").len();
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "awake after its turn", |cx| {
-        label(cx, row_face_id(&id)).as_deref() == Some("Awake")
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    until(&shell, cx, "at rest", |_| {
+        bots(&user)[0]["state"] == "at_rest"
+    });
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done",
+            "proof": "https://forge.example/app/pull/7"}),
+    );
+    assert!(!done.error, "{}", done.text);
+    until(&shell, cx, "done on its row and its page", |_| {
+        shows(row_face_id(&id)) == Some(Expression::Done)
+            && shows(page_face_id(&id)) == Some(Expression::Done)
+    });
+    until(&shell, cx, "then its state again", |_| {
+        shows(row_face_id(&id)) != Some(Expression::Done)
+            && shows(page_face_id(&id)) != Some(Expression::Done)
     });
 }
 
@@ -738,31 +730,31 @@ fn renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) 
     })
 }
 
-/// Three bots in a turn that holds, each sent `message`, their faces saying `said`: ten seconds of
-/// faces that blink and glance ask frames for them alone, and no more than 468 of 625.
-fn sidebar_redraws_its_faces_alone(cx: &mut TestAppContext, message: &str, said: &str) {
+#[gpui_kit::test]
+fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
         made(&user, "Grace", "cloud", "teal", false),
         made(&user, "Linus", "tv", "orange", false),
     ];
-    // Each in a turn that holds, with their blinks and glances.
+    // Each in a turn that holds.
     for id in &ids {
-        user.call("bot.send", json!({"bot": id, "message": message}))
+        user.call("bot.send", json!({"bot": id, "message": "hello"}))
             .unwrap();
     }
     let (shell, cx) = window(&user, cx);
     for id in &ids {
-        until(&shell, cx, said, |cx| {
-            label(cx, row_face_id(id)).as_deref() == Some(said)
+        until(&shell, cx, "busy", |cx| {
+            label(cx, row_face_id(id)).as_deref() == Some("Busy")
         });
     }
     for _ in 0..4 {
         settle(&shell, cx);
     }
-    // Ten seconds of faces that blink and glance, the window's link quiet: frames for them, and
-    // neither the shell nor the section around them rendered again.
+    // Ten seconds of faces that talk to themselves, the window's link quiet: frames for them, and
+    // neither the shell nor the section around them rendered again. They move nearly all the time
+    // (92 % at 36 px in the prototype), so three of them ask for nearly every frame.
     let before = renders(&shell, cx);
     let mut asked = 0;
     let mut blinks = [0.0f32; 3];
@@ -783,10 +775,6 @@ fn sidebar_redraws_its_faces_alone(cx: &mut TestAppContext, message: &str, said:
         "each face blinked: {blinks:?}"
     );
     assert!(asked > 0, "the faces live");
-    assert!(
-        asked < 625 * 3 / 4,
-        "between their moves, no frame: {asked}"
-    );
     assert_eq!(
         renders(&shell, cx),
         before,
@@ -794,17 +782,6 @@ fn sidebar_redraws_its_faces_alone(cx: &mut TestAppContext, message: &str, said:
     );
 }
 
-#[gpui_kit::test]
-fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppContext) {
-    sidebar_redraws_its_faces_alone(cx, "ponder", "Thinking");
-}
-
-#[gpui_kit::test]
-fn a_sidebar_of_busy_faces_redraws_them_alone_within_the_same_frames(cx: &mut TestAppContext) {
-    sidebar_redraws_its_faces_alone(cx, "hello", "Busy");
-}
-
-/// Types `hex` in the custom swatch's picker of `scope`, opening it first.
 fn pick_custom(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str, hex: &str) {
     click(shell, cx, format!("{scope}-colour-custom"));
     assert!(

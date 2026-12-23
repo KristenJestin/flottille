@@ -472,6 +472,8 @@ pub struct Daemon {
     pub agents: Live,
     /// What the daemon keeps of its bots between their events (`bots`).
     pub bots: crate::bots::Bots,
+    /// What the faces of its bots last played.
+    pub reactions: crate::reactions::Reactions,
     /// The agents' MCP server: its tokens, and what its tools keep (reads, runs).
     pub mcp: mcp::Server,
     /// The services of the machine: their runs, and one start of each at a time.
@@ -703,6 +705,7 @@ impl Daemon {
             step_outputs: Lock::named("step_outputs", HashMap::new()),
             agents: Live::default(),
             bots: Default::default(),
+            reactions: Default::default(),
             mcp: mcp::Server::new(port),
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
