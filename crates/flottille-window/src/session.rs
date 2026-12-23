@@ -1218,6 +1218,7 @@ impl SessionPage {
                     view.work = Motion::settled(if shown { 1.0 } else { 0.0 });
                     // What was drawn before it was a bot's is as high as it is now.
                     view.measure_again(cx);
+                    view.offer_work(0, cx);
                 } else {
                     view.show_work(shown, cx);
                 }
@@ -1232,7 +1233,28 @@ impl SessionPage {
         self.queued
             .update(cx, |queued, cx| queued.set_at_once(at_once, cx));
         self.bot = head;
+        self.give_bot(cx);
         cx.notify();
+    }
+
+    /// The bot whose page it is, as a row of its conversation draws it.
+    fn of_bot(&self) -> Option<Rc<OfBot>> {
+        self.bot.as_ref().map(|head| {
+            Rc::new(OfBot {
+                id: self.id().to_owned(),
+                name: head.bot.name.clone(),
+                machine: head.bot.machine.clone(),
+                show_work: head.bot.show_work,
+                shell: self.shell.clone(),
+            })
+        })
+    }
+
+    /// Tells the rows of the conversation the bot whose page it is, as it is now.
+    fn give_bot(&self, cx: &mut Context<Self>) {
+        let bot = self.of_bot();
+        self.conversation
+            .update(cx, |view, cx| view.bot_changed(bot, cx));
     }
 
     /// A message the user sent the bot that it has not read yet: its face listens meanwhile, from
@@ -1253,6 +1275,7 @@ impl SessionPage {
         }
         self.conversation
             .update(cx, |view, cx| view.show_work(shown, cx));
+        self.give_bot(cx);
     }
 
     /// The bot's task `id` as its page last read it.
@@ -1722,12 +1745,9 @@ impl SessionPage {
     /// The session a report on a bot's page comes from, as the window lists it: on the machine
     /// the delivery names, else on the bot's own; another machine's by its id there
     /// (`model::elsewhere_id`), this one's by its own.
-    fn reported_from(&self, opens: &crate::conversation::Opens, cx: &App) -> Option<String> {
-        let shell = self.shell.upgrade()?;
-        let machine = opens
-            .machine
-            .clone()
-            .or_else(|| self.bot.as_ref().and_then(|head| head.bot.machine.clone()));
+    fn reported_from(bot: &OfBot, opens: &crate::conversation::Opens, cx: &App) -> Option<String> {
+        let shell = bot.shell.upgrade()?;
+        let machine = opens.machine.clone().or_else(|| bot.machine.clone());
         let this = shell.read(cx).this_machine(cx);
         let id = match machine.filter(|machine| Some(machine) != this.as_ref()) {
             Some(machine) => crate::model::elsewhere_id(&machine, &opens.session),
@@ -3347,9 +3367,10 @@ impl SessionPage {
             }
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
-                self.bot_tasks.update(cx, |list, cx| list.set(tasks, cx));
+                let list = self.bot_tasks.clone();
+                list.update(cx, |list, cx| list.set(tasks, cx));
                 self.conversation
-                    .update(cx, |conversation, cx| conversation.tasks_changed(cx));
+                    .update(cx, |conversation, cx| conversation.tasks_changed(&list, cx));
             }
         }
     }
@@ -6192,6 +6213,7 @@ impl ConversationView {
                 let item = self.item(at);
                 self.list.remeasure_items(item..item + 1);
                 self.fit(at, cx);
+                self.offer_work(at, cx);
             }
         }
         let sent: Vec<&Pending> = all
@@ -6200,9 +6222,13 @@ impl ConversationView {
             .collect();
         // Nothing sent from here waits for its answer: the records held are someone else's.
         if !sent.iter().any(|p| p.in_flight()) {
-            for at in std::mem::take(&mut self.held) {
+            let held = std::mem::take(&mut self.held);
+            for &at in &held {
                 let item = self.item(at);
                 self.list.remeasure_items(item..item + 1);
+            }
+            if let Some(&first) = held.iter().min() {
+                self.offer_work(first, cx);
             }
         }
         let now = cx.background_executor().now();
@@ -7212,8 +7238,40 @@ impl ConversationView {
                 }
             }
         }
+        self.offer_work(0, cx);
         self.read_pictures(page, cx);
         cx.notify();
+    }
+
+    /// The bot whose page it is, for the rows that say something of it.
+    fn bot_changed(&mut self, bot: Option<Rc<OfBot>>, cx: &mut Context<Self>) {
+        for row in &self.rows {
+            if row.read(cx).bot != bot {
+                row.update(cx, |row, cx| row.set_bot(bot.clone(), cx));
+            }
+        }
+    }
+
+    /// Tells each message a bot told, from the row `from` on, whether it offers the work that led
+    /// to it ([`work_told`](Self::work_told)): a row never reads the page to know it.
+    fn offer_work(&mut self, from: usize, cx: &mut Context<Self>) {
+        if !self.model.is_bot() {
+            return;
+        }
+        for at in from..self.rows.len() {
+            if !self.model.is_told(at) {
+                continue;
+            }
+            let work = self.work_told(at);
+            if self.rows[at].read(cx).work != work {
+                self.rows[at].update(cx, |row, cx| {
+                    row.work = work;
+                    cx.notify();
+                });
+                let item = self.item(at);
+                self.list.remeasure_items(item..item + 1);
+            }
+        }
     }
 
     /// What names the block `at` whatever page of the history was read first: the number of its
@@ -7272,7 +7330,16 @@ impl ConversationView {
             cx,
         );
         let opens = self.model.opens(at).cloned();
-        row.update(cx, |row, _| row.opens = opens);
+        let task = match self.model.blocks()[at] {
+            Block::TaskCard { task, .. } => page.bot_task(task, cx),
+            _ => None,
+        };
+        let bot = page.of_bot();
+        row.update(cx, |row, _| {
+            row.opens = opens;
+            row.task = task;
+            row.bot = bot;
+        });
         self.rows.push(row);
         self.more.push(0);
         self.touched += 1;
@@ -7293,10 +7360,13 @@ impl ConversationView {
     /// whose line changed is drawn again with it.
     fn changed(&mut self, changes: &[Change], page: &SessionPage, cx: &mut Context<Self>) {
         let mut redraw = false;
+        // The first row added or changed: what a message after it offers may change with it.
+        let mut first = usize::MAX;
         for change in changes {
             match change {
                 Change::Added => {
                     let at = self.rows.len();
+                    first = first.min(at);
                     let sent = self.sent_as(at, page, cx);
                     if let Some(key) = sent {
                         page.reply.update(cx, |reply, cx| reply.resolve(key, cx));
@@ -7354,6 +7424,7 @@ impl ConversationView {
                     redraw = true;
                 }
                 Change::Changed(at) => {
+                    first = first.min(*at);
                     let block = self.model.blocks()[*at].clone();
                     if !matches!(
                         block,
@@ -7383,6 +7454,7 @@ impl ConversationView {
                 }
             }
         }
+        self.offer_work(first, cx);
         redraw |= self.follow_writing(cx);
         self.read_pictures(page, cx);
         if redraw {
@@ -7476,14 +7548,20 @@ impl ConversationView {
         changed
     }
 
-    /// A bot's tasks were read again: each task's card is drawn anew from its task.
-    pub fn tasks_changed(&mut self, cx: &mut Context<Self>) {
-        let cards: Vec<usize> = (0..self.rows.len())
-            .filter(|&at| matches!(self.model.blocks().get(at), Some(Block::TaskCard { .. })))
-            .collect();
-        for at in cards {
-            self.rows[at].update(cx, |_, cx| cx.notify());
-            self.card_changed(at, cx);
+    /// A bot's tasks were read again: the card of each that changed is drawn anew from it.
+    fn tasks_changed(&mut self, list: &Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
+        for at in 0..self.rows.len() {
+            let Some(Block::TaskCard { task, .. }) = self.model.blocks().get(at) else {
+                continue;
+            };
+            let task = list.read(cx).tasks().find(*task).cloned();
+            if self.rows[at].read(cx).task != task {
+                self.rows[at].update(cx, |row, cx| {
+                    row.task = task;
+                    cx.notify();
+                });
+                self.card_changed(at, cx);
+            }
         }
     }
 
@@ -7745,6 +7823,7 @@ impl ConversationView {
         if !shown && self.earlier && (self.list.is_following_tail() || top > 0) {
             self.change_head(|this| this.room = Some(UNMEASURED));
         }
+        self.offer_work(0, cx);
         self.refit(cx);
         self.measure_again(cx);
     }
@@ -7819,6 +7898,7 @@ impl ConversationView {
             .get(first)
             .map(|&segment| self.item_of(segment))
             .filter(|&item| open && self.list.bounds_for_item(item).is_none());
+        self.offer_work(at, cx);
         self.refit(cx);
         self.measure_again(cx);
         if let Some(item_ix) = item_ix {
@@ -8573,6 +8653,12 @@ pub struct Row {
     pictured: bool,
     /// The session its report comes from, as the delivery names it: the card opens it.
     opens: Option<crate::conversation::Opens>,
+    /// The bot whose page it is on, a task's card's task as the page last read it, and whether it
+    /// shows the work that led to it (`None`: it offers none). Given to it and changed as they
+    /// change: a row that read the page to draw would be drawn again each time the page is.
+    bot: Option<Rc<OfBot>>,
+    task: Option<crate::bot_tasks::Task>,
+    work: Option<bool>,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -8580,6 +8666,16 @@ pub struct Row {
     ever_lit: bool,
     unlight: Option<Task<()>>,
     renders: usize,
+}
+
+/// What a row of a bot's page draws of the bot.
+#[derive(PartialEq)]
+struct OfBot {
+    id: String,
+    name: String,
+    machine: Option<String>,
+    show_work: bool,
+    shell: WeakEntity<Shell>,
 }
 
 /// A message of the user shown from the moment it was sent. Its fades are kept here rather than
@@ -8653,6 +8749,9 @@ impl Row {
                 sub_agents,
                 remote_rows: Listing::default().at_rest(),
                 task_card: crate::bot_tasks::CardParts::default(),
+                bot: None,
+                task: None,
+                work: None,
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -8719,6 +8818,19 @@ impl Row {
             row.set_block(block, cx);
         });
         row
+    }
+
+    /// The bot whose page it is on changed: the rows that say something of it are drawn again.
+    fn set_bot(&mut self, bot: Option<Rc<OfBot>>, cx: &mut Context<Self>) {
+        self.bot = bot;
+        let says = match &*self.block {
+            Block::Report { .. } | Block::TaskCard { .. } => true,
+            Block::Notice { kind, .. } => kind == MEMORY_KIND,
+            _ => false,
+        };
+        if says {
+            cx.notify();
+        }
     }
 
     /// The message being sent was refused (`Some`), or is sent again (`None`).
@@ -10212,7 +10324,6 @@ impl Row {
                 let lines = self.sent_lines(window, cx);
                 // A picture's chip opens it large, among the pictures read, as its thumbnail does.
                 let chipped = self.pieces.clone().map(|pieces| {
-                    let viewer = page.as_ref().map(|page| page.read(cx).viewer.clone());
                     let page_of_text = page.clone();
                     let pictures = pictures.clone();
                     let sources: Vec<Option<QuoteSource>> =
@@ -10260,7 +10371,8 @@ impl Row {
                         let loaded: Vec<Arc<gpui_kit::Image>> =
                             pictures.iter().flatten().cloned().collect();
                         let place = pictures[..at].iter().flatten().count();
-                        if let Some(viewer) = &viewer {
+                        if let Some(page) = &page_of_text {
+                            let viewer = page.read(cx).viewer.clone();
                             viewer.update(cx, |viewer, cx| viewer.show(loaded, place, cx));
                         }
                     })
@@ -11169,18 +11281,13 @@ impl Row {
             }
             // On a bot's page, as its prototype draws it: who it comes from, which opens that
             // session, over the report, read whole.
-            Block::Report { .. }
-                if self
-                    .page
-                    .upgrade()
-                    .is_some_and(|page| page.read(cx).is_bot()) =>
-            {
-                let page = self.page.upgrade();
-                let opens = page
+            Block::Report { .. } if self.bot.is_some() => {
+                let opens = self
+                    .bot
                     .as_ref()
                     .zip(self.opens.as_ref())
-                    .and_then(|(page, opens)| page.read(cx).reported_from(opens, cx));
-                let shell = page.as_ref().map(|page| page.read(cx).shell.clone());
+                    .and_then(|(bot, opens)| SessionPage::reported_from(bot, opens, cx));
+                let shell = self.bot.as_ref().map(|bot| bot.shell.clone());
                 let said = SharedString::from(self.label().unwrap_or_default());
                 let head = div()
                     .id(id("report-open"))
@@ -11315,12 +11422,7 @@ impl Row {
             // A time not logged for want of the project's vault entry: the line, and the way to
             // the project's Settings where the user chooses one.
             Block::Notice { kind, text } if kind == TIME_LOGGING_KIND => {
-                let opened = self.page.upgrade().map(|page| {
-                    (
-                        page.read(cx).shell.clone(),
-                        page.read(cx).project().to_owned(),
-                    )
-                });
+                let page = self.page.clone();
                 div()
                     .flex()
                     .items_center()
@@ -11344,7 +11446,10 @@ impl Row {
                         div().flex_none().child(
                             Button::secondary(id("time-logging-setup"), "Set up Jira API access")
                                 .on_click(move |_, window, cx| {
-                                    if let Some((shell, project)) = &opened {
+                                    let opened = page.read_with(cx, |page, _| {
+                                        (page.shell.clone(), page.project().to_owned())
+                                    });
+                                    if let Ok((shell, project)) = &opened {
                                         shell
                                             .update(cx, |shell, cx| {
                                                 shell.open_project_settings_at(
@@ -11457,10 +11562,10 @@ impl Row {
                 // A bot's digest is its context, not a count of lines for the user: it says so,
                 // and leads to the memory itself.
                 let bot = self
-                    .page
-                    .upgrade()
-                    .filter(|page| given.is_some() && page.read(cx).is_bot())
-                    .map(|page| (page.read(cx).shell.clone(), page.read(cx).id().to_owned()));
+                    .bot
+                    .as_ref()
+                    .filter(|_| given.is_some())
+                    .map(|bot| (bot.shell.clone(), bot.id.clone()));
                 let first = match bot {
                     Some(_) => BOTS_DIGEST.to_owned(),
                     None => first,
@@ -11726,20 +11831,18 @@ impl Row {
             Block::Answered { .. } => div().into_any_element(),
             // A bot's task's card, drawn from the task as its page last read it.
             Block::TaskCard { task, title } => {
-                let (found, shell, machine, bot, work) = match self.page.upgrade() {
-                    Some(page) => {
-                        let page = page.read(cx);
-                        let machine = page.bot.as_ref().and_then(|head| head.bot.machine.clone());
-                        let bot = page.bot.as_ref().map(|head| head.bot.name.clone());
+                let (shell, machine, bot, work) = match &self.bot {
+                    Some(bot) => (
+                        bot.shell.clone(),
+                        bot.machine.clone(),
+                        Some(bot.name.clone()),
                         // The handoff's text is its work: in sight with Show its work alone.
-                        let work = page.bot.as_ref().is_some_and(|head| head.bot.show_work);
-                        let found = page.bot_task(*task, cx);
-                        (found, page.shell.clone(), machine, bot, work)
-                    }
-                    None => (None, WeakEntity::new_invalid(), None, None, false),
+                        bot.show_work,
+                    ),
+                    None => (WeakEntity::new_invalid(), None, None, false),
                 };
                 crate::bot_tasks::card(
-                    found.as_ref(),
+                    self.task.as_ref(),
                     title,
                     &mut self.task_card,
                     shell,
@@ -11765,8 +11868,7 @@ impl Row {
 impl Row {
     /// See its work, when it is a message a bot told that offers it.
     fn its_work(&self, window: &mut Window, cx: &mut App) -> Option<ItsWork> {
-        let page = self.page.upgrade().filter(|_| self.root)?;
-        let open = page.read(cx).conversation.read(cx).work_told(self.at)?;
+        let open = self.work.filter(|_| self.root)?;
         Some(ItsWork::new(&self.page, self.at, open, window, cx))
     }
 

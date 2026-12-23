@@ -488,3 +488,57 @@ fn see_its_work_shows_the_memory_it_was_given_in_the_stretch(cx: &mut TestAppCon
         Some("Its memory, as it was given")
     );
 }
+
+/// #2340 made each message read the page to draw: all were drawn again with it.
+#[gpui_kit::test]
+fn a_message_arriving_on_a_bot_s_page_draws_no_row_already_there(cx: &mut TestAppContext) {
+    let user = user();
+    bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    woken_twice(&shell, &page, cx);
+    // GPUI Fast draws a list's rows again as it makes or drops the list's scroll layer, at its own
+    // pace: without layers, a row is drawn again for what it reads alone.
+    cx.update(|window, _| window.set_scroll_layers(false));
+    settle(&shell, cx);
+    let rows = page.read_with(cx, |p, cx| p.conversation().read(cx).rows().to_vec());
+    let renders = |cx: &mut VisualTestContext| {
+        rows.iter()
+            .map(|row| row.read_with(cx, |row, _| row.renders()))
+            .collect::<Vec<_>>()
+    };
+    let before = renders(cx);
+    let told = row(&page, cx, RETRIED).unwrap();
+    assert!(before[told] >= 1, "what it told is drawn");
+
+    page.update(cx, |_, cx| cx.notify());
+    settle(&shell, cx);
+    assert_eq!(renders(cx), before, "the page drawn again draws no row");
+
+    let at = now() + HOUR;
+    live(
+        &shell,
+        &page,
+        cx,
+        &[
+            (
+                900_010,
+                at,
+                "agent.message",
+                json!({"text": "One more look."}),
+            ),
+            (
+                900_011,
+                at + MINUTE,
+                "agent.told",
+                json!({"text": "The export is read."}),
+            ),
+        ],
+    );
+    let new = row(&page, cx, "The export is read.").expect("the new message");
+    assert_eq!(renders(cx), before, "no row already there is drawn again");
+    assert!(
+        present(cx, format!("row-{new}-work")),
+        "the new one offers its work"
+    );
+}

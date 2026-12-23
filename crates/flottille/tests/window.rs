@@ -2076,6 +2076,11 @@ fn a_message_arriving_appends_without_rebuilding_other_rows(cx: &mut TestAppCont
         }
     );
     assert_eq!(renders(cx), before, "no row already there is drawn again");
+
+    // Nor when the page alone is, whatever changed in it.
+    page.update(cx, |_, cx| cx.notify());
+    settle(cx);
+    assert_eq!(renders(cx), before, "the page drawn again draws no row");
 }
 
 #[gpui_kit::test]
