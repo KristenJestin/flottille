@@ -1399,6 +1399,7 @@ fn mask_private_keys(text: &str) -> String {
 }
 
 /// The most words between two lines of a key `key_rest` reads through: a log's prefix, a remark.
+/// The numbers of a prefix (a date, a time, a process) are not counted.
 const KEY_REST_WORDS: usize = 24;
 
 /// Where the rest of a private key is in `text`, whose start a cut left out with the key's header:
@@ -1453,7 +1454,7 @@ fn key_before(text: &str) -> Option<usize> {
             (start, others) = (Some(at), 0);
         } else if key_field(core) {
             others = 0;
-        } else {
+        } else if !core.chars().all(|c| c.is_ascii_digit()) {
             others += 1;
             if others > KEY_REST_WORDS {
                 return start;
