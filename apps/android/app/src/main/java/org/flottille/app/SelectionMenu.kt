@@ -17,6 +17,10 @@ const val COPY = "Copy"
 const val QUOTE = "Quote"
 const val SELECT_ALL = "Select all"
 
+/** What a message a bot told offers of the work that led to it, folded above it: the window's words. */
+const val SEE_ITS_WORK = "See its work"
+const val HIDE_ITS_WORK = "Hide its work"
+
 /** One entry of a selection's menu: its words and what a tap does. */
 class MenuEntry(val title: String, val action: () -> Unit)
 
@@ -64,7 +68,8 @@ object FloatingMenu : MenuPresenter {
 }
 
 /**
- * The toolbar of a message's selection: Copy, Quote when the page has a composer, Select all.
+ * The toolbar of a message's selection: Copy, Quote when the page has a composer, what the message
+ * itself offers ([offered]), Select all.
  * Quote takes the selection as Copy would, through [clipboard], which hands it to [onQuote]
  * instead of the system's clipboard: the passage is what the user selected, as it is drawn.
  */
@@ -74,6 +79,7 @@ internal class SelectionToolbar(
     private val clipboard: QuotingClipboard,
     private val onCopied: () -> Unit,
     private val onQuote: ((String) -> Unit)?,
+    private val offered: () -> MenuEntry?,
 ) : TextToolbar {
     private var hideShown: (() -> Unit)? = null
 
@@ -96,6 +102,7 @@ internal class SelectionToolbar(
                 })
                 if (onQuote != null) add(MenuEntry(QUOTE) { clipboard.taking(onQuote) { onCopyRequested() } })
             }
+            offered()?.let(::add)
             if (onSelectAllRequested != null) add(MenuEntry(SELECT_ALL, onSelectAllRequested))
         }
         status = TextToolbarStatus.Shown

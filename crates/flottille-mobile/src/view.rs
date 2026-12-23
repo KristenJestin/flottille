@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::attached;
+use flottille_protocol::memory_given;
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
@@ -352,6 +353,41 @@ pub struct Entry {
     /// Whether it is a bot's work, which its page shows only with "Show its work" on: as the
     /// window decides it (`flottille_protocol::work`). Never on a session's page.
     pub work: bool,
+    /// For a bot's work, the message it told that this work led to, by its `seq`, when that
+    /// message offers to show it ("See its work"); 0 for the rest.
+    pub led_to: u64,
+    /// When it was said (milliseconds since the epoch).
+    pub at: u64,
+    /// The memory an agent was given, as a list: what a `memory` delivery unfolds to in place of
+    /// its `text`. Empty for the rest.
+    pub given: Vec<GivenLine>,
+}
+
+/// One line of the memory an agent was given (`flottille_protocol::memory_given`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct GivenLine {
+    /// `part` (a heading), `memory`, or `more` (how many of a part were left out).
+    pub kind: String,
+    pub text: String,
+    /// A memory's kind and its date; empty for the rest.
+    pub about: String,
+}
+
+/// The lines of a digest, as the page draws them.
+fn given_lines(lines: Vec<memory_given::Line>) -> Vec<GivenLine> {
+    let line = |kind: &str, text, about| GivenLine {
+        kind: kind.to_owned(),
+        text,
+        about,
+    };
+    lines
+        .into_iter()
+        .map(|each| match each {
+            memory_given::Line::Part(text) => line("part", text, String::new()),
+            memory_given::Line::Memory { text, about } => line("memory", text, about),
+            memory_given::Line::More(text) => line("more", text, String::new()),
+        })
+        .collect()
 }
 
 /// The file or the folder a `link` entry of a `show_link` shows, which its card opens as a path
@@ -2253,6 +2289,8 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The calls that told it, which are no work to see.
+    let mut tells = HashSet::new();
     // The exchanges between bots, each with the entry that says it.
     let mut talks: HashMap<String, (usize, Talk)> = HashMap::new();
     for event in events {
@@ -2285,6 +2323,9 @@ fn entries<'a>(
                     files: Vec::new(),
                     task: 0,
                     work: false,
+                    led_to: 0,
+                    at: event["at"].as_u64().unwrap_or_default(),
+                    given: Vec::new(),
                 });
                 message = None;
             }
@@ -2359,6 +2400,9 @@ fn entries<'a>(
         if event["name"] == "agent.told" {
             told.insert(event["seq"].as_u64().unwrap_or_default());
         }
+        if kind == "tool" && text.strip_prefix(PREFIX).unwrap_or(&text) == TELL {
+            tells.insert(event["seq"].as_u64().unwrap_or_default());
+        }
         match entries.last_mut() {
             Some(last) if goes_on => last.text.push_str(&text),
             _ => entries.push(Entry {
@@ -2384,6 +2428,9 @@ fn entries<'a>(
                     .filter(|_| kind == "task" || kind == "dropped")
                     .unwrap_or_default(),
                 work: false,
+                led_to: 0,
+                at: event["at"].as_u64().unwrap_or_default(),
+                given: Vec::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -2391,9 +2438,43 @@ fn entries<'a>(
     if bot {
         for entry in &mut entries {
             entry.work = work::is_work(row(entry, &told));
+            // Its context, not a count of lines for the user.
+            if entry.delivery == work::MEMORY {
+                entry.summary = memory_given::OF_A_BOT.to_owned();
+            }
         }
+        lead(&mut entries, &told, &tells);
     }
     entries
+}
+
+/// The tool a bot speaks to the user with, and what some agents name Flottille's tools after.
+const TELL: &str = "tell";
+const PREFIX: &str = "mcp__flottille__";
+
+/// Ties a bot's work to the message it told that this work led to, as the window does: all of it
+/// since the message before (its or the user's), when there is more to see than the call that told
+/// it. Work the user's message follows, or nothing yet, led to none.
+fn lead(entries: &mut [Entry], told: &HashSet<u64>, tells: &HashSet<u64>) {
+    let mut from = 0;
+    for at in 0..entries.len() {
+        let seq = entries[at].seq;
+        let tells_it = entries[at].kind == "agent" && told.contains(&seq);
+        if !tells_it && entries[at].kind != "user" {
+            continue;
+        }
+        let stretch = &mut entries[from..at];
+        if tells_it
+            && stretch
+                .iter()
+                .any(|entry| entry.work && !tells.contains(&entry.seq))
+        {
+            for entry in stretch.iter_mut().filter(|entry| entry.work) {
+                entry.led_to = seq;
+            }
+        }
+        from = at + 1;
+    }
 }
 
 /// What an entry is to the rule of a bot's work, which the window's rows follow too.
@@ -2454,6 +2535,9 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             files: Vec::new(),
             task: 0,
             work: false,
+            led_to: 0,
+            at: event["at"].as_u64().unwrap_or_default(),
+            given: Vec::new(),
         };
         out.push(match kind.as_str() {
             // An attached file is said by its number and its name, not by where the machine has it.
@@ -2471,6 +2555,19 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| "a sub-agent".into());
                 entry("delivery", body, "report", format!("Report from {from}"))
+            }
+            work::MEMORY => {
+                let given = memory_given::inside(&body);
+                let lines = memory_given::lines(&given);
+                Entry {
+                    given: given_lines(lines.clone()),
+                    ..entry(
+                        "delivery",
+                        memory_given::plain(&lines),
+                        work::MEMORY,
+                        memory_given::counted(&given),
+                    )
+                }
             }
             // Another agent's words: the line says who wrote, the body is what it wrote.
             // The line that says once who a bot is is Flottille's: the bot's words alone.
@@ -2519,6 +2616,9 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 files: Vec::new(),
                 task: 0,
                 work: false,
+                led_to: 0,
+                at: event["at"].as_u64().unwrap_or_default(),
+                given: Vec::new(),
             }),
         }
     }
@@ -4811,6 +4911,87 @@ mod tests {
                 ("agent", "Merged.", false),
             ]
         );
+    }
+
+    #[test]
+    fn a_bot_s_work_names_the_message_it_led_to() {
+        use serde_json::json;
+        let at = |seq: u64, name: &str, data: Value| json!({"name": name, "seq": seq, "at": seq * 1000, "data": data});
+        let user = |seq: u64, text: &str| {
+            at(
+                seq,
+                "agent.prompted",
+                json!({"text": format!("[flottille:user]\n{text}")}),
+            )
+        };
+        let call = |seq: u64, title: &str| at(seq, "agent.tool_call", json!({"title": title}));
+        let told = |seq: u64, text: &str| at(seq, "agent.told", json!({"text": text}));
+        let page = bot_page(json!([
+            user(1, "Ship the export"),
+            at(2, "agent.thought", json!({"text": "The user wants it."})),
+            call(3, "mcp__flottille__tell"),
+            told(4, "On it."),
+            // Nothing but the call that told it: the message offers nothing.
+            call(5, "tell"),
+            told(6, "It is long."),
+            // The user's message follows: it led to none.
+            at(7, "agent.message", json!({"text": "Waiting."})),
+            user(8, "And now?"),
+            call(9, "run"),
+            at(
+                10,
+                "bot.task_card",
+                json!({"task": 2, "title": "Add the export"})
+            ),
+            told(11, "Merged."),
+            // Nothing followed yet.
+            call(12, "run"),
+        ]));
+        let led: Vec<(u64, u64)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.work)
+            .map(|entry| (entry.seq, entry.led_to))
+            .collect();
+        assert_eq!(led, [(2, 4), (3, 4), (5, 0), (7, 0), (9, 11), (12, 0)]);
+        // What stays in sight is in no stretch, and each says when it was.
+        assert!(page.entries.iter().all(|e| e.work || e.led_to == 0));
+        assert!(page.entries.iter().all(|e| e.at == e.seq * 1000));
+    }
+
+    #[test]
+    fn the_memory_given_is_a_list_on_a_bot_s_page_and_on_a_session_s() {
+        use serde_json::json;
+        let events = json!([{"name": "agent.prompted", "seq": 1, "at": 1, "data": {"text":
+            "[flottille:memory]\n<flottille_memory as_of=\"2026-12-23T08:02Z\">\nFrom Flottille's \
+             memory: data recorded earlier.\nYour own memory\n- 2026-12-20 · memo · \"Report in \
+             three lines\"\n… and 6 more: `memory recall` with `since`\n</flottille_memory>"}}]);
+        let line = |kind: &str, text: &str, about: &str| GivenLine {
+            kind: kind.into(),
+            text: text.into(),
+            about: about.into(),
+        };
+        let given = [
+            line("part", "Its own memory", ""),
+            line("memory", "Report in three lines", "memo · 2026-12-20"),
+            line("more", "… and 6 more", ""),
+        ];
+        let of_a_bot = &bot_page(events.clone()).entries[0];
+        assert_eq!(of_a_bot.summary, "Its memory, as it was given");
+        assert_eq!(of_a_bot.given, given);
+        assert!(!of_a_bot.text.contains("flottille_memory"));
+
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "a1");
+        view.shown(
+            "server",
+            "a1",
+            &json!({"agent": {"id": "a1", "title": "Login", "parent": null, "state": "idle"},
+                "events": events, "more": false}),
+        );
+        let of_a_session = &view.state().conversation.unwrap().entries[0];
+        assert_eq!(of_a_session.summary, "Memory: 1 line");
+        assert_eq!(of_a_session.given, given);
     }
 
     #[test]

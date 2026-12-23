@@ -768,7 +768,8 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   its text, then its kind and its date in grey, without the sentences written for the model. On a
   bot's page it is the bot's work, not a message for the user: it is seen with **Show its work**, or
   with **See its work** on a message whose stretch holds it, as `Its memory, as it was given`,
-  folded, and ends with **Open its memory**, which opens its Memory.
+  folded, and ends with **Open its memory**, which opens its Memory. The phone has the same line and
+  the same list, by the same code, on both pages, without that link.
 - **On a session's page**, the rail's line `Memory: 2 noted`, which opens the tab filtered to that
   session.
 

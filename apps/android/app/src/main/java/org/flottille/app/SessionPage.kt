@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -95,14 +96,20 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -134,6 +141,7 @@ import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.FileLink
+import org.flottille.core.GivenLine
 import org.flottille.core.MachineState
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Phone
@@ -165,24 +173,30 @@ private sealed interface Block {
     val id: String
     val key: String
 
-    /** A bot's work ([Entry.work]): drawn only with its "Show its work" on. */
+    /** A bot's work ([Entry.work]): drawn only with its "Show its work" on, or from the message it led to. */
     val work: Boolean
+
+    /** The message this work led to ([Entry.ledTo]). */
+    val ledTo: Long
 
     data class Message(val entry: Entry, override val id: String) : Block {
         override val key get() = "m:$id"
         override val work get() = entry.work
+        override val ledTo get() = entry.ledTo
     }
 
     /** Something Flottille sent the agent (a subscription's news, a child's report…): one line, its body folded. */
     data class Delivery(val entry: Entry, override val id: String) : Block {
         override val key get() = "d:$id"
         override val work get() = entry.work
+        override val ledTo get() = entry.ledTo
     }
 
     data class Steps(val steps: List<Entry>) : Block {
         override val id get() = "${steps.first().seq}"
         override val key get() = "s:$id"
         override val work get() = steps.all { it.work }
+        override val ledTo get() = steps.last().ledTo
     }
 }
 
@@ -210,12 +224,27 @@ private fun toLines(entries: List<Entry>): List<Block> {
     return out
 }
 
-/** A row of the conversation's list: a line of it, a request asked in it, or the record of one answered. */
+/**
+ * The time that stands over each message of a bot's page, by its line's key: [between] says it from
+ * when the message before (its or the user's) and it were said, null when they are close.
+ */
+private fun timesOver(lines: List<Block>, between: (Long, Long) -> String?): Map<String, String> =
+    lines.filterIsInstance<Block.Message>()
+        .filter { !it.work && (it.entry.kind == "user" || it.entry.kind == "agent") }
+        .zipWithNext { before, message -> between(before.entry.at, message.entry.at)?.let { message.key to it } }
+        .filterNotNull()
+        .toMap()
+
+/** A row of the conversation's list: a line of it, the time over one, a request asked in it, or the record of one answered. */
 private sealed interface Item {
     val key: String
 
     data class Line(val block: Block) : Item {
         override val key get() = "m-${block.key}"
+    }
+
+    data class Time(val said: String, val over: String) : Item {
+        override val key get() = "t-$over"
     }
 
     data class Asked(val request: Request) : Item {
@@ -527,7 +556,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -595,6 +624,7 @@ fun SessionPage(
                     onToast = onToast,
                     waiting = requests.size + asks.size,
                     toBot = bot != null,
+                    placeholder = if (bot != null) "Write to ${bot.name}…" else "Write to the agent",
                     // The asks whose card is in sight as the message is sent, which it answers (#2219).
                     inSight = {
                         val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
@@ -903,6 +933,15 @@ private fun LazyListState.short(margin: Float): Boolean {
     return !canScrollForward && first.index == 0 && first.offset > -margin
 }
 
+/** Whether the rows above the list's top are no more than those in sight, as the window counts them. */
+private fun LazyListState.nearTop(): Boolean {
+    val shown = layoutInfo.visibleItemsInfo
+    return shown.isNotEmpty() && shown.first().index <= shown.size
+}
+
+/** The key of the list's first item, which says earlier messages remain. */
+private const val EARLIER = "earlier"
+
 @Composable
 private fun ConversationList(
     phone: Phone,
@@ -910,6 +949,8 @@ private fun ConversationList(
     page: Conversation,
     /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
     showWork: Boolean,
+    zone: ZoneId,
+    now: Long,
     opening: Opening,
     requests: List<Request>,
     records: List<Pair<Request, Boolean>>,
@@ -923,17 +964,27 @@ private fun ConversationList(
     val scope = rememberCoroutineScope()
     // Every line, hidden ones too: what names a line and where a request sits never change with the switch.
     val every = toLines(page.entries)
-    val lines = every.filter { showWork || !it.work }
+    // The messages whose work the user asked to see, each stretch on its own fold (#2344).
+    val opened = remember(key) { mutableStateListOf<Long>() }
+    val offers = remember(page.entries) { page.entries.map { it.ledTo }.filter { it != 0L }.toSet() }
+    fun drawn(line: Block) = showWork || !line.work || line.ledTo in opened
+    val lines = every.filter(::drawn)
+    // Time separates a bot's messages, on this phone's clock.
+    val twelve = !android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val times = remember(page.entries, page.bot, today, zone, twelve) {
+        if (page.bot) timesOver(every) { before, at -> phone.timeBetween(before, at, now, zone, twelve) } else emptyMap()
+    }
     // It opens on its end: the last line, or the last request after it.
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = lines.size + requests.size)
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = lines.size + times.size + requests.size)
     // What was there when the page opened is simply there; what arrives after unfolds and fades in.
-    val initial = remember(key) { (lines.map { "m-${it.key}" } + requests.map { "r-${it.number}" }).toMutableSet() }
+    val initial = remember(key) { (lines.map { "m-${it.key}" } + times.keys.map { "t-$it" } + requests.map { "r-${it.number}" }).toMutableSet() }
     val appeared = remember(key) { mutableStateListOf<String>() }
     // A line that left (a bot's work hidden) unfolds again when it comes back.
-    val drawn = lines.map { "m-${it.key}" }.toSet()
-    LaunchedEffect(drawn) {
-        initial.retainAll { !it.startsWith("m-") || it in drawn }
-        appeared.retainAll { !it.startsWith("m-") || it in drawn }
+    val inSight = lines.map { "m-${it.key}" }.toSet()
+    LaunchedEffect(inSight) {
+        initial.retainAll { !it.startsWith("m-") || it in inSight }
+        appeared.retainAll { !it.startsWith("m-") || it in inSight }
     }
     val unfolded = remember(key) { mutableStateListOf<String>() }
     // A request sits after the line that was the last when it came, its record once answered too.
@@ -948,7 +999,8 @@ private fun ConversationList(
         }
         asked(null)
         for (line in every) {
-            if (showWork || !line.work) add(Item.Line(line))
+            times[line.key]?.let { add(Item.Time(it, line.key)) }
+            if (drawn(line)) add(Item.Line(line))
             asked(line.key)
         }
     }
@@ -969,6 +1021,30 @@ private fun ConversationList(
         }.collect { (count, more, last) ->
             if (following && more && !dragged && count > 0) state.scrollToItem(count - 1, last?.second ?: 0)
         }
+    }
+    // See its work, or Hide its work, on the message [told]: what led to it unfolds above it, or folds
+    // away. Its end is not followed meanwhile: what the user reads is where the work starts.
+    var seeing by remember(key) { mutableStateOf<Long?>(null) }
+    val toggleWork: (Long) -> Unit = { told ->
+        if (told in opened) {
+            opened -= told
+        } else {
+            opened += told
+            following = false
+            seeing = told
+        }
+    }
+    val current by rememberUpdatedState(rows)
+    LaunchedEffect(seeing) {
+        val told = seeing ?: return@LaunchedEffect
+        // Once its work is laid out: the list keeps what is at its top in place, so work that starts
+        // above it would unfold out of sight.
+        withFrameNanos { }
+        val at = current.indexOfFirst { it is Item.Line && it.block.ledTo == told } + 1
+        if (at > 0 && state.layoutInfo.visibleItemsInfo.none { it.index == at }) state.animateScrollToItem(at)
+        delay(Motion.ENTER.toLong())
+        if (!state.canScrollForward) following = true
+        seeing = null
     }
     // One page of earlier messages is asked at a time, and the page says so when it takes time.
     var asking by remember(key) { mutableStateOf(false) }
@@ -995,8 +1071,8 @@ private fun ConversationList(
             long = true
         }
     }
-    // While what it shows does not fill it, the page asks for the messages before by itself, never
-    // twice from the same (#2334).
+    // While what it shows does not fill it (#2334), and as the user scrolls near its top (#2344), the
+    // page asks for the messages before by itself, never twice from the same.
     val oldest = page.entries.firstOrNull()?.seq
     val askedFrom = remember(key) { arrayOf<Any?>(Unit) }
     var filling by remember(key) { mutableStateOf(true) }
@@ -1005,8 +1081,8 @@ private fun ConversationList(
         if (!page.more || asking) return@LaunchedEffect
         // Once what came is laid out.
         withFrameNanos { }
-        snapshotFlow { state.short(margin) }.collect { short ->
-            filling = short && askedFrom[0] != oldest
+        snapshotFlow { state.short(margin) || (!following && state.nearTop()) }.collect { wanted ->
+            filling = wanted && askedFrom[0] != oldest
             if (filling) {
                 askedFrom[0] = oldest
                 older()
@@ -1019,11 +1095,22 @@ private fun ConversationList(
     if (page.more) fromEnd[0] = true
     val filled = remember(key) { mutableSetOf<String>() }
     val before = remember(key) { arrayOf(oldest) }
-    val grew = fromEnd[0] && following && before[0] != oldest
-    if (grew) filled += lines.map { "m-${it.key}" }.filter { it !in initial && it !in appeared }
+    val grew = fromEnd[0] && before[0] != oldest
+    if (grew) filled += rows.map { it.key }.filter { it !in initial && it !in appeared }
     SideEffect {
         before[0] = oldest
-        if (grew) state.requestScrollToItem(rows.size)
+        if (!grew) return@SideEffect
+        if (following) {
+            state.requestScrollToItem(rows.size)
+            return@SideEffect
+        }
+        // The list keeps the item at its top in place: at its very top that is what says earlier ones
+        // remain, and the message under it, which the user reads, would go down.
+        val shown = state.layoutInfo.visibleItemsInfo
+        if (shown.firstOrNull()?.key != EARLIER) return@SideEffect
+        val reading = shown.getOrNull(1) ?: return@SideEffect
+        val at = rows.indexOfFirst { it.key == reading.key } + 1
+        if (at > 0) state.requestScrollToItem(at, -reading.offset)
     }
     // What arrived while the user read above: said by an affordance that brings them down.
     val last = lines.lastOrNull()?.key
@@ -1038,7 +1125,7 @@ private fun ConversationList(
             contentPadding = PaddingValues(start = Space.Lg, end = Space.Lg, top = Space.Sm, bottom = Space.Lg),
             verticalArrangement = Arrangement.spacedBy(Space.Sm, if (fromEnd[0]) Alignment.Bottom else Alignment.Top),
         ) {
-            item(key = "earlier") {
+            item(key = EARLIER) {
                 AnimatedVisibility(
                     visible = page.more && asking && long,
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
@@ -1051,7 +1138,9 @@ private fun ConversationList(
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
                 ) {
-                    FButton("Earlier messages", older, kind = ButtonKind.Secondary, modifier = Modifier.fillMaxWidth().testTag("earlier"))
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        FButton("Earlier messages", older, kind = ButtonKind.Ghost, modifier = Modifier.testTag("earlier"))
+                    }
                 }
             }
             items(rows, key = { it.key }) { row ->
@@ -1075,12 +1164,19 @@ private fun ConversationList(
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
-                                    else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
+                                    else -> {
+                                        val told = line.entry.seq
+                                        val offered = if (showWork || told !in offers) null else {
+                                            MenuEntry(if (told in opened) HIDE_ITS_WORK else SEE_ITS_WORK) { toggleWork(told) }
+                                        }
+                                        MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, offered)
+                                    }
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
                                 is Block.Steps -> StepsView(line.steps, open, toggle)
                             }
                         }
+                        is Item.Time -> TimeLine(row.said)
                         is Item.Asked -> requestCard(row.request, Modifier)
                         is Item.Record -> RequestRecord(row.request, row.allowed)
                     }
@@ -1115,7 +1211,22 @@ private fun ConversationList(
     }
 }
 
-/** A message, in Markdown: the user's in a bubble on the right, the agent's on the page. */
+/** The time that stands between two messages of a bot's page: small, quiet, centred, alone. */
+@Composable
+private fun TimeLine(said: String) {
+    val palette = LocalPalette.current
+    Box(Modifier.fillMaxWidth().padding(vertical = Space.Xs), contentAlignment = Alignment.Center) {
+        // Today's becomes yesterday's.
+        Crossfade(targetState = said, animationSpec = Motion.spec(Motion.HOVER), label = "time") {
+            Label(it, style = Type.Small, color = palette.faint)
+        }
+    }
+}
+
+/**
+ * A message, in Markdown: the user's in a bubble on the right, the agent's on the page. [offered] is
+ * what a long press offers of its own beside the selection's menu, and a screen reader as an action.
+ */
 @Composable
 private fun MessageView(
     phone: Phone,
@@ -1125,6 +1236,7 @@ private fun MessageView(
     opening: Opening,
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
+    offered: MenuEntry?,
 ) {
     val palette = LocalPalette.current
     // A link of the message opens as a link card's Open: the machine's own through a tunnel, a page
@@ -1139,7 +1251,10 @@ private fun MessageView(
     }
     val quote = onQuote?.let { add -> { passage: String -> add(entry, passage) } }
     if (entry.kind != "user") {
-        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file, quote)
+        val actions = if (offered == null) Modifier else Modifier.semantics {
+            customActions = listOf(CustomAccessibilityAction(offered.title) { offered.action(); true })
+        }
+        Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id").then(actions), onCopied, onLink, entry.files, opening.file, quote, offered)
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1276,7 +1391,9 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
         else -> entry.delivery
     }
     Column(Modifier.fillMaxWidth()) {
-        Label("Delivery · $what", style = Type.Small, color = palette.faint, modifier = Modifier.padding(start = Space.Xs, bottom = Space.Xs))
+        // The line of the memory given says itself what it is.
+        val memory = entry.given.isNotEmpty()
+        if (!memory) Label("Delivery · $what", style = Type.Small, color = palette.faint, modifier = Modifier.padding(start = Space.Xs, bottom = Space.Xs))
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1294,7 +1411,7 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(icon, palette.faint, size = 13.dp)
-                Label(entry.delivery, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.mute)
+                if (!memory) Label(entry.delivery, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.mute)
                 BasicText(
                     entry.summary.ifEmpty { entry.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() },
                     style = Type.Label.copy(color = palette.mute),
@@ -1309,12 +1426,35 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
-                Label(
-                    entry.text,
-                    style = Type.Label.copy(lineHeight = 19.sp),
-                    color = palette.mute,
-                    modifier = Modifier.padding(start = 36.dp, end = Space.Md, bottom = 10.dp).testTag("delivery-body:$id"),
-                )
+                val body = Modifier.padding(start = 36.dp, end = Space.Md, bottom = 10.dp).testTag("delivery-body:$id")
+                if (memory) {
+                    GivenList(entry.given, body)
+                } else {
+                    Label(entry.text, style = Type.Label.copy(lineHeight = 19.sp), color = palette.mute, modifier = body)
+                }
+            }
+        }
+    }
+}
+
+/** The memory an agent was given, as the window lists it: each part's heading, its memories under it, their kind and date in grey. */
+@Composable
+private fun GivenList(lines: List<GivenLine>, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val style = Type.Label.copy(lineHeight = 19.sp)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        lines.forEach { line ->
+            when (line.kind) {
+                "part" -> Label(line.text, style = style.copy(fontWeight = FontWeight.SemiBold), color = palette.mute, modifier = Modifier.padding(top = Space.Xs))
+                "more" -> Label(line.text, style = style, color = palette.faint, modifier = Modifier.padding(start = Space.Lg))
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+                    Label("•", style = style, color = palette.faint)
+                    val said = buildAnnotatedString {
+                        append(line.text)
+                        if (line.about.isNotEmpty()) withStyle(SpanStyle(color = palette.faint)) { append("  ${line.about}") }
+                    }
+                    BasicText(said, style = style.copy(color = palette.text))
+                }
             }
         }
     }
@@ -1510,6 +1650,7 @@ private fun Composer(
     onToast: (String) -> Unit,
     waiting: Int,
     toBot: Boolean = false,
+    placeholder: String,
     inSight: () -> List<Long> = { emptyList() },
     onSent: (String) -> Unit = {},
 ) {
@@ -1576,7 +1717,7 @@ private fun Composer(
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
             IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
-            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes) }
+            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes, placeholder) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
                 if (stop) {
@@ -1645,7 +1786,7 @@ internal fun Spinner() {
  * answer typed right after it.
  */
 @Composable
-private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>) {
+private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>, placeholder: String) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
     val words = remember { FocusRequester() }
@@ -1673,7 +1814,9 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
                 .focusRequester(words),
             decorationBox = { field ->
                 Box {
-                    if (text.isEmpty() && quotes.none { !it.removed }) Label("Write to the agent", color = palette.faint)
+                    if (text.isEmpty() && quotes.none { !it.removed }) {
+                        BasicText(placeholder, style = Type.Body.copy(color = palette.faint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     field()
                 }
             },
