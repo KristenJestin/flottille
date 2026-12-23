@@ -549,3 +549,42 @@ fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
     let bea = made["bot"]["id"].as_str().unwrap().to_owned();
     eventually("the pc lists the new bot", || listed(&pc, &bea).is_some());
 }
+
+#[test]
+fn the_messages_of_a_bot_of_another_machine() {
+    let server_user = agent_user();
+    server_user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Hello from the **server**."}}},
+            {"say": "Greeted."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server_user);
+    add_app(&server.user);
+    server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello", "--json"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    let read = || json_of(pc.on("server", &["agent", "messages", "Ada", "--json"]));
+    eventually("its answer", || {
+        read()["messages"].as_array().unwrap().len() == 2
+    });
+
+    let page = read();
+    assert_eq!(page["messages"][0]["from"], "user", "{page}");
+    assert_eq!(page["messages"][0]["text"], "hello", "{page}");
+    assert_eq!(page["messages"][1]["from"], "agent", "{page}");
+    assert_eq!(
+        page["messages"][1]["text"], "Hello from the **server**.",
+        "{page}"
+    );
+}

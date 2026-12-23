@@ -3225,6 +3225,54 @@ impl Store {
         Ok(events)
     }
 
+    /// [`Store::agent_events_before`], for the messages of the conversation alone: every event is
+    /// there, in its place, but only those that hold words or say what became of them have their
+    /// data, a tool call its id and whether it is an update, and the others none (the outputs of
+    /// the tools are megabytes).
+    pub fn conversation_events_before(
+        &self,
+        agent: &str,
+        before: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.seq, e.at, e.name, CASE \
+             WHEN e.name IN ('agent.prompted', 'agent.message', 'agent.told', 'agent.asked', \
+             'agent.answered', 'delivery.withdrawn', 'delivery.given_back', \
+             'delivery.superseded') THEN e.data \
+             WHEN e.name = 'agent.tool_call' AND json_valid(e.data) THEN json_object(\
+             'id', json_extract(e.data, '$.id'), 'update', json(e.data -> '$.update')) \
+             ELSE '{}' END \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.seq < ?2 ORDER BY a.seq DESC LIMIT ?3",
+        )?;
+        // SQLite's integers are signed: a bound past them is every event.
+        let before = i64::try_from(before).unwrap_or(i64::MAX);
+        let rows = statement.query_map(params![agent, before, limit as u64], numbered_event_row)?;
+        let mut events = readable_events(rows)?;
+        events.reverse();
+        Ok(events)
+    }
+
+    /// The agent's last events of that name numbered before `before`, the newest first.
+    pub fn agent_events_named_before(
+        &self,
+        agent: &str,
+        name: &str,
+        before: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = ?2 AND a.seq < ?3 ORDER BY a.seq DESC LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![agent, name, before, limit as u64],
+            numbered_event_row,
+        )?;
+        readable_events(rows)
+    }
+
     /// The agent's last events of that name, the newest first.
     pub fn last_agent_events(&self, agent: &str, name: &str, limit: usize) -> Result<Vec<Event>> {
         let mut statement = self.connection.prepare_cached(

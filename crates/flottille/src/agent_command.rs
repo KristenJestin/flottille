@@ -102,6 +102,20 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// The last messages of a session or a bot, oldest first: what you wrote, what it answered or
+    /// told you, and what it asked you, never its steps
+    Messages {
+        /// Its id, or a bot's name
+        agent: String,
+        /// How many, 1000 at most (default: 20)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        last: Option<u32>,
+        /// The last ones before this event number: the page before
+        #[arg(long, value_name = "SEQ")]
+        before: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop a root agent and its tree, the deepest first
     Stop {
         agent: String,
@@ -420,6 +434,23 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                 println!("{page}");
             } else {
                 print!("{}", read_text(&page));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentAction::Messages {
+            agent,
+            last,
+            before,
+            json,
+        } => {
+            let page = Client::connect_or_start(paths)?.request(
+                "agent.messages",
+                serde_json::json!({"agent": agent, "last": last, "before": before}),
+            )?;
+            if json {
+                println!("{page}");
+            } else {
+                print!("{}", messages_text(&page));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -954,6 +985,37 @@ fn read_text(page: &Value) -> String {
     } else {
         out.push_str(&format!(
             "That is all for now; later, read on with `flottille agent read {id} --after {after}`.\n"
+        ));
+    }
+    out
+}
+
+/// The last messages of a conversation, each under who wrote it and when, and how to read the ones
+/// before.
+fn messages_text(page: &Value) -> String {
+    let messages = page["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    if messages.is_empty() {
+        return "No message.\n".into();
+    }
+    let mut out = String::new();
+    for message in messages {
+        let kind = match text(message, "kind") {
+            "message" => String::new(),
+            kind => format!(", {kind}"),
+        };
+        out.push_str(&format!(
+            "#{} {}{kind}, {}\n{}\n\n",
+            message["seq"],
+            text(message, "from"),
+            crate::session_read::shown_date(message["at"].as_u64().unwrap_or_default()),
+            text(message, "text"),
+        ));
+    }
+    if page["more"] == true {
+        out.push_str(&format!(
+            "Older ones: flottille agent messages {} --before {}\n",
+            text(page, "agent"),
+            messages[0]["seq"]
         ));
     }
     out

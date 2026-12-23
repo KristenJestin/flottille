@@ -13,6 +13,8 @@ mod about;
 mod account_folders;
 #[path = "../agent_actions.rs"]
 mod agent_actions;
+#[path = "../agent_messages.rs"]
+mod agent_messages;
 #[path = "../agent_runs_on.rs"]
 mod agent_runs_on;
 #[path = "../agents.rs"]

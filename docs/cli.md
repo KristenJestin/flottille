@@ -1484,6 +1484,35 @@ Build the login page
 That is all for now; later, read on with `flottille agent read bd7ed8152969 --after 19`.
 ```
 
+### `flottille agent messages <agent>`
+
+The last messages of a session or of a bot, oldest first, as the window shows them with **Show its
+work** off: what you wrote, what it answered (a bot: what it told you), what it asked you and what
+you answered; never its steps. `<agent>` is an id, or a bot's name; with `--machine`, one of that
+machine. `--last <n>` says how many (20 when left out, 1000 at most), `--before <seq>` gives the last
+ones before that number: the page before.
+
+`--json` prints `agent.messages` (`docs/protocol.md`): `{"agent", "messages", "more"}`, each message
+`{"seq", "at", "from", "kind", "text"}`: `from` is `user`, `agent`, or the name of the bot or the
+session that wrote; `kind` is `message`, `question` or `answer`; `text` is whole, in Markdown,
+masked. `more` says whether older ones remain.
+
+A program that follows a conversation reads it once, then watches (`flottille watch`):
+`agent.told` (a bot told you something), `agent.asked` (a question, `to` `user`) and
+`agent.prompted` (your message reached it) say a new one; a session's answer comes in pieces
+(`agent.message`) and is whole at `agent.turn_ended`.
+
+```
+$ flottille agent messages Ada --last 2
+#38 user, 2026-12-23T09:12:04Z
+Is the export merged?
+
+#41 agent, 2026-12-23T09:12:31Z
+The export is **merged**.
+
+Older ones: flottille agent messages 5d2c0f1a9b3e --before 38
+```
+
 ### `flottille agent show <agent>`
 
 The agent, and its conversation in full as events (`docs/events.md`): the agent's state and
