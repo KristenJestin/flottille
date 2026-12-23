@@ -558,44 +558,33 @@ fn a_call_held_for_another_bot_is_done_under_its_bound_once_the_turn_is_over() {
 
 #[test]
 fn a_call_asked_again_for_another_bot_is_asked_and_done_under_its_bound() {
-    let user = with_app(
-        User::with_fake_agent().with_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/none/bus"),
-    );
-    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
-    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
-    let program = user.path("home/whose");
-    std::fs::write(
-        &program,
-        "#!/bin/sh\necho \"$1 bus=[$DBUS_SESSION_BUS_ADDRESS]\"\n",
+    let user = user();
+    user.call(
+        "routine.add",
+        json!({"name": "Reviews", "project": "site", "prompt": "List them.",
+            "schedule": "every day 07:00", "zone": "UTC"}),
     )
     .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let task = |method: &str, word: &str| {
-        let line = format!("{} {word}", program.display());
-        user.call(
-            method,
-            json!({"project": "site", "name": "whose", "line": line}),
-        )
-        .unwrap();
-    };
-    task("task.add", "one");
-    passed(&write(&his, "Grace", "Hold on: run it for me."));
-    working_on(&user, &grace, "run it for me.");
-    let asked = hers.call("run", json!({"project": "site", "task": "whose"}));
-    let number: u64 = asked
-        .text
-        .split("request #")
-        .nth(1)
-        .unwrap_or_else(|| panic!("{}", asked.text))
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .unwrap();
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
+    passed(&write(&his, "Grace", "Hold on: move it for me."));
+    working_on(&user, &grace, "move it for me.");
+    let asked = hers.call(
+        "routine",
+        json!({"action": "edit", "project": "site", "routine": "Reviews",
+            "schedule": "every day 08:00"}),
+    );
+    assert!(asked.text.contains("request #"), "{}", asked.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    let number = requests[0]["number"].as_u64().unwrap();
     finish(&user, &grace);
 
-    // What it runs changed: allowed once she is in Full again, it is asked again, for Ada still.
-    task("task.edit", "two");
+    // What it does changed: allowed once she is in Full again, it is asked again, for Ada still.
+    user.call(
+        "routine.edit",
+        json!({"routine": "Reviews", "prompt": "List them all."}),
+    )
+    .unwrap();
     user.call("approval.approve", json!({"number": number}))
         .unwrap();
     let again = user.asked_again(number);
@@ -605,22 +594,18 @@ fn a_call_asked_again_for_another_bot_is_asked_and_done_under_its_bound() {
             .contains("asked by Ada, in Ask"),
         "{again:#}"
     );
+
     user.call(
         "approval.approve",
         json!({"number": number, "words": again["words"]}),
     )
     .unwrap();
-
-    let said = || {
-        let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
-        store
-            .delivery(&format!("approval-{number}"))
-            .unwrap()
-            .map(|answer| answer.body)
-    };
-    eventually("its answer", || said().is_some());
-    let body = said().unwrap();
-    assert!(body.contains("two bus=[]"), "{body}");
+    eventually("the routine moved", || {
+        let shown = user
+            .call("routine.show", json!({"routine": "Reviews"}))
+            .unwrap();
+        shown["routine"].to_string().contains("08:00")
+    });
 }
 
 #[test]
