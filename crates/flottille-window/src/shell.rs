@@ -6682,9 +6682,17 @@ impl Shell {
                 project,
                 name,
                 warned,
-            } => self.workspace_answered(&project, &name, None, warned.as_deref(), window, cx),
+                left,
+            } => {
+                let done = crate::session::Removed {
+                    warned: warned.as_deref(),
+                    left: left.as_deref(),
+                };
+                self.workspace_answered(&project, &name, None, done, window, cx)
+            }
             Outcome::WorkspaceRefused { project, name, why } => {
-                self.workspace_answered(&project, &name, Some(&why), None, window, cx)
+                let done = crate::session::Removed::default();
+                self.workspace_answered(&project, &name, Some(&why), done, window, cx)
             }
         }
     }
@@ -6868,7 +6876,7 @@ impl Shell {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6885,11 +6893,11 @@ impl Shell {
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
-            block.update(cx, |block, cx| block.answered(refused, warned, cx));
+            block.update(cx, |block, cx| block.answered(refused, done, cx));
         } else if let Some(page) = self.session_page.clone() {
             // A removal asked from the session's rail.
             page.update(cx, |page, cx| {
-                page.removal_answered(project, name, refused, warned, cx)
+                page.removal_answered(project, name, refused, done, cx)
             });
         }
     }
@@ -6984,6 +6992,7 @@ impl Shell {
             made: Vec::new(),
             preparation: Preparation::Ready,
             teardown: Vec::new(),
+            waits_for_disk: false,
             sessions: read
                 .sessions_in(&name, &None)
                 .filter(|s| !s.ended)
@@ -7015,6 +7024,7 @@ impl Shell {
                 made: workspace.made.clone(),
                 preparation: workspace.preparation.clone(),
                 teardown: workspace.teardown.clone(),
+                waits_for_disk: workspace.waits_for_disk,
                 sessions: read
                     .sessions_in(&name, &place)
                     .filter(|s| !s.ended)

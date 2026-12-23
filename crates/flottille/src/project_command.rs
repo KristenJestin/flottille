@@ -469,8 +469,9 @@ fn removed_text(removed: &Value) -> String {
     }
     for workspace in entries(&removed["workspaces"]["removed"]) {
         out.push_str(&format!(
-            "Removed the workspace {}.\n",
-            text(&workspace, "name")
+            "Removed the workspace {}.{}\n",
+            text(&workspace, "name"),
+            crate::workspaces::left_said(&workspace).unwrap_or_default()
         ));
     }
     let kept = entries(&removed["workspaces"]["kept"]);

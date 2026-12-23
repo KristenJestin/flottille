@@ -1328,8 +1328,8 @@ local child's work; nothing moves your branch.*
   the next start: the folder takes its name back, and the removal is done again. Before each try it
   is looked at: with something put in it since it was renamed (a terminal still open there), by its date or
   by a name that did not come with it, it stays
-  under that name and the user is told the same way. While its disk is not mounted (its parent folder is
-  not there, or is on another disk than it was), it waits, and goes on once the disk is back. A look that
+  under that name and the user is told the same way. While its disk is not mounted (neither it nor its
+  parent folder is there, or that one is on another disk than it was), it waits, a launch refused meanwhile too, and goes on once the disk is back. A look that
   fails (git cannot run, the disk stalls) finds nothing: it is done again after 10 s, then each time later,
   up to 10 min. The user is told once of what waits. So does one left by 0.7.3 or before, which
   kept no more than its path. Two launches of a new project at once make it once: the second takes the

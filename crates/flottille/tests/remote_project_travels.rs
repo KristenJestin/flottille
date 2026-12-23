@@ -817,6 +817,52 @@ fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
 }
 
 #[test]
+fn a_launch_refused_while_its_disk_is_away_keeps_its_project_until_it_is_back() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let request = held_there(&pc, &server, "ask", "Refused");
+    unmounted(&server);
+
+    server
+        .user
+        .call("approval.deny", json!({"number": request["number"]}))
+        .unwrap();
+
+    eventually("the user told", || !told_waits(&server, "app").is_empty());
+    assert_eq!(names(&server), ["app"]);
+
+    mounted(&server);
+
+    eventually("the project removed", || names(&server).is_empty());
+    eventually("its folder deleted", || made_there(&server).is_empty());
+    assert_eq!(told_waits(&server, "app").len(), 1);
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_left_folder_that_is_there_is_deleted_whatever_its_disk_says() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let (left, locked) = left_undeleted(&pc, &server);
+    crate::remote_deliveries::off(&server);
+    writable(&locked, true);
+    // As a network folder: another number and another folder at each mount.
+    let kept = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE left_folders SET made = json_set(made, '$.disk.device', 1, '$.disk.inode', 1)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("its folder deleted", || !left.exists());
+    assert_eq!(told_waits(&server, "app"), [""; 0]);
+}
+
+#[test]
 fn a_folder_left_to_delete_waits_for_its_disk_over_restarts_and_is_said_once() {
     let (_hub, pc, server) = pc_and_server(server_user(None), None);
     signed_in_there(&pc);

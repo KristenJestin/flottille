@@ -2450,6 +2450,7 @@ impl Store {
             steps,
             teardown: serde_json::from_str(&teardown)?,
             ticket,
+            waits_for_disk: false,
         })
     }
 
@@ -2727,23 +2728,25 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a workspace and moves the agent that worked in it to the project's `folder`
+    /// Forgets the workspace, when one is given, and moves the agent that worked in it to the project's `folder`
     /// (`main`), its instructions now saying so, with their events, in one transaction: the agent
     /// is never left in a workspace that is gone. The pending requests the agent made are
     /// cancelled in it (`why`): they were asked in the workspace, and would otherwise be performed
     /// in `main`. The events, then the requests cancelled.
-    pub fn remove_workspace_moving(
+    pub fn move_to_main(
         &mut self,
-        workspace: i64,
+        workspace: Option<i64>,
         agent: &str,
         folder: &Path,
         instructions: &str,
-        events: [(&str, Value); 2],
+        events: Vec<(&str, Value)>,
         why: &str,
     ) -> Result<(Vec<Event>, Vec<Request>)> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
-        forget_launches_workspace(&transaction, workspace)?;
+        if let Some(workspace) = workspace {
+            transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
+            forget_launches_workspace(&transaction, workspace)?;
+        }
         transaction.execute(
             "UPDATE agents SET workspace = NULL, folder = ?2, instructions = ?3, updated_at = ?4 \
              WHERE id = ?1",
@@ -9767,6 +9770,7 @@ mod tests {
             ],
             teardown: Vec::new(),
             ticket: None,
+            waits_for_disk: false,
         }
     }
 

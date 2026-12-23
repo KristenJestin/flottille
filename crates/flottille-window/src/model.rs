@@ -499,6 +499,8 @@ pub struct Workspace {
     pub made: Vec<SetupLine>,
     /// Its teardown steps, which its removal's confirmation offers.
     pub teardown: Vec<crate::teardown::TeardownBox>,
+    /// Its removal waits for its disk, which is not mounted.
+    pub waits_for_disk: bool,
 }
 
 /// One step of a workspace's preparation, as its place lists it: "Run `pnpm install`".
@@ -663,6 +665,7 @@ impl Workspace {
             total_ms,
             made: if ready { made(record) } else { Vec::new() },
             teardown: crate::teardown::TeardownBox::of(&record.teardown),
+            waits_for_disk: record.waits_for_disk,
         }
     }
 }

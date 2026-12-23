@@ -447,6 +447,9 @@ pub struct Daemon {
     /// Those of `preparing` held by a removal: nothing starts in them until they are gone, and a
     /// refusal says they are being removed.
     pub removing_workspaces: Lock<HashSet<i64>>,
+    /// Those of `removing_workspaces` whose removal waits for a disk that is not mounted: a removal
+    /// asked again takes one from here, and ends the wait.
+    pub waiting_removals: Lock<HashMap<i64, workspaces::Hold>>,
     /// When it started, in milliseconds since the Unix epoch: a removal asked before it may be
     /// said in the words of an older Flottille.
     pub started_at: u64,
@@ -694,6 +697,7 @@ impl Daemon {
             projects: Lock::named("projects", projects),
             preparing: Lock::named("preparing", HashSet::new()),
             removing_workspaces: Lock::named("removing_workspaces", HashSet::new()),
+            waiting_removals: Lock::named("waiting_removals", HashMap::new()),
             started_at: flottille_core::store::now_ms(),
             landing: tokio::sync::Mutex::new(()),
             making_projects: tokio::sync::Mutex::new(()),

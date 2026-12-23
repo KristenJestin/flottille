@@ -1089,6 +1089,11 @@ pub(crate) fn made(
     match found {
         Found::Here(_) => Ok(()),
         Found::Made { name, folder } => {
+            // There from now on: once it is not, its disk is not mounted (`taken_away`).
+            if let Some(parent) = folder.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot make {}: {error}", parent.display()))?;
+            }
             projects::make_travelled(daemon, name, folder, &asked.repositories, machine)
                 .map(|_| ())
                 .map_err(|failure| failure.message)
@@ -1190,8 +1195,10 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
 }
 
 /// [`unmake`], of the project `made`.
-async fn unmade(daemon: &Daemon, made: Made) {
+async fn unmade(daemon: &Arc<Daemon>, made: Made) {
     let (name, this) = (&made.project, &made.launch);
+    // Tried before its disk was back.
+    let mut workspace = made.workspace.filter(|_| made.told);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         // A launch being recorded in it finds it gone, or is seen here (`again`).
@@ -1212,6 +1219,24 @@ async fn unmade(daemon: &Daemon, made: Made) {
                 && matches!(other.state.as_str(), "held" | "accepted" | "started")
         }) {
             return;
+        }
+        // The folder it was made in is not there: its disk is not mounted. Its workspace, whose
+        // repositories are on it, is not removed either.
+        let at = made.folder.clone();
+        let disk = git::held::read_in(&made.folder, Class::Read, move || Disk::of(&at)).await;
+        if let (Ok(Ok(None)), Ok(id)) = (disk, flottille_core::agent::new_id()) {
+            // A name its folder does not have yet: `go_on` finds none, and does all again.
+            let left = made.folder.with_file_name(format!("{LEFT}{id}"));
+            wait_for_disk(daemon, &left, &made);
+            return;
+        }
+        // No other launch may start in the project: the workspace is this one's.
+        if let Some(id) = workspace.take()
+            && daemon
+                .read(|store| store.workspace_by_id(id))
+                .is_ok_and(|workspace| workspace.project == *name)
+        {
+            crate::launches::remove_workspace(daemon, id, None);
         }
         // Its workspace is forgotten before its branches are deleted: that ends first.
         let being_removed = || {
@@ -1352,16 +1377,15 @@ fn look_later(daemon: &Daemon, left: &Path, made: &Made, why: &str) {
     keep_waiting(daemon, left, made, &why);
 }
 
-/// Keeps `left`, the folder of `made`, until its disk is back. The user is told once.
+/// Keeps `left`, the record of `made`, until the disk of its folder is back. The user is told once.
 fn wait_for_disk(daemon: &Daemon, left: &Path, made: &Made) {
-    if made.told {
-        return;
-    }
     let why = format!(
-        "{} is on a disk that is not mounted: it is deleted once the disk is back",
-        left.display()
+        "it is on a disk that is not mounted: it is deleted once the disk is back ({})",
+        made.folder.parent().unwrap_or(&made.folder).display()
     );
-    eprintln!("flottille daemon: {why}");
+    if !made.told {
+        eprintln!("flottille daemon: {why}");
+    }
     keep_waiting(daemon, left, made.clone(), &why);
 }
 
@@ -1528,7 +1552,7 @@ fn no_object(objects: &Path) -> Result<Option<PathBuf>, String> {
     let hex = |name: &str| name.bytes().all(|byte| byte.is_ascii_hexdigit());
     for (name, path, kind) in entries(objects)? {
         let folder = name.to_string_lossy();
-        if folder.starts_with("tmp_") {
+        if kind.is_dir() && folder.starts_with("tmp_objdir") {
             continue;
         }
         let loose = folder.len() == 2 && hex(&folder);
@@ -1744,7 +1768,7 @@ pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
 /// Goes on with the removal of `made`, which a stop cut between the record of `left`, the name its
 /// folder was to take, and the look at it once renamed. The folder takes its name back, and all is
 /// done again; when the project was forgotten already, only the folder is left to do.
-async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
+async fn go_on(daemon: &Arc<Daemon>, left: Taken, made: Made) -> Result<(), String> {
     // No launch finds the project without its folder meanwhile.
     let making = daemon.making_projects.lock().await;
     let look_later = |why: &str| {
@@ -1752,6 +1776,7 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
         Ok(())
     };
     let there = match stands(&left, made.disk.as_ref()).await {
+        Ok(Presence::Away) if made.told => return Ok(()),
         Ok(Presence::Away) => {
             wait_for_disk(daemon, &left.0, &made);
             return Ok(());
@@ -1793,9 +1818,19 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     }
 }
 
+/// Whether `left` is there: its name is its own, so that one that is there is it, whatever its
+/// disk says.
 async fn stands(left: &Taken, disk: Option<&Disk>) -> Result<Presence, String> {
     let (at, disk) = (left.0.clone(), disk.cloned());
-    git::held::read_in(&left.0, Class::Read, move || presence(&at, disk.as_ref())).await?
+    git::held::read_in(
+        &left.0,
+        Class::Read,
+        move || match std::fs::symlink_metadata(&at) {
+            Ok(_) => Ok(Presence::There),
+            Err(_) => presence(&at, disk.as_ref()),
+        },
+    )
+    .await?
 }
 
 /// A folder left by a version that kept no more than its path: what was put in it since cannot be
@@ -1820,7 +1855,9 @@ async fn left_before(daemon: &Daemon, left: Taken) -> Result<(), String> {
 /// came are not looked at, only their names: git may still write some.
 async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     if stands(&left, made.disk.as_ref()).await? == Presence::Away {
-        wait_for_disk(daemon, &left.0, &made);
+        if !made.told {
+            wait_for_disk(daemon, &left.0, &made);
+        }
         return Ok(());
     }
     let of = left.0.clone();
@@ -1828,7 +1865,7 @@ async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), Str
     let looked = made.looked.ok_or("it was not looked at")?;
     let objects = objects_of(&of, &made.repositories);
     let put = git::held::read_in(root, Class::Work, move || {
-        if let Some(put) = crate::workspaces::written_since(&of, looked.at, &objects)? {
+        if let Some(put) = crate::workspaces::written_since(&of, looked.at, &objects, &[])? {
             return Ok(Some(put));
         }
         let mut names = BTreeSet::new();
@@ -1943,7 +1980,9 @@ mod tests {
         let objects = dir.path().join(".git/objects");
         assert_eq!(no_object(&objects), Ok(None));
 
-        for theirs in ["notes.txt", "pack/notes.txt", "info/notes.txt"] {
+        std::fs::create_dir(objects.join("tmp_objdir-incoming-1")).unwrap();
+        assert_eq!(no_object(&objects), Ok(None));
+        for theirs in ["notes.txt", "tmp_notes", "pack/notes.txt", "info/notes.txt"] {
             let theirs = objects.join(theirs);
             std::fs::write(&theirs, "").unwrap();
             assert_eq!(no_object(&objects), Ok(Some(theirs.clone())));

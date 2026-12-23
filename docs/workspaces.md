@@ -314,8 +314,14 @@ the inode is read too), nothing more is deleted, and
 it is told the same way. So is a folder that does not answer then (after 30 s; its workspace is let
 go) or is still being deleted after 30 min (it goes on, its workspace held until it ends). A folder whose
 parent is not there, or is on another disk than it was, is not taken for gone: its disk is not mounted, so
-the removal waits, its workspace held, which is told once, and goes on by itself when the disk is back.
-Another disk mounted in the folder counts as something put there. A command run that
+the removal waits, its workspace held, and goes on by itself when the disk is back. The user is told once
+(a notification: they alone can mount it), and the agent that asked too; one that removed its own workspace
+works in `main` from then on. **Removing it again ends the wait**, from the command line, the window or
+an agent, and so does removing its project: the workspace is forgotten as if its folder were gone, its branches are
+kept, and the answer says where its files stay if the disk comes back. A disk is known by its number or, that
+one changing with each mount, by the parent folder itself (its inode, and its creation date where the
+disk gives one). A folder there that is not the one the removal began with is kept, and said. A disk
+mounted in the folder since counts as something put there. A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:
 
