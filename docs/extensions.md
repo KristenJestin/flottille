@@ -1128,8 +1128,8 @@ Its cost in the agent's context is about one tool line:
   its first frame whatever its size, which the line says (`the first frame of an image`). The line
   says when an image was
   scaled, from what to what (`[an image scaled from 6.8 MB PNG to 1.4 MB JPEG, 2000×1400, is
-  attached]`), so the agent knows it does not see the full resolution. The image is kept as a message's picture is: a file in the agent's folder of images in
-  the data folder (`images/<agent>/`, gone with the agent's session as the pictures of its
+  attached; use its file <path>]`), so the agent knows it does not see the full resolution. The image is kept as a message's picture is: a file in the agent's folder of images in
+  the data folder (`images/<agent>/`, which `<path>` names and the agent reads again; gone with the agent's session as the pictures of its
   messages are), and its name in `pictures` of the call's `agent.tool_served` (`events.md`); never
   base64 in the store or in an event (what the agent's own provider reports of the call, which
   holds the bytes, is stripped of them before it becomes an event). The call's card in the window

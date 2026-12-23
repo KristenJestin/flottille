@@ -1470,3 +1470,30 @@ fn a_parent_s_denial_leaves_a_child_whose_login_expired_waiting_for_the_user() {
     .unwrap();
     prompted(&user, &["not needed for this task"]);
 }
+
+#[test]
+fn an_agent_reads_the_pictures_given_to_its_tree() {
+    let user = user();
+    let (_, lead) = lead(&user);
+    launch(&lead, "screens", "HANG on the screens");
+    let child = titled(&user, "screens");
+    let workspace = user
+        .call("workspace.show", json!({"project": "app", "name": "w"}))
+        .unwrap();
+    let folder = PathBuf::from(workspace["folder"].as_str().unwrap());
+    image::RgbImage::new(8, 8)
+        .save(folder.join("shot.png"))
+        .unwrap();
+    let read = |reader: &Mcp, path: &str| {
+        let (answer, images) = reader.call_with_images("fs_read", json!({"path": path}));
+        let text = ok(answer);
+        assert_eq!(images.len(), 1, "{text}");
+        text
+    };
+
+    for (reader, given) in [(&lead, &child), (&child, &lead)] {
+        let text = read(given, "shot.png");
+        let (_, file) = text.split_once("is attached; use its file ").unwrap();
+        read(reader, file.split_once(']').unwrap().0);
+    }
+}

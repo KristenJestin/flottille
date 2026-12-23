@@ -2135,6 +2135,53 @@ fn an_image_of_a_connection_result_reaches_the_agent() {
     );
 }
 
+/// What `fs_read` gives an agent of the file the line of an image it was given names.
+fn read_again(mcp: &Mcp, text: &str) -> Vec<(String, String)> {
+    let (_, file) = text
+        .split_once("is attached; use its file ")
+        .unwrap_or_else(|| panic!("no file named: {text}"));
+    let (answer, images) =
+        mcp.call_with_images("fs_read", json!({"path": file.split_once(']').unwrap().0}));
+    done(answer);
+    images
+}
+
+#[test]
+fn an_agent_reads_the_picture_its_tool_gave_it() {
+    // A connection's picture.
+    let user = user();
+    project(&user, "app");
+    let mut script = almanac();
+    script["answers"]["search"] = json!({"text": "a chart", "image": true});
+    connect(&user, "almanac", &script, json!({"search": "passes"}));
+    let (_, mcp) = session(&user, "app");
+    let (answer, images) = mcp.call_with_images(
+        "conn_almanac",
+        json!({"action": "search", "arguments": {"query": "a"}}),
+    );
+    assert_eq!(images.len(), 1, "{}", answer.text);
+    assert_eq!(read_again(&mcp, &done(answer)), images);
+}
+
+#[test]
+fn an_agent_reads_the_screenshot_its_browser_gave_it() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_navigate": "passes",
+            "browser_take_screenshot": "passes"}}),
+    )
+    .unwrap();
+    open_page(&mcp, None);
+    let (answer, images) = mcp.call_with_images(
+        "conn_browser",
+        json!({"action": "browser_take_screenshot", "arguments": {}}),
+    );
+    assert_eq!(images.len(), 1, "{}", answer.text);
+    assert_eq!(read_again(&mcp, &done(answer)), images);
+}
+
 #[test]
 fn an_image_past_the_cap_is_left_out_with_its_line() {
     let user = user();
@@ -2307,7 +2354,7 @@ fn a_scaled_image_says_its_original_and_final_size() {
     };
     assert!(
         text.contains(&format!(
-            "[an image scaled from {from} to {to}, 2000×1000, is attached]"
+            "[an image scaled from {from} to {to}, 2000×1000, is attached; use its file "
         )),
         "{text}"
     );

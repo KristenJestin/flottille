@@ -3836,6 +3836,14 @@ pub fn root_in(store: &Store, id: &str) -> String {
     id
 }
 
+/// Whether `other` is `agent` or an agent of the tree it is in, as [`Store::tree_agents`] reads it.
+pub fn of_its_tree(daemon: &Daemon, agent: &str, other: &str) -> bool {
+    agent == other
+        || daemon
+            .read(|store| store.tree_agents(&root_in(store, agent)))
+            .is_ok_and(|tree| tree.iter().any(|found| found.id == other))
+}
+
 /// Whether the agent's session is kept for `agent.resume`: a root that ended or failed (a failure
 /// rarely takes the agent's own session with it, and one that did fails again at its next start,
 /// but for a breach of the bare mode, which `resume_refusal` refuses)
