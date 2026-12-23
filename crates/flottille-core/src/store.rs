@@ -5182,6 +5182,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets what travelled `way` for `launch`, with `machine`.
+    pub fn forget_travels(&mut self, way: &str, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM travels WHERE way = ?1 AND machine = ?2 AND launch = ?3",
+            params![way, machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// What travelled `way` for `launch`, with `machine` or with any, by repository.
     pub fn travels(&self, way: &str, machine: Option<&str>, launch: &str) -> Result<Vec<Travel>> {
         let mut statement = self.connection.prepare_cached(

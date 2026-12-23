@@ -8,11 +8,14 @@ use crate::common::mcp::Mcp;
 use crate::remote_asks::offline;
 use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, passed};
-use crate::remote_bot_writes::{cut_the_next_call, store, was_cut};
+use crate::remote_bot_writes::{
+    asked, cut_the_next_call, hold_the_next_write, is_held, release, store, waiting_no_time,
+    was_cut,
+};
 use crate::remote_deliveries::{off, on, prompts_with, script};
 use crate::remote_launch::{
-    Machine, allowing, eventually, folder_of, id_in, launched, pair, pc_and_server, prompted,
-    sent_with, server_user, titled,
+    Machine, a_while, allowing, done, eventually, folder_of, id_in, launched, pair, pc_and_server,
+    prompted, refused, sent_with, server_user, titled,
 };
 
 use flottille_link::{Call, MachineMessage};
@@ -261,7 +264,7 @@ fn told(pc: &Machine) -> Vec<(String, bool)> {
         .iter()
         .filter(|entry| {
             let text = entry["text"].as_str().unwrap_or_default();
-            text.contains("is still in")
+            text.contains("is still in") || text.contains("was still in")
         })
         .map(|entry| {
             (
@@ -454,5 +457,240 @@ fn an_agent_on_a_machine_of_before_keeps_its_mode_until_it_is_updated() {
     std::fs::remove_file(&before).unwrap();
     again();
     eventually("the mode taken", || mode_of(&server, &child) == "ask");
+    eventually("the notice over", || notices(&pc) == (0, 1));
+}
+
+// A launch whose answer is lost is found again (#2282).
+
+/// A session of `pc` in `mode` whose next child starts on the server.
+fn launcher(pc: &Machine, server: &Machine, mode: &str) -> (String, Mcp) {
+    writes(server);
+    pc.wait_for_offer("server", 12);
+    pc.root(mode)
+}
+
+/// What a session of pc asks for a child on the server.
+fn on_server() -> Value {
+    json!({"kind": "child", "machine": "server", "title": "Prepare the export", "brief": BRIEF})
+}
+
+/// The child on the server `pc` knows, once it knows it started.
+fn found(pc: &Machine) -> String {
+    let started = || {
+        let known = store(pc).children_elsewhere().unwrap();
+        assert!(known.len() < 2, "started twice: {known:?}");
+        let (launch, _) = known.into_iter().next()?;
+        (asked(pc) == 0 && launch.state == "started").then(|| launch.agent.unwrap())
+    };
+    eventually("the launch known", || started().is_some());
+    started().unwrap()
+}
+
+/// How many launches `pc` holds, whatever became of them.
+fn launches(pc: &Machine) -> usize {
+    store(pc)
+        .launches("out", None, flottille_core::store::LaunchFilter::All)
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_launch_whose_answer_is_lost_is_answered_as_ever_and_takes_the_mode() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, mcp) = launcher(&pc, &server, "full");
+    cut_the_next_call(&server, "after");
+
+    let child = start_on(&mcp, "server");
+
+    assert!(was_cut(&server));
+    assert_eq!(titled(&server, "Prepare the export")["id"], child.as_str());
+    assert_eq!(found(&pc), child);
+    session_mode(&pc, &root, "ask");
+    eventually("the mode taken", || mode_of(&server, &child) == "ask");
+    pc.user.call("agent.stop", json!({"agent": root})).unwrap();
+    eventually("the child ended", || {
+        server.agent(&child)["state"] == "ended"
+    });
+}
+
+#[test]
+fn a_bot_s_launch_whose_answer_is_lost_takes_the_mode() {
+    let (_hub, pc, server) = machines();
+    writes(&server);
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    cut_the_next_call(&server, "after");
+
+    let child = start_in_site(&mcp);
+
+    assert!(was_cut(&server));
+    assert_eq!(found(&pc), child);
+    bot_mode(&pc, &ada, "ask");
+    eventually("the mode taken", || mode_of(&server, &child) == "ask");
+}
+
+#[test]
+fn a_launch_cut_while_it_starts_is_handed_later_with_the_mode_changed_meanwhile() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, mcp) = launcher(&pc, &server, "full");
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+
+    let answer = launched(&mcp, on_server());
+    let text = done(&answer);
+    assert!(text.contains("was cut before it answered"), "{text}");
+    session_mode(&pc, &root, "ask");
+    eventually("the launch under way", || is_held(&server));
+    release(&server);
+
+    let child = found(&pc);
+    eventually("the mode taken", || mode_of(&server, &child) == "ask");
+    prompted(&pc, "Its answer:");
+    prompted(&pc, "Launched");
+}
+
+#[test]
+fn a_launch_is_known_after_this_machine_restarts_before_it_is_recorded() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, mcp) = launcher(&pc, &server, "full");
+    hold_the_next_write(&server);
+    mcp.call_given_up("agent_launch", on_server(), || is_held(&server));
+
+    off(&pc);
+    offline(&server, "pc");
+    release(&server);
+    let there = titled(&server, "Prepare the export")["id"].clone();
+    on(&pc);
+
+    let child = found(&pc);
+    assert_eq!(there, child.as_str());
+    session_mode(&pc, &root, "ask");
+    eventually("the mode taken", || mode_of(&server, &child) == "ask");
+    pc.user.call("agent.stop", json!({"agent": root})).unwrap();
+    eventually("the child ended", || {
+        server.agent(&child)["state"] == "ended"
+    });
+}
+
+#[test]
+fn a_launch_cut_before_it_arrives_starts_nothing_and_can_be_made_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    cut_the_next_call(&server, "before");
+
+    let answer = launched(&mcp, on_server());
+
+    let text = refused(&answer);
+    assert!(text.contains("it was not done"), "{text}");
+    assert_eq!(asked(&pc), 0);
+    assert_eq!(launches(&pc), 0);
+    // The launch whose code came waits there for its place, and holds a slot for an hour.
+    pc.wait_for_offer("server", 11);
+    let child = start_on(&mcp, "server");
+    assert_eq!(found(&pc), child);
+    let started = server.agents();
+    let named = |agent: &&Value| agent["title"] == "Prepare the export";
+    assert_eq!(started.iter().filter(named).count(), 1);
+}
+
+#[test]
+fn a_held_launch_whose_answer_is_lost_waits_for_the_user_there_and_starts() {
+    // No judge on server: the launch is held for its user.
+    let (_hub, pc, server) = pc_and_server(server_user(None), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "auto");
+    cut_the_next_call(&server, "after");
+
+    let answer = launched(&mcp, on_server());
+
+    let text = done(&answer);
+    assert!(was_cut(&server));
+    assert!(text.contains("once allowed"), "{text}");
+    let (launch, _) = store(&pc).children_elsewhere().unwrap().remove(0);
+    assert_eq!(launch.state, "held");
+    let request = server.requests()[0]["number"].clone();
+    assert_eq!(launch.request, request.as_u64());
+    server
+        .user
+        .call("approval.approve", json!({"number": request}))
+        .unwrap();
+    assert_eq!(found(&pc), launch.agent.unwrap());
+}
+
+#[test]
+fn a_launch_lost_on_a_machine_of_before_is_said_to_be_checked() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    std::fs::write(server.user.path("no-tree-mode"), "").unwrap();
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    waiting_no_time(&pc);
+    done(&launched(&mcp, on_server()));
+    eventually("the launch under way", || is_held(&server));
+    // It keeps no answer of a launch: what it is asked next, it says never came.
+    off(&server);
+    release(&server);
+    rusqlite::Connection::open(server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute("DELETE FROM served_calls", [])
+        .unwrap();
+    on(&server);
+
+    prompted(&pc, "it may have been done");
+    assert_eq!(asked(&pc), 0);
+    assert_eq!(launches(&pc), 1);
+}
+
+#[test]
+fn a_notice_ends_with_its_machine_s_removal_saying_nothing_more_reaches_it() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, _mcp, child) = session(&pc, &server, "full");
+    off(&server);
+    offline(&pc, "server");
+    session_mode(&pc, &root, "ask");
+    eventually("the notice", || notices(&pc) == (1, 0));
+
+    let removed = pc.user.run(&["remote", "remove", "server"]);
+    assert!(removed.status.success(), "{removed:?}");
+
+    eventually("the notices over", || notices(&pc) == (0, 2));
+    let last = format!(
+        "\"Prepare the export\" (agent {child}) was still in Full when server was removed from \
+         your machines: nothing more reaches it."
+    );
+    let before = format!("{} This is over since.", until_back(&child, "server"));
+    let mut said = told(&pc);
+    said.sort();
+    let mut expected = [(before, true), (last, true)];
+    expected.sort();
+    assert_eq!(said, expected);
+    // Nothing is said of it again.
+    session_mode(&pc, &root, "full");
+    session_mode(&pc, &root, "ask");
+    a_while();
+    assert_eq!(told(&pc).len(), 2);
+}
+
+#[test]
+fn a_notice_stays_until_the_stop_of_its_agent_arrives() {
+    let (mut hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, _mcp, child) = session(&pc, &server, "full");
+    hub.stop();
+    offline(&pc, "server");
+    session_mode(&pc, &root, "ask");
+    eventually("the notice", || notices(&pc) == (1, 0));
+
+    pc.user.call("agent.stop", json!({"agent": root})).unwrap();
+    eventually("the session ended", || pc.agent(&root)["state"] == "ended");
+    a_while();
+
+    // It goes on there, in Full.
+    assert_ne!(server.agent(&child)["state"], "ended");
+    assert_eq!(told(&pc), [(until_back(&child, "server"), false)]);
+    assert_eq!(notices(&pc), (1, 0));
+
+    hub.start_again();
+    eventually("the child ended", || {
+        server.agent(&child)["state"] == "ended"
+    });
     eventually("the notice over", || notices(&pc) == (0, 1));
 }

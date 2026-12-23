@@ -179,8 +179,8 @@ fn stored<T>(result: flottille_core::Result<T>) -> Result<T, String> {
 /// Sends the code of a place to the machine named `machine` for `launch`: for each repository of
 /// `place` (its path in `project`, and its folder here), its uncommitted work made a snapshot and
 /// a bundle of what that machine lacks; then has it make a workspace of them. What that machine
-/// answered, with what was sent of each repository. The launch is kept as sent only once its
-/// workspace is made there: one that failed part way is sent again. The snapshots' refs are
+/// answered, with what was sent of each repository. The launch is kept as sent only when its
+/// workspace is made there, or may be: one that failed part way is sent again. The snapshots' refs are
 /// removed once it ends, either way.
 pub async fn send(
     daemon: &Arc<Daemon>,
@@ -193,37 +193,56 @@ pub async fn send(
     let (sent, snapshots) =
         send_placing(daemon, machine, launch, project, place, testing, || ()).await;
     snapshots.remove().await;
-    sent.map(|(answer, ())| answer)
+    sent.map_err(|unplaced| match unplaced {
+        Unplaced::Refused(why) | Unplaced::Cut(why) => why,
+    })
 }
 
-/// [`send`], `placing` called once the code is there, as its workspace is asked, and what it
-/// returned given back with the answer; the snapshots left for the caller to remove, once it
-/// recorded what it must at once.
-pub(crate) async fn send_placing<'a, G>(
+/// Why no answer says the workspace made of a place that was sent.
+pub(crate) enum Unplaced {
+    /// None was made there.
+    Refused(String),
+    /// The link was cut once it was asked: that machine may have made it. What was sent stays
+    /// recorded, for the commits that come back.
+    Cut(String),
+}
+
+impl From<String> for Unplaced {
+    fn from(why: String) -> Unplaced {
+        Unplaced::Refused(why)
+    }
+}
+
+/// [`send`], `placing` called once the code is there, as its workspace is asked; the snapshots
+/// left for the caller to remove, once it recorded what it must at once.
+pub(crate) async fn send_placing<'a>(
     daemon: &Arc<Daemon>,
     machine: &str,
     launch: &str,
     project: &str,
     place: &'a [(String, PathBuf)],
     testing: Testing,
-    placing: impl FnOnce() -> G,
-) -> (Result<(Value, G), String>, Snapshots<'a>) {
+    placing: impl FnOnce(),
+) -> (Result<Value, Unplaced>, Snapshots<'a>) {
     let mut snapshots = Snapshots {
         launch: launch.to_owned(),
         folders: Vec::new(),
     };
     let remote = match remote_of(daemon) {
         Ok(remote) => remote,
-        Err(why) => return (Err(why), snapshots),
+        Err(why) => return (Err(why.into()), snapshots),
     };
     let (link, key) = match remote.link_to(machine) {
         Ok(link) => link,
-        Err(why) => return (Err(why), snapshots),
+        Err(why) => return (Err(why.into()), snapshots),
     };
     match stored(daemon.read(|store| store.travels("out", None, launch))) {
         Ok(travels) if travels.is_empty() => {}
-        Ok(_) => return (Err(format!("launch {launch} was sent already")), snapshots),
-        Err(why) => return (Err(why), snapshots),
+        Ok(_) => {
+            let why = format!("launch {launch} was sent already");
+            return (Err(why.into()), snapshots);
+        }
+        Err(why) => return (Err(why.into()), snapshots),
     }
     let sent = send_place(
         daemon,
@@ -261,7 +280,7 @@ impl Snapshots<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_place<'a, G>(
+async fn send_place<'a>(
     daemon: &Arc<Daemon>,
     remote: &Remote,
     (link, key, machine): (&Link, &PublicKey, &str),
@@ -270,8 +289,8 @@ async fn send_place<'a, G>(
     place: &'a [(String, PathBuf)],
     testing: &Testing,
     snapshotted: &mut Vec<&'a Path>,
-    placing: impl FnOnce() -> G,
-) -> Result<(Value, G), String> {
+    placing: impl FnOnce(),
+) -> Result<Value, Unplaced> {
     let mut sent = Vec::new();
     let mut records = Vec::new();
     let mut branch = None;
@@ -289,9 +308,7 @@ async fn send_place<'a, G>(
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
         if bundle::outgoing(folder, launch, &has, &file).await? == bundle::Bundled::NothingNew {
-            return Err(format!(
-                "{machine} has the snapshot of {repository} already"
-            ));
+            return Err(format!("{machine} has the snapshot of {repository} already").into());
         }
         if testing.corrupt {
             corrupted(&file)?;
@@ -337,29 +354,38 @@ async fn send_place<'a, G>(
         }));
     }
     let Some(branch) = branch else {
-        return Err("a place has at least one repository".to_owned());
+        return Err("a place has at least one repository".to_owned().into());
     };
-    let placing = placing();
-    let placed = ask(
-        remote,
-        link,
-        Git::Place(GitPlace {
-            launch: launch.to_owned(),
-            project: project.to_owned(),
-            branch,
-            repositories: place.iter().map(|(path, _)| path.clone()).collect(),
-        }),
-    )
-    .await?;
+    placing();
+    // Before its workspace is asked: its answer may be lost, and its commits come back all the same.
     stored(daemon.write(|store| {
         for record in &records {
             store.record_travel(record)?;
         }
         Ok(((), None))
     }))?;
-    let mut answer = placed;
-    answer["repositories"] = sent.into();
-    Ok((answer, placing))
+    let asked = Message::Machine(MachineMessage::Git(Git::Place(GitPlace {
+        launch: launch.to_owned(),
+        project: project.to_owned(),
+        branch,
+        repositories: place.iter().map(|(path, _)| path.clone()).collect(),
+    })));
+    match remote.send(link, &asked).await {
+        Ok(mut answer) => {
+            answer["repositories"] = sent.into();
+            Ok(answer)
+        }
+        Err(LinkError::Closed(why)) => Err(Unplaced::Cut(why)),
+        Err(error) => {
+            let key = hex(key.as_bytes());
+            let _ = daemon.write(|store| {
+                store
+                    .forget_travels("out", &key, launch)
+                    .map(|()| ((), None))
+            });
+            Err(error.to_string().into())
+        }
+    }
 }
 
 /// Sends back the new commits of the workspace this machine made for `launch`: for each of its
@@ -675,7 +701,22 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         },
         Git::Place(place) => match remote.receiving.hold(&link, &name).await {
             Err(refused) => Err(refused),
-            Ok(_held) => placed(&daemon, &from, &name, place, launch).await,
+            Ok(_held) => match launch {
+                None => placed(&daemon, &from, &name, place, None).await,
+                // Its machine asks what became of it when this answer is lost, as of a call.
+                Some(launch) => {
+                    let asked = (launch.caller.clone(), launch.launch.clone());
+                    let play = async {
+                        placed(&daemon, &from, &name, place, Some(launch))
+                            .await
+                            .map_err(crate::across::Refused::Never)
+                    };
+                    match crate::across::placed_once(&daemon, &remote, &from, asked, play).await {
+                        Some(answer) => answer,
+                        None => return,
+                    }
+                }
+            },
         },
     };
     received.answer(answer);

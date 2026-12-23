@@ -231,6 +231,9 @@ pub struct Remote {
     /// The runners whose lists the store was last cut to (`unlist`): it is cut again only when
     /// they change.
     unlisted: Mutex<Option<Vec<String>>>,
+    /// The machines trusted when the user was last told of the agents left in their mode on one
+    /// removed (`across::modes_of_removed`).
+    pub(crate) modes_told_for: Mutex<Option<Vec<PublicKey>>>,
     /// The addresses of the projects' repositories, kept until a project changes (`projects_of`).
     addresses: Addresses,
     /// The tunnels this machine carries and serves (`tunnel.rs`).
@@ -436,6 +439,7 @@ impl Remote {
             calling: Default::default(),
             placing: Default::default(),
             unlisted: Mutex::new(None),
+            modes_told_for: Mutex::new(None),
             addresses: Addresses::default(),
         }
     }

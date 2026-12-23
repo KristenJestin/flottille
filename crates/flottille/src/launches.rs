@@ -257,7 +257,7 @@ pub async fn launch(
                 actioned(&error.to_string(), machine, &asked.provider)
             ))
         })?;
-    let mut record = Launch {
+    let record = Launch {
         way: "out".into(),
         machine: hex(key.as_bytes()),
         launch: launch.clone(),
@@ -272,9 +272,11 @@ pub async fn launch(
         asked: serde_json::to_value(&message).unwrap_or_default(),
         at: now_ms(),
     };
-    // Kept before the code goes, so that a child counts in the cap here from now on.
-    write(daemon, &record).map_err(refused)?;
+    // Kept before the code goes, so that a child counts in the cap here from now on, and that what
+    // became of it is asked whatever is cut or restarted.
+    let sending = crate::across::launch_kept(daemon, &record, machine).map_err(refused)?;
     drop(_slot);
+    let mut placing = None;
     let (sent, snapshots) = crate::travel::send_placing(
         daemon,
         machine,
@@ -282,76 +284,58 @@ pub async fn launch(
         &project.name,
         &place,
         crate::travel::Testing::default(),
-        || Placing::new(&remote, &record.machine, &launch, &caller.id),
+        || placing = Some(Placing::new(&remote, &record.machine, &launch, &caller.id)),
     )
     .await;
-    let (mut placed, placing) = match sent {
-        Ok(placed) => placed,
-        Err(why) => {
+    let placed = match sent {
+        Ok(placed) => Some(placed),
+        Err(crate::travel::Unplaced::Cut(_)) => None,
+        Err(crate::travel::Unplaced::Refused(why)) => {
+            sending.dropped();
             snapshots.remove().await;
-            let _ = daemon.write(|store| {
-                store
-                    .forget_launch("out", &record.machine, &launch)
-                    .map(|()| ((), None))
-            });
             return Err(refused(format!(
                 "refused: the code of your place could not be sent to {machine}: {why}"
             )));
         }
     };
-    record.agent = placed["session"].as_str().map(str::to_owned);
-    if let Some(session) = &record.agent {
-        placing.named(session);
-        if let Some(task) = asked.task {
-            crate::bot_tasks::launched(daemon, &caller.id, task, session, Some(&record.machine));
+    if let (Some(placing), Some(placed)) = (&placing, &placed) {
+        if let Some(session) = placed["session"].as_str() {
+            placing.named(session);
+        }
+        while crate::across::playing_slow_call() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    while crate::across::playing_slow_call() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    record.request = placed["request"].as_u64();
-    record.workspace = placed["workspace"].as_str().map(str::to_owned);
-    record.asked["there"] = json!({"project": placed["project"], "made": placed["made"],
-        "kept": placed["kept"]});
-    record.state = match record.request {
-        Some(_) => "held".into(),
-        None => "started".into(),
-    };
-    let written = write(daemon, &record);
+    let outcome = sending.placed(caller, placed).await;
     drop(placing);
     // Slow (git), so after the write that ends the wait of the session's first calls.
     snapshots.remove().await;
-    written.map_err(refused)?;
-    // The user there may have answered between the two writes: their answer, come first, was
-    // kept (`Store::decide_launch`), and the caller is never told it waits for it. Read before
-    // `recorded`, which ends a launch whose caller is gone.
-    let decided = daemon
-        .read(|store| store.launches("out", Some(&record.machine), LaunchFilter::Named(&launch)))
-        .ok()
-        .and_then(|recorded| recorded.into_iter().next())
-        .map(|recorded| recorded.state)
-        .filter(|state| record.request.is_some() && state != "held");
-    if let Some(state) = &decided {
-        placed["decided"] = state.clone().into();
+    Ok(outcome)
+}
+
+/// What the caller of the launch `id`, sent with its code to the machine of key `key` named
+/// `machine`, is told of `placed`, what that machine answered, recorded already: `None` when it
+/// names no session.
+pub(crate) fn placed_said(
+    daemon: &Daemon,
+    (key, machine): (&str, &str),
+    id: &str,
+    placed: &Value,
+) -> Option<String> {
+    placed["session"].as_str()?;
+    let launch = daemon
+        .read(|store| store.launches("out", Some(key), LaunchFilter::Named(id)))
+        .ok()?
+        .into_iter()
+        .next()?;
+    let mut placed = placed.clone();
+    // The user there may have answered before this was recorded: their answer, come first, was
+    // kept (`Store::decide_launch`), and the caller is never told it waits for it.
+    if placed["request"].is_u64() && launch.state != "held" {
+        placed["decided"] = launch.state.clone().into();
     }
-    // Its caller may have ended while its code travelled: what it started goes with it.
-    let gone = crate::across::recorded(daemon, &record);
-    // Its pilot follows it from here, as a session it leads here: held, from now on too, since its
-    // first wake may come before anything else is heard of it. Refused already, or its caller
-    // gone, it never runs.
-    if let (LaunchKind::Led, Some(session), false) = (asked.kind, &record.agent, gone)
-        && decided.as_deref().is_none_or(|state| state == "started")
-    {
-        crate::subscriptions::lead_elsewhere(daemon, &caller.id, session, &asked.title, machine)
-            .map_err(refused)?;
-    }
-    Ok(Outcome::Done(answer_to_caller(
-        kind_word(asked.kind),
-        &asked.title,
-        machine,
-        &launch,
-        &placed,
-    )))
+    let title = launch.asked["title"].as_str().unwrap_or_default();
+    Some(answer_to_caller(&launch.kind, title, machine, id, &placed))
 }
 
 /// `why` a launch on `machine` is refused, with the window's action that would let it through,
@@ -562,12 +546,6 @@ impl Drop for Placing {
             .lock()
             .retain(|placed| placed.launch != self.launch);
     }
-}
-
-fn write(daemon: &Daemon, launch: &Launch) -> Result<(), String> {
-    daemon
-        .write(|store| store.record_launch(launch).map(|()| ((), None)))
-        .map_err(|error| error.to_string())
 }
 
 /// The repositories of the caller's place: their paths in the project and their folders here.
@@ -1242,7 +1220,7 @@ pub(crate) async fn placed(
 async fn with_agent(
     daemon: &Arc<Daemon>,
     mut launch: Launch,
-    mut placed: Value,
+    placed: Value,
     workspace_id: Option<i64>,
 ) -> Result<Value, String> {
     let asked: LaunchAsk = serde_json::from_value(launch.asked["asked"].clone())
@@ -1357,7 +1335,6 @@ async fn with_agent(
             })
             .map_err(|error| error.to_string())?;
         launch.request = Some(request.number);
-        placed["request"] = request.number.into();
     } else {
         // Never one that lays a file: that one is held for the user.
         launch.state = "started".into();
@@ -1376,15 +1353,45 @@ async fn with_agent(
     if launch.state == "started" {
         go_on(daemon, &launch, &agent.id);
     }
-    placed["session"] = agent.id.clone().into();
-    // Which project it runs in, whether it was made for it, and whose settings it keeps: what
-    // the caller's row and answer say of it.
+    Ok(placed_as(&launch, Some(&project), placed))
+}
+
+/// `placed`, the workspace made for `launch`, with its agent, the user's request it waits for,
+/// which project it runs in, whether it was made for it, and whose settings it keeps: what the
+/// caller's row and answer say of it.
+fn placed_as(
+    launch: &Launch,
+    project: Option<&flottille_core::project::Project>,
+    mut placed: Value,
+) -> Value {
+    placed["session"] = json!(launch.agent);
+    if let Some(number) = launch.request {
+        placed["request"] = number.into();
+    }
     placed["project"] = launch.project.clone().into();
     placed["made"] = (launch.asked["made"] == true).into();
-    if let Some(kept) = kept_of(&project, &launch) {
+    if let Some(kept) = project.and_then(|project| kept_of(project, launch)) {
         placed["kept"] = kept.into();
     }
-    Ok(placed)
+    placed
+}
+
+/// What the launch `id` of the machine of key `machine`, sent here with its code, was answered
+/// once its agent was made, read again: `None` when none was.
+pub(crate) fn placed_again(daemon: &Daemon, machine: &str, id: &str) -> Option<Value> {
+    let launch = daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Named(id)))
+        .ok()?
+        .into_iter()
+        .find(|launch| launch.agent.is_some() && crate::across::came_with_code(launch))?;
+    let branch = daemon
+        .read(|store| store.travels("in", Some(machine), id))
+        .ok()?
+        .into_iter()
+        .find_map(|travel| travel.there);
+    let project = projects::load_project(daemon, &launch.project).ok();
+    let placed = json!({"workspace": launch.workspace, "branch": branch});
+    Some(placed_as(&launch, project.as_ref(), placed))
 }
 
 /// The setup of the workspace of `launch`, allowed now, goes on, and its agent `agent` is sent its

@@ -170,7 +170,7 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         if event.name == crate::across::MODE_WAITING {
             let over = replaced.contains(&event.data["id"]);
             let mut text = crate::across::mode_waiting_text(&event.data);
-            if over {
+            if over && event.data["why"] != crate::across::REMOVED {
                 text.push_str(" This is over since.");
             }
             let mut entry = json!({

@@ -1425,7 +1425,10 @@ local child's work; nothing moves your branch.*
   it (5 seconds at most). What is still in Full then, on a machine that is slow or not linked
   (which may run all the same), is said to the user once, as a notification and in the inbox
   (`"Prepare the export" (agent …) on server is still in Full until server is back.`), and that is
-  resolved when the agent takes the mode or ends. A led session keeps its own mode, as on one
+  resolved when the agent takes the mode or ends: one stopped while its machine is not linked goes on
+  there, and the notice with it, until that machine takes the stop. A machine removed from the
+  user's machines resolves it too, by a last one that says nothing more reaches the agent (`… was
+  still in Full when server was removed from your machines: nothing more reaches it.`, #2282). A led session keeps its own mode, as on one
   machine. A machine of before (0.7.2) refuses that call: the agent keeps its mode there, and the
   user is told (`… is still in Full: server runs an older Flottille. It follows once server is
   updated.`).
@@ -1562,6 +1565,14 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
   the agent is told once that it may have been done, to check before it calls again. A bot removed
   leaves none.
+- **A launch sent with its code is asked the same way** (`machine`, "Starting a session on another
+  machine", #2282): it is kept as a call from before its code goes until what it started is
+  recorded, under the launch's name, and that machine keeps what it answered to its `place` as it
+  keeps a call's answer. Its link cut or either daemon restarted in between, the child or the
+  session is known once the two are linked: its caller is answered as ever, or handed that answer,
+  it takes the mode its tree is in by then, and it stops with its caller. `call-state` says
+  `launches` beside the calls: a machine of before (0.7.2) does not, and says of such a launch that
+  it never came even when it started it, so its caller is told to check.
 - **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
   a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
   kept with the agent, as if the call had been played here.
