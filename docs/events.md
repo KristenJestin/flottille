@@ -1020,7 +1020,9 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 ### `workspace.removal_failed`
 
 The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
-finish: the workspace is still listed, and its removal may be asked again.
+finish: the workspace is still listed, and its removal may be asked again. Emitted too when a removal
+finished after a restart is still deleting its folder after 30 min: `why` then says that it goes on,
+and nothing is to be asked.
 
 | Field | |
 |---|---|

@@ -311,7 +311,8 @@ fails, the workspace stays listed and can be removed again, and the agent that a
 daemon that stops cuts once files go is finished when it starts again, the workspace held from its
 start: but when something was put in it since the removal was checked (an old date hides nothing: the change of
 the inode is read too), nothing more is deleted, and
-it is told the same way. A command run that
+it is told the same way. So is a folder that does not answer then (after 30 s; its workspace is let
+go) or is still being deleted after 30 min (it goes on, its workspace held until it ends). A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:
 
