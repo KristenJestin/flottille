@@ -813,6 +813,7 @@ const TREE_EVENTS: &[&str] = &[
     "review.progress",
     "review.reported",
     "review.failed",
+    "review.stopped",
     "review.finding_changed",
 ];
 

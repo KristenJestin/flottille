@@ -117,7 +117,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // The page of a spec draws its amendments from `spec.show`, which carries them.
     ("spec amendments", Window(&["spec.show"])),
     ("spec amendment accept|refuse", Window(&["spec.amendment"])),
-    ("review", Window(&["review.start"])),
+    ("review", Window(&["review.start", "review.stop"])),
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),
     ("project list", Window(&["project.list", "project.hidden"])),

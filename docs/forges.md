@@ -442,7 +442,7 @@ server (nothing here calls Bitbucket). Files are the repository's, lines those o
 | `bkt api /repositories/W/R/pipelines/ --context C --param pagelen=50 --param sort=-created_on` (GET; the sort is a `--param`, not a `?` in the path: `bkt api` is not known to merge one into the other) | `values[]`: `build_number`, `state.result.name`, `target.type`, then `target.ref_name` (a branch's pipeline) or `target.source` and `target.destination` (a pull request's: `pipeline_pullrequest_target`), `target.selector.type`, `target.selector.pattern` | Atlassian's REST documentation (Pipelines, list pipelines). Not `bkt pipeline list`: it decodes `target.ref.name` (`pkg/bbcloud/client.go:140-152`) while the API sends `ref_name`, so every branch it prints is empty (seen live with v0.37.0), and a pull request's pipeline has no `ref` at all |
 | `bkt pipeline list --context C --workspace W --repo R --limit 50 --json`, for the CI durations only ("How long CI takes") | `pipelines[]`: `state.result.name`, `created_on`, `completed_on` (`pkg/bbcloud/client.go:139-152`; the list has no duration field; its `target.ref.name` is empty, which the durations do not need) | `pkg/cmd/pipeline/pipeline.go:177-210`; `pkg/bbcloud/client.go:100-120`, `:145` (newest first: `sort=-created_on`) |
 | `bkt pipeline run --context C --workspace W --repo R --ref <branch> [--selector-type pull-requests --selector-pattern <p>]` | the exit code | `pkg/cmd/pipeline/pipeline.go:81-133` (v0.37.0; the selector flags at `:127-128`), `pkg/bbcloud/client.go:431-482` (`ref_type: branch`, `ref_name`, `selector`) |
-| `bkt pipeline view <build> --context C --workspace W --repo R --json` | `steps[]`: `uuid`, `name`, `state.name`, `state.result.name`; for a followed run `pipeline.state` and its times ("Following a run") | `pkg/cmd/pipeline/pipeline.go:416-480` (v0.37.0; `{pipeline, steps}`), `pkg/bbcloud/client.go:559-604` (`PipelineStep`) |
+| `bkt pipeline view <build> --context C --workspace W --repo R --json` | `steps[]`: `uuid`, `name`, `state.name`, `state.result.name`; for a followed run `pipeline.state` and its times ("Following a run"). Its `pipeline` holds no branch, commit, selector nor who stopped it (`:139-152` decodes `target.type` and an always empty `target.ref.name`): those are read from `bkt api /repositories/W/R/pipelines/{uuid}` | `pkg/cmd/pipeline/pipeline.go:416-480` (v0.37.0; `{pipeline, steps}`), `pkg/bbcloud/client.go:559-604` (`PipelineStep`) |
 | `bkt pipeline logs <build> --context C --workspace W --repo R --step <uuid>` | the step's log, as text | `pkg/cmd/pipeline/pipeline.go:679-726` (v0.37.0), `pkg/bbcloud/client.go:692-725` (Cloud only) |
 | `bkt pipeline run … --ref <branch> [--selector-type custom --selector-pattern <name>]`, for `forge` `run` with no variable ("The CI family") | the exit code, and a run's number `#N` when it prints one | `bkt pipeline run --help` of v0.37.0 (`--selector-type`, `--selector-pattern`, `--var`) |
 | `bkt api /repositories/W/R/pipelines/ --context C --method POST --input <json>`, for `forge` `run` with variables | the new pipeline's `build_number` | Atlassian's REST documentation (Pipelines, run a pipeline: `target` a `pipeline_ref_target` with `ref_type`, `ref_name`, `selector.type` and `.pattern`; `variables[]` with `key`, `value`, `secured`); `bkt api --help` of v0.37.0 (`--method`, `--input`) |
@@ -988,10 +988,11 @@ before the user is asked** when that branch is the one the agent's own pull requ
 branch "fix/login"`. The agent's pull requests are those its `forge` subscriptions follow, which
 keep the pull request's head and base as the forge said them when it subscribed; an agent that
 follows none is not refused, only told. (3) What the forge created is read back (Bitbucket `bkt
-pipeline view <run> --json`, `pipeline.target.ref_name`; GitHub `gh run view <run> --json
+api …/pipelines/{uuid}`, `target.ref_name`, the uuid from `bkt pipeline view <run> --json`; GitHub `gh run view <run> --json
 headBranch`): a run on another branch than the one asked is **stopped** (as `stop` does) and
 answered as a failure naming both branches, and is not followed; a read that fails or names no
-branch does not fail the run, the answer says it could not be read back. (4) `runs` says each
+branch does not fail the run, the answer says it could not be read back (on Bitbucket the run is
+then said `asked on` the branch, not `started on` it). (4) `runs` says each
 run's branch and commit (`on fix/login at 1a2b3c4`), `run_view` the run's, and the delivery that wakes the agent at a run's end names it
 (`run #43 of api (custom: nightly on fix/login)`).
 
@@ -1002,7 +1003,7 @@ run's branch and commit (`on fix/login at 1a2b3c4`), `run_view` the run's, and t
 | `run_view {repository?, run}` (read) | `gh run view <run> -R … --json databaseId,workflowName,status,conclusion,headBranch,headSha,url,jobs` | `bkt pipeline view <run> --json`: `steps[]` (`name`, `uuid`, `state.name`, `state.result.name`); the branch and the commit, which `bkt` leaves out, from `bkt api …/pipelines/{uuid}` |
 | `run_logs {repository?, run, step}` (read) | `gh run view --job <id> -R … --log`, the job found by its name or id among the run's | `bkt pipeline logs <run> --step <uuid>`, the step found by its name or uuid |
 | `run {repository?, pipeline, branch?, variables?, follow?}` (write) | `gh workflow run <file> -R … --ref <b> -f k=v…`; the answer is the run's link when `gh` prints it | without variables `bkt pipeline run --ref <b> [--selector-type <t> --selector-pattern <p>]`, the run's number read by its uuid (`bkt api …/pipelines/{uuid}`) when it prints no `#N`; with variables the REST call through `bkt api` (table above); the answer is the run's number and link |
-| `follow_run {repository?, run}` (read) | `gh run view <run> -R … --json status,conclusion,startedAt,updatedAt,jobs,workflowName,headBranch,url` | `bkt pipeline view <run> --json` ("Following a run") |
+| `follow_run {repository?, run}` (read) | `gh run view <run> -R … --json status,conclusion,startedAt,updatedAt,jobs,workflowName,headBranch,url` | `bkt pipeline view <run> --json` ("Following a run"); once, when it is asked, `bkt api …/pipelines/{uuid}` for its pipeline and branch |
 | `stop {repository?, run}` (write) | `gh run cancel <run> -R …` | `bkt api …/pipelines/{uuid}/stopPipeline --method POST`, the uuid read with `bkt pipeline view` |
 | `step {repository?, run, step, do: start \| rerun}` (write) | `rerun`: `gh run rerun <run> -R … --job <id>`; `start` is refused | refused, naming why |
 
@@ -1052,8 +1053,8 @@ run's branch and commit (`on fix/login at 1a2b3c4`), `run_view` the run's, and t
   like every long tool result (`docs/tools.md`, "Long results").
 - **Assumed, and the maintainer checks it on his Bitbucket**: the run body's shape (`target`,
   `selector`, `variables`) and the answer's `build_number`, from Atlassian's REST documentation;
-  that `bkt pipeline view --json` gives the run's `pipeline.uuid` and its branch
-  (`pipeline.target.ref_name`, which the read-back of a run needs); whether `bkt pipeline run`
+  that the API's page of a run gives its branch (`target.ref_name`, which the read-back of a run
+  needs); whether `bkt pipeline run`
   prints the run's number (when it does not, the answer says `forge runs lists it`).
 
 The window says what an agent did to a run like its other forge writes, in the session's list of
@@ -1379,7 +1380,8 @@ that was stopped or timed out):
 
 - **Read from the check's own status first** (`item_checks.outcome`, the forge's word lowercased),
   which is all Bitbucket Data Center gives. **Bitbucket Cloud then refines it with the build**
-  the log is read from (`bkt pipeline view`): a failed status whose build has a step in `ERROR` is
+  the log is read from (`bkt pipeline view`, then the API's own page of the pipeline for its `target`
+  and who stopped it, which `bkt` leaves out): a failed status whose build has a step in `ERROR` is
   the CI's (`the step test ended in error`); one whose build has no failed step is the CI's too
   (`the pipeline #31 ended outside any step`), where it said `no log: the pipeline #31 has no
   failed step`; a stopped one says who when the pipeline does (`state.result.terminator.display_name`,

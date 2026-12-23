@@ -992,6 +992,18 @@ pub(super) async fn bitbucket_seen(
     .await
 }
 
+/// `bitbucket_seen` with the run as the API's own page gives it: `bkt` leaves out its branch, its
+/// commit and its selector.
+pub(super) async fn bitbucket_whole(
+    forge: &Forge,
+    context: &str,
+    run: u64,
+) -> Result<Value, String> {
+    let mut seen = bitbucket_seen(forge, context, run).await?;
+    seen["pipeline"] = page_of(forge, context, &seen["pipeline"]["uuid"]).await?;
+    Ok(seen)
+}
+
 /// A step's state: its own, then its result when it has one.
 fn step_state(step: &Value) -> String {
     let state = &step["state"];
@@ -1028,10 +1040,7 @@ async fn bitbucket_view(forge: &Forge, context: &str, run: u64, path: &str) -> O
         unreachable!("a Bitbucket repository")
     };
     // `bkt pipeline view` says neither the branch nor the commit: the API's own page does.
-    let page = match seen["pipeline"]["uuid"].as_str() {
-        Some(uuid) => page_of(forge, context, uuid).await,
-        None => None,
-    };
+    let page = page_of(forge, context, &seen["pipeline"]["uuid"]).await;
     let pipeline = page.as_ref().unwrap_or(&seen["pipeline"]);
     let on = match bitbucket::pipeline_branch(pipeline) {
         Some(on) => format!(" on {on}"),
@@ -1202,13 +1211,11 @@ async fn bitbucket_run(
         None => "forge runs lists it".to_owned(),
     };
     // What the forge created is read back: the branch it says is the run's, whatever was asked.
-    let mut unread = String::new();
+    let mut unread = None;
     if let Some(number) = number {
-        let seen = bitbucket_seen(forge, context, number).await.map(|seen| {
-            seen["pipeline"]["target"]["ref_name"]
-                .as_str()
-                .map(str::to_owned)
-        });
+        let seen = bitbucket_whole(forge, context, number)
+            .await
+            .map(|seen| bitbucket::pipeline_branch(&seen["pipeline"]).map(str::to_owned));
         match seen {
             Ok(Some(on)) if on != branch => {
                 let stopped = bitbucket_stop(forge, context, number).await;
@@ -1218,9 +1225,11 @@ async fn bitbucket_run(
                 );
             }
             Ok(Some(_)) => {}
-            Ok(None) => unread = " Its branch could not be read back: the forge names none.".into(),
-            Err(why) => unread = format!(" Its branch could not be read back: {why}"),
+            Ok(None) => unread = Some("the forge names none".to_owned()),
+            Err(why) => unread = Some(why),
         }
+    } else {
+        unread = Some("the forge did not say the run's number".to_owned());
     }
     let started = number.map(|number| Started {
         number,
@@ -1228,9 +1237,17 @@ async fn bitbucket_run(
         branch: branch.to_owned(),
         link: link(number),
     });
+    // A branch that could not be read is the one asked, never said to be the run's.
+    let (verb, unread) = match unread {
+        None => ("started", String::new()),
+        Some(why) => (
+            "asked",
+            format!(" Its branch could not be read back: {why}; it may run on another one."),
+        ),
+    };
     (
         Outcome::Done(format!(
-            "The pipeline {named} was started on {branch}, {why}, in {slug}: {said}.{unread}"
+            "The pipeline {named} was {verb} on {branch}, {why}, in {slug}: {said}.{unread}"
         )),
         started,
     )
@@ -1260,22 +1277,24 @@ async fn number_of(forge: &Forge, context: &str, said: &str) -> Option<u64> {
     let uuid = said
         .split_whitespace()
         .find(|word| word.starts_with('{') && word.ends_with('}') && word.len() > 2)?;
-    page_of(forge, context, uuid).await?["build_number"].as_u64()
+    let page = page_of(forge, context, &uuid.into()).await.ok()?;
+    page["build_number"].as_u64()
 }
 
-/// The pipeline `uuid` as Bitbucket's API gives it; none when the read failed. Only what a uuid is
+/// The pipeline `uuid` as Bitbucket's API gives it, or why it cannot be read. Only what a uuid is
 /// made of goes to the command line.
-async fn page_of(forge: &Forge, context: &str, uuid: &str) -> Option<Value> {
+pub(super) async fn page_of(forge: &Forge, context: &str, uuid: &Value) -> Result<Value, String> {
+    let uuid = uuid
+        .as_str()
+        .filter(|uuid| {
+            !uuid.is_empty()
+                && uuid
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "{}-".contains(c))
+        })
+        .ok_or("bkt says no uuid of the run, which reading it needs")?;
     let path = format!("{}/pipelines/{uuid}", bitbucket::cloud_repository(forge));
-    let named = uuid
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "{}-".contains(c));
-    match named {
-        true => bitbucket::json(&["api", &path, "--context", context])
-            .await
-            .ok(),
-        false => None,
-    }
+    bitbucket::json(&["api", &path, "--context", context]).await
 }
 
 /// `stop` on Bitbucket: the run's uuid, from `bkt pipeline view`, then the API's `stopPipeline`.

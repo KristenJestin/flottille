@@ -785,7 +785,7 @@ one takes the next identifier, each marked "decided during development" with its
 spec is unchanged and the amendment kept. Refused for one already answered, and an accept once the
 spec is Done.
 
-### `flottille review <session> [--json]`
+### `flottille review <session> [--stop] [--json]`
 
 Reviews the session's change with fresh eyes (`docs/extensions.md`, "Review"), as `/review` in its
 composer does, whatever Review's switches say (they open other doors, not the user's): a pilot, a child of the session, reads the diff of its workspace from its base, runs
@@ -798,6 +798,16 @@ review of the session runs, when its workspace has no change from its base, and 
 ```
 $ flottille review a1b2c3d4e5f6
 Started the review of session a1b2c3d4e5f6, round 1: its lead is agent 0f1e2d3c4b5a, its checks bugs, standards. The findings are delivered to the session; `flottille agent show a1b2c3d4e5f6` follows it.
+```
+
+`--stop` stops the review of the session that runs instead (its checks and the commands they run),
+says what was stopped, and gives what the checks had found, which the session is given too. It
+counts as no round. Refused when no review of the session runs. `--json` prints `review.stop`'s
+answer.
+
+```
+$ flottille review a1b2c3d4e5f6 --stop
+Stopped the review of session a1b2c3d4e5f6, round 1: its pilot (agent 0f1e2d3c4b5a), bugs (agent 5a4b3c2d1e0f). Its commands were stopped too: `make test` (run 9f8e7d6c5b4a). Its checks had found nothing yet.
 ```
 
 ## Projects

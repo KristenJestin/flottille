@@ -4090,17 +4090,21 @@ fn is_replaced(daemon: &Daemon, grant: &Grant) -> bool {
         .is_some_and(|agent| agent.epoch != grant.epoch)
 }
 
-/// Why a call that waited (a read, a preparation, the judge) can no longer be performed: its
-/// session was replaced or its workspace is being removed meanwhile. Asked right before it is.
 /// Whether an `agent_stop` let through without the user now ends a session the caller does not
 /// lead: only one it leads was (`gate::end_led`), any other is the user's to allow.
 fn no_longer_led(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> bool {
     tool == "agent_stop" && crate::tree::ends_session(daemon, grant, args)
 }
 
+/// Why a call that waited (a read, a preparation, the judge) can no longer be performed: its
+/// session was replaced or ended, or its workspace is being removed meanwhile. Asked right before
+/// it is.
 fn stale(daemon: &Daemon, grant: &Grant, tool: &str) -> Option<Outcome> {
     if is_replaced(daemon, grant) {
         return Some(Outcome::Refused(REPLACED.into()));
+    }
+    if crate::agents::has_ended(daemon, &grant.agent) {
+        return Some(Outcome::Refused(GONE.into()));
     }
     crate::workspaces::being_removed(daemon, &grant.agent, tool)
         .map(|why| Outcome::Refused(format!("refused: {why}")))

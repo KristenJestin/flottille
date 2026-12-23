@@ -36,7 +36,12 @@ pub fn run(paths: &Paths, command: Command) -> Result<ExitCode> {
     match command {
         Command::Extension { action } => extension(paths, action),
         Command::Spec { action } => super::specs::command::run(paths, action),
-        Command::Review { session, json } => review(paths, &session, json),
+        Command::Review {
+            session,
+            stop: true,
+            json,
+        } => stop_review(paths, &session, json),
+        Command::Review { session, json, .. } => review(paths, &session, json),
         Command::Connection { action } => super::connections::command::run(paths, action),
     }
 }
@@ -62,6 +67,20 @@ fn review(paths: &Paths, session: &str, json: bool) -> Result<ExitCode> {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `flottille review <session> --stop`: what was stopped, and what its checks had found.
+fn stop_review(paths: &Paths, session: &str, json: bool) -> Result<ExitCode> {
+    let mut client = Client::connect_or_start(paths)?;
+    let answer = client.request("review.stop", json!({"agent": session}))?;
+    match json {
+        true => println!("{answer}"),
+        false => println!(
+            "{}",
+            super::review::stopped_said(&answer, &format!("session {session}"))
+        ),
+    }
     Ok(ExitCode::SUCCESS)
 }
 

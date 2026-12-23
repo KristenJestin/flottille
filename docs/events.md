@@ -433,10 +433,10 @@ daemon stops. The inbox says so (kind `connections`). Said once for as long as t
 | `name` | The connection's. |
 | `why` | Why the vault refused, masked. |
 
-### `review.started`, `review.progress`, `review.reported`, `review.failed`
+### `review.started`, `review.progress`, `review.reported`, `review.failed`, `review.stopped`
 
-A review of a session started, launched or ended a pass, reported, or ended without its findings
-(its pilot ended or failed first). `agent` is its pilot, so that a client following the session's
+A review of a session started, launched or ended a pass, reported, ended without its findings (its
+pilot ended or failed first), or was stopped. `agent` is its pilot, so that a client following the session's
 tree reads it again.
 
 | Field | |
@@ -444,7 +444,7 @@ tree reads it again.
 | `review`, `project`, `session`, `agent` | |
 | `round`, `passes` | `review.started`: its round (1 or 2) and the passes it may run. |
 | `findings`, `shown`, `changed` | `review.reported`: the findings delivered, those kept (`info` and the others), and what changed in the workspace during it, or `null`. |
-| `why` | `review.failed`. |
+| `why` | `review.failed`, and `review.stopped`: who stopped it. |
 
 ### `review.finding_changed`
 

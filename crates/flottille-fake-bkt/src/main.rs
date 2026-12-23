@@ -73,7 +73,8 @@
 //! `bkt api <path> --method POST [--input <json>]` starts a run of a Cloud repository
 //! (`/repositories/<w>/<r>/pipelines/`, answering the new pipeline numbered `triggered`, 1 by
 //! default) or stops one of `pipelines` (`…/pipelines/<uuid>/stopPipeline`, answering nothing);
-//! `pipeline view` gives the run as `pipelines` holds it (its `uuid`, `state` and times), and
+//! `pipeline view` gives of the run `pipelines` holds what `bkt` decodes (its `uuid`, number,
+//! `state` and times; neither its branch nor its selector, see `decoded`), and
 //! `bkt api /repositories/<w>/<r>/pipelines/<uuid>` the one of `pipelines` with that uuid.
 //! `pipeline run` takes `--var KEY=VALUE` as the real one does, and prints the new run's uuid,
 //! `{N}`, N being `triggered`.
@@ -383,15 +384,8 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 .into_iter()
                 .flatten()
                 .find(|pipeline| pipeline["build_number"] == number)
-                .cloned()
+                .map(decoded)
                 .unwrap_or_else(|| json!({"build_number": number}));
-            // `bkt` decodes no commit of the target.
-            if let Some(target) = payload["pipeline"]
-                .get_mut("target")
-                .and_then(Value::as_object_mut)
-            {
-                target.remove("commit");
-            }
             payload["steps"] = steps.clone();
         }
         ["pipeline", "logs", build] => {
@@ -629,6 +623,24 @@ fn body_of(script: &Value, path: &str) -> Option<Value> {
         .strip_prefix("/repositories/")?
         .strip_suffix("/pipelines/")?;
     Some(json!({"values": script["pipelines"].get(repository)?}))
+}
+
+/// A pipeline of the API as `bkt pipeline view --json` prints it: the fields its `Pipeline` decodes
+/// (`pkg/bbcloud/client.go:139-152`, v0.37.0) and no other. Its `target.ref.name` is a field the
+/// API never sends, so it is empty; the branch, the commit, the selector and who stopped the run
+/// are not there.
+fn decoded(pipeline: &Value) -> Value {
+    let state = &pipeline["state"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    json!({
+        "uuid": text(&pipeline["uuid"]),
+        "build_number": pipeline["build_number"],
+        "state": {"result": {"name": text(&state["result"]["name"])},
+            "stage": {"name": text(&state["stage"]["name"])}, "name": text(&state["name"])},
+        "target": {"type": text(&pipeline["target"]["type"]), "ref": {"name": ""}},
+        "created_on": text(&pipeline["created_on"]),
+        "completed_on": text(&pipeline["completed_on"])
+    })
 }
 
 /// `bkt api <path>`: the script's body for that path, as the server answers it. A `next` link is

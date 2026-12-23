@@ -912,6 +912,40 @@ fn slash_review_in_the_composer_starts_a_review_and_sends_nothing(cx: &mut TestA
     );
 }
 
+/// The user stops a review from the composer of its session, where they start one.
+#[gpui_kit::test]
+fn slash_stop_review_in_the_composer_stops_the_review_and_its_row_says_so(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let (shell, cx, session, pilot_id, _, _) = review_rail(&user, cx);
+
+    cx.update(|window, cx| window.click("reply-field", cx));
+    cx.simulate_input("/stop");
+    until(&shell, cx, "the list offers it", |cx| {
+        cx.update(|window, _| window.try_find("slash-stop-review").is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("slash-stop-review", cx));
+
+    eventually("the review stopped", || {
+        user.call("review.list", json!({"session": session}))
+            .unwrap()["reviews"][0]["state"]
+            == "stopped"
+    });
+    shows(
+        &shell,
+        cx,
+        &format!("rail-runs-on-{pilot_id}"),
+        "1/2 checks · stopped",
+    );
+    let page = page(&shell, cx);
+    let reply = page.read_with(cx, |page, _| page.reply().cloned()).unwrap();
+    assert_eq!(
+        reply.read_with(cx, |r, cx| r.field().read(cx).value().to_string()),
+        "",
+        "the command is done, not sent"
+    );
+}
+
 fn review_listed(user: &User) -> Value {
     user.call("extension.list", json!({})).unwrap()["extensions"]
         .as_array()
