@@ -228,6 +228,9 @@ pub fn bot_notebook_entry_id() -> ElementId {
 pub fn bot_memory_entry_id() -> ElementId {
     "bot-menu-memory".into()
 }
+pub fn bot_done_entry_id() -> ElementId {
+    "bot-menu-done".into()
+}
 pub fn bot_work_entry_id() -> ElementId {
     "bot-menu-work".into()
 }
@@ -3345,7 +3348,7 @@ impl Render for BotMemory {
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
 /// true), the same entries from this one code: its settings, its notebook (read only), its
 /// routines (`routines` of them, which open the Routines showing its own), its
-/// memory, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
+/// memory, what was done in its scope, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
     shell: WeakEntity<Shell>,
@@ -3362,6 +3365,7 @@ pub fn menu(
     };
     let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
+    let (done, d) = (shell.clone(), bot.to_owned());
     let (settings, notebook, owned, memory, default, hide, remove) = (
         shell.clone(),
         shell.clone(),
@@ -3416,6 +3420,15 @@ pub fn menu(
             move |_, cx| {
                 memory
                     .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("done"),
+            crate::done::ENTRY,
+            Some(Icon::Clock),
+            move |_, cx| {
+                done.update(cx, |shell, cx| shell.open_bot_done(&d, cx))
                     .ok();
             },
         )

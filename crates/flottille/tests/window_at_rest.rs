@@ -626,6 +626,34 @@ fn the_window_draws_no_frame_at_rest_on_the_memory_tab_with_an_entry_unfolded(
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "an entry unfolded");
 }
 
+/// #2247: what was done, once read, leaves the window at rest, its lines and its two dates shown.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_done_tab(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the Done tab shows", |cx| {
+        cx.update(|window, _| window.try_find("project-tabs-done").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("project-tabs-done", cx));
+    until(&shell, cx, "it is read", |cx| {
+        cx.update(|window, _| window.try_find("done-totals").is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the lines");
+    cx.update(|window, cx| window.click("done-period-dates", cx));
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the dates");
+}
+
 /// #1893: a project's routine result not opened, and once it is, leaves the window at rest; the
 /// sidebar says nothing of it (#2111).
 #[gpui_kit::test]
