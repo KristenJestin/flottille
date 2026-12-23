@@ -352,7 +352,7 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
     let mut workspaces = Vec::new();
     for workspace in workspaces_of(&daemon, &name)? {
         let read = workspaces::looked_once(async {
-            let found = workspaces::loss_state(&daemon, &workspace).await;
+            let found = workspaces::loss_state(&daemon, &workspace, None).await;
             (found, workspaces::digest(&daemon, &workspace).await)
         });
         let (found, digest) = read.await;
@@ -529,7 +529,7 @@ async fn remove_marked(
         gone_workspaces.push(workspace.folder.clone());
         // A workspace whose losses cannot be read is kept: nothing is lost on a guess.
         let read = workspaces::looked_once(async {
-            let (_, losses) = workspaces::loss_state(daemon, &workspace).await?;
+            let (_, losses) = workspaces::loss_state(daemon, &workspace, None).await?;
             let digest = workspaces::digest(daemon, &workspace).await?;
             Ok::<_, Failure>((losses, digest))
         });

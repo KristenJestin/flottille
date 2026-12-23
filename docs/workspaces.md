@@ -346,7 +346,8 @@ the removal goes on, unless it blocks, which keeps the workspace, nothing of it 
 the step with the end of its output. The checks above are then made again, and what a step left
 in the workspace refuses it the same way, unless the user's answer said to discard what would be
 lost. Then the links Flottille made are removed, then each
-worktree, the deepest first, with `git worktree remove` (never `--force`), then `git worktree
+worktree, the deepest first, with `git worktree remove` (`--force` only for a repository of its own
+read again to hold nothing, below), then `git worktree
 prune`; the folder is removed (links as links, never followed); Flottille checks the folder is gone
 and that `git worktree list` no longer lists it, then forgets the workspace.
 
@@ -386,12 +387,8 @@ are.
 The losses are said in the order that matters, wherever they are said (a refusal, a card, the removal
 of a project; #2217), for all the repositories together: the commits that are nowhere else, of each
 branch (`kept on its branch <branch>`: the removal leaves that branch, so they are saved there alone,
-and only those on no branch are lost), and each repository of its own standing in the workspace,
-untracked, ignored by the project, linked by it, bare or beside the copies, which goes whole, its
-commits with it (it is looked for in the folders, and no git runs in it, whose settings may name a
-program: how many commits it has is not said; one made around the copies, at the workspace's own
-folder too (`./`), is said beside their own losses. A folder that cannot be read stops the removal,
-which names it); the tracked files changed, one by one up to 20 of a
+and only those on no branch are lost), and what each repository of its own standing in the workspace
+holds that is nowhere else (below); the tracked files changed, one by one up to 20 of a
 repository and past them by folder at the top (`src/: 42 files hold work that is not committed`); then
 what git does not track, a folder it tracks nothing of being one line, as `git status` says it
 (`target-x/: 14,264 files hold work that is not committed`); then what is in no repository. The list
@@ -404,6 +401,35 @@ waits while Flottille is updated has its card said again in the new words before
 (`approval.reworded`), as long as its workspace is as it was (for a card made
 before #2217, which named each file that is in no repository, as long as these are the same files). An
 answer names the words it answers: one given to the old card discards nothing.
+
+**A repository of its own** (a submodule, a library a build cloned: untracked, ignored by the project,
+linked by it, or beside the copies) is looked for in the folders, and read before it is called a loss
+(#2328). With nothing of its own, it goes with the rest and nothing is asked: every commit of its
+`HEAD`, its branches, its tags and its stash, and each one `HEAD` or a branch was on (their logs: a
+commit left behind by `git submodule update` is there alone), is on one of its remote-tracking refs, no file is changed
+or staged, and none is there that it neither tracks nor ignores. Else what it holds is said as the
+project's own is, in the same list: `vendor/kit/ has commits on no remote (2 commits): …` (a card says
+`vendor/kit/ · 2 commits on no remote`, among what is lost for good: its branches go with it), and
+`vendor/kit/src/a.c holds work that is not committed`. The commit the project linked there before the
+workspace was made is not its work; a submodule moved to another commit is a change of the project,
+said as one. A repository in such a repository is looked at the same way.
+
+Its settings may name a program, so no git runs under them. Git is given a git folder of Flottille's
+own, temporary, with its own settings and none of the user's, the repository's objects and its files;
+its refs, their logs, its index, its `shallow` and its `info/exclude` are read as data and laid there,
+and the addresses of its remotes are parsed from a copy of its settings. No filter
+runs either: a file that Git LFS or another filter converts reads as changed.
+
+What cannot be known stays a loss, whole (`vendor/kit/ is a repository of its own, which goes whole,
+its commits with it`): a repository with no remote-tracking ref, one with a remote that is in the
+workspace too or at a path that is not there, one in the middle of an operation (a rebase, a merge, a
+cherry-pick, a bisect: what it set aside is on no ref), a bare one, a broken one, one whose
+objects or git folder are elsewhere (`objects/info/alternates`), one other worktrees are made of, one
+whose refs are not files (`reftable`), one around the copies, at the workspace's own folder too
+(`./`), a submodule taken out of the files whose commits stay in the copy's git folder, and those not
+read within a minute, all together (2 seconds for the confirmation that ends a session). A folder that cannot be read stops the removal, which names it.
+Git refuses to remove a copy such a repository stands in: Flottille reads the copy and the
+repository again right before, then removes it with `--force`.
 
 ### Its own workspace
 

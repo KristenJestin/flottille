@@ -1059,6 +1059,41 @@ fn agent_ending_lists_the_led_sessions_a_pilot_s_end_would_end_and_their_unsaved
     assert!(!has_ended(&user, &login));
 }
 
+#[test]
+fn agent_ending_waits_for_no_nested_repository_that_a_removal_would_read() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_ENDING_MS", "0");
+    let (lead, mcp) = lead(&user);
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "login", "offline": true}),
+        )
+        .unwrap();
+    let kit = user.path("elsewhere/kit");
+    user.git_init(&kit);
+    user.git(&kit, &["commit", "--quiet", "--allow-empty", "-m", "start"]);
+    let folder = std::path::Path::new(workspace["folder"].as_str().unwrap());
+    let (login, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Do it.", "workspace": "login"}),
+    )
+    .1
+    .unwrap();
+    eventually("its first turn", || turns(&user, &login) == 1);
+    user.git(folder, &["clone", "--quiet", kit.to_str().unwrap(), "kit"]);
+
+    let ending = user.call("agent.ending", json!({"agent": lead})).unwrap();
+
+    // Not read in time, it is said whole; a removal reads it, and it holds nothing.
+    let said = format!("kit/ {}", flottille_protocol::words::NESTED);
+    assert_eq!(ending["sessions"][0]["losses"], json!([said]), "{ending}");
+    let removal = user
+        .call("project.removal", json!({"name": "app"}))
+        .unwrap();
+    assert_eq!(removal["workspaces"][0]["state"], "clean", "{removal}");
+}
+
 // Detach.
 
 fn subscriptions_of(user: &User, agent: &str) -> Vec<Value> {

@@ -3055,13 +3055,21 @@ fn led_by_pilot(daemon: &Daemon, pilot: &str) -> Vec<Agent> {
     found
 }
 
+/// Until when the End confirmation reads the repositories standing in the workspaces of all the
+/// sessions it lists: less than a machine waits for another's (`across::LOSSES_WAIT`).
+pub(crate) fn ending_read_by() -> tokio::time::Instant {
+    let limit = std::time::Duration::from_secs(2);
+    tokio::time::Instant::now() + crate::test_time::tuned("FLOTTILLE_TEST_ENDING_MS", limit)
+}
+
 /// `agent.ending`: the led sessions the end of `id` would end, by title and project, each with
 /// what its workspace holds that is not saved (`clean`, `uncommitted`, `unpushed` or `unknown`,
 /// as `project.removal` says it). Nothing is changed.
 pub async fn ending(daemon: &Arc<Daemon>, id: &str) -> Result<Value, Failure> {
     let mut sessions = Vec::new();
+    let by = ending_read_by();
     for session in led_by_pilot(daemon, id) {
-        let (state, losses) = losses_of(daemon, &session).await;
+        let (state, losses) = losses_of(daemon, &session, by).await;
         sessions.push(json!({
             "id": session.id,
             "title": session.title,
@@ -3109,8 +3117,13 @@ pub async fn ending(daemon: &Arc<Daemon>, id: &str) -> Result<Value, Failure> {
 }
 
 /// What the workspace of the session `session` holds that is not saved, as `project.removal` says
-/// it (`clean`, `uncommitted`, `unpushed` or `unknown`), each loss as a sentence.
-pub(crate) async fn losses_of(daemon: &Daemon, session: &Agent) -> (&'static str, Vec<String>) {
+/// it (`clean`, `uncommitted`, `unpushed` or `unknown`), each loss as a sentence. A repository
+/// standing in it that is not read `by` then is said whole.
+pub(crate) async fn losses_of(
+    daemon: &Daemon,
+    session: &Agent,
+    by: tokio::time::Instant,
+) -> (&'static str, Vec<String>) {
     let workspace = match &session.workspace {
         Some(name) => daemon
             .read(|store| store.workspace(&session.project, name))
@@ -3119,7 +3132,7 @@ pub(crate) async fn losses_of(daemon: &Daemon, session: &Agent) -> (&'static str
         None => None,
     };
     match workspace {
-        Some(workspace) => match workspaces::loss_state(daemon, &workspace).await {
+        Some(workspace) => match workspaces::loss_state(daemon, &workspace, Some(by)).await {
             Ok(found) => found,
             Err(failure) => ("unknown", vec![failure.message]),
         },

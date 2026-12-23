@@ -3961,7 +3961,8 @@ async fn losses_here(
         .read(|store| store.agent(&call.agent))
         .map_err(|error| Refused::Now(error.to_string()))?
         .ok_or_else(|| format!("there is no agent {}", call.agent))?;
-    let (state, losses) = crate::tree::losses_of(daemon, &agent).await;
+    let by = crate::tree::ending_read_by();
+    let (state, losses) = crate::tree::losses_of(daemon, &agent, by).await;
     Ok(json!({"state": state, "losses": losses}))
 }
 
