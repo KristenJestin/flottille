@@ -99,6 +99,7 @@ jobs:
       rust: ${{ steps.decide.outputs.rust }}
       suite: ${{ steps.tests.outputs.suite }}
       selected: ${{ steps.tests.outputs.selected }}
+      guards: ${{ steps.tests.outputs.guards }}
       hub: ${{ steps.hub.outputs.hub }}
       alpha: ${{ steps.alpha.outputs.alpha }}
       android: ${{ steps.android.outputs.android }}
@@ -262,10 +263,12 @@ jobs:
           BODY=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""') || BODY=$EVENT_BODY
           export BODY
           selected=$(.github/scripts/pr-tests.sh)
-          echo "::notice::Tests run by this pull request: ${selected:-none}."
+          guards=$(.github/scripts/pr-tests.sh guards)
+          echo "::notice::Tests run by this pull request: ${selected:-none}. Guards: $guards."
           {
             echo "suite=false"
             echo "selected=$selected"
+            echo "guards=$guards"
           } >> "$GITHUB_OUTPUT"
       # The hub's jobs (`hub`) are not in every pull request's CI: only in one that changes the hub,
       # what it is built from, or the files that build and publish it, or that publishes an alpha
@@ -643,7 +646,8 @@ jobs:
   # runs for, whatever it selects: no pull request changes their files, so `test-selected` never
   # picked them, and they failed dev eleven times in two days (21-23 November 2026). The unit
   # tests of the binary (every command has its section of docs/cli.md, every child is spawned by
-  # the daemon), every command's place in the window, and the rules of the window's code.
+  # the daemon), every command's place in the window, and the rules of the window's code; when a
+  # `.rs` file changes, every other test that reads the sources too (#2205).
   guards:
     needs: [verified-on-dev, changes]
     if: ${{ !cancelled() && needs.verified-on-dev.outputs.verified != 'true' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.suite == 'false' }}
@@ -651,6 +655,8 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The rules over the repository, more of them when a `.rs` file changes (`pr-tests.sh guards`).
+      GUARDS: ${{ needs.changes.outputs.guards }}
     steps:
       - uses: actions/checkout@v4
       - uses: rui314/setup-mold@v1
@@ -667,7 +673,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
-      - run: cargo nextest run --locked --profile ci --bin flottille --test window_rules --test group_daemon -E 'binary(=flottille) | binary(=window_rules) | (binary(=group_daemon) & test(/^window_parity::/))'
+      - run: cargo nextest run --locked --profile ci $GUARDS
 
   # nextest does not run doc tests: this job does, once, beside the partitions. It builds the
   # libraries itself, from the cache `build-tests` writes (this one only reads it).
