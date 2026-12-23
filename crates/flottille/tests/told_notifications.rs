@@ -1,6 +1,6 @@
 //! What a bot tells the user, notified (#2109): the desktop's notification is titled by the bot
-//! with its face as the picture, and says the start of its message as plain text, or in the
-//! server's markup when it reads markup; a message told while the bot's page is in front of the
+//! with its face as the picture, and says the start of its message as plain words, to every server
+//! (#2313); a message told while the bot's page is in front of the
 //! user is read as it arrives and rings nothing; the centre keeps its words without Markdown, and
 //! forgets what was read once it is a day old. A private `dbus-daemon` and a fake notification
 //! server on it, a fake audio sink, the fake ACP agent and a throwaway user.
@@ -33,7 +33,15 @@ fn user() -> User {
     let tells = |text: &str| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
     user.fake_script(json!({"turns": [
         {"when": "status", "do": [tells(TOLD), {"say": "Told the user."}]},
-        {"when": "finish the export", "do": [tells("Merged."), {"say": "Told the user."}]}
+        {"when": "finish the export", "do": [tells("Merged."), {"say": "Told the user."}]},
+        {"when": "say it bold", "do": [tells("**The report** is checked."), {"say": "Told."}]},
+        {"when": "say it slanted", "do": [tells("The *report* is checked."), {"say": "Told."}]},
+        {"when": "say it both ways", "do": [
+            tells("**The report** is *checked*, ***all of it***."), {"say": "Told."}]},
+        {"when": "say the signs", "do": [
+            tells("R&D is done: a & b, and 1 < 2."), {"say": "Told."}]},
+        {"when": "say the tag", "do": [
+            tells("Write `<b>`, `</b>` and `&lt;` in the page."), {"say": "Told."}]}
     ]}));
     user
 }
@@ -115,21 +123,65 @@ fn a_bots_message_is_titled_by_the_bot_and_says_the_plain_start_of_its_text() {
     assert!(png.starts_with(b"\x89PNG"), "{image}");
 }
 
+/// A server that says it draws plain text only, and one that says it reads markup.
+const SERVERS: [&[&str]; 2] = [&["actions", "body"], &["actions", "body", "body-markup"]];
+
 #[test]
-fn a_server_that_reads_markup_is_given_bold_and_italics_and_the_rest_escaped() {
-    let Some(desk) = desk(&["actions", "body", "body-markup"]) else {
-        return;
-    };
+fn a_message_s_bold_is_sent_as_plain_words_to_every_server() {
+    for capabilities in SERVERS {
+        let Some(desk) = desk(capabilities) else {
+            return;
+        };
 
-    tell(&desk.user, &desk.bot, "status");
+        for (at, (asked, said)) in [
+            ("say it bold", "The report is checked."),
+            ("say it slanted", "The report is checked."),
+            ("say it both ways", "The report is checked, all of it."),
+            ("status", PLAIN),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tell(&desk.user, &desk.bot, asked);
+            let told = desk.server.wait_for(at + 1);
+            assert_eq!(told[at].body, said, "{capabilities:?}: {:?}", told[at]);
+        }
+    }
+}
 
-    let told = desk.server.wait_for(1);
-    assert_eq!(
-        told[0].body,
-        "<b>ABC-12 – Export ready:</b> the csv file <i>its</i> columns named make export",
-        "{:?}",
-        told[0]
-    );
+#[test]
+fn an_ampersand_and_a_lone_less_than_are_sent_as_they_are() {
+    for capabilities in SERVERS {
+        let Some(desk) = desk(capabilities) else {
+            return;
+        };
+
+        tell(&desk.user, &desk.bot, "say the signs");
+
+        let told = desk.server.wait_for(1);
+        assert_eq!(
+            told[0].body, "R&D is done: a & b, and 1 < 2.",
+            "{capabilities:?}: {:?}",
+            told[0]
+        );
+    }
+}
+
+#[test]
+fn what_a_server_would_read_as_a_tag_is_escaped() {
+    for (capabilities, said) in SERVERS.into_iter().zip([
+        "Write <b>, </b> and &lt; in the page.",
+        "Write &lt;b>, &lt;/b> and &amp;lt; in the page.",
+    ]) {
+        let Some(desk) = desk(capabilities) else {
+            return;
+        };
+
+        tell(&desk.user, &desk.bot, "say the tag");
+
+        let told = desk.server.wait_for(1);
+        assert_eq!(told[0].body, said, "{capabilities:?}: {:?}", told[0]);
+    }
 }
 
 #[test]
