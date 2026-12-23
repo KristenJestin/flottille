@@ -1309,7 +1309,9 @@ local child's work; nothing moves your branch.*
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
-  may still start in it. Two launches of a new project at once make it once: the second takes the
+  may still start in it. Its folder is renamed beside itself first (`.flottille-removed-…`), so that
+  its name is free at once, then deleted; one that cannot be yet (git still writing in it) is tried
+  again by the sweep, after a restart too. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
   (#1214): Settings, General, "Projects from other machines" (`travelled_folder.set`), on that
