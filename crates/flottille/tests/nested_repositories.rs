@@ -5,7 +5,9 @@
 
 use crate::common;
 
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -600,6 +602,193 @@ fn a_workspace_on_a_disk_that_does_not_answer_holds_no_other_git() {
         assert_eq!(project["repositories"][0]["branch"], "main", "{project}");
         assert_eq!(dead["uncommitted"], Value::Null, "{dead}");
     });
+}
+
+/// The project of [`Fixture`], its workspaces' folder made to never answer by [`goes_away`]: what
+/// asks it is told after `wait` ms.
+fn with_a_far_folder(wait: u64) -> Fixture {
+    let user = User::new();
+    let far = user.path("work/app-work");
+    std::fs::create_dir_all(&far).unwrap();
+    Fixture::new(
+        user.with_env("FLOTTILLE_TEST_HUNG_FOLDER", far.to_str().unwrap())
+            .with_env("FLOTTILLE_TEST_PINS_MS", &wait.to_string()),
+    )
+}
+
+fn goes_away(user: &User) {
+    let pipe = user.path("work/app-work/.hangs");
+    let made = std::process::Command::new("mkfifo").arg(pipe).status();
+    assert!(made.unwrap().success());
+}
+
+/// The folder answers again: what waited for it goes on.
+fn comes_back(user: &User) {
+    let pipe = user.path("work/app-work/.hangs");
+    let mut open = std::fs::OpenOptions::new();
+    let writer = open.read(true).write(true).open(&pipe).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    drop(writer);
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+/// Sends `method`, without waiting for its answer.
+fn send(user: &User, method: &str, params: Value) -> UnixStream {
+    let mut stream = UnixStream::connect(user.path("runtime/flottille/daemon.sock")).unwrap();
+    let request = json!({"id": "sent", "method": method, "params": params});
+    stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+    stream
+}
+
+/// The answer that comes on `stream` within `wait`.
+fn answer(stream: &UnixStream, wait: Duration) -> Option<Value> {
+    stream.set_read_timeout(Some(wait)).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+/// `method`, held by the workspaces' folder, lets the others be answered; its own answer.
+fn held_by_the_far_folder(fixture: &Fixture, method: &str, params: Value) -> Value {
+    let user = &fixture.user;
+    goes_away(user);
+    let held = send(user, method, params);
+    std::thread::sleep(Duration::from_millis(300));
+    for (other, params) in [
+        ("daemon.status", json!({})),
+        ("project.list", json!({})),
+        ("workspace.list", json!({"project": "app"})),
+    ] {
+        let asked = send(user, other, params);
+        let said = answer(&asked, Duration::from_millis(1500));
+        let said = said.unwrap_or_else(|| panic!("{method} holds {other}"));
+        assert!(said["error"].is_null(), "{other}: {said}");
+    }
+    let early = answer(&held, Duration::from_millis(10));
+    assert!(early.is_none(), "{method} did not wait: {early:?}");
+    let said = answer(&held, Duration::from_secs(20));
+    let said = said.unwrap_or_else(|| panic!("{method} is never answered"));
+    comes_back(user);
+    said
+}
+
+/// The words of the refusal `said`.
+fn why(said: &Value) -> &str {
+    let why = said["error"]["message"].as_str();
+    why.unwrap_or_else(|| panic!("{said}"))
+}
+
+#[test]
+fn a_workspace_shown_from_a_folder_that_never_answers_holds_no_other_request() {
+    let fixture = with_a_far_folder(6000);
+    fixture.create("login");
+
+    let login = json!({"project": "app", "name": "login"});
+    let said = held_by_the_far_folder(&fixture, "workspace.show", login);
+
+    let read = &said["result"]["repositories"][0];
+    assert_eq!(read["uncommitted"], Value::Null, "{said}");
+    // It answers again: it is read as before.
+    let shown = fixture.show("login");
+    assert_eq!(shown["repositories"][0]["uncommitted"], 0, "{shown}");
+}
+
+#[test]
+fn a_removal_from_a_folder_that_never_answers_holds_no_other_request_and_touches_nothing() {
+    let fixture = with_a_far_folder(6000);
+    let folder = fixture.create("login");
+
+    let login = json!({"project": "app", "name": "login"});
+    let said = held_by_the_far_folder(&fixture, "workspace.remove", login);
+
+    let why = why(&said);
+    assert!(
+        why.contains("nothing was touched") && why.contains("does not answer"),
+        "{why}"
+    );
+    assert!(folder.join(".git").exists());
+    fixture.remove("login").unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_preparation_resumed_in_a_folder_that_never_answers_holds_no_other_request() {
+    let fixture = with_a_far_folder(6000);
+    fixture.create("login");
+
+    let login = json!({"project": "app", "name": "login"});
+    let said = held_by_the_far_folder(&fixture, "workspace.prepare", login.clone());
+
+    assert!(why(&said).contains("does not answer"), "{said}");
+    // Nothing holds the workspace any more.
+    fixture.user.call("workspace.prepare", login).unwrap();
+}
+
+#[test]
+fn a_branch_renamed_in_a_folder_that_never_answers_holds_no_other_request() {
+    let fixture = with_a_far_folder(6000);
+    fixture.create("login");
+
+    let renamed = json!({"project": "app", "name": "login", "branch": "fix/login"});
+    let said = held_by_the_far_folder(&fixture, "workspace.rename_branch", renamed);
+
+    assert!(why(&said).contains("does not answer"), "{said}");
+    assert_eq!(fixture.show("login")["branch"], "app/login");
+}
+
+#[test]
+fn a_workspace_made_in_a_folder_that_never_answers_holds_no_other_request() {
+    let fixture = with_a_far_folder(6000);
+    fixture.user.status();
+
+    let login = json!({"project": "app", "name": "login", "offline": true});
+    let said = held_by_the_far_folder(&fixture, "workspace.create", login);
+
+    assert!(why(&said).contains("does not answer"), "{said}");
+    // Nothing was recorded: the name is free.
+    fixture.create("login");
+}
+
+/// The creation is checked again once the folder answered, since the project may have gone.
+#[test]
+fn a_project_removed_while_a_creation_waits_for_its_folder_gets_no_workspace() {
+    let fixture = with_a_far_folder(30_000);
+    let user = &fixture.user;
+    user.status();
+    goes_away(user);
+    let late = json!({"project": "app", "name": "late", "offline": true});
+    let held = send(user, "workspace.create", late);
+    std::thread::sleep(Duration::from_millis(500));
+
+    user.call("project.remove", json!({"name": "app"})).unwrap();
+    comes_back(user);
+
+    let said = answer(&held, Duration::from_secs(20)).expect("the creation is answered");
+    assert_eq!(said["error"]["code"], "not-found", "{said}");
+    assert!(!user.path("work/app-work/late").exists());
+}
+
+#[test]
+fn a_project_added_again_elsewhere_while_a_creation_waits_gets_no_workspace_of_the_other() {
+    let fixture = with_a_far_folder(30_000);
+    let user = &fixture.user;
+    user.status();
+    goes_away(user);
+    let late = json!({"project": "app", "name": "late", "offline": true});
+    let held = send(user, "workspace.create", late);
+    std::thread::sleep(Duration::from_millis(500));
+
+    user.call("project.remove", json!({"name": "app"})).unwrap();
+    let other = user.path("work/other");
+    repository(user, &other);
+    user.call("project.add", json!({"folder": other, "name": "app"}))
+        .unwrap();
+    comes_back(user);
+
+    let said = answer(&held, Duration::from_secs(20)).expect("the creation is answered");
+    assert!(why(&said).contains("is another one now"), "{said}");
+    let listed = user.call("workspace.list", json!({})).unwrap();
+    assert_eq!(listed["workspaces"], json!([]), "{listed}");
 }
 
 #[test]

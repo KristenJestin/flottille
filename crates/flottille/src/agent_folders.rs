@@ -1162,7 +1162,9 @@ impl Guards {
         kept: &Path,
         run: &str,
     ) -> Result<Guard, String> {
-        let root = real(root);
+        let of = root.to_owned();
+        let root = crate::git::held::read_in(root, crate::git::Class::Read, move || real(&of));
+        let root = root.await?;
         let guard = Guard {
             groups: self.groups.clone(),
             run: run.to_owned(),
@@ -2107,6 +2109,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let guards = Guards::default();
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         let guard = runtime

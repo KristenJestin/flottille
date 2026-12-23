@@ -303,7 +303,8 @@ each named (`the workspace login of project app is not removed, nothing was touc
 1a2b3c4d5e6f works in it; they end first`); it is checked again once the checks below are done,
 before anything is touched. From its start to its end the removal holds the workspace: no agent
 starts in it (`workspace login of project app is being removed: wait until it is done`), nor a
-preparation. Then nothing is touched unless:
+preparation. A folder still being deleted after 30 min is said (`the removal of the workspace login of
+project app has begun and goes on: …`), and the workspace is held until that ends. Then nothing is touched unless:
 
 - in each worktree made, `git status` shows no changed nor untracked file (`<file> holds work that
   is not committed`); the links Flottille made and the worktrees standing inside the root one are
@@ -422,8 +423,8 @@ or Full), in this order:
    folder (main), <folder>`.
 
 From 1 to its end, the session starts nothing in the workspace: its `run`, `agent_launch`,
-`fs_write` and `fs_edit` are refused (`refused: the workspace login is being removed: wait for the
-removal's answer`), and a request of these the user allows meanwhile is not executed. A request keeps the place its agent asked it in (`main`, or
+`fs_write` and `fs_edit` are refused (`refused: the workspace login is being removed: wait until it
+is done`), and a request of these the user allows meanwhile is not executed. A request keeps the place its agent asked it in (`main`, or
 `workspace <name>`): one that a slow judgement brings back after the move is refused, and one
 allowed once its agent works elsewhere is not run (`not run: asked in the workspace login, which
 you have left; ask again if it is still needed`). The user's

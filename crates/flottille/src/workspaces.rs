@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -299,6 +300,14 @@ impl Checkouts {
         let then = self.then.get(place).cloned();
         then.unwrap_or_else(|| main_checkout(&self.folder, place))
     }
+
+    /// The project's folder that checkout is in: the one asked when it is read.
+    fn project<'a>(&'a self, workspace: &'a Workspace, place: &str) -> &'a Path {
+        match self.then.contains_key(place) {
+            true => &workspace.project_folder,
+            false => &self.folder,
+        }
+    }
 }
 
 /// The checkouts the workspace's copies are of, each repository on its own: where `project` is
@@ -371,12 +380,16 @@ async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
     let checkouts = checkouts_now(daemon, &workspace).await;
     let folders = project_folders(daemon, &workspace);
+    // One that does not answer is read as one not made, as git there is.
+    let made = made_of(&workspace).await.unwrap_or_default();
     let mut shown = workspace.to_json();
     // A few repositories read at once, each with its git calls together: a workspace of several
     // waits for its slowest, and one of twenty does not start eighty gits.
     let mut read = Vec::new();
     for worktree in &workspace.repositories {
-        read.push(repository_read(&workspace, worktree, &checkouts, &folders));
+        read.push(repository_read(
+            &workspace, worktree, &checkouts, &folders, &made,
+        ));
     }
     let read: Vec<Value> = futures::stream::iter(read)
         .buffered(READ_AT_ONCE)
@@ -409,11 +422,15 @@ async fn repository_read(
     worktree: &Worktree,
     checkouts: &Checkouts,
     folders: &[PathBuf],
+    made: &[PathBuf],
 ) -> Value {
     let folder = workspace.folder_of(&worktree.path);
-    let setup = copied_by_setup(workspace, &worktree.path, checkouts).await;
     // Read only where the worktree is made: git would answer for the one around it.
-    let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
+    let made = made.contains(&folder);
+    let setup = match made {
+        true => copied_by_setup(workspace, &worktree.path, checkouts).await,
+        false => HashSet::new(),
+    };
     let read = async |args: &[&str]| match made {
         true => git::output(&folder, args, Class::Read).await.ok(),
         false => None,
@@ -434,12 +451,21 @@ async fn repository_read(
         read(&ahead),
         read(&status),
     );
+    let uncommitted = match status {
+        Some(status) => {
+            let (of, folders) = (workspace.clone(), folders.to_vec());
+            let count = move || uncommitted(&of, &folders, &folder, &status, &setup);
+            git::held::read_in(&workspace.folder, Class::Work, count)
+                .await
+                .ok()
+        }
+        None => None,
+    };
     json!({
         "changes": changes,
         "branch": branch.map(|branch| branch.trim().to_owned()),
         "ahead": ahead.and_then(|count| count.trim().parse::<u64>().ok()),
-        "uncommitted": status
-            .map(|status| uncommitted(workspace, folders, &folder, &status, &setup)),
+        "uncommitted": uncommitted,
     })
 }
 
@@ -490,33 +516,46 @@ async fn copied_by_setup(
             _ => None,
         })
         .collect();
+    if copies.is_empty() {
+        return HashSet::new();
+    }
     let source = checkouts.of(place);
     let target = workspace.folder_of(place);
-    crate::timings::spawn_blocking(move || {
-        let mut same = HashSet::new();
+    // Each folder on its own: one that does not answer is not said of the other.
+    let project = checkouts.project(workspace, place);
+    let copied = git::held::read_in(project, Class::Work, move || {
+        let mut copied: Vec<(PathBuf, String)> = Vec::new();
         for globs in copies {
             for relative in copy_sources(&source, &globs).unwrap_or_default() {
-                let (from, to) = (source.join(&relative), target.join(&relative));
-                if same_file(&from, &to) {
-                    same.insert(to.components().collect());
+                if let Some(content) = small_content(&source.join(&relative)) {
+                    copied.push((relative, content));
                 }
             }
         }
-        same
+        copied
+    });
+    let Ok(copied) = copied.await else {
+        return HashSet::new();
+    };
+    git::held::read_in(&workspace.folder, Class::Work, move || {
+        copied
+            .into_iter()
+            .map(|(relative, content)| (target.join(relative), content))
+            .filter(|(to, content)| small_content(to).as_ref() == Some(content))
+            .map(|(to, _)| to.components().collect())
+            .collect()
     })
     .await
     .unwrap_or_default()
 }
 
-/// Whether two regular files, neither a link, hold the same bytes (at most [`COUNTED_FILE`]).
-fn same_file(a: &Path, b: &Path) -> bool {
-    let read = |path: &Path| {
-        let metadata = std::fs::symlink_metadata(path).ok()?;
-        (metadata.is_file() && metadata.len() <= COUNTED_FILE)
-            .then(|| std::fs::read(path).ok())
-            .flatten()
-    };
-    matches!((read(a), read(b)), (Some(a), Some(b)) if a == b)
+/// The hash of what a regular file, not a link, holds (at most [`COUNTED_FILE`]).
+fn small_content(path: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > COUNTED_FILE {
+        return None;
+    }
+    Some(crate::files::sha256(&std::fs::read(path).ok()?))
 }
 
 /// A new file larger than this is not read to count its lines.
@@ -658,13 +697,30 @@ impl Head {
     }
 }
 
+/// The folders of the workspace's repositories whose worktree is made, in its order.
+fn copies_made(workspace: &Workspace) -> Vec<PathBuf> {
+    workspace
+        .repositories
+        .iter()
+        .map(|worktree| workspace.folder_of(&worktree.path))
+        .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        .collect()
+}
+
+/// [`copies_made`], off the runtime's thread: an error when the workspace's folder does not answer.
+async fn made_of(workspace: &Workspace) -> Result<Vec<PathBuf>, String> {
+    let of = workspace.clone();
+    git::held::read_in(&workspace.folder, Class::Read, move || copies_made(&of)).await
+}
+
 /// Where each repository's worktree is now (`git symbolic-ref`), in the workspace's order.
 pub async fn heads(workspace: &Workspace) -> Vec<Head> {
+    let made = made_of(workspace).await.unwrap_or_default();
     let mut heads = Vec::new();
     for worktree in &workspace.repositories {
         let folder = workspace.folder_of(&worktree.path);
         // Read only where the worktree is made: git would answer for the one around it.
-        if std::fs::symlink_metadata(folder.join(".git")).is_err() {
+        if !made.contains(&folder) {
             heads.push(Head::Unknown);
             continue;
         }
@@ -1105,17 +1161,19 @@ pub async fn create_from(
             project.name, asked.name
         )));
     }
-    if std::fs::symlink_metadata(&folder).is_ok() {
-        return Err(Failure::refused(format!(
-            "{} already exists: remove it or choose another name",
-            folder.display()
-        )));
-    }
     // A root the daemon cannot make, or write in, fails here with its reason, before any fetch or
     // record: the session that asked says it, and nothing half made is left to resume.
-    let root = project.workspaces_root.clone();
-    blocking(move || crate::workspaces_folder::usable(&root))
+    let (root, at) = (project.workspaces_root.clone(), folder.clone());
+    let free = move || match std::fs::symlink_metadata(&at) {
+        Ok(_) => Err(format!(
+            "{} already exists: remove it or choose another name",
+            at.display()
+        )),
+        Err(_) => crate::workspaces_folder::usable(&root),
+    };
+    git::held::read_in(&project.workspaces_root, Class::Read, free)
         .await
+        .and_then(|free| free)
         .map_err(Failure::refused)?;
 
     let mut repositories = Vec::new();
@@ -1235,6 +1293,14 @@ pub async fn create_from(
             "repositories": workspace.repositories,
         }),
     );
+    // Looked at again: the folders and the remotes took their time, and it may have gone meanwhile.
+    if projects::load_project(&daemon, &project.name)?.folder != project.folder {
+        return Err(Failure::refused(format!(
+            "project {} is another one now, in another folder: nothing was made, ask again",
+            project.name
+        )));
+    }
+    projects::refuse_removing(&daemon, &project.name)?;
     let id =
         daemon.write(|store| store.create_workspace(&workspace, ("workspace.created", event)))?;
 
@@ -2335,10 +2401,14 @@ async fn blocking(
 async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> Result<(), String> {
     let target = workspace.folder_of(repository);
     let parent = target.parent().unwrap_or(&target).to_owned();
-    std::fs::create_dir_all(&parent)
-        .map_err(|error| format!("cannot make {}: {error}", parent.display()))?;
+    let git = target.join(".git");
+    let there = move || {
+        std::fs::create_dir_all(&parent)
+            .map_err(|error| format!("cannot make {}: {error}", parent.display()))?;
+        Ok::<_, String>(std::fs::symlink_metadata(git).is_ok())
+    };
     // A daemon that stopped may have made it without recording it.
-    if std::fs::symlink_metadata(target.join(".git")).is_ok() {
+    if git::held::read_in(&workspace.folder, Class::Read, there).await?? {
         return Ok(());
     }
     // Clears what a folder removed by hand left registered.
@@ -2563,14 +2633,14 @@ fn link(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
-/// The top-level entries of the project folder a `root_entries` step has left to link: neither a
-/// repository nor what holds one, nor `.git` nor `.gitignore` (linking those would make the
-/// workspace folder look like the root repository's checkout with every file deleted), nor what
-/// holds the workspace itself, nor anything already in the workspace folder.
+/// The top-level entries of the project folder a `root_entries` step links: neither a repository
+/// nor what holds one, nor `.git` nor `.gitignore` (linking those would make the workspace folder
+/// look like the root repository's checkout with every file deleted), nor what holds the workspace
+/// itself. Nothing of the workspace is read.
 fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<String>, String> {
     let entries = std::fs::read_dir(folder)
         .map_err(|error| format!("cannot read {}: {error}", folder.display()))?;
-    let mut left = Vec::new();
+    let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("cannot read {}: {error}", folder.display()))?;
         let Some(name) = entry.file_name().to_str().map(String::from) else {
@@ -2579,14 +2649,13 @@ fn root_entries(folder: &Path, root: &Path, except: &[String]) -> Result<Vec<Str
         if matches!(name.as_str(), ".git" | ".gitignore")
             || except.contains(&name)
             || root.starts_with(folder.join(&name))
-            || std::fs::symlink_metadata(root.join(&name)).is_ok()
         {
             continue;
         }
-        left.push(name);
+        names.push(name);
     }
-    left.sort();
-    Ok(left)
+    names.sort();
+    Ok(names)
 }
 
 /// Runs one line in `dir`, in the environment of a run in the workspace and kept from what a run
@@ -2635,9 +2704,11 @@ async fn run_line(
         )
         .stderr(writer)
         .kill_on_drop(true);
-    let spawned = crate::children::spawn(crate::landlock::confined(
-        crate::children::in_own_session(&mut command),
-    ));
+    crate::children::in_own_session(&mut command);
+    let mut command = git::confined_aside(command, false)
+        .await
+        .map_err(|error| format!("cannot run {}: {error}", words[0]))?;
+    let spawned = crate::children::spawn(&mut command);
     // The command holds the pipe's writing end: dropped, only the processes hold it.
     drop(command);
     let mut child = spawned.map_err(|error| format!("cannot run {}: {error}", words[0]))?;
@@ -2741,16 +2812,35 @@ async fn resume_held(
     daemon: &Daemon,
     workspace: &Workspace,
 ) -> Result<(Workspace, Value), Failure> {
-    let checked = workspace.clone();
     let checkouts = checkouts_now(daemon, workspace).await;
-    let redone = crate::timings::spawn_blocking(move || done_but_missing(&checked, &checkouts))
+    let redone = missing(workspace, &checkouts)
         .await
-        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+        .map_err(|error| Failure::new("unavailable", error))?;
     let resumed = reset(daemon, workspace, redone)?;
     Ok((
         daemon.read(|store| store.workspace_by_id(workspace.id))?,
         resumed,
     ))
+}
+
+/// [`done_but_missing`] off the runtime's thread, each folder asked on its own: an error when one of
+/// them does not answer.
+pub async fn missing(workspace: &Workspace, checkouts: &Checkouts) -> Result<Vec<u32>, String> {
+    let mut made = Vec::new();
+    for step in done(workspace) {
+        let place = step.repository.as_deref().unwrap_or(".");
+        let files = match step.action {
+            Action::Copy { .. } | Action::RootEntries { .. } => {
+                let (of, step, checkouts) = (workspace.clone(), step.clone(), checkouts.clone());
+                let project = checkouts.project(workspace, place).to_owned();
+                let read = move || step_files(&of, &step, &checkouts);
+                git::held::read_in(&project, Class::Work, read).await?
+            }
+            _ => step_files(workspace, step, checkouts),
+        };
+        made.push((step.position, files));
+    }
+    git::held::read_in(&workspace.folder, Class::Work, move || gone(made)).await
 }
 
 /// Puts back to pending the failed and running steps, and the `redone` ones: `{redone, retried}`.
@@ -2777,28 +2867,42 @@ fn reset(daemon: &Daemon, workspace: &Workspace, redone: Vec<u32>) -> Result<Val
 
 /// The done steps, other than runs (never run twice), whose result is gone from the disk.
 pub(crate) fn done_but_missing(workspace: &Workspace, checkouts: &Checkouts) -> Vec<u32> {
-    workspace
-        .steps
-        .iter()
-        .filter(|step| step.state == StepState::Done)
-        .filter(|step| {
-            let place = step.repository.as_deref().unwrap_or(".");
-            let source = checkouts.of(place);
-            let target = workspace.folder_of(place);
-            match &step.action {
-                Action::Worktree => std::fs::symlink_metadata(target.join(".git")).is_err(),
-                Action::Copy { globs } => {
-                    copy_plan(&source, &target, globs).is_ok_and(|plan| !plan.is_empty())
-                }
-                Action::Link { path } => std::fs::symlink_metadata(target.join(path)).is_err(),
-                Action::RootEntries { except } => {
-                    root_entries(&checkouts.of("."), &workspace.folder, except)
-                        .is_ok_and(|left| !left.is_empty())
-                }
-                Action::Run { .. } => false,
-            }
-        })
-        .map(|step| step.position)
+    let made = done(workspace).map(|step| (step.position, step_files(workspace, step, checkouts)));
+    gone(made.collect())
+}
+
+fn done(workspace: &Workspace) -> impl Iterator<Item = &Step> {
+    let steps = workspace.steps.iter();
+    steps.filter(|step| step.state == StepState::Done)
+}
+
+/// What the done step `step` made in the workspace, by the project's folder alone: nothing of a run,
+/// nor of a step whose sources cannot be read.
+fn step_files(workspace: &Workspace, step: &Step, checkouts: &Checkouts) -> Vec<PathBuf> {
+    let place = step.repository.as_deref().unwrap_or(".");
+    let target = workspace.folder_of(place);
+    match &step.action {
+        Action::Worktree => vec![target.join(".git")],
+        Action::Link { path } => vec![target.join(path)],
+        Action::Copy { globs } => {
+            let files = copy_sources(&checkouts.of(place), globs).unwrap_or_default();
+            files.iter().map(|file| target.join(file)).collect()
+        }
+        Action::RootEntries { except } => {
+            let root = &workspace.folder;
+            let names = root_entries(&checkouts.of("."), root, except).unwrap_or_default();
+            names.iter().map(|name| root.join(name)).collect()
+        }
+        Action::Run { .. } => Vec::new(),
+    }
+}
+
+/// The steps of `made`, each with its files, one of which is no longer there.
+fn gone(made: Vec<(u32, Vec<PathBuf>)>) -> Vec<u32> {
+    let there = |file: &PathBuf| std::fs::symlink_metadata(file).is_ok();
+    made.into_iter()
+        .filter(|(_, files)| !files.iter().all(there))
+        .map(|(position, _)| position)
         .collect()
 }
 
@@ -2889,17 +2993,33 @@ async fn removed(
         .lock()
         .unwrap()
         .insert(workspace.id);
-    let removal = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen);
+    let hold = Arc::new(Hold {
+        workspace: workspace.id,
+        _agent: moving.map(|moving| Removing::new(&daemon, moving.agent, &workspace.name)),
+        daemon,
+    });
+    let removal = remove_held(&hold, &workspace, approved, digest, moving, by, &chosen);
     // A look of its own, whatever was looked at before: what runs in the workspace was being
     // stopped meanwhile, and may have made a repository in it.
-    let removed = LOOK.scope(Default::default(), Box::pin(removal)).await;
-    daemon
-        .removing_workspaces
-        .lock()
-        .unwrap()
-        .remove(&workspace.id);
-    daemon.preparing.lock().unwrap().remove(&workspace.id);
-    removed
+    LOOK.scope(Default::default(), Box::pin(removal)).await
+}
+
+/// What keeps a workspace being removed from everything else: no preparation and no agent starts in
+/// it, and the agent whose own it is starts and writes nothing. Let go with the last that holds it:
+/// the removal, or the thread that deletes the folder when that one outlasts its limit.
+struct Hold {
+    daemon: Arc<Daemon>,
+    workspace: i64,
+    _agent: Option<Removing>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let removing = &self.daemon.removing_workspaces;
+        removing.lock().unwrap().remove(&self.workspace);
+        let preparing = &self.daemon.preparing;
+        preparing.lock().unwrap().remove(&self.workspace);
+    }
 }
 
 /// The agent that removes a workspace, and the root of its tree.
@@ -3044,10 +3164,13 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
         .iter()
         .map(|worktree| workspace.folder_of(&worktree.path))
         .collect();
+    let made = made_of(workspace)
+        .await
+        .map_err(|error| cannot_check(&workspace.name, &error))?;
     let mut told: Vec<PathBuf> = Vec::new();
     for worktree in &workspace.repositories {
         let dir = workspace.folder_of(&worktree.path);
-        if std::fs::symlink_metadata(dir.join(".git")).is_err() {
+        if !made.contains(&dir) {
             continue;
         }
         // An unborn branch has no commit: git says nothing, which is what it is.
@@ -3077,7 +3200,7 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
         }
         told.extend(files.iter().map(|file| file.components().collect()));
         let but = copies.clone();
-        let contents = crate::timings::spawn_blocking(move || {
+        let contents = move || {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
@@ -3096,10 +3219,11 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
                     _ => Ok(("-".to_owned(), false)),
                 })
                 .collect::<Result<Vec<(String, bool)>, String>>()
-        })
-        .await
-        .map_err(|error| Failure::new("unavailable", error.to_string()))?
-        .map_err(|error| cannot_check(&worktree.path, &error))?;
+        };
+        let contents = git::held::read_in(&workspace.folder, Class::Work, contents)
+            .await
+            .and_then(|contents| contents)
+            .map_err(|error| cannot_check(&worktree.path, &error))?;
         let said = |contents: Vec<&str>| {
             format!(
                 "{}\0{head}\0{status}\0{}\0",
@@ -3125,7 +3249,7 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
         .into_iter()
         .filter(|path| !told.contains(path))
         .collect();
-    let untold = crate::timings::spawn_blocking(move || {
+    let untold = move || {
         untold
             .iter()
             .map(|path| {
@@ -3133,10 +3257,11 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
                 Ok(format!("{}\0{state}\0", path.display()))
             })
             .collect::<Result<String, String>>()
-    })
-    .await
-    .map_err(|error| Failure::new("unavailable", error.to_string()))?
-    .map_err(|error| cannot_check(&workspace.name, &error))?;
+    };
+    let untold = git::held::read_in(&workspace.folder, Class::Work, untold)
+        .await
+        .and_then(|untold| untold)
+        .map_err(|error| cannot_check(&workspace.name, &error))?;
     for state in [&mut read, &mut before] {
         state.push_str(&untold);
         // Its files are among those in no repository, below.
@@ -3146,18 +3271,12 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
     }
     // What is in no repository is said by folder: another file in the place of one is no longer
     // what was shown (#2217).
-    let made: Vec<PathBuf> = workspace
-        .repositories
-        .iter()
-        .map(|worktree| workspace.folder_of(&worktree.path))
-        .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        .collect();
     let of = workspace.clone();
     let folders = project_folders(daemon, workspace);
-    let state = move || outside_state(&of, &folders, &made);
-    let (outside, loose) = crate::timings::spawn_blocking(state)
+    let state = move || outside_state(&of, &folders, &copies_made(&of));
+    let (outside, loose) = git::held::read_in(&workspace.folder, Class::Work, state)
         .await
-        .map_err(|error| Failure::new("unavailable", error.to_string()))?
+        .and_then(|state| state)
         .map_err(Failure::refused)?;
     read.push_str(&outside);
     Ok(States {
@@ -3168,10 +3287,13 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
 }
 
 async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checked<'a>, Failure> {
+    let copies = made_of(workspace)
+        .await
+        .map_err(|error| cannot_check(&workspace.name, &error))?;
     let made: Vec<&Worktree> = workspace
         .repositories
         .iter()
-        .filter(|r| std::fs::symlink_metadata(workspace.folder_of(&r.path).join(".git")).is_ok())
+        .filter(|r| copies.contains(&workspace.folder_of(&r.path)))
         .collect();
     // What matters is said first, for all the repositories: the commits that are nowhere else, the
     // tracked files changed, then what git does not track (#2217).
@@ -3179,13 +3301,12 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     let standing = standing(workspace).await?;
     let folders = project_folders(daemon, workspace);
     let outside = {
-        let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
-        let workspace = workspace.clone();
+        let of = workspace.clone();
         let (standing, folders) = (standing.clone(), folders.clone());
-        let lost = move || outside_worktrees(&workspace, &folders, &made, &standing);
-        crate::timings::spawn_blocking(lost)
+        let lost = move || outside_worktrees(&of, &folders, &copies, &standing);
+        git::held::read_in(&workspace.folder, Class::Work, lost)
             .await
-            .map_err(|error| Failure::new("unavailable", error.to_string()))?
+            .and_then(|lost| lost)
             .map_err(Failure::refused)?
     };
     let mut ours = Vec::new();
@@ -3405,21 +3526,20 @@ async fn standing(workspace: &Workspace) -> Result<Standing, Failure> {
     if let Ok(Some(known)) = known {
         return Ok(known);
     }
-    let made: Vec<PathBuf> = workspace
-        .repositories
-        .iter()
-        .map(|worktree| workspace.folder_of(&worktree.path))
-        .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        .collect();
-    let (top, copies) = (workspace.folder.clone(), made.clone());
-    let found = crate::timings::spawn_blocking(move || standing_in(&top, &copies))
+    let of = workspace.clone();
+    let look = move || {
+        let made = copies_made(&of);
+        // Around the copies, at the workspace's own folder: it holds them, so it is not among
+        // those they are told apart from.
+        let around = !made.contains(&of.folder) && repository_at(&of.folder).is_some();
+        standing_in(&of.folder, &made).map(|found| (made, around, found))
+    };
+    let (made, around, found) = git::held::read_in(&workspace.folder, Class::Work, look)
         .await
-        .map_err(|error| Failure::new("unavailable", error.to_string()))?
+        .and_then(|found| found)
         .map_err(|error| cannot_check(&workspace.name, &error))?;
-    // Around the copies, at the workspace's own folder: it holds them, so it is not among those
-    // they are told apart from.
     let mut found_all = Standing {
-        around: !made.contains(&workspace.folder) && repository_at(&workspace.folder).is_some(),
+        around,
         nested: Vec::new(),
     };
     for (path, bare) in found {
@@ -3749,28 +3869,33 @@ async fn own_changes(
         Class::Work,
     )
     .await?;
-    let mut changes = Vec::new();
-    let mut links = Vec::new();
-    let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
-    while let Some(entry) = entries.next() {
-        let (code, path) = entry.split_at(3.min(entry.len()));
-        // A rename or a copy names where it came from next.
-        if code.starts_with(['R', 'C']) {
-            entries.next();
-        }
-        let file = dir.join(path).components().collect::<PathBuf>();
-        if code == "?? " {
-            if made.iter().any(|r| workspace.folder_of(&r.path) == file) {
-                continue;
+    let copies: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
+    let (at, folders) = (dir.to_owned(), folders.to_vec());
+    git::held::read_in(dir, Class::Work, move || {
+        let mut changes = Vec::new();
+        let mut links = Vec::new();
+        let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
+        while let Some(entry) = entries.next() {
+            let (code, path) = entry.split_at(3.min(entry.len()));
+            // A rename or a copy names where it came from next.
+            if code.starts_with(['R', 'C']) {
+                entries.next();
             }
-            if made_link(folders, &file) {
-                links.push(file);
-                continue;
+            let file = at.join(path).components().collect::<PathBuf>();
+            if code == "?? " {
+                if copies.contains(&file) {
+                    continue;
+                }
+                if made_link(&folders, &file) {
+                    links.push(file);
+                    continue;
+                }
             }
+            changes.push((code.to_owned(), path.to_owned()));
         }
-        changes.push((code.to_owned(), path.to_owned()));
-    }
-    Ok((changes, links))
+        (changes, links)
+    })
+    .await
 }
 
 /// For each of `changes`, which git says changed in the worktree at `dir`, whether it is as the
@@ -3806,23 +3931,31 @@ async fn as_laid(dir: &Path, snapshot: &str, changes: &[(String, String)]) -> Ve
             (kind == "blob").then_some((path, blob))
         })
         .collect();
-    // `None`: a file of the worktree whose content is still to compare.
-    let seen: Vec<Option<bool>> = changes
+    // Each file with whether it is unstaged and whether the snapshot holds it.
+    let files: Vec<(PathBuf, bool, bool)> = changes
         .iter()
         .map(|(code, path)| {
-            if !code.starts_with([' ', '?']) {
-                return Some(false);
-            }
-            match (
-                std::fs::symlink_metadata(dir.join(path)),
-                blobs.get(path.as_str()),
-            ) {
-                (Err(error), None) => Some(error.kind() == ErrorKind::NotFound),
-                (Ok(meta), Some(_)) if meta.is_file() => None,
-                _ => Some(false),
-            }
+            let unstaged = code.starts_with([' ', '?']);
+            (dir.join(path), unstaged, blobs.contains_key(path.as_str()))
         })
         .collect();
+    // `None`: a file of the worktree whose content is still to compare.
+    let look = move || -> Vec<Option<bool>> {
+        let seen = |(file, unstaged, held): &(PathBuf, bool, bool)| {
+            if !unstaged {
+                return Some(false);
+            }
+            match (std::fs::symlink_metadata(file), *held) {
+                (Err(error), false) => Some(error.kind() == ErrorKind::NotFound),
+                (Ok(meta), true) if meta.is_file() => None,
+                _ => Some(false),
+            }
+        };
+        files.iter().map(seen).collect()
+    };
+    let Ok(seen) = git::held::read_in(dir, Class::Work, look).await else {
+        return none;
+    };
     let files: Vec<&str> = changes
         .iter()
         .zip(&seen)
@@ -3880,7 +4013,7 @@ fn forced(approved: bool, laid: &[String], worktree: &str) -> bool {
 }
 
 async fn remove_held(
-    daemon: &Arc<Daemon>,
+    hold: &Arc<Hold>,
     workspace: &Workspace,
     approved: Option<&[String]>,
     shown: Option<&str>,
@@ -3888,6 +4021,7 @@ async fn remove_held(
     by: Option<By<'_>>,
     chosen: &[&Teardown],
 ) -> Answer {
+    let daemon = &hold.daemon;
     refuse_in_use(daemon, workspace, by)?;
     let Checked {
         made,
@@ -3937,7 +4071,7 @@ async fn remove_held(
         .await
         .map_err(begun)?;
     taken_apart(
-        daemon, workspace, approved, moving, by, teardown, made, ours, laid,
+        hold, workspace, approved, moving, by, teardown, made, ours, laid,
     )
     .await
     .map_err(begun)
@@ -3961,7 +4095,7 @@ fn begun(failure: Failure) -> Failure {
 /// of the repositories and the workspace's folder go.
 #[allow(clippy::too_many_arguments)]
 async fn taken_apart(
-    daemon: &Arc<Daemon>,
+    hold: &Arc<Hold>,
     workspace: &Workspace,
     approved: Option<&[String]>,
     moving: Option<&Moving<'_>>,
@@ -3971,6 +4105,7 @@ async fn taken_apart(
     ours: Vec<PathBuf>,
     laid: Vec<String>,
 ) -> Answer {
+    let daemon = &hold.daemon;
     // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
     // is checked as the work was, before any worktree is touched. A removal the user's answer
     // allowed forces every worktree, and takes it.
@@ -3991,9 +4126,22 @@ async fn taken_apart(
     }
 
     for link in ours {
-        std::fs::remove_file(&link).map_err(|error| {
-            Failure::refused(format!("cannot remove {}: {error}", link.display()))
-        })?;
+        let folders = project_folders(daemon, workspace);
+        let waits = Arc::new(());
+        let waited = Arc::downgrade(&waits);
+        let unlink = move || {
+            // Another file may have taken its place since it was checked: that one is not ours. Past
+            // the limit the removal was refused: nothing is unlinked any more.
+            if !made_link(&folders, &link) || waited.strong_count() == 0 {
+                return Ok(());
+            }
+            std::fs::remove_file(&link)
+                .map_err(|error| format!("cannot remove {}: {error}", link.display()))
+        };
+        git::held::read_in(&workspace.folder, Class::Read, unlink)
+            .await
+            .and_then(|unlinked| unlinked)
+            .map_err(Failure::refused)?;
     }
     let laid_with = crate::travel::laid(daemon, workspace);
     // Read while the copies are there to say it.
@@ -4054,20 +4202,40 @@ async fn taken_apart(
     }
     let folder = workspace.folder.clone();
     // Links are removed as links, never followed.
-    blocking(move || match std::fs::remove_dir_all(&folder) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(format!("cannot remove {}: {error}", folder.display()))
+    let deleting = Arc::new(AtomicBool::new(false));
+    let (begun, held) = (deleting.clone(), hold.clone());
+    let remove = move || {
+        // Past its limit it goes on, and would take what is written there meanwhile.
+        let _held = held;
+        begun.store(true, Ordering::SeqCst);
+        // A folder of its own, which a test makes hang while the looks before it answer.
+        crate::test_time::may_hang(&folder.with_extension("deleted"));
+        match std::fs::remove_dir_all(&folder) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(format!("cannot remove {}: {error}", folder.display()))
+            }
+            _ if std::fs::symlink_metadata(&folder).is_ok() => Err(format!(
+                "{} is still there after its removal",
+                folder.display()
+            )),
+            _ => Ok(()),
         }
-        _ => Ok(()),
-    })
-    .await
-    .map_err(Failure::refused)?;
-    if std::fs::symlink_metadata(&workspace.folder).is_ok() {
-        return Err(Failure::refused(format!(
-            "{} is still there after its removal",
-            workspace.folder.display()
-        )));
-    }
+    };
+    git::held::read_in(&workspace.folder, Class::Work, remove)
+        .await
+        .map_err(|silent| match deleting.load(Ordering::SeqCst) {
+            true => format!(
+                "the removal of the workspace {} of project {} has begun and goes on: {} is still \
+                 being deleted. Nothing starts in the workspace until that ends; ask for its \
+                 removal again then",
+                workspace.name,
+                workspace.project,
+                workspace.folder.display()
+            ),
+            false => silent,
+        })
+        .and_then(|removed| removed)
+        .map_err(Failure::refused)?;
     // What was laid in it is gone with it: the snapshots it was told from may go too.
     crate::travel::forget_laid(daemon, workspace).await;
     for worktree in &workspace.repositories {
@@ -4222,7 +4390,12 @@ async fn tear_down(
             }
             let place = place.as_deref().unwrap_or(".");
             let dir = workspace.folder_of(place);
-            if !dir.is_dir() {
+            let at = dir.clone();
+            let there = move || at.is_dir();
+            if !git::held::read_in(&workspace.folder, Class::Read, there)
+                .await
+                .map_err(Failure::refused)?
+            {
                 continue;
             }
             reached = true;
@@ -4638,13 +4811,13 @@ pub fn runs_of_tree(
 }
 
 /// The agent's own workspace being removed, from its checks to its end.
-struct Removing<'a> {
-    daemon: &'a Daemon,
+struct Removing {
+    daemon: Arc<Daemon>,
     agent: String,
 }
 
-impl<'a> Removing<'a> {
-    fn new(daemon: &'a Daemon, agent: &str, workspace: &str) -> Self {
+impl Removing {
+    fn new(daemon: &Arc<Daemon>, agent: &str, workspace: &str) -> Self {
         // Counted: a second removal refused early leaves the first one guarded.
         daemon
             .removing
@@ -4654,13 +4827,13 @@ impl<'a> Removing<'a> {
             .or_insert_with(|| (workspace.to_owned(), 0))
             .1 += 1;
         Removing {
-            daemon,
+            daemon: daemon.clone(),
             agent: agent.to_owned(),
         }
     }
 }
 
-impl Drop for Removing<'_> {
+impl Drop for Removing {
     fn drop(&mut self) {
         let mut removing = self.daemon.removing.lock().unwrap();
         if let Some((_, count)) = removing.get_mut(&self.agent) {
@@ -4682,7 +4855,7 @@ pub fn being_removed(daemon: &Daemon, agent: &str, tool: &str) -> Option<String>
     let removing = daemon.removing.lock().unwrap();
     let (workspace, _) = removing.get(agent)?;
     Some(format!(
-        "the workspace {workspace} is being removed: wait for the removal's answer"
+        "the workspace {workspace} is being removed: wait until it is done"
     ))
 }
 
