@@ -33,7 +33,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 21] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 22] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -52,6 +52,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 21] = [
     crate::bot_tell::REMINDER,
     crate::bot_handoff::KIND,
     crate::bots::NOTEBOOK_KIND,
+    crate::documents::CORRECTED,
     crate::across::ANSWERED_LATE,
     crate::bot_sessions::PILOT_KIND,
     crate::bot_talk::KIND,
@@ -854,6 +855,35 @@ fn apart(queued: &mut Vec<Delivery>, joined: Option<&Prompt>) {
     }
 }
 
+/// What the user corrected in the agent's documents since it was last told, read once, beside a
+/// message of theirs (`docs/documents.md`): kept as told in the write that queues it. `None` when
+/// `taken` holds no such message, or there is nothing new.
+fn corrected(daemon: &Daemon, agent: &str, taken: &[Delivery]) -> Option<Delivery> {
+    let message = taken.iter().rfind(|delivery| {
+        delivery.kind == approval::USER && !flottille_core::prompt::is_replay(&delivery.id)
+    })?;
+    let told = crate::documents::corrections(daemon, agent)?;
+    // As soon as the message it goes with: one sent now takes the prompt alone.
+    let delivery = delivery_of(
+        agent,
+        crate::documents::CORRECTED,
+        None,
+        &Message::plain(&told.body),
+        &message.urgency,
+        Vec::new(),
+    );
+    daemon
+        .write(|store| {
+            let queued = store.deliver(&delivery)?;
+            for (document, known) in &told.known {
+                store.set_document_known(document, known)?;
+            }
+            Ok(((), queued))
+        })
+        .ok()?;
+    Some(delivery)
+}
+
 fn take(
     daemon: &Daemon,
     agent: &str,
@@ -921,6 +951,8 @@ fn take(
     queued.truncate(fitting_images(daemon, agent, before, &queued));
     if kind.is_none() {
         let told = still_waits(daemon, &found, &queued);
+        queued.extend(told);
+        let told = corrected(daemon, agent, &queued);
         queued.extend(told);
     }
     let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();

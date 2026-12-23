@@ -1917,6 +1917,55 @@ Its next run is its schedule's next again.
 
 Forgets the routine and its history; the sessions of its runs stay, as any session.
 
+## Documents
+
+What your bots and sessions hand you to keep and correct (`docs/documents.md`). Each command is
+asked of this machine, or of the one `--machine` names.
+
+### `flottille document list [--agent <id>] [--project <project>] [--json]`
+
+The documents, the last changed first, each on a line: its id, its title, its kind, who handed it,
+its last version (whose it is, when, what it changed), and how many passages wait for your choice.
+
+```
+$ flottille document list
+3f9a0c71be24 Release plan (plan, from Ada): version 3, its author, Tue 2026-12-22 09:10: The new date, 1 to choose
+```
+
+### `flottille document show <document> [--version <n>] [--json]`
+
+Its text, then each passage you both wrote, by its number, your words and its author's. With
+`--version`, the text of that version. `--json` gives `document.show`'s answer.
+
+### `flottille document history <document> [--json]`
+
+Its versions, the first first: whose each is, when, and what it changed.
+
+### `flottille document compare <document> [--from <n>] [--to <n>] [--json]`
+
+What changed between two versions, passage by passage: `-` before, `+` after, `~` moved. The last
+version and the one before it when left out.
+
+### `flottille document restore <document> <n> [--json]`
+
+Makes version `n` its text again, as a new version of yours: none is lost.
+
+### `flottille document export <document> --to <file> [--version <n>] [--force] [--json]`
+
+Writes it to the file, as Markdown, on the machine you type it on. A file that is there is left as
+it is without `--force`.
+
+### `flottille document edit <document> (--file <file> [--since <n>] | --take <n> | --keep <n>) [--json]`
+
+Corrects it. `--file` gives its whole text from now on (`-` reads what is piped in); `--since` says
+the version the file was written from when it is not the last, and what its author wrote since is
+kept. `--take` puts its author's words in place of yours in the passage `show` numbers so, `--keep`
+keeps yours.
+
+### `flottille document remove <document> [--json]`
+
+Removes it with all its versions.
+
 ## The memory
 
 The memory of the work (`docs/memory.md`): what Flottille records of each project's sessions,

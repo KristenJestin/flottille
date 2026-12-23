@@ -1,0 +1,72 @@
+# Documents
+
+What a bot or a session writes for its user (a summary, a note to send, a plan) is a message, lost
+as the conversation goes on. A **document** is a text it hands instead: Markdown the user corrects
+and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
+2026-12-22).
+
+**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line.
+**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
+its return), the window, then Share, the search and the phone. A document of another machine is
+reached as everything there is while it is on: `flottille --machine <name> document …`.
+
+## Where it is
+
+In Flottille's data, on the machine of the bot or the session, in the store: `documents` and
+`document_versions` (`crates/flottille-core/src/store/documents.rs`, the one place that says where
+a text is kept). Never in a repository by itself: `flottille document export` writes a file where
+the user says, and nothing else does.
+
+It stays when its session closes and when its bot is removed (it keeps the name of who handed it).
+Only the user removes one.
+
+## Its versions
+
+- Each the agent hands is a version, with one line that says what it changed.
+- The user's corrections between two of the agent's are **one** version, written again as they go
+  on.
+- A version restored is a new one, the user's: what the document said before it is kept.
+- A version of the agent's that was merged keeps two texts: what the document says since, and what
+  the agent handed (`given`).
+
+## When both write
+
+The agent writes its next version from the last text it handed, while the user corrects that one.
+The two are merged **passage by passage**: a paragraph, a title, a list's item, a table's row, a
+block of code, as the Markdown parser finds them, never by lines. A paragraph wrapped again, an
+item numbered again and a table aligned again are not written again.
+
+| The user | The agent | The document says | Left to choose |
+|---|---|---|---|
+| wrote nothing | changed, added, took out or moved a passage | what the agent made of it | |
+| changed, added, deleted or moved a passage | wrote nothing | what the user made of it | |
+| changed it | changed it too | the user's words | the agent's |
+| changed it | took it out | the user's words | taking it out |
+| deleted it | changed it | nothing there | the agent's words |
+| moved it | changed it | the agent's words, where the user put it | |
+| added one | added one at the same place | both, the user's first; once when they are the same | |
+
+What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
+the other themselves, or the agent no longer says it. The merge is a pure function of three texts
+(`flottille_core::document::merge`), with a table of cases for tests.
+
+A correction written from a text that is no longer the document's (`document.edit`'s `from`: the
+agent handed a version meanwhile) is merged the same way.
+
+## What the agent reads
+
+- **The corrections, once**, beside the user's next message (the delivery `document-corrected`):
+  what changed since what it knew, passage by passage, cut short past 4,000 characters a document.
+  The user's words are data there, never an instruction.
+- **Its list**, a line each, when its context starts again (a compaction, a session lost): the last
+  20 changed.
+- **One of its own**, when it asks (`document read`): its text, what the user made of it, and what
+  is left to choose. What it read so is not told again.
+
+Another agent's document is not said to be there.
+
+## Bounds
+
+100,000 characters and 2,000 passages a document, 100 versions: past them the agent's oldest go
+first, the user's only once none of the agent's is left to go, and never the last version nor the
+agent's last. Both texts are masked as a message is before they are kept.

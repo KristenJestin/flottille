@@ -411,6 +411,14 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `routine.resume` | drive |
 | `routine.remove` | drive |
 | `routine.open` | drive |
+| `document.list` | read |
+| `document.show` | read |
+| `document.history` | read |
+| `document.compare` | read |
+| `document.edit` | drive |
+| `document.choose` | drive |
+| `document.restore` | drive |
+| `document.remove` | drive |
 | `usage.stats` | read |
 | `done.show` | read |
 | `memory.list` | read |
@@ -4363,6 +4371,60 @@ opened counts as opened. Emits `routine.opened`.
 
 Every change emits `routine.changed`, each run's outcome `routine.ran`, each result opened
 `routine.opened` (`docs/events.md`).
+
+### The document methods
+
+The documents bots and sessions hand their user (`docs/documents.md`), on this machine. A
+**document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
+"created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
+null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
+version is `{"number", "by", "said", "at", "characters"}`, `by` `agent` or `user`. `not-found` for a
+document or a version that is not there.
+
+#### `document.list`
+
+`{"agent"?, "project"?}`: `{"documents": [...]}`, the last changed first.
+
+#### `document.show`
+
+`{"document", "version"?}`: `{"document", "version", "text", "given", "choices"}`, the last version
+when left out. `given` is the text the agent handed when the merge made another of it, null
+otherwise. `choices`, of the last version alone: `[{"id", "at", "mine", "other"}]`, a passage both
+wrote each: `at` its place among the text's passages, `mine` the user's words, null when they
+deleted it, `other` the agent's, null when it took it out.
+
+#### `document.history`
+
+`{"document"}`: `{"document", "versions": [...], "dropped"}`, the first first; `dropped` counts
+those no longer kept.
+
+#### `document.compare`
+
+`{"document", "from"?, "to"?}`, two numbers, the last version and the one before it when left out:
+`{"document", "from", "to", "changes": [{"change", "before", "after"}]}`, in the order of the text,
+`change` `changed`, `added`, `removed` or `moved`. `from` is null for the first version kept,
+compared with nothing.
+
+#### `document.edit`
+
+`{"document", "text", "from"?}`: the user's correction, the whole text. `from` is the text it was
+written from: when the document says something else by now, the two are merged and what both wrote
+is left to choose; without it, `text` is what the document says. Answers `{"document", "changed"}`,
+`changed` false when it says that already. `refused` past the bounds of `docs/documents.md`.
+
+#### `document.choose`
+
+`{"document", "choice", "take"}`: `take` true puts the agent's words in place of the user's, as a
+correction of theirs; false keeps theirs. Answers as `document.edit`.
+
+#### `document.restore`
+
+`{"document", "version"}`: a new version, the user's, of that version's text. `refused` when the
+document says it already.
+
+#### `document.remove`
+
+`{"document"}`: it goes with its versions. `{"removed": "<id>"}`.
 
 ### `usage.stats`
 

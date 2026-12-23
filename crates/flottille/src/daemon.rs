@@ -2074,6 +2074,13 @@ fn handle(
             },
             None,
         ),
+        method if method.starts_with("document.") => (
+            match crate::documents::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
         method if method.starts_with("settings.") => (
             match crate::all_settings::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),

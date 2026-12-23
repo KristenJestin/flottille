@@ -262,6 +262,8 @@ Flottille's own tools:
   most 60 characters, in its first turn and again while that turn lasts, until the user renames
   it; called in a later turn the user started it answers their request to rename the session and is
   the user's title (`docs/tools.md`, "The session's title").
+- `document {action, …}` (a root, a bot): hands its user a text to keep and correct, and its next
+  versions, merged with what the user wrote (`docs/documents.md`).
 - `agent_send {agent_id, message}`: a message to one of the caller's children.
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for

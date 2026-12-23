@@ -15,9 +15,11 @@ pub enum Place {
     Window(&'static [&'static str]),
     /// It has no place in the window, and why.
     Script(&'static str),
+    /// Its place comes with the next step of the issue of that number, the screen being validated.
+    Coming(u32),
 }
 
-use Place::{Script, Window};
+use Place::{Coming, Script, Window};
 
 /// Every command of `docs/cli.md`, by its words (`spec link`), in the order of the file.
 pub const COMMANDS: &[(&str, Place)] = &[
@@ -224,6 +226,15 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("routine pause", Window(&["routine.pause"])),
     ("routine resume", Window(&["routine.resume"])),
     ("routine remove", Window(&["routine.remove"])),
+    // ── Documents: their card, page and versions are the window's step of #2248 ───────────────
+    ("document list", Coming(2248)),
+    ("document show", Coming(2248)),
+    ("document history", Coming(2248)),
+    ("document compare", Coming(2248)),
+    ("document restore", Coming(2248)),
+    ("document export", Coming(2248)),
+    ("document edit", Coming(2248)),
+    ("document remove", Coming(2248)),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
     // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
     // Move, Remove… and Pin. A bot's own memory (`--bot`) is its page's ⋯ → Memory: the same list
@@ -382,6 +393,7 @@ fn every_cli_command_has_its_place_in_the_window() {
                     );
                 }
             }
+            Place::Coming(issue) => assert!(*issue > 0, "{name}: no issue brings its place"),
             Place::Script(why) => assert!(
                 why.len() > 12,
                 "{name}: a script-only command says why, in a sentence"

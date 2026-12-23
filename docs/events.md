@@ -809,6 +809,29 @@ The user opened a run's result (`routine.open`): its routine has one result less
 | `run` | The run, with `opened` true. |
 | `project` | The routine's project. |
 
+### `agent.document_handed`
+
+An event of the agent's conversation: it handed its user a document, or a new version of one
+(`docs/documents.md`). Its card goes there.
+
+| Field | |
+|---|---|
+| `agent` | The bot or the session. |
+| `document` | The document's id. |
+| `title`, `kind` | As this version says them. |
+| `version` | Its number. |
+| `said` | What it changed, in one line. |
+
+### `document.changed`
+
+A document is no longer what it was: a version handed, a correction, one restored, a passage
+chosen, or the document removed.
+
+| Field | |
+|---|---|
+| `document` | The document, as `document.list` gives it. |
+| `removed` | `true` when the user removed it; not there otherwise. |
+
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
 The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and
