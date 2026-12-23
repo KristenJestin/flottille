@@ -99,6 +99,8 @@ mod window_notification_settings;
 mod window_notifications;
 #[path = "../window_one_list.rs"]
 mod window_one_list;
+#[path = "../window_open_bot.rs"]
+mod window_open_bot;
 #[path = "../window_pasted_text.rs"]
 mod window_pasted_text;
 #[path = "../window_pictures.rs"]

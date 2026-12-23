@@ -45,9 +45,9 @@ use gpui_kit::base::{ElementExt as _, TextSelection, TextSelectionScopeId};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, EventEmitter,
-    Focusable as _, FollowMode, ImageCacheError, ImageSource, InteractiveElement, IntoElement,
-    ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render, Role,
-    ScrollHandle, SharedString, SharedUri, Stateful, StatefulInteractiveElement, Styled,
+    FocusHandle, Focusable as _, FollowMode, ImageCacheError, ImageSource, InteractiveElement,
+    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render,
+    Role, ScrollHandle, SharedString, SharedUri, Stateful, StatefulInteractiveElement, Styled,
     StyledImage as _, Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window,
     canvas, div, list, px, radians,
 };
@@ -139,8 +139,10 @@ pub fn bot_off(name: &str, machine: &str) -> String {
 }
 
 pub const SEND: &str = "Send";
-/// The line of the digest on a bot's page, what it was given folded under it.
-pub const BOTS_DIGEST: &str = "What it remembers";
+/// The line of the digest among a bot's work, what it was given folded under it.
+pub const BOTS_DIGEST: &str = "Its memory, as it was given";
+/// The link under it, to the bot's Memory.
+pub const OPEN_ITS_MEMORY: &str = "Open its memory";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
@@ -3163,6 +3165,7 @@ impl SessionPage {
                     return;
                 }
                 SessionUpdate::Tree(tree) => {
+                    self.forget_answered_folds(&tree, cx);
                     let Some(aside) = &mut self.aside else {
                         return;
                     };
@@ -3188,12 +3191,19 @@ impl SessionPage {
         match update {
             SessionUpdate::Ghost(updates) => {
                 for update in updates {
-                    self.apply(token, update, cx);
+                    match update {
+                        // What it last held may be of before a question: it forgets no fold.
+                        SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+                        update => self.apply(token, update, cx),
+                    }
                 }
             }
             // Taken above.
             SessionUpdate::BrowserLive(_) => {}
-            SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+            SessionUpdate::Tree(tree) => {
+                self.forget_answered_folds(&tree, cx);
+                self.set_tree(tree, cx)
+            }
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
                 self.read = true;
@@ -4357,9 +4367,13 @@ impl SessionPage {
                 .map(|root| root.questions.as_slice()),
         }
         .map(|questions| questions.iter().map(|q| q.seq).collect());
+        let (_, asker) = self.shown_there();
+        let folded = self.shell.upgrade();
         crate::ask_dock::Asks {
             waiting,
             asking,
+            folded: folded.map_or_else(Vec::new, |shell| shell.read(cx).folded_asks_of(&asker)),
+            asker,
             session: self.opened.id.clone(),
             title: self.opened.title.clone(),
             read: self.read,
@@ -4461,6 +4475,28 @@ impl SessionPage {
             .iter()
             .find(|a| a.parent.is_none())
             .is_some_and(|root| root.waiting_on.as_deref() == Some("pilot"))
+    }
+
+    /// The questions `tree` says no longer wait: the window forgets the folds of their cards. Asked
+    /// once this update is over, the shell may be the one updating.
+    fn forget_answered_folds(&self, tree: &[TreeAgent], cx: &mut Context<Self>) {
+        let waiting: Vec<(String, Vec<u64>)> = tree
+            .iter()
+            .map(|agent| {
+                let asked = agent.questions.iter().chain(&agent.launcher_questions);
+                (agent.id.clone(), asked.map(|q| q.seq).collect())
+            })
+            .collect();
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, _| {
+                    for (agent, waiting) in &waiting {
+                        shell.forget_answered_folds(agent, waiting);
+                    }
+                })
+                .ok();
+        });
     }
 
     /// Whether the question of `seq` waits for the user's answer, as the daemon says it.
@@ -5907,9 +5943,9 @@ pub struct ConversationView {
     work_heights: RefCell<HashMap<String, Rc<Cell<Pixels>>>>,
     /// The message this frame told an accessibility client last: see [`article`].
     told: LastTold,
-    /// Each stretch of a bot's work unfolded by its quiet line while its work is folded away, by
-    /// the stretch's key: its own fold, apart from Show its work's (#2124).
-    stretches: HashMap<String, Motion>,
+    /// The work that led to a message a bot told, unfolded from that message while the rest is
+    /// folded away, by the message's event: its own fold, apart from Show its work's (#2325).
+    stretches: HashMap<u64, Motion>,
     renders: usize,
 }
 
@@ -5946,6 +5982,8 @@ enum Reading {
 /// it is taken back.
 struct SentRow {
     key: u64,
+    /// When it was sent, for the time that stands over it.
+    when: u64,
     row: Entity<Row>,
     motion: Motion,
     height: Rc<Cell<Pixels>>,
@@ -6140,6 +6178,7 @@ impl ConversationView {
             self.list.splice(ix..ix, 1);
             self.pending.push(SentRow {
                 key: pending.key,
+                when: now_ms(),
                 row,
                 motion: Motion::settled(1.0),
                 height: Rc::default(),
@@ -7539,16 +7578,6 @@ impl ConversationView {
         self.work.target() == 1.0
     }
 
-    /// Whether the segment `segment` is a bot's work whole: a row of its work, or a group all of
-    /// whose rows are.
-    fn segment_is_work(&self, segment: usize) -> bool {
-        match self.segments.get(segment) {
-            Some(Segment::Row(at)) => self.model.is_work(*at),
-            Some(Segment::Group(group)) => group.rows.clone().all(|at| self.model.is_work(at)),
-            None => false,
-        }
-    }
-
     /// The first row of the segment `segment`.
     fn first_row(&self, segment: usize) -> Option<usize> {
         match self.segments.get(segment)? {
@@ -7557,179 +7586,155 @@ impl ConversationView {
         }
     }
 
-    /// The stretch of a bot's work that holds the segment `segment`, as segments, when it has a
-    /// quiet line: a run of its work between two of the rows that stay in sight, which something
-    /// woke it for (a wake, a routine, a report). Its work answering the user's message, cards
-    /// between, has none (#2124).
-    fn stretch_of(&self, segment: usize) -> Option<std::ops::Range<usize>> {
-        if !self.model.is_bot() || !self.segment_is_work(segment) {
+    /// Whether the row `at` of a bot's conversation is a message: the user's, or one it told.
+    fn is_message(&self, at: usize) -> bool {
+        self.model.is_told(at)
+            || matches!(self.model.blocks().get(at), Some(Block::Message { from, .. }) if from == USER)
+    }
+
+    /// The message drawn before the row `at`, the bot's or the user's.
+    fn message_before(&self, at: usize) -> Option<usize> {
+        (0..at)
+            .rev()
+            .find(|&before| self.is_message(before) && !self.held.contains(&before))
+    }
+
+    /// The message the bot's work at the row `at` led to: the one that follows it, when the bot
+    /// told it. Work the user's message follows, or nothing yet, led to none.
+    fn led_to(&self, at: usize) -> Option<usize> {
+        (at..self.model.blocks().len())
+            .find(|&after| self.is_message(after))
+            .filter(|&after| self.model.is_told(after))
+    }
+
+    /// Whether the message `at` shows the work that led to it, while its bot's work is folded
+    /// away: `None` when it offers none (no work since the message before but telling it, or
+    /// all of it in sight already).
+    pub fn work_told(&self, at: usize) -> Option<bool> {
+        if self.work_shown() || !self.model.is_told(at) {
             return None;
         }
-        let mut start = segment;
-        while start > 0 && self.segment_is_work(start - 1) {
-            start -= 1;
-        }
-        let mut end = segment + 1;
-        while self.segment_is_work(end) {
-            end += 1;
-        }
-        let stretch = start..end;
-        self.woken_in(&stretch).map(|_| stretch)
-    }
-
-    /// The rows of a stretch, from its first to its last.
-    fn rows_of(&self, stretch: &std::ops::Range<usize>) -> std::ops::RangeInclusive<usize> {
-        let first = self.first_row(stretch.start).unwrap_or_default();
-        let last = match self.segments.get(stretch.end - 1) {
-            Some(Segment::Group(group)) => group.rows.end.saturating_sub(1),
-            Some(Segment::Row(at)) => *at,
-            None => first,
-        };
-        first..=last
-    }
-
-    /// The last time the bot was woken in a stretch: its row, and what woke it in words
-    /// (`woken by «Login», which failed`, `woken by comment on #12 by maya`): what it leads or
-    /// started, a watch of its, its timer, a routine, a task that does not move, another
-    /// session's message.
-    fn woken_in(&self, stretch: &std::ops::Range<usize>) -> Option<(usize, String)> {
-        let quoted = |name: &str| match name.starts_with('«') {
-            true => name.to_owned(),
-            false => format!("«{name}»"),
-        };
-        self.rows_of(stretch)
-            .rev()
-            .find_map(|at| match self.model.blocks().get(at)? {
-                Block::Notice { kind, text } if kind == WAKE_KIND || kind == ROUTINE_KIND => {
-                    Some((
-                        at,
-                        flottille_protocol::words::wake_said(
-                            text.lines().next().unwrap_or_default(),
-                        ),
-                    ))
-                }
-                Block::Notice { kind, text } if kind == WOKEN_BY_KIND => Some((
-                    at,
-                    format!("woken by {}", text.lines().next().unwrap_or_default()),
-                )),
-                Block::Report { from, .. } => {
-                    Some((at, format!("woken by {}, which reported", quoted(from))))
-                }
-                Block::Relayed {
-                    peer, sent: false, ..
-                } => Some((at, format!("woken by a message from {}", quoted(peer)))),
-                _ => None,
+        let first = self.message_before(at).map_or(0, |before| before + 1);
+        (first..at)
+            .any(|row| self.model.is_work_to_see(row))
+            .then(|| {
+                self.stretches
+                    .get(&self.model.seq_of(at))
+                    .is_some_and(|motion| motion.target() == 1.0)
             })
     }
 
-    /// The key of the stretch that starts at the segment `start`: stable while rows come and
-    /// earlier history loads.
-    fn stretch_key(&self, start: usize) -> String {
-        match self.first_row(start) {
-            Some(at) => format!("stretch-{}", self.model.seq_of(at)),
-            None => "stretch".into(),
-        }
-    }
-
-    /// The id of a stretch's quiet line.
-    fn stretch_line_id(&self, key: &str) -> ElementId {
-        ElementId::Name(format!("work-line-{}-{key}", self.id).into())
-    }
-
-    /// What a stretch's quiet line says: how long the bot worked since the last time it was
-    /// woken in it (the stretch also holds the end of the turn before, which a wake follows),
-    /// up to the row that follows it, and what woke it.
-    fn stretch_said(&self, stretch: &std::ops::Range<usize>) -> String {
-        let rows = self.rows_of(stretch);
-        let (first, last) = (*rows.start(), *rows.end());
-        let woken = self.woken_in(stretch);
-        let from = woken.as_ref().map_or(first, |(at, _)| *at);
-        // Up to what it told next, else its last row of work: never the user's message that
-        // comes hours later.
-        let ended = self
-            .first_row(stretch.end)
-            .filter(|at| self.model.is_told(*at))
-            .or(Some(last))
-            .and_then(|at| self.model.at(at));
-        let took = match (self.model.at(from), ended) {
-            (Some(from), Some(to)) => to.saturating_sub(from),
-            _ => 0,
-        };
-        flottille_protocol::words::worked_said(took, woken.as_ref().map(|(_, said)| said.as_str()))
-    }
-
-    /// The quiet line of the stretch of a bot's work that holds the row `at`, while its work is
-    /// folded away: `None` when the row is in no such stretch.
-    pub fn work_line_of(&self, at: usize) -> Option<ElementId> {
-        if self.work.target() == 1.0 {
-            return None;
-        }
-        let stretch = self.stretch_of(*self.segment_of.get(at)?)?;
-        Some(self.stretch_line_id(&self.stretch_key(stretch.start)))
-    }
-
-    /// A stretch's quiet line was clicked: its work unfolds there, or folds away again.
-    fn toggle_stretch(&mut self, key: String, cx: &mut Context<Self>) {
+    /// See its work, or Hide its work, was pressed on the message `at`: what led to it unfolds
+    /// above it, or folds away again.
+    fn toggle_work_told(&mut self, at: usize, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let motion = self.stretches.entry(key).or_insert(Motion::settled(0.0));
-        let target = if motion.target() == 1.0 { 0.0 } else { 1.0 };
-        motion.animate(target, PANEL, now, reduce);
+        let motion = self
+            .stretches
+            .entry(self.model.seq_of(at))
+            .or_insert(Motion::settled(0.0));
+        let open = motion.target() != 1.0;
+        motion.animate(if open { 1.0 } else { 0.0 }, PANEL, now, reduce);
+        // A list keeps what is at its top in place: work that starts above it would unfold out of
+        // sight, so the list goes to where it starts.
+        let first = self.message_before(at).map_or(0, |before| before + 1);
+        let item_ix = self
+            .segment_of
+            .get(first)
+            .map(|&segment| self.item_of(segment))
+            .filter(|&item| open && self.list.bounds_for_item(item).is_none());
         let items = self.list.item_count();
         self.list.remeasure_items(0..items);
+        if let Some(item_ix) = item_ix {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
         cx.notify();
     }
 
-    /// A stretch's quiet line: `Worked 2 min · woken by «Login», which failed ›`, a click away from
-    /// the work it sums up.
-    fn render_stretch_line(
-        &self,
-        stretch: &std::ops::Range<usize>,
-        open: bool,
+    /// The id of the time that stands over the message `at`, when one does.
+    fn time_id(&self, at: usize) -> ElementId {
+        let (seq, same) = self.key_of(at);
+        ElementId::Name(format!("time-{}-{seq}-{same}", self.id).into())
+    }
+
+    /// The time over the list's item `ix`, when it is a message of a bot's conversation: its id,
+    /// what it says where one stands ([`crate::message_times`]), and whether it enters with its
+    /// message (one that was being sent is in its place already).
+    fn time_over(&self, ix: usize) -> Option<(ElementId, Option<String>, bool)> {
+        if !self.model.is_bot() {
+            return None;
+        }
+        let said = |before: Option<u64>, at: Option<u64>| {
+            crate::message_times::between(before?, at?, now_ms())
+        };
+        if let Some((segment, piece)) = self.segment_at(ix) {
+            let at = match self.segments.get(segment)? {
+                Segment::Row(at)
+                    if piece == 0 && self.is_message(*at) && !self.held.contains(at) =>
+                {
+                    *at
+                }
+                _ => return None,
+            };
+            let before = self
+                .message_before(at)
+                .and_then(|before| self.model.at(before));
+            let enters = !self.in_place.contains_key(&at);
+            return Some((self.time_id(at), said(before, self.model.at(at)), enters));
+        }
+        let n = ix.checked_sub(self.pending_item())?;
+        let sent = self.pending.get(n)?;
+        let before = match n {
+            0 => self
+                .message_before(self.model.blocks().len())
+                .and_then(|before| self.model.at(before)),
+            n => Some(self.pending[n - 1].when),
+        };
+        // It folds away with a message taken back.
+        let before = before.filter(|_| sent.motion.target() == 1.0);
+        let id = pending_part(sent.key, "time");
+        Some((id, said(before, Some(sent.when)), true))
+    }
+
+    /// The list's item `ix`, the time that stands over it above it.
+    fn render_timed_item(
+        &mut self,
+        ix: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let item = self.render_shown_item(ix, window, cx);
+        let Some((id, said, enters)) = self.time_over(ix) else {
+            return item;
+        };
         let p = palette(cx);
-        let key = self.stretch_key(stretch.start);
-        let id = self.stretch_line_id(&key);
-        let said = SharedString::from(self.stretch_said(stretch));
-        let turn = turning(
-            ElementId::NamedChild(Arc::new(id.clone()), "chevron".into()),
-            open,
-            window,
-            cx,
-        );
-        let this = cx.entity().downgrade();
-        let line = div()
-            .id(id)
-            .aria_label(said.clone())
-            .aria_expanded(open)
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .px(space::SM)
-            .py(space::XS)
-            .rounded(px(6.))
-            .cursor_pointer()
-            .mono(12.5)
-            .child(said)
-            .child(
-                icon(Icon::Chevron)
-                    .size(px(11.))
+        let part = |part: &str| ElementId::NamedChild(Arc::new(id.clone()), part.to_owned().into());
+        let (fold, entrance) = (part("fold"), part("enter"));
+        let time = presence_of(fold, said.map(SharedString::from), move |said| {
+            let line = div().w_full().flex().justify_center().pb(row_gap()).child(
+                div()
+                    .id(id)
+                    .mono(11.)
                     .text_color(p.faint)
-                    .with_transformation(Transformation::rotate(radians(
-                        -std::f32::consts::FRAC_PI_2 * turn,
-                    ))),
-            )
-            .presses(move |_, _, cx| {
-                this.update(cx, |view, cx| view.toggle_stretch(key.clone(), cx))
-                    .ok();
-            });
+                    .reads(said.clone())
+                    .child(said)
+                    .test_support(),
+            );
+            match enters {
+                true => enter(entrance, 0, line).into_any_element(),
+                false => line.into_any_element(),
+            }
+        });
+        // A list's item is not stretched to its width: the time is centred in a full one.
         div()
+            .w_full()
             .flex()
-            .child(hoverable(line, move |d, t| {
-                d.bg(p.hover.opacity(t)).text_color(mix(p.faint, p.text, t))
-            }))
+            .flex_col()
+            .child(time)
+            .child(item)
             .into_any_element()
     }
 
@@ -7752,59 +7757,50 @@ impl ConversationView {
         }
     }
 
-    /// The list's item `ix`, a bot's work folded with "Show its work".
+    /// The list's item `ix`, the page's space above the first one, which stays when that one is a
+    /// bot's work folded away.
     fn render_item(
         &mut self,
         ix: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let item = self.render_folding_item(ix, window, cx);
+        if ix > 0 {
+            return item;
+        }
+        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
+        div()
+            .w_full()
+            .pt(if narrow { space::XL } else { space::XXL })
+            .child(item)
+            .into_any_element()
+    }
+
+    /// The list's item `ix`, a bot's work folded with "Show its work".
+    fn render_folding_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(key) = self.work_key(ix) else {
-            return self.render_shown_item(ix, window, cx);
+            return self.render_timed_item(ix, window, cx);
         };
         let now = cx.background_executor().now();
         let shown = self.work.target() == 1.0;
-        // The stretch of work it is in, which its quiet line unfolds alone while the rest of the
-        // bot's work stays folded away (#2124).
-        let stretch = self
+        // The message it led to, which unfolds it alone while the rest of the bot's work stays
+        // folded away (#2325).
+        let told = self
             .segment_at(ix)
-            .and_then(|(segment, piece)| Some((self.stretch_of(segment)?, segment, piece)));
-        let mut line = None;
+            .and_then(|(segment, _)| self.led_to(self.first_row(segment)?))
+            .map(|at| self.model.seq_of(at));
         let mut stretch_motion = Motion::settled(0.0);
-        if let Some((range, segment, piece)) = &stretch {
-            let key = self.stretch_key(range.start);
-            if let Some(motion) = self.stretches.get_mut(&key) {
-                if !motion.is_running(now) {
-                    motion.settle(now);
-                }
-                stretch_motion = *motion;
+        if let Some(motion) = told.and_then(|seq| self.stretches.get_mut(&seq)) {
+            if !motion.is_running(now) {
+                motion.settle(now);
             }
-            // Its line is drawn on its first item while the bot's work is folded away, and folds
-            // away as it is shown.
-            if *segment == range.start && *piece == 0 {
-                let narrow = window.viewport_size().width < px(crate::shell::NARROW);
-                let said =
-                    self.render_stretch_line(range, stretch_motion.target() == 1.0, window, cx);
-                line = Some(
-                    presence(
-                        ElementId::Name(format!("work-line-{}-{key}-shown", self.id).into()),
-                        !shown,
-                        div().w_full().child(
-                            div()
-                                .max_w(px(780.))
-                                .w_full()
-                                .mx_auto()
-                                .px(if narrow { space::LG } else { space::XXL })
-                                .when(ix == 0, |d| {
-                                    d.pt(if narrow { space::XL } else { space::XXL })
-                                })
-                                .pb(row_gap())
-                                .child(said),
-                        ),
-                    )
-                    .into_any_element(),
-                );
-            }
+            stretch_motion = *motion;
         }
         let running = self.work.is_running(now) || stretch_motion.is_running(now);
         let open = shown || stretch_motion.target() == 1.0;
@@ -7813,7 +7809,7 @@ impl ConversationView {
             window.request_animation_frame();
         }
         if !open && !running {
-            return line.unwrap_or_else(|| div().into_any_element());
+            return div().into_any_element();
         }
         let item = self.render_shown_item(ix, window, cx);
         // Measured while it is in sight, so that its fold starts from its height.
@@ -7824,18 +7820,7 @@ impl ConversationView {
             .entry(key)
             .or_default()
             .clone();
-        let folded = fold_frame(id, open, running, value, &height, item).into_any_element();
-        match line {
-            // A list's item is not stretched to its width: the fold measures at the column's.
-            Some(line) => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(line)
-                .child(folded)
-                .into_any_element(),
-            None => folded,
-        }
+        fold_frame(id, open, running, value, &height, item).into_any_element()
     }
 
     /// The list's item `ix`: "Show earlier", a row, a piece of a row's long reply, a group's
@@ -7855,9 +7840,6 @@ impl ConversationView {
                 .w_full()
                 .mx_auto()
                 .px(if narrow { space::LG } else { space::XXL })
-                .when(ix == 0, |d| {
-                    d.pt(if narrow { space::XL } else { space::XXL })
-                })
                 .pb(below)
         };
         let gap = if last { px(20.) } else { row_gap() };
@@ -7906,7 +7888,6 @@ impl ConversationView {
             Some(Segment::Row(at)) if self.held.contains(at) => div().into_any_element(),
             Some(Segment::Row(at)) => {
                 let (at, more) = (*at, self.more[*at]);
-                let row = &self.rows[at];
                 if piece == 0 {
                     // Between the pieces of one reply, the gap of its paragraphs.
                     let below = match more {
@@ -7924,12 +7905,16 @@ impl ConversationView {
                         .to_pixels(window.rem_size()),
                     false => gap,
                 };
-                let row = row.read(cx);
+                let work = self
+                    .work_told(at)
+                    .filter(|_| piece == more)
+                    .map(|open| ItsWork::new(&self.page, at, open, window, cx));
+                let row = self.rows[at].read(cx);
                 let shown = row.more_pieces().get(piece - 1).cloned();
                 // The last piece of a long reply carries its time and Copy.
                 if piece == more {
                     let p = palette(cx);
-                    let said = row.said_text(div().children(shown), p);
+                    let said = row.said_text(div().children(shown), work, p);
                     let said = self.told(at, piece, said.into_any_element(), window, cx);
                     return centred(column(below).child(said));
                 }
@@ -9764,16 +9749,84 @@ pub fn no_image(_: &SharedUri) -> ImageSource {
 /// What Copy puts on the clipboard, and the toast says.
 pub const COPIED: &str = "Copied";
 
+/// What a message a bot told offers of the work that led to it, folded above it.
+pub const SEE_ITS_WORK: &str = "See its work";
+pub const HIDE_ITS_WORK: &str = "Hide its work";
+
+/// See its work, or Hide its work, on a message a bot told: a tab stop, whose focus shows the
+/// message's line as the pointer does.
+struct ItsWork {
+    page: WeakEntity<SessionPage>,
+    at: usize,
+    open: bool,
+    focus: FocusHandle,
+    /// How far its focus shows the line it is in.
+    lit: f32,
+}
+
+impl ItsWork {
+    fn new(
+        page: &WeakEntity<SessionPage>,
+        at: usize,
+        open: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let id = |part: &str| ElementId::Name(format!("row-{at}-work-{part}").into());
+        let focus = window
+            .use_keyed_state(id("focus"), cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
+        let lit = fade(id("lit"), focus.is_focused(window), HOVER, window, cx);
+        Self {
+            page: page.clone(),
+            at,
+            open,
+            focus,
+            lit,
+        }
+    }
+
+    fn button(self) -> impl IntoElement {
+        let Self {
+            page,
+            at,
+            open,
+            focus,
+            ..
+        } = self;
+        let id = |part: &str| ElementId::Name(format!("row-{at}-work{part}").into());
+        let (button, label) = (id(""), if open { HIDE_ITS_WORK } else { SEE_ITS_WORK });
+        div()
+            // A press does not take the focus: the Tab key does.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(changing(id("-said"), label, move |label| {
+                Button::quiet(button, label)
+                    .expanded(open)
+                    .track_focus(&focus)
+                    .on_click(move |_, _, cx| {
+                        let Some(page) = page.upgrade() else {
+                            return;
+                        };
+                        let conversation = page.read(cx).conversation.clone();
+                        conversation.update(cx, |view, cx| view.toggle_work_told(at, cx));
+                    })
+                    .into_any_element()
+            }))
+    }
+}
+
 /// A message with what a hover shows under it: when it was said, and Copy, which puts its text
 /// on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
 /// that is always there, so that nothing moves around them. `end`: on the right, under the user's
-/// bubble.
+/// bubble. `work`: See its work beside them, which the Tab key reaches too.
 fn said(
     id: String,
     content: impl IntoElement,
     end: bool,
     when: Option<u64>,
     text: String,
+    work: Option<ItsWork>,
     p: Palette,
 ) -> impl IntoElement {
     let part = move |part: &str| ElementId::Name(format!("{id}-{part}").into());
@@ -9786,6 +9839,7 @@ fn said(
             .when(end, |d| d.items_end())
             .child(content),
         move |d, t| {
+            let t = work.as_ref().map_or(t, |work| work.lit.max(t));
             let line = div()
                 .id(meta)
                 .flex_none()
@@ -9816,6 +9870,8 @@ fn said(
                         }),
                     )
                 })
+                // Always there, unseen: the Tab key reaches it, which shows the line.
+                .children(work.map(ItsWork::button))
                 .test_support();
             d.child(line)
         },
@@ -10092,7 +10148,7 @@ impl Row {
                     Some(key) => format!("pending-{key}"),
                     None => format!("row-{}", self.at),
                 };
-                said(said_id, message, true, self.when, text.clone(), p).into_any_element()
+                said(said_id, message, true, self.when, text.clone(), None, p).into_any_element()
             }
             // Another session's words, or what this one sent it: the agent's side, marked with
             // who it is from or to, never drawn as the user's.
@@ -10307,6 +10363,7 @@ impl Row {
                     false,
                     self.when,
                     text.clone(),
+                    None,
                     p,
                 )
                 .into_any_element()
@@ -10453,7 +10510,10 @@ impl Row {
                 // A long reply's other pieces are items of the list: the last one carries it.
                 match self.markdown.len() > 1 {
                     true => reply.into_any_element(),
-                    false => self.said_text(reply, p).into_any_element(),
+                    false => {
+                        let work = self.its_work(window, cx);
+                        self.said_text(reply, work, p).into_any_element()
+                    }
                 }
             }
             // The calls that show a link are the card of links': the steps say the others.
@@ -11198,19 +11258,23 @@ impl Row {
                         text.trim(),
                     ),
                 };
-                // A bot's digest is its context, not a count of lines for the user.
-                let first = if kind == MEMORY_KIND
-                    && self
-                        .page
-                        .upgrade()
-                        .is_some_and(|page| page.read(cx).is_bot())
-                {
-                    BOTS_DIGEST.to_owned()
-                } else {
-                    first
+                let given = (kind == MEMORY_KIND).then(|| crate::memory_given::lines(rest));
+                // A bot's digest is its context, not a count of lines for the user: it says so,
+                // and leads to the memory itself.
+                let bot = self
+                    .page
+                    .upgrade()
+                    .filter(|page| given.is_some() && page.read(cx).is_bot())
+                    .map(|page| (page.read(cx).shell.clone(), page.read(cx).id().to_owned()));
+                let first = match bot {
+                    Some(_) => BOTS_DIGEST.to_owned(),
+                    None => first,
                 };
                 let summary = SharedString::from(first);
-                let detail = SharedString::from(rest.to_owned());
+                let detail = SharedString::from(match &given {
+                    Some(given) => crate::memory_given::plain(given),
+                    None => rest.to_owned(),
+                });
                 let foldable = !rest.is_empty();
                 let turn = turning(id("notice-toggle"), self.open, window, cx);
                 let head = div()
@@ -11289,17 +11353,57 @@ impl Row {
                         id("notice-body"),
                         foldable && self.open,
                         div()
-                            .id(id("notice-text"))
-                            .pt(space::XS)
-                            .mono(12.)
-                            .whitespace_normal()
-                            .reads(detail.clone())
-                            // And the whole of it grows while it is open.
-                            .map(|d| match talk {
-                                true => d.child(growing(id("notice-whole"), div().child(detail))),
-                                false => d.child(detail),
-                            })
-                            .test_support(),
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .child(
+                                div()
+                                    .id(id("notice-text"))
+                                    .w_full()
+                                    .pt(space::XS)
+                                    .reads(detail.clone())
+                                    .map(|d| match (given, talk) {
+                                        (Some(given), _) => {
+                                            d.child(crate::memory_given::drawn(given, p))
+                                        }
+                                        // And the whole of it grows while it is open.
+                                        (None, true) => d.mono(12.).whitespace_normal().child(
+                                            growing(id("notice-whole"), div().child(detail)),
+                                        ),
+                                        (None, false) => {
+                                            d.mono(12.).whitespace_normal().child(detail)
+                                        }
+                                    })
+                                    .test_support(),
+                            )
+                            .children(bot.map(|(shell, bot)| {
+                                hoverable(
+                                    div()
+                                        .id(id("notice-memory"))
+                                        .pt(space::SM)
+                                        .flex()
+                                        .items_center()
+                                        .gap(space::XS)
+                                        .text_size(px(13.))
+                                        .cursor_pointer()
+                                        .aria_label(OPEN_ITS_MEMORY)
+                                        .child(OPEN_ITS_MEMORY)
+                                        .child(
+                                            icon(Icon::Next)
+                                                .size(px(12.))
+                                                .flex_none()
+                                                .text_color(p.faint),
+                                        )
+                                        .presses(move |_, _, cx| {
+                                            shell
+                                                .update(cx, |shell, cx| {
+                                                    shell.open_bot_memory(&bot, cx)
+                                                })
+                                                .ok();
+                                        }),
+                                    move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                                )
+                            })),
                     ))
                     .test_support()
                     .into_any_element();
@@ -11464,8 +11568,21 @@ impl Row {
 }
 
 impl Row {
-    /// The reply with its time and Copy under it, its whole text copied.
-    pub(crate) fn said_text(&self, content: impl IntoElement, p: Palette) -> impl IntoElement {
+    /// See its work, when it is a message a bot told that offers it.
+    fn its_work(&self, window: &mut Window, cx: &mut App) -> Option<ItsWork> {
+        let page = self.page.upgrade().filter(|_| self.root)?;
+        let open = page.read(cx).conversation.read(cx).work_told(self.at)?;
+        Some(ItsWork::new(&self.page, self.at, open, window, cx))
+    }
+
+    /// The reply with its time and Copy under it, its whole text copied, and what a bot's
+    /// message offers of the work that led to it.
+    fn said_text(
+        &self,
+        content: impl IntoElement,
+        work: Option<ItsWork>,
+        p: Palette,
+    ) -> impl IntoElement {
         let text = match &*self.block {
             Block::Text { text } => text.clone(),
             _ => String::new(),
@@ -11476,6 +11593,7 @@ impl Row {
             false,
             self.when,
             text,
+            work,
             p,
         )
     }

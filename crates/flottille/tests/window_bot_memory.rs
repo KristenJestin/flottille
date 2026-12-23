@@ -598,7 +598,7 @@ fn digest_at(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<usize>
 }
 
 #[gpui_kit::test]
-fn on_a_bots_page_the_digest_is_folded_closed_under_what_it_remembers(cx: &mut TestAppContext) {
+fn a_bot_s_page_does_not_show_the_memory_it_was_given(cx: &mut TestAppContext) {
     let user = user(json!([]));
     write(
         &user,
@@ -613,20 +613,58 @@ fn on_a_bots_page_the_digest_is_folded_closed_under_what_it_remembers(cx: &mut T
     until(&shell, cx, "the digest's block", |cx| {
         digest_at(&shell, cx).is_some()
     });
+    settle(&shell, cx);
     let at = digest_at(&shell, cx).unwrap();
-    let summary = format!("row-{at}-notice-summary");
-    until(&shell, cx, "the digest's line", |cx| present(cx, &summary));
-    assert_eq!(label(cx, &summary).as_deref(), Some("What it remembers"));
-    assert!(
-        !present(cx, &format!("row-{at}-notice-text")),
-        "closed at first"
+    let (summary, text) = (
+        format!("row-{at}-notice-summary"),
+        format!("row-{at}-notice-text"),
     );
+    assert!(!present(cx, &summary), "it is the bot's work");
+    // What stands first keeps the page's space above it.
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    let (list, first) = page.read_with(cx, |page, cx| {
+        let conversation = page.conversation().read(cx);
+        let first = conversation
+            .blocks()
+            .iter()
+            .position(|block| {
+                matches!(block, flottille_window::conversation::Block::Message { .. })
+            })
+            .unwrap();
+        (conversation.viewport(), first)
+    });
+    let message = cx.update(|window, _| window.find(format!("row-{first}-said")).bounds());
+    assert!(message.top() - list.top() >= px(24.), "{message:?}");
 
+    // With its work shown, its line is there, folded.
+    click(&shell, cx, "bot-menu");
+    let work = flottille_window::bots::bot_work_entry_id();
+    cx.update(|window, cx| window.click(work, cx));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, &summary).as_deref(),
+        Some("Its memory, as it was given")
+    );
+    assert!(!present(cx, &text), "closed at first");
+
+    // Unfolded, it is a list, with nothing of what was written for the model.
     click(&shell, cx, &format!("row-{at}-notice-toggle"));
     shows(
         &shell,
         cx,
-        &format!("row-{at}-notice-text"),
-        "Releases go out on Thursdays",
+        &text,
+        "Its projects\n- app: Releases go out on Thursdays · memo · ",
     );
+    let said = label(cx, &text).unwrap();
+    for written in ["From Flottille's memory", "memory recall", "Your "] {
+        assert!(!said.contains(written), "{said}");
+    }
+
+    // It ends with a link to its Memory.
+    let link = format!("row-{at}-notice-memory");
+    assert_eq!(label(cx, &link).as_deref(), Some("Open its memory"));
+    click(&shell, cx, &link);
+    assert!(shell.read_with(cx, |shell, cx| shell.bot_memory_dialog().read(cx).is_open()));
 }

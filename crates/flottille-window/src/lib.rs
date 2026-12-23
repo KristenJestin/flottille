@@ -54,7 +54,9 @@ pub mod look;
 pub mod machines;
 pub mod machines_page;
 pub mod memory;
+pub mod memory_given;
 pub mod message_checks;
+pub mod message_times;
 pub mod modals;
 pub mod mode;
 pub mod model;
@@ -270,9 +272,9 @@ pub fn raise_on_request(instance: Instance, window: &mut gpui_kit::Window, cx: &
     serve_asks(instance, None, window, cx);
 }
 
-/// [`raise_on_request`], and with a `shell` the window also opens the session a command names
-/// (`flottille open`, the default action of a desktop notification).
-fn serve_asks(
+/// [`raise_on_request`], and with a `shell` the window also opens the session or the bot's page a
+/// command names (`flottille open`, the default action of a desktop notification).
+pub fn serve_asks(
     instance: Instance,
     shell: Option<gpui_kit::Entity<Shell>>,
     window: &mut gpui_kit::Window,
@@ -288,9 +290,12 @@ fn serve_asks(
                 let shell = shell.clone();
                 let done = cx.update(|window, cx| {
                     window.activate_window();
-                    if let (instance::Ask::Open(session), Some(shell)) = (what, shell) {
-                        shell.update(cx, |shell, cx| shell.show_session(&session, window, cx));
-                    }
+                    let Some(shell) = shell else { return };
+                    shell.update(cx, |shell, cx| match what {
+                        instance::Ask::Raise => {}
+                        instance::Ask::Open(session) => shell.show_session(&session, window, cx),
+                        instance::Ask::Bot(bot) => shell.show_bot_page(&bot, window, cx),
+                    });
                 });
                 if done.is_err() {
                     break;

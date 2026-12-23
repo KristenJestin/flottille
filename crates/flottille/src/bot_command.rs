@@ -425,7 +425,7 @@ fn scope_of(given: &str) -> Value {
 /// another machine is hidden by the key of its row. Among several of that name, those of
 /// `among` (the hidden ones for `unhide`, the machine's own for `face`) are taken first; still
 /// several, they are refused with their ids and machines. `None`: no bot of that name or id.
-fn named(
+pub fn named(
     listed: &Value,
     given: &str,
     among: &[String],

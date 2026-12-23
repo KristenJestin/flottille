@@ -277,7 +277,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("window", Script("opens the window")),
     (
         "open",
-        Script("brings the window to a session: what a desktop notification's click runs"),
+        Script("brings the window to a bot or a session: what a desktop notification's click runs"),
     ),
     (
         "bridge claude",

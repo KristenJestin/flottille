@@ -670,6 +670,25 @@ fn a_session_ended_for_good_forgets_its_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_session_ended_for_good_forgets_its_folded_questions(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"load": false, "resume": false}));
+    project(&user, "app");
+    let id = start(&user, "app", "first");
+    let folded = || user.call("window.get", json!({})).unwrap()["state"].clone();
+    let (its, another) = (format!("ask-folded:{id}:7"), "ask-folded:0a1b2c3d4e5f:7");
+    for key in [its.as_str(), another] {
+        user.call("window.set", json!({"key": key, "value": true}))
+            .unwrap();
+    }
+
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("its folds go with it", || folded().get(&its).is_none());
+    assert_eq!(folded()[another], true, "another's stays");
+    let _ = cx;
+}
+
+#[gpui_kit::test]
 fn a_session_forgotten_after_its_kept_week_forgets_its_draft(cx: &mut TestAppContext) {
     // Its agent resumes: its session is kept 7 days after it ended (`forget_kept_sessions`).
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");

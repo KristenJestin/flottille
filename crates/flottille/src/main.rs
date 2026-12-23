@@ -442,10 +442,10 @@ enum Command {
         #[arg(long, value_parser = ["info", "debug"], default_value = "info")]
         log_level: String,
     },
-    /// Bring the window forward on an agent's session, or start it there
+    /// Bring the window forward on a bot's page or an agent's session, or start it there
     Open {
-        /// The agent: its id, or a name that tells it from the others
-        agent: String,
+        /// A bot of any of your machines, by its name or its id, or an agent, by its id
+        id: String,
     },
     /// Replace Flottille with the latest build of a channel, its sum checked first
     Update {
@@ -778,7 +778,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Remote { action } => return remote_command::run(&paths, action),
         Command::Workspace { action } => return workspace_command::run(&paths, action),
         Command::Agent { action } => return agent_command::run(&paths, action),
-        Command::Open { agent } => return agent_command::open(&paths, &agent),
+        Command::Open { id } => return agent_command::open(&paths, &id),
         Command::Named { action } => return command_command::run(&paths, action),
         Command::Doctor { json } => return agent_command::doctor(&paths, json),
         Command::Provider { action } => {

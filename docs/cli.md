@@ -2326,13 +2326,23 @@ click outside closes.
 Below 1240 pixels wide, the session page's rail of agents becomes a drawer from the right; below
 860, the tree of projects becomes a drawer from the left, opened by the menu button of the top bar.
 
-### `flottille open <agent>`
+### `flottille open <id>`
 
-Brings the window forward on an agent's session, or starts it there: the session is the root's of
-the agent named (its id; a sub-agent's is its root's). It says `open <session>` on the open
-window's socket (`window.sock`, as `flottille window` does to raise it), and the window comes to
-the front on that session; with no window open it starts `flottille window` on it. It is also the
-default action of a desktop notification (`docs/design.md`, §11): a click on it does the same.
+Brings the window forward on a bot's page or an agent's session, or starts it there. It says what
+it did, and fails when there is no such bot nor session.
+
+- **A bot** is named by its name or its id, whichever of your machines it runs on: the same
+  command, with no `--machine`. Several bots of one name are refused with their ids. While its
+  machine is off, the window says so, as it does on a click on the bot's row.
+- **An agent** of this machine is named by its id: the session is its root's, and an agent of a
+  bot's is on that bot's page.
+
+It says `open <session>` or `open bot:<id>` on the open window's socket (`window.sock`, as
+`flottille window` does to raise it), and the window comes to the front there; with no window open
+it starts `flottille window` on it. The window answers `ok` to a bot's: one of an earlier version,
+still open after an update, does not, and is only brought to the front, which the command says. It
+is also the default action of a desktop notification (`docs/design.md`, §11): a click on it does
+the same.
 
 ## The pilot door
 

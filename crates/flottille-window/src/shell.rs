@@ -330,6 +330,9 @@ pub struct Shell {
     /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name;
     /// one that is not in it is (#2251).
     rail_sections: HashMap<(String, String), bool>,
+    /// The questions that wait whose card the user folded, by the agent that asks and the ask's
+    /// number (`window.get`, #2329).
+    folded_asks: HashSet<(String, u64)>,
     /// The rows this machine hides (`project.hidden`, #1526): the user's view of this machine
     /// alone, which hides a project from the sidebar and the pickers and nothing else, in the
     /// order they were hidden.
@@ -1296,6 +1299,7 @@ impl Shell {
             starts: HashMap::new(),
             rails: HashMap::new(),
             rail_sections: HashMap::new(),
+            folded_asks: HashSet::new(),
             hidden: Vec::new(),
             hidden_bots: Vec::new(),
             bot_hides_pending: 0,
@@ -4529,6 +4533,7 @@ impl Shell {
             starts: self.starts.clone(),
             rails: last.rails.clone(),
             sections: last.sections.clone(),
+            asks: last.asks.clone(),
             machines: match by_machine {
                 true => self
                     .sections
@@ -4588,6 +4593,7 @@ impl Shell {
         let asked = self.kept_asked.as_ref().unwrap_or(&self.kept);
         value.rails = asked.rails.clone();
         value.sections = asked.sections.clone();
+        value.asks = asked.asks.clone();
         match result {
             Written::Kept => {
                 self.kept_failures = 0;
@@ -4906,6 +4912,7 @@ impl Shell {
                 self.starts = folds.starts.clone();
                 self.rails = folds.rails.clone();
                 self.rail_sections = folds.sections.clone();
+                self.folded_asks = folds.asks.clone();
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
@@ -6247,9 +6254,10 @@ impl Shell {
                     }
                 }
             },
-            // A bot's rail is kept under a key of its own: the window keeps its choice either way.
-            Outcome::WindowKept { key, value, result } if self.rail_kept(&key).is_some() => {
-                self.rail_written(key, value, result, cx)
+            // A bot's rail and a question's fold are kept under keys of their own: the window
+            // keeps its choice either way.
+            Outcome::WindowKept { key, value, result } if self.own_key_kept(&key).is_some() => {
+                self.own_key_written(key, value, result, cx)
             }
             Outcome::WindowKept { value, result, .. } => self.kept_written(value, result, cx),
             Outcome::ArrangementKept {
@@ -7266,7 +7274,15 @@ impl Shell {
     /// Shows a session's page, as a command that asks for it does (`flottille open`): at once
     /// when the window knows the session, as soon as the daemon's next read says so otherwise.
     pub fn show_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = Selection::Session(id.to_owned());
+        self.show_or_wait(Selection::Session(id.to_owned()), window, cx);
+    }
+
+    /// [`Shell::show_session`] for a bot's page, whichever machine the bot runs on.
+    pub fn show_bot_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_or_wait(Selection::Bot(id.to_owned()), window, cx);
+    }
+
+    fn show_or_wait(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_of(&selection, cx) != Page::Empty {
             self.open(selection, window, cx);
         } else {
@@ -11813,12 +11829,19 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
     }
 
-    /// What the window keeps under `key` when it is one of a bot's rail: whether it is open, or
-    /// which of its sections are.
-    fn rail_kept(&self, key: &str) -> Option<serde_json::Value> {
+    /// What the window keeps under `key` when it is one of a bot's rail (whether it is open, or
+    /// which of its sections are) or of a question's card (that it is folded).
+    fn own_key_kept(&self, key: &str) -> Option<serde_json::Value> {
         if let Some(bot) = crate::kept::rail_bot(key) {
             let open = self.rails.get(bot).copied().unwrap_or(true);
             return Some(serde_json::json!(open));
+        }
+        if let Some((agent, ask)) = crate::kept::ask_of(key) {
+            let folded = self.folded_asks.contains(&(agent.to_owned(), ask));
+            return Some(match folded {
+                true => serde_json::json!(true),
+                false => serde_json::Value::Null,
+            });
         }
         let (bot, section) = crate::kept::section_of(key)?;
         let kept = self
@@ -11854,9 +11877,9 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.show(&bot.name, tab, cx));
     }
 
-    /// The daemon answered a write of a bot's rail: one it could not take is asked again, later,
-    /// while the window's choice is still the one it carried.
-    fn rail_written(
+    /// The daemon answered a write of a bot's rail or of a question's fold: one it could not take
+    /// is asked again, later, while the window's choice is still the one it carried.
+    fn own_key_written(
         &mut self,
         key: String,
         value: serde_json::Value,
@@ -11870,7 +11893,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |shell, _| {
-                if shell.rail_kept(&key).as_ref() == Some(&value) {
+                if shell.own_key_kept(&key).as_ref() == Some(&value) {
                     shell.perform_here(Command::WindowSet { key, value });
                 }
             })
@@ -11957,9 +11980,40 @@ impl Shell {
         cx.notify();
     }
 
+    /// The asks of `agent` whose card the user left folded (#2329).
+    pub fn folded_asks_of(&self, agent: &str) -> Vec<u64> {
+        let mine = self.folded_asks.iter().filter(|(asks, _)| asks == agent);
+        mine.map(|(_, ask)| *ask).collect()
+    }
+
+    /// The card of the ask `ask` of `agent` was folded or unfolded: the daemon keeps it, under a
+    /// key of its own, while the question waits.
+    pub fn set_ask_folded(&mut self, agent: &str, ask: u64, folded: bool) {
+        let which = (agent.to_owned(), ask);
+        let changed = match folded {
+            true => self.folded_asks.insert(which),
+            false => self.folded_asks.remove(&which),
+        };
+        if changed {
+            let key = crate::kept::ask_key(agent, ask);
+            let value = self.own_key_kept(&key).unwrap_or_default();
+            self.perform_here(Command::WindowSet { key, value });
+        }
+    }
+
+    /// The asks of `agent` that wait are `waiting`: the fold of one that no longer does goes.
+    pub fn forget_answered_folds(&mut self, agent: &str, waiting: &[u64]) {
+        for ask in self.folded_asks_of(agent) {
+            if !waiting.contains(&ask) {
+                self.set_ask_folded(agent, ask, false);
+            }
+        }
+    }
+
     /// The bot `id` was removed from this window: what it kept of its rail goes, wherever the bot
     /// ran.
     fn forget_bot_rail(&mut self, id: &str) {
+        self.forget_answered_folds(id, &[]);
         let mut keys = Vec::new();
         if self.rails.remove(id).is_some() {
             keys.push(crate::kept::rail_key(id));
