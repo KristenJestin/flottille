@@ -405,21 +405,26 @@ fn give_up(daemon: &Arc<Daemon>, session: &str, why: &str) {
     crate::tree::stop_tree(daemon, session, &reason);
 }
 
-/// A turn of `session` ended: once its handoff is asked, the turn it was asked in ends the
-/// session, its last message taken for the handoff when it reported none. Whether the session's
-/// handoff was asked, so that nothing else follows the end of its turn (no wake of its pilot, no
-/// reminder).
+/// A turn of `session` ended: once its handoff is asked, the turn it was asked in, or the one that
+/// takes that turn up when it was cut (`cut_turn`), ends the session, its last message taken for
+/// the handoff when it reported none. Whether the session's handoff was asked, so that nothing else
+/// follows the end of its turn (no wake of its pilot, no reminder).
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) -> bool {
     let Some(asked) = asked_of(daemon, &session.id) else {
         return false;
     };
-    let Some(prompted) = last(daemon, &session.id, "agent.prompted") else {
+    let prompts = daemon
+        .read(|store| crate::cut_turn::prompts(store, &session.id))
+        .unwrap_or_default();
+    let Some(prompted) = prompts.first() else {
         return true;
     };
     let id = delivery(&session.id);
-    let took = prompted.data["deliveries"]
-        .as_array()
-        .is_some_and(|ids| ids.iter().any(|each| each == id.as_str()));
+    let took = prompts.iter().any(|prompt| {
+        prompt.data["deliveries"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|each| each == id.as_str()))
+    });
     // The turn cut to make room for it ends first.
     if !took {
         return true;
