@@ -365,7 +365,16 @@ The two jobs:
   takes what `build` made and alone holds the right to write releases and tags. It runs no git
   and never works inside the artifact's folder, whose files the branch's code made (a
   repository's layout left there would hand git its configuration): only `gh`, naming the files
-  it uploads. Right before writing, it reads the branch's tip again through GitHub's API: a
+  it uploads. **First of all, it checks what `build` says**: the branch's own `tools/version.sh`
+  computed it, and a broken one could name a stable tag, which every later version would count from.
+  The tag must have the one shape its event allows, read from the event alone, and the channel and
+  the version be that tag's; anything else fails the job, saying why, with nothing written:
+  - `main`: `vX.Y.Z`; a stable line's release tag: that very tag;
+  - a push to `dev`: `vX.Y.Z-beta.N`; to `stable/X.Y`: `vX.Y.Z-rc.N` of that `X.Y`; `next/X.Y`:
+    `vX.Y.0-next.N` of that `X.Y`;
+  - a pull request: `vX.Y.Z-alpha.<slug>.N`, the slug its own branch's.
+
+  Right before writing, it reads the branch's tip again through GitHub's API: a
   deleted branch publishes nothing. **A green run of `dev`, `stable/X.Y` or `next/X.Y` publishes
   its pre-release though the branch moved on** (the suite takes longer than the next merge),
   unless:

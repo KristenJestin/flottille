@@ -5088,6 +5088,213 @@ impl Fake {
     }
 }
 
+/// `publish`'s check of what `build` computed, for a run of `event` on `git_ref`, a pull request's
+/// from `head_ref`.
+fn tag_shape(
+    event: &str,
+    git_ref: &str,
+    head_ref: &str,
+    channel: &str,
+    version: &str,
+    tag: &str,
+) -> Output {
+    Fake::new().run(
+        &step_script(".github/workflows/ci.yml", "shape"),
+        &[
+            ("GITHUB_EVENT_NAME", event),
+            ("GITHUB_REF", git_ref),
+            ("HEAD_REF", head_ref),
+            ("CHANNEL", channel),
+            ("VERSION", version),
+            ("TAG", tag),
+        ],
+    )
+}
+
+#[test]
+fn a_pull_request_cannot_publish_a_stable_tag() {
+    // The branch's own `version.sh` is broken: whatever channel it says, nothing is published.
+    for channel in ["alpha", "stable", "beta"] {
+        let output = tag_shape(
+            "pull_request",
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            channel,
+            "9.0.0",
+            "v9.0.0",
+        );
+        assert!(!output.status.success(), "{channel}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            said.contains("::error::")
+                && said.contains("v9.0.0")
+                && said.contains("vX.Y.Z-alpha.feat-12-topic.N"),
+            "{said}"
+        );
+    }
+
+    // The check comes first in the job, always runs, and stops it: nothing is written after it.
+    let publish = ci_job("publish");
+    let steps = &publish[publish.find("    steps:\n").expect("steps")..];
+    let first = steps.split("\n      - ").nth(1).expect("a first step");
+    assert!(first.contains("id: shape"), "{first}");
+    assert!(!first.contains("continue-on-error"), "{first}");
+    assert!(!first.contains("\n        if:"), "{first}");
+    // It runs no code of the branch: its lines are the workflow's own, and none is interpolated.
+    assert!(!publish.contains("actions/checkout"), "{publish}");
+    let script = step_script(".github/workflows/ci.yml", "shape");
+    assert!(!script.contains("${{"), "{script}");
+}
+
+#[test]
+fn each_event_accepts_only_its_own_tag_shape() {
+    // The event, its ref, the branch of the pull request, then the channel and the version it has.
+    let runs = [
+        ("push", "refs/heads/main", "", "stable", "0.8.0"),
+        (
+            "workflow_dispatch",
+            "refs/heads/main",
+            "",
+            "stable",
+            "0.8.0",
+        ),
+        ("push", "refs/heads/dev", "", "beta", "0.8.1-beta.12"),
+        ("push", "refs/heads/stable/0.6", "", "rc", "0.6.3-rc.1"),
+        (
+            "workflow_dispatch",
+            "refs/tags/v0.6.3",
+            "",
+            "stable",
+            "0.6.3",
+        ),
+        ("push", "refs/heads/next/0.9", "", "next", "0.9.0-next.7"),
+        (
+            "workflow_dispatch",
+            "refs/heads/next/0.9",
+            "",
+            "next",
+            "0.9.0-next.7",
+        ),
+        (
+            "pull_request",
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12-topic.4",
+        ),
+        (
+            "pull_request",
+            "refs/pull/13/merge",
+            "fix/7-bug",
+            "alpha",
+            "0.8.1-alpha.fix-7-bug.4",
+        ),
+    ];
+    for (event, git_ref, head_ref, channel, version) in runs {
+        let run = |channel: &str, version: &str, tag: &str| {
+            tag_shape(event, git_ref, head_ref, channel, version, tag)
+        };
+        let output = run(channel, version, &format!("v{version}"));
+        assert!(output.status.success(), "{git_ref} {version}: {output:?}");
+
+        // Another's shape is refused, with the channel it goes with.
+        for (_, _, _, other_channel, other) in runs {
+            if other == version || (git_ref == "refs/heads/main" && other_channel == "stable") {
+                continue;
+            }
+            let output = run(other_channel, other, &format!("v{other}"));
+            assert!(!output.status.success(), "{git_ref} took {other}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("nothing was published"),
+                "{output:?}"
+            );
+        }
+        // Nor the right tag with another channel (it says what is marked latest), another version
+        // (it names the image of the hub), or something around it.
+        let other_channel = if channel == "stable" {
+            "beta"
+        } else {
+            "stable"
+        };
+        let tag = format!("v{version}");
+        for (channel, version, tag) in [
+            (other_channel, version, tag.as_str()),
+            (channel, "9.0.0", tag.as_str()),
+            (channel, version, version),
+            (channel, version, ""),
+            (channel, &format!("{version} "), &format!("{tag} ")),
+            (channel, &format!("{version}\n"), &format!("{tag}\n")),
+            (channel, &format!("0{version}"), &format!("v0{version}")),
+        ] {
+            let output = run(channel, version, tag);
+            assert!(
+                !output.status.success(),
+                "{git_ref} took {tag:?}, {channel}"
+            );
+        }
+    }
+
+    // Another X.Y than the line's, another patch than a next line's 0, another branch's slug, and
+    // a dot that is a dot.
+    for (git_ref, head_ref, channel, version) in [
+        ("refs/heads/stable/0.6", "", "rc", "0.7.3-rc.1"),
+        ("refs/heads/stable/0.6", "", "rc", "0.60.3-rc.1"),
+        ("refs/heads/next/0.9", "", "next", "0.10.0-next.7"),
+        ("refs/heads/next/0.9", "", "next", "0.9.1-next.7"),
+        ("refs/tags/v0.6.3", "", "stable", "0.6.4"),
+        ("refs/heads/dev", "", "beta", "0.8x1-beta.12"),
+        (
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12.4",
+        ),
+        (
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12-topic-b.4",
+        ),
+    ] {
+        let event = if head_ref.is_empty() {
+            "push"
+        } else {
+            "pull_request"
+        };
+        let output = tag_shape(
+            event,
+            git_ref,
+            head_ref,
+            channel,
+            version,
+            &format!("v{version}"),
+        );
+        assert!(!output.status.success(), "{git_ref} took {version}");
+    }
+
+    // An event, or a branch, that publishes nothing.
+    for (event, git_ref, head_ref) in [
+        ("schedule", "refs/heads/dev", ""),
+        ("push", "refs/heads/stable/old", ""),
+        ("push", "refs/heads/feat/12-topic", ""),
+        ("workflow_dispatch", "refs/tags/v0.6.3-rc.1", ""),
+        ("pull_request", "refs/pull/12/merge", "ci/12-topic"),
+        ("pull_request", "refs/pull/12/merge", "feat/a_b"),
+    ] {
+        for (_, _, _, channel, version) in runs {
+            let output = tag_shape(
+                event,
+                git_ref,
+                head_ref,
+                channel,
+                version,
+                &format!("v{version}"),
+            );
+            assert!(!output.status.success(), "{event} {git_ref} took {version}");
+        }
+    }
+}
+
 #[test]
 fn each_push_of_a_branch_publishes_its_own_prerelease_and_never_replaces_one() {
     let fake = Fake::new();
