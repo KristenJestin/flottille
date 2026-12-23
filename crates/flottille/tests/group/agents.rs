@@ -53,6 +53,8 @@ mod bot_questions;
 mod bot_reads;
 #[path = "../bot_routines.rs"]
 mod bot_routines;
+#[path = "../bot_rules.rs"]
+mod bot_rules;
 #[path = "../bot_scope.rs"]
 mod bot_scope;
 #[path = "../bot_sessions.rs"]

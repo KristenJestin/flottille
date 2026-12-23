@@ -111,6 +111,7 @@ mod program;
 mod programs;
 mod project_command;
 mod project_map;
+mod project_rules;
 mod projects;
 mod providers;
 mod push_folder;

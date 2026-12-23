@@ -81,7 +81,7 @@ fn remembers() -> Value {
     ])
 }
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     user_with(remembers(), "")
 }
 
@@ -120,7 +120,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 }
 
 /// The bot Ada, its own folder holding a README with a word nothing else says: its id.
-fn bot(user: &User) -> String {
+pub(crate) fn bot(user: &User) -> String {
     let id = user
         .call(
             "bot.create",
@@ -138,7 +138,7 @@ fn bot(user: &User) -> String {
     id
 }
 
-fn send(user: &User, bot: &str, message: &str) {
+pub(crate) fn send(user: &User, bot: &str, message: &str) {
     user.call("bot.send", json!({"bot": bot, "message": message}))
         .unwrap();
 }
@@ -200,7 +200,7 @@ fn compacted_at(user: &User, bot: &str) -> Value {
 }
 
 /// The bot `id` once it answered `hello`: its MCP session, the first the fake agent opened.
-fn talked_to(user: &User, id: &str) -> Mcp {
+pub(crate) fn talked_to(user: &User, id: &str) -> Mcp {
     let opened = sessions_opened(user);
     send(user, id, "hello");
     let (url, authorization) = server_of(user, opened);
@@ -211,7 +211,7 @@ fn talked_to(user: &User, id: &str) -> Mcp {
 }
 
 /// The bot compacted: its new session opened and took its first prompt.
-fn compacted(user: &User, bot: &str) {
+pub(crate) fn compacted(user: &User, bot: &str) {
     eventually("the compaction", || !compacted_at(user, bot).is_null());
     eventually("the new session's first turn", || {
         prompts(user).iter().any(|p| p.contains("<checkpoint>"))

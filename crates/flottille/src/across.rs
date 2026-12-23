@@ -2263,7 +2263,7 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == FILE => file_here(&daemon, &from, &call).await,
         // Read again whenever it is asked: nothing of it is lost with its answer.
-        Ok(daemon) if call.tool == PATHS || call.tool == PROOF => {
+        Ok(daemon) if [PATHS, PROOF, RULES].contains(&call.tool.as_str()) => {
             session_call(&daemon, &remote, &from, *call).await
         }
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call).await,
@@ -4869,10 +4869,20 @@ async fn session_call(
     if tool == PATHS {
         return paths_here(daemon, &grant, &args).await;
     }
+    if tool == RULES {
+        let asked = args["tool"].as_str().unwrap_or_default();
+        return crate::project_rules::asked_here(daemon, &grant, asked, &args["arguments"])
+            .await
+            .map_err(Refused::from);
+    }
     if tool == PROOF {
         let id = args["id"].as_str().unwrap_or_default();
         return Ok(crate::bot_proofs::answered(daemon, &grant, id));
     }
+    let named = match &call.bot {
+        Some(_) => crate::bots::project_named(tool, &args).map(str::to_owned),
+        None => None,
+    };
     let ((played, pictures), said) = crate::mcp::with_said(crate::mcp::with_pictures(
         crate::mcp::played_for(daemon, &grant, tool, args, &key),
     ))
@@ -4907,6 +4917,12 @@ async fn session_call(
     }
     if tool == LAUNCHES {
         answer["launched"] = launched_answer(daemon, &machine, &call.id);
+    }
+    // What the rules of the project it acted in are now: the bot's machine knows what it was given.
+    if let Some(said) =
+        named.and_then(|project| crate::project_rules::said_of(daemon, &grant, &project))
+    {
+        answer["rules"] = json!(said.digest);
     }
     Ok(answer)
 }
@@ -5657,6 +5673,11 @@ async fn taken(
     place: &Place,
 ) -> Outcome {
     let caller = call.agent.as_str();
+    if let Ok(answer) = &sent
+        && let Some(digest) = answer["rules"].as_str()
+    {
+        crate::mcp::call_said(crate::mcp::RULES_HEARD, json!(digest));
+    }
     if call.tool == LAUNCHES {
         let answer = match &sent {
             Ok(answer) if !answer["later"].is_string() => answer,
@@ -5991,6 +6012,11 @@ const PATHS: &str = "written-paths";
 /// not know it.
 const PROOF: &str = "task-proof";
 
+/// The tool a machine asks with the rules of a project of another, before a call of one of its bots
+/// that may write there (`project_rules`). No agent's tool, its daemon's; a machine of before does
+/// not know it.
+const RULES: &str = "project-rules";
+
 /// The fields of an event of a file or a folder shown that another machine is told: where it is
 /// there and what it is.
 const SHOWN_FIELDS: [&str; 9] = [
@@ -6154,6 +6180,44 @@ pub(crate) async fn paths_there(
             })
         })
         .collect())
+}
+
+/// What the machine `(key, name)` says of the rules of the project of its own the call `tool` with
+/// `args` of the grant's bot names ([`RULES`]). `None` when it cannot say.
+pub(crate) async fn rules_there(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+    (_, name): &(String, String),
+) -> Option<crate::project_rules::There> {
+    let caller = daemon.read(|store| store.agent(&grant.agent)).ok()??;
+    // The machine it names is this one's to read (`forward_in_project`).
+    let mut args = args.clone();
+    if let Some(args) = args.as_object_mut() {
+        args.remove("machine");
+    }
+    let call = call_of(
+        daemon,
+        &caller,
+        grant.tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        format!(
+            "rules-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        ("", &grant.agent),
+        RULES,
+        &json!({"tool": tool, "arguments": args}),
+    );
+    let answer = asked_there(daemon, name, call).await.ok()?;
+    let said = &answer["rules"];
+    Some(crate::project_rules::There {
+        said: crate::project_rules::Said {
+            text: said["text"].as_str()?.to_owned(),
+            digest: said["digest"].as_str()?.to_owned(),
+        },
+        writes: answer["writes"] == true,
+    })
 }
 
 /// What the session or the run `id` of another machine proves for the bot `bot`: each machine of the
@@ -7040,6 +7104,7 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
                 || text.contains("unknown field `provider`")
                 || text.contains("unknown field `launch`")
                 || text.contains("unknown field `in_project`")
+                || text.contains("only done takes `project`")
                 // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.
                 || text.contains("a bot is the parent of no session")
                 || text.trim_end().ends_with("no project named") =>

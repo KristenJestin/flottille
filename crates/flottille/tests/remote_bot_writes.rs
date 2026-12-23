@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 /// `site` of the server on GitHub, its forge and its tracker declared, with the issue #5; the
 /// issue created next is #7.
-fn on_github(server: &Machine) {
+pub(crate) fn on_github(server: &Machine) {
     server.git(
         &site(server),
         &["remote", "add", "origin", "git@github.com:acme/site.git"],
@@ -45,7 +45,7 @@ fn on_github(server: &Machine) {
 }
 
 /// How many issues the server's `gh` created.
-fn created(server: &Machine) -> usize {
+pub(crate) fn created(server: &Machine) -> usize {
     server
         .user
         .gh_received()
