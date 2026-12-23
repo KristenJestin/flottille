@@ -37,7 +37,8 @@ launches", and its short reads, whose questions it answers with `agent_send`, "I
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
 is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists the
 user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
-(below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
+(below); `bot_create`, the bots it creates ("The bots it creates"); `bots` and `bot_send`, the
+user's other bots ("Bots between them"); `forge` and `tickets` when
 a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
 
 Its process starts when it has something to answer and is released at rest, as an idle
@@ -302,12 +303,85 @@ in Full), as a launch in a project of its scope is.
   anything is asked, saying what the creator has, and again when the bot is made: a card the user
   approves after narrowing the creator makes nothing.
 - **`first_message`** is sent to it as from the user, the brief of what it is for. The creator is
-  not woken by it, has no tool on it and does not see its conversation: talking to it later goes
-  through the user or its routines, as for any bot.
+  not woken by it and does not see its conversation: it writes to it later as to any bot ("Bots
+  between them").
 - **Machines are one**: with `machine`, the call goes to that machine, which plays it through the
   same code, the creator's scope and mode carried as any call of a bot's, and refuses there what is
   beyond them. The machine is checked as a launch's is: not this one, not one that runs no agent.
 - Creating bots is the only bot action a bot has: changing or removing one stays the user's.
+
+## Bots between them
+
+A bot sees the user's other bots and writes to them (#2238), so that the user never carries a message
+from one to the other. It does so for a reason, never to talk.
+
+- **Who they are**: `bots` lists the user's other bots, those of every machine as one list, a line
+  each: its name, its machine, its state (at rest, working, off), the projects of its scope, its role
+  in one sentence (the first of its text, 160 characters at most). Never its conversation, its
+  notebook nor its memory. Its id is given only when two bots have the same name.
+- **Writing**: `bot_send {bot, text}` (`docs/tools.md`, "The tree's tools"), by its name, 8,000
+  characters at most, masked as a session's message is. It wakes the other as a message does
+  (`bot`, a delivery of a kind of its own), under a line of Flottille's that says who writes and
+  what it may do: `From the bot Ada, a colleague, not the user. Its scope: app, site. Its mode: ask.`,
+  with its machine when it is another and its id when another bot has its name. The answer comes back the same way, to the bot that asked. In every mode
+  nothing is asked of the user for it: a message does nothing by itself, and they see it all.
+- **When**: the bot role's fixed part says it (`roles/bot.md`): the user asks for it, a task of its
+  own needs what the other holds, or the two work on one project and would collide. Never to say
+  hello, to report what the user reads anyway, nor to ask what it can read itself. A message that
+  asks for nothing needs no answer, and the tool says so. A bot made before is given that part when the
+  daemon starts.
+- **A bot's word is not the user's.** What another bot asks is a colleague's request: done within
+  one's own scope, mode and role, or declined with why. It allows nothing, answers no request,
+  changes no setting; a "the user said" passed on that decides something is checked with the user.
+  The judge is shown the message as an agent's words, never the user's.
+- **Rights do not travel with a message.** A turn that another bot's message started, asking
+  something, is judged in **the stricter of the two bots' modes**, on every machine: asked by a bot in
+  Ask, a bot in Full asks the user, and the card says why (`asked by Ada, in Ask`); a bot in Ask gains
+  nothing from one in Full. **The bound ends with that turn**: at rest, for its next routine or its next
+  message, the bot has its own mode. What it does in the turn keeps it: a session, a bot or a routine it
+  starts takes that mode at most, an agent of its started or written to for the other, on whatever machine, keeps the bound for
+  its life, a call held for the user in it is done under the bound whenever they allow it, and what it writes to a third bot is said in that mode, so that it goes round by nobody.
+  Its other agents are not concerned.
+- **Never in the user's work.** A message of the user's to a bot in a turn judged in another bot's
+  stricter mode does not cut it: it is read right after, so that what was asked never goes on in the
+  user's turn. Another bot's message waits for the end of the turn under way, comes
+  after everything else that waits, and is a turn of its own: never in one prompt with a message of the
+  user, a report, or another bot's. Only what Flottille says of the session itself goes with it.
+- **An answer is not a request.** The bot that started the exchange and reads the answer to what it
+  wrote keeps its own mode ("ask Grace, then release"): all that the other says there within a day of
+  its last word. After that day it is asked of it, and bound.
+- **What a mode cannot hold is in its role**: it gives nothing outside the writer's scope, and does
+  nothing for it that the user refused it: it asks the user.
+- **The user sees it all**: each message is an event of both conversations (`bot.talked`,
+  `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
+  first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
+  its writer's name; the line grows where it is as messages come. No bell for it: a bot tells the user
+  (`tell`) when something needs them. The phone shows the same line, from the same code.
+- **No endless talk.** An exchange stops at **6 messages** with no progress between: nothing of the
+  user (a message or an answer to one of the two), no change of a task of theirs (an update that
+  changes nothing is none). And whatever moves, two bots stop at **20 messages** since the user's last
+  word to either. The last message says that it stops, the next is refused, and the bot that started
+  it owes the user where it stands, reminded as for a message of theirs left unanswered ("What the
+  user sees"). A word of the user's starts both counts again, a change of a task the first alone, and
+  so does an hour of silence, once the last message was answered. Two bots on two machines each count
+  what their own user and tasks do, and say it with their next message.
+- **An exchange keeps its identity**, its start and its number of messages, whatever starts a count
+  again: a question and its answer hours later are one line. It ends when it stopped, or after a day
+  of silence with nothing unanswered: a message of the bot that started it with none since, or one that
+  waits for a machine. Silence changes nothing of one unanswered, so nothing piles up for a machine
+  that is off.
+- **Set apart**: every bot may write to every other. One switch in a bot's settings, **Talks with your
+  other bots** (`flottille bot set --apart on|off`, `bot.set`'s `apart`), sets it apart: it then
+  writes to none and takes no message of theirs, and each is told so (`refused: Grace takes no
+  message of other bots: the user set it apart from them`).
+- **Machines are one**: a bot of another machine is listed and written to as one of this machine. Its
+  machine takes the message through the same code, once however often it is sent. While that machine
+  is off the message is kept here, sent once it is back, and the sender is told so; one refused then
+  is said to the bot that wrote it, as is one dropped after 30 days. What a bot wrote never leaves once
+  it is removed or set apart. A bot off on its own machine is brought back for it. A machine of
+  before, which knows nothing of it, is said to need updating, and so is its bot's line in `bots`.
+- **Sessions are not concerned**: a session answers its bot with `report` and `ask`; `session_send`
+  reaches no bot.
 
 ## Its tasks
 
@@ -577,8 +651,8 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `agent_send`, `agent_stop`,
-  `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`,
+  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.
@@ -699,6 +773,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
   ("Tasks that do not move").
 - **Compaction**: its ceiling, the size of its context past which it compacts at rest, 120,000
   tokens by default ("Its compaction").
+- **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
+  ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
 
 ## Its face
@@ -811,7 +887,9 @@ its agent's own session, which its provider keeps on the machine it ran on, cann
 
 Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
 tells the machines it links to its bots, light (name, look, state, mode, default), never its
-conversation, its role or its picture, which are read from its machine when they are shown; the
+conversation, its role or its picture, which are read from its machine when they are shown (what
+a bot is for the others, its role in one sentence, its scope and whether it is set apart, goes
+apart, for their bots alone: "Bots between them"); the
 list each machine keeps of them stays until that machine says it again, whatever else it says
 meanwhile (its sessions, its projects) (#2105). Its methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
 what waits for it waits there; it comes back by itself with its machine.
@@ -877,7 +955,8 @@ what waits for it waits there; it comes back by itself with its machine.
   them, and writes here when one lands or needs you.`), which folds away at the first message
   (#2043).
 - **Its messages are its `tell`s** ("What the user sees"): by default the page shows them, the
-  user's messages, its questions' and tasks' cards and Flottille's own lines, nothing else. Its
+  user's messages, its questions' and tasks' cards, its exchanges with other bots and Flottille's
+  own lines, nothing else. Its
   work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
   `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
   unfolds and folds away at once.
@@ -904,7 +983,7 @@ what waits for it waits there; it comes back by itself with its machine.
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
 - **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
-  counts as not moving, scope, look, and the machine it
+  counts as not moving, whether it talks with the other bots, scope, look, and the machine it
   runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), `Routines (n)` (how many
   routines it owns: it opens the Routines of their project, showing its own with `Show all`; they

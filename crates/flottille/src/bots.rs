@@ -105,6 +105,8 @@ struct Set {
     #[serde(default)]
     ceiling: Option<u64>,
     #[serde(default)]
+    apart: Option<bool>,
+    #[serde(default)]
     default: Option<bool>,
 }
 
@@ -190,6 +192,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_sessions::bot_removed(daemon, &bot.id);
+            crate::across::withhold_bot_s(daemon, &bot.id);
             stop_children(daemon, &bot.id);
             crate::agents::tell(daemon, &bot.id, crate::agents::Order::Stop);
             // Its process and its agents' go before what they had: a write of their last words
@@ -572,7 +575,8 @@ fn own_folder(daemon: &Daemon, id: &str) -> Result<(), Failure> {
 }
 
 /// Puts each bot's agent record in its own folder, its instructions as they are now: a bot of
-/// before ran in its home project's checkout, and its next process starts in its own folder.
+/// before ran in its home project's checkout, and its next process starts in its own folder; one
+/// made before bots wrote to each other learns when it may (`docs/bots.md`, "Bots between them").
 pub fn settle(daemon: &Arc<Daemon>) {
     for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
         let place = own_place(daemon, &bot.id);
@@ -580,7 +584,9 @@ pub fn settle(daemon: &Arc<Daemon>) {
             continue;
         };
         if own_folder(daemon, &bot.id).is_err()
-            || (record.project.is_empty() && record.folder == place.folder)
+            || (record.project.is_empty()
+                && record.folder == place.folder
+                && record.instructions.contains(crate::bot_talk::SEND))
         {
             continue;
         }
@@ -725,6 +731,8 @@ fn with_bot_tools(
         (true, crate::bot_tasks::TOOL),
         (true, crate::bot_history::TOOL),
         (true, CREATE),
+        (true, crate::bot_talk::LIST),
+        (true, crate::bot_talk::SEND),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -786,6 +794,14 @@ pub fn said_to_before(daemon: &Daemon, scope: &Scope) -> String {
     .unwrap_or_default()
 }
 
+/// The scope a call of a bot of another machine carries.
+pub(crate) fn scope_carried(bot: &flottille_link::BotScope) -> Scope {
+    match bot.all {
+        true => Scope::All,
+        false => Scope::Projects(bot.projects.clone()),
+    }
+}
+
 /// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot
 /// covers, through which this machine judges its calls as its own machine does; none for a
 /// session's.
@@ -793,11 +809,7 @@ pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::Bo
     let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
     match bot {
         Some(bot) => {
-            let scope = match bot.all {
-                true => Scope::All,
-                false => Scope::Projects(bot.projects.clone()),
-            };
-            stand_ins.insert(stand_in.to_owned(), scope);
+            stand_ins.insert(stand_in.to_owned(), scope_carried(bot));
         }
         None => {
             stand_ins.remove(stand_in);
@@ -1610,6 +1622,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         stale_days: bot::STALE_DAYS,
         show_work: false,
         ceiling: bot::CEILING,
+        apart: false,
         created_at: now,
         updated_at: now,
     };
@@ -1706,6 +1719,10 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         bot.ceiling = tokens;
     }
+    let set_apart = asked.apart == Some(true) && !bot.apart;
+    if let Some(apart) = asked.apart {
+        bot.apart = apart;
+    }
     if let Some(default) = asked.default {
         bot.default = default;
     }
@@ -1771,6 +1788,9 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     };
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
+    }
+    if set_apart {
+        crate::across::withhold_bot_s(daemon, &bot.id);
     }
     // Its scope gives it the forge and the tracker of the projects it covers.
     if rescoped
@@ -1896,7 +1916,7 @@ pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliverie
     )?;
     // The notebook alone: what else waits goes after the prompt that woke the process, which
     // says whether its turn is quiet.
-    crate::deliveries::pump_joining(daemon, &agent.id, &[], Some(NOTEBOOK_KIND))
+    crate::deliveries::pump_joining(daemon, &agent.id, None, Some(NOTEBOOK_KIND))
 }
 
 // Its agents.
@@ -2169,7 +2189,8 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
         return Some(Creator {
             name: bot.name,
             scope: bot.scope,
-            mode: bot.mode,
+            // Its mode now, never above that of a bot whose message it acts on.
+            mode: crate::judge::mode(daemon, caller),
         });
     }
     let scope = scope_of(daemon, caller)?;
@@ -2188,7 +2209,7 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
     })
 }
 
-fn rank(mode: GateMode) -> u8 {
+pub(crate) fn rank(mode: GateMode) -> u8 {
     match mode {
         GateMode::Ask => 0,
         GateMode::Auto => 1,
@@ -2372,8 +2393,8 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         }
     }
     said.push_str(
-        " It does not report to you, and you have no tool on it: the user talks to it, changes it \
-         or removes it.",
+        " It does not report to you: the user talks to it, changes it or removes it, and \
+         bot_send writes to it as to any bot.",
     );
     Outcome::Done(said)
 }
@@ -2391,8 +2412,11 @@ mod tests {
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. On 2026-12-22 the whole text was read again, and the tools a bot
-        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. A change that grows them past the bound is
-        // seen here: weigh what it adds against what every call of every bot pays for it.
+        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
+        // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
+        // `routine`, `notebook` and `bot_create` read on demand, made the
+        // room. A change that grows them past the bound is seen here: weigh what it adds against
+        // what every call of every bot pays for it.
         const BOUND: usize = 62_000;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);

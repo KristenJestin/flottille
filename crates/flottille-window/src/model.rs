@@ -95,6 +95,8 @@ pub struct Bot {
     pub show_work: bool,
     /// The size of its context, in tokens, past which it compacts at rest.
     pub ceiling: u64,
+    /// Set apart from the user's other bots: it writes to none and takes no message of theirs.
+    pub apart: bool,
 }
 
 /// What a bot's avatar is.
@@ -189,6 +191,7 @@ impl Bot {
             ceiling: value["ceiling"]
                 .as_u64()
                 .unwrap_or(flottille_core::bot::CEILING),
+            apart: value["apart"] == true,
         })
     }
 

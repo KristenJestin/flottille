@@ -55,6 +55,10 @@ pub struct Bot {
     /// The size of its context, in tokens, past which it compacts at rest, whatever its window.
     #[serde(default = "ceiling")]
     pub ceiling: u64,
+    /// Set apart from the user's other bots (`docs/bots.md`, "Bots between them"): it writes to
+    /// none and takes no message of theirs.
+    #[serde(default)]
+    pub apart: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }

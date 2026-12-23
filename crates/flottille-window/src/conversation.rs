@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use flottille_core::question;
 use flottille_protocol::Event;
+use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::work::{self, Row};
 use serde_json::Value;
 
@@ -115,10 +116,12 @@ pub enum Block {
     },
     /// The answers the user gave from the card of the ask `seq`, where the agent took them, as a
     /// message of theirs: each question on one line, what was chosen and written under it.
+    /// `unread` once the session ended before the agent read them.
     GivenAnswers {
         seq: u64,
         questions: Vec<question::Question>,
         answers: Vec<question::Answer>,
+        unread: bool,
     },
     /// A question a led session asked its pilot with `ask`: the pilot answers it; the card only
     /// shows the user what was asked. `moved` once the pilot stopped following the session and
@@ -819,6 +822,8 @@ pub fn in_sight(block: &Block) -> bool {
                     | TASK_KIND
                     // The bot that created this one, said once at its top.
                     | CREATED_KIND
+                    // Its exchange with another bot.
+                    | TALK_KIND
                     // What woke a bot, and what its routine said.
                     | WAKE_KIND
                     | ROUTINE_KIND
@@ -833,6 +838,18 @@ pub const TASK_KIND: &str = work::TASK;
 
 /// The kind of the line that says, once, which bot created this one: `Created by Ada`.
 pub const CREATED_KIND: &str = work::CREATED;
+
+/// The kind of the line of an exchange between two bots, the whole of it folded under it:
+/// `Ada → Grace · 3 messages`.
+pub const TALK_KIND: &str = work::TALK;
+
+/// The row of an exchange: its line, the whole of it folded under it.
+fn talk_row(talk: &Talk) -> Block {
+    Block::Notice {
+        kind: TALK_KIND.into(),
+        text: format!("{}\n\n{}", talk.line(), talk.whole()),
+    }
+}
 
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
@@ -1115,6 +1132,8 @@ pub struct Conversation {
     held_sends: HashMap<u64, String>,
     /// The asks whose answers the agent took, and the answers taken back, by delivery.
     taken: HashSet<u64>,
+    /// Those a turn that failed gave back, which the agent has not taken again.
+    given_back: HashSet<u64>,
     withdrawn: HashSet<String>,
     /// The commands whose end was told by a line, for a delivery pinned and then sent to say it
     /// once.
@@ -1154,6 +1173,8 @@ struct Found {
     asked: HashMap<String, Vec<usize>>,
     /// The compactions that run, the oldest first.
     compacting: Vec<usize>,
+    /// The exchanges between bots, by their id, each with its messages.
+    talks: HashMap<String, (usize, Talk)>,
 }
 
 impl Found {
@@ -1189,6 +1210,7 @@ impl Found {
         self.cards.values_mut().flatten().for_each(one);
         self.asked.values_mut().flatten().for_each(one);
         self.compacting.iter_mut().for_each(one);
+        self.talks.values_mut().for_each(|(at, _)| *at += 1);
     }
 }
 
@@ -1239,6 +1261,7 @@ impl Conversation {
             sends: HashMap::new(),
             held_sends: HashMap::new(),
             taken: HashSet::new(),
+            given_back: HashSet::new(),
             withdrawn: HashSet::new(),
             ended_lines: HashSet::new(),
             open_text: None,
@@ -1635,7 +1658,7 @@ impl Conversation {
                     // An answer from a question's card shows as that card, folded to what was
                     // answered: the quotes are Flottille's, not the user's words.
                     if let Some(seq) = delivery(at).and_then(|id| question::answered_ask(&id)) {
-                        changes.extend(self.push_answers(seq));
+                        changes.extend(self.push_answers(seq, false));
                         continue;
                     }
                     // A picture sent alone has no words: its thumbnails are the message.
@@ -1851,6 +1874,33 @@ impl Conversation {
                 }));
                 changes
             }
+            // A message between this bot and another: its exchange is one row, which grows in place.
+            talk::TALKED => {
+                let known = self.found.talks.get_mut(talk::exchange(data));
+                if let Some((at, talk)) = known {
+                    talk.add(data);
+                    self.blocks[*at] = talk_row(talk);
+                    return vec![Change::Changed(*at)];
+                }
+                let mut talk = Talk::default();
+                talk.add(data);
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(talk_row(&talk)));
+                let at = self.blocks.len() - 1;
+                self.found
+                    .talks
+                    .insert(talk::exchange(data).to_owned(), (at, talk));
+                changes
+            }
+            // One that waited for another machine left; one of a page not read says nothing.
+            talk::SETTLED => match self.found.talks.get_mut(talk::exchange(data)) {
+                Some((at, talk)) => {
+                    talk.settle(data);
+                    self.blocks[*at] = talk_row(talk);
+                    vec![Change::Changed(*at)]
+                }
+                None => Vec::new(),
+            },
             // A task dropped; a bot that leads this session now, attached to its task, or gave
             // it back (#2127).
             "bot.task_dropped" | "bot.took" | "bot.gave_back" => {
@@ -1938,12 +1988,17 @@ impl Conversation {
                 }
                 changes
             }
-            // Answers the agent never took, its session over: they stay, as what was said.
+            "delivery.given_back" => {
+                let asks = deliveries_of(data).filter_map(question::answered_ask);
+                self.given_back.extend(asks);
+                Vec::new()
+            }
+            // Answers the agent never took, its session over: they stay, said not read.
             "delivery.superseded" => deliveries_of(data)
                 .filter_map(question::answered_ask)
                 .collect::<Vec<_>>()
                 .into_iter()
-                .flat_map(|asked| self.push_answers(asked))
+                .flat_map(|asked| self.push_answers(asked, true))
                 .collect(),
             "agent.asked" if data["to"] == "pilot" => {
                 let mut changes = self.close(Some(event.at));
@@ -2464,11 +2519,21 @@ impl Conversation {
             .rposition(|block| matches!(block, Block::GivenAnswers { seq: of, .. } if *of == seq))
     }
 
-    /// The answers of the ask `seq`, taken by the agent, at the end of the conversation. An ask of
-    /// events not read yet has no words to show them under, and answers given back by a turn that
-    /// failed are taken twice.
-    fn push_answers(&mut self, seq: u64) -> Vec<Change> {
+    /// The answers of the ask `seq`, taken by the agent, or `unread` when its session ended first,
+    /// at the end of the conversation. An ask of events not read yet has no words to show them
+    /// under, and answers given back by a turn that failed are taken twice, or never read.
+    fn push_answers(&mut self, seq: u64, unread: bool) -> Vec<Change> {
+        let given_back = self.given_back.remove(&seq);
         if self.taken.contains(&seq) {
+            // Those of the turn the end cut are superseded too: the agent had them.
+            if unread
+                && given_back
+                && let Some(at) = self.given_answers(seq)
+                && let Block::GivenAnswers { unread, .. } = &mut self.blocks[at]
+            {
+                *unread = true;
+                return vec![Change::Changed(at)];
+            }
             return Vec::new();
         }
         let Some(&at) = self.found.questions.get(&seq) else {
@@ -2486,6 +2551,7 @@ impl Conversation {
             seq,
             questions,
             answers,
+            unread,
         })
     }
 
@@ -2493,6 +2559,8 @@ impl Conversation {
     /// the end of a command and the answer to a request, which are a card's business.
     fn deliver(&mut self, kind: &str, body: String) -> Vec<Change> {
         match kind {
+            // Another bot's message: its exchange's row says it (`bot.talked`).
+            "bot" => return Vec::new(),
             "command-ended" => {
                 if let Some(ended) = command_ended(&body) {
                     return self.command_ended(ended);
@@ -4703,6 +4771,24 @@ mod tests {
             "they wait under the conversation"
         );
         assert_eq!(answers_after(&[superseded]).len(), 1);
+    }
+
+    #[test]
+    fn answers_say_they_were_not_read_only_when_the_agent_never_read_them() {
+        let of = |name| (name, &["answer-1-a"][..]);
+        let prompted = of("agent.prompted");
+        let given_back = of("delivery.given_back");
+        let superseded = of("delivery.superseded");
+        let unread = |deliveries: &[(&str, &[&str])]| match &answers_after(deliveries)[..] {
+            [Block::GivenAnswers { unread, .. }] => *unread,
+            other => panic!("once: {other:?}"),
+        };
+        assert!(unread(&[superseded]));
+        assert!(unread(&[prompted, given_back, superseded]));
+        assert!(!unread(&[prompted]));
+        // Its session was stopped during the turn that had them.
+        assert!(!unread(&[prompted, superseded]));
+        assert!(!unread(&[prompted, given_back, prompted, superseded]));
     }
 
     fn folded(events: &[Event]) -> Conversation {

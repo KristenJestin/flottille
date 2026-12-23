@@ -3273,8 +3273,8 @@ fn ref_pipeline_ended(result: &str, ref_type: &str, selector: Value) -> Value {
 /// What both calls that run a pipeline again say of what they run.
 const WHOLE: &str = "the whole pipeline: Bitbucket cannot run one step again";
 
-/// What the line of a CI failure says of running a pull request's pipeline again: `forge` `checks`.
-const CHECKS_HINT: &str = "run it again (forge {\"action\": \"checks\", \"repository\": \"api\"}), the whole pipeline: Bitbucket cannot run one step again";
+/// What the line of a CI failure says of running a pull request's pipeline again: `forge` `rerun`.
+const CHECKS_HINT: &str = "run it again (forge {\"action\": \"rerun\", \"repository\": \"api\"}), the whole pipeline: Bitbucket cannot run one step again";
 
 /// What it says of running a branch's pipeline `pipeline` again: `forge` `run`.
 fn run_hint(pipeline: &str) -> String {
@@ -3418,7 +3418,7 @@ fn a_bitbucket_branch_pipeline_that_failed_hints_forge_run_not_checks() {
         run_hint("default")
     );
     assert!(delivery.contains(&line), "{line} in {delivery}");
-    assert!(!delivery.contains("\"action\": \"checks\""), "{delivery}");
+    assert!(!delivery.contains("\"action\": \"rerun\""), "{delivery}");
     let done = rerun_through(&user, &mcp, &delivery);
 
     assert!(!done.error, "{}", done.text);
@@ -3493,7 +3493,7 @@ fn a_bitbucket_tag_pipeline_that_failed_hints_no_call() {
 
 #[test]
 fn a_bitbucket_ci_failure_whose_build_cannot_be_run_again_says_nothing_of_it() {
-    // The build's own state does not say it failed: `forge checks` would refuse it.
+    // The build's own state does not say it failed: `forge rerun` would refuse it.
     let delivery = Bitbucket::Cloud.woken_by(
         build_check("FAILED"),
         json!({"steps": steps("ERROR"), "pipelines": pipeline_ended("STOPPED"),

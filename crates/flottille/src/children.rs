@@ -3,7 +3,7 @@
 //! and never for one an owner waits itself; and the commands of runs, setup steps and probes
 //! each get a session of their own, ended whole with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
@@ -138,9 +138,12 @@ pub fn boot() -> &'static str {
 /// Whether `pid` carries the marker of the run `run` (`MARKER`) and started at `at` or later:
 /// started by what that run started. One whose environment cannot be read does not.
 pub fn marked(pid: u32, run: &str, at: u64) -> bool {
-    if !stat(pid).is_some_and(|stat| stat.started >= at) {
-        return false;
-    }
+    stat(pid).is_some_and(|stat| stat.started >= at) && carries(pid, run)
+}
+
+/// Whether the environment `pid` started with holds the marker of the run `run`. One of another
+/// user, or that ended, cannot be read, and does not.
+fn carries(pid: u32, run: &str) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return false;
     };
@@ -148,6 +151,164 @@ pub fn marked(pid: u32, run: &str, at: u64) -> bool {
     environ
         .split(|byte| *byte == 0)
         .any(|entry| entry == wanted.as_bytes())
+}
+
+/// The sessions a run about to be stopped started besides its own: what `end_left` ends.
+pub struct Started {
+    sessions: HashSet<u32>,
+    /// When the run's first process started: nothing older is its.
+    at: u64,
+}
+
+/// How long reading `/proc` for a stopped run may take: a process stuck in the kernel may hold a
+/// read of it, and the run's end is recorded all the same.
+const READING: Duration = Duration::from_secs(2);
+
+/// Asked before the run `leader` leads is signalled, while its processes still have their parents:
+/// the sessions of its living descendants. The lineage is the proof that they are the run's: a
+/// helper that detached (adb's server, an ssh tunnel) has left it, and other programs of the
+/// user's may use it by now. A run not `confined` is the user's own terminal: `servers` alone.
+pub async fn started_by(leader: u32, confined: bool) -> Option<Started> {
+    let reading = crate::timings::spawn_blocking(move || {
+        let at = start_time(leader)?;
+        let lineage = descendants(leader);
+        let mut sessions: HashSet<u32> = match confined {
+            true => lineage.iter().map(|(_, process)| process.session).collect(),
+            false => servers(&lineage),
+        };
+        // Its own is ended whole (`end_session`).
+        sessions.remove(&leader);
+        (!sessions.is_empty()).then_some(Started { sessions, at })
+    });
+    tokio::time::timeout(READING, reading).await.ok()?.ok()?
+}
+
+/// The living processes below `leader`, as `/proc` says their parents now.
+fn descendants(leader: u32) -> Vec<(u32, Stat)> {
+    let mut others: Vec<(u32, Stat)> = processes()
+        .into_iter()
+        .filter_map(|pid| Some((pid, stat(pid)?)))
+        .filter(|(_, process)| !matches!(process.state, 'Z' | 'X'))
+        .collect();
+    let mut below = Vec::new();
+    let mut parents = HashSet::from([leader]);
+    while !parents.is_empty() {
+        let (children, rest): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|(_, process)| parents.contains(&process.parent));
+        parents = children.iter().map(|(pid, _)| *pid).collect();
+        below.extend(children);
+        others = rest;
+    }
+    below
+}
+
+/// Ends what is left in the sessions the stopped run `run` started (`started_by`), off the async
+/// workers: `SIGTERM`, then `SIGKILL` after `grace`. Only what carries the run's marker too, whose
+/// id is drawn at random and is no other run's of any daemon.
+pub async fn end_left(started: Started, run: String, grace: Duration) {
+    let ending = crate::timings::spawn_blocking(move || end_left_now(&started, &run, grace));
+    let _ = tokio::time::timeout(grace + READING, ending).await;
+}
+
+/// `end_left`, on the calling thread, each process through a pidfd, as `end_session_where`.
+fn end_left_now(started: &Started, run: &str, grace: Duration) {
+    let left = || -> Vec<(u32, u64)> {
+        processes()
+            .into_iter()
+            .filter_map(|pid| Some((pid, stat(pid)?)))
+            .filter(|(pid, process)| {
+                started.sessions.contains(&process.session)
+                    && process.started >= started.at
+                    && !matches!(process.state, 'Z' | 'X')
+                    && carries(*pid, run)
+            })
+            .map(|(pid, process)| (pid, process.started))
+            .collect()
+    };
+    let signal = |(pid, at): (u32, u64), signal: libc::c_int| {
+        let Some(fd) = pidfd(pid) else {
+            return;
+        };
+        // Read again now that the descriptor holds it: still the process that was chosen.
+        if start_time(pid) == Some(at) && carries(pid, run) {
+            signal_through(fd, signal);
+        }
+        // SAFETY: the descriptor is ours and closed once.
+        unsafe { libc::close(fd) };
+    };
+    let deadline = std::time::Instant::now() + grace;
+    let mut asked = HashSet::new();
+    while std::time::Instant::now() < deadline {
+        let left = left();
+        if left.is_empty() {
+            return;
+        }
+        for process in left {
+            // Once each: a second one makes some programs give up closing well.
+            if asked.insert(process) {
+                signal(process, libc::SIGTERM);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for round in 0..ROUNDS {
+        let left = left();
+        if left.is_empty() {
+            return;
+        }
+        for process in left {
+            signal(process, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(2 * round as u64));
+    }
+}
+
+/// The sessions of `lineage` that are servers for certain: a process of theirs listens on a TCP
+/// port, and none has a terminal or a window, nor was started from a session that has. A run in
+/// Full may have opened the user's browser or editor, or a terminal they type in, which are not its
+/// to end.
+fn servers(lineage: &[(u32, Stat)]) -> HashSet<u32> {
+    let mut theirs: HashSet<u32> = lineage
+        .iter()
+        .filter(|(pid, process)| process.terminal != 0 || shows_windows(*pid))
+        .map(|(_, process)| process.session)
+        .collect();
+    let sessions: HashMap<u32, u32> = lineage
+        .iter()
+        .map(|(pid, process)| (*pid, process.session))
+        .collect();
+    loop {
+        let before = theirs.len();
+        for (_, process) in lineage {
+            if sessions
+                .get(&process.parent)
+                .is_some_and(|session| theirs.contains(session))
+            {
+                theirs.insert(process.session);
+            }
+        }
+        if theirs.len() == before {
+            break;
+        }
+    }
+    let listening = crate::tunnel::listening(lineage.iter().map(|(pid, _)| *pid));
+    lineage
+        .iter()
+        .filter(|(pid, process)| listening.contains(pid) && !theirs.contains(&process.session))
+        .map(|(_, process)| process.session)
+        .collect()
+}
+
+/// Whether `pid` has loaded a library that talks to the display; one that cannot be read counts
+/// as one that has.
+fn shows_windows(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/maps")).map_or(true, |maps| {
+        let maps = String::from_utf8_lossy(&maps);
+        ["/libwayland-client.so", "/libX11.so", "/libxcb.so"]
+            .iter()
+            .any(|library| maps.contains(library))
+    })
 }
 
 /// `end_session`, on the calling thread.
@@ -268,12 +429,17 @@ fn pidfd(pid: u32) -> Option<libc::c_int> {
 
 /// SIGKILL to the process of the pidfd: to nobody once it ended, whoever took its pid since.
 fn kill_through(fd: libc::c_int) {
+    signal_through(fd, libc::SIGKILL);
+}
+
+/// `signal` to the process of the pidfd, as `kill_through`.
+fn signal_through(fd: libc::c_int, signal: libc::c_int) {
     // SAFETY: the descriptor is an open pidfd; no siginfo is passed.
     unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             fd,
-            libc::SIGKILL,
+            signal,
             std::ptr::null::<libc::siginfo_t>(),
             0,
         );
@@ -419,6 +585,8 @@ struct Stat {
     parent: u32,
     group: u32,
     session: u32,
+    /// The number of its controlling terminal, 0 when it has none.
+    terminal: i32,
     /// In clock ticks after boot.
     started: u64,
 }
@@ -432,6 +600,7 @@ fn stat(pid: u32) -> Option<Stat> {
         parent: fields.get(1)?.parse().ok()?,
         group: fields.get(2)?.parse().ok()?,
         session: fields.get(3)?.parse().ok()?,
+        terminal: fields.get(4)?.parse().ok()?,
         started: fields.get(19)?.parse().ok()?,
     })
 }

@@ -1886,6 +1886,19 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "bot_apart",
+        r#"
+    -- A bot set apart from the user's others (`docs/bots.md`, "Bots between them"): it writes to
+    -- none and takes no message of theirs.
+    ALTER TABLE bots ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+    -- The bound of a bot's agent started or written to for another bot: JSON, that bot's name and
+    -- the mode it wrote in, above which the agent's calls are never judged.
+    ALTER TABLE agents ADD COLUMN lent TEXT;
+    -- The same of a call held while its agent was bound: it is done under it, whenever it is allowed.
+    ALTER TABLE approval_requests ADD COLUMN lent TEXT;
+"#,
+    ),
+    (
         "bot_task_handoff",
         r#"
     -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped
@@ -1974,6 +1987,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The file kept of a task's proof that is no link (#2224): a JSON object, the number of the
     -- event that keeps it and its name; `proof` says it in words, which a former build shows.
     ALTER TABLE bot_tasks ADD COLUMN proof_file TEXT;
+"#,
+    ),
+    (
+        "forge_rerun",
+        r#"
+    -- `forge` `checks` only reads since #2229, and `rerun` starts the failed jobs again: a request
+    -- held under the old name still does what its card says.
+    UPDATE approval_requests SET arguments = json_set(arguments, '$.action', 'rerun')
+        WHERE tool = 'forge' AND json_extract(arguments, '$.action') = 'checks';
 "#,
     ),
 ];
@@ -3138,6 +3160,66 @@ impl Store {
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// The agent's last events of that name whose `with` is `with`, the newest first: a bot's
+    /// messages with another.
+    pub fn last_agent_events_with(
+        &self,
+        agent: &str,
+        name: &str,
+        with: &str,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = ?2 AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.with') END = ?3 \
+             ORDER BY a.seq DESC LIMIT ?4",
+        )?;
+        let rows = statement.query_map(params![agent, name, with, limit as u64], event_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The bound of a bot's agent started or written to for another bot, as [`Store::lend`] kept it.
+    pub fn lent(&self, agent: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT lent FROM agents WHERE id = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The bound the call of the request `number` was held under, as [`Store::lend_request`] kept it.
+    pub fn request_lent(&self, number: u64) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT lent FROM approval_requests WHERE number = ?1",
+                params![number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn lend_request(&mut self, number: u64, bound: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE approval_requests SET lent = ?2 WHERE number = ?1",
+            params![number, bound],
+        )?;
+        Ok(())
+    }
+
+    pub fn lend(&mut self, agent: &str, bound: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET lent = ?2 WHERE id = ?1",
+            params![agent, bound],
+        )?;
+        Ok(())
     }
 
     /// The number of the agent's last event that closed its open questions: an `agent.resumed`,
@@ -5705,7 +5787,7 @@ impl Store {
         // What the machine says beside its sessions stays until it says it again: its bots too,
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words", "bots"] {
+        for part in ["projects", "pilots", "routines", "words", "bots", "cards"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -11088,7 +11170,8 @@ mod tests {
             ("workspace".into(), json!({"action": "remove"}))
         );
         assert_eq!(request(6).1["action"], "create");
-        assert_eq!(request(7).1["action"], "checks");
+        // Named `rerun` since #2229: what the user allows runs the failed jobs again.
+        assert_eq!(request(7).1["action"], "rerun");
     }
 
     #[test]
@@ -12634,6 +12717,36 @@ mod tests {
         let third = store.append_event("test.three", json!({"n": 3})).unwrap();
 
         assert_eq!(store.events_after(0, 10).unwrap(), vec![first, third]);
+    }
+
+    #[test]
+    fn two_bots_messages_are_found_behind_any_number_of_another_pair_s() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({"agent": agent.id})))
+            .unwrap();
+        let id = agent.id.clone();
+        let mut talked = |with: &str, n: u64| {
+            let data = json!({"agent": id, "with": with, "n": n});
+            store
+                .append_agent_event(&id, "bot.talked", data, false)
+                .unwrap();
+        };
+        talked("grace", 1);
+        talked("grace", 2);
+        for n in 1..=100 {
+            talked("bea", n);
+        }
+
+        let found = store
+            .last_agent_events_with(&agent.id, "bot.talked", "grace", 64)
+            .unwrap();
+        let places: Vec<u64> = found
+            .iter()
+            .map(|e| e.data["n"].as_u64().unwrap())
+            .collect();
+        assert_eq!(places, [2, 1]);
     }
 
     #[test]

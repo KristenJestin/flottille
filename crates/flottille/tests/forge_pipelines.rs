@@ -173,7 +173,8 @@ fn bkt_script() -> Value {
              "trigger": {"name": "PUSH"},
              "created_on": "2026-11-01T09:00:00.000000+00:00", "duration_in_seconds": 245,
              "target": {"type": "pipeline_ref_target", "ref_type": "branch",
-                "ref_name": "app/login", "selector": {"type": "default"}}},
+                "ref_name": "app/login", "commit": {"hash": "7a7a7a7b8b8b"},
+                "selector": {"type": "default"}}},
             {"uuid": "{0000-6}", "build_number": 6,
              "state": {"name": "COMPLETED", "result": {"name": "SUCCESSFUL"}},
              "trigger": {"name": "PUSH"},
@@ -200,6 +201,7 @@ fn gh_script() -> Value {
         "runs": {"acme/web": [
             {"databaseId": 77, "workflowName": "E2E", "status": "completed",
              "conclusion": "failure", "event": "workflow_dispatch", "headBranch": "app/login",
+             "headSha": "0123456789abcdef0123456789abcdef01234567",
              "createdAt": "2026-11-01T10:00:00Z", "startedAt": "2026-11-01T10:00:00Z",
              "updatedAt": "2026-11-01T10:03:00Z", "url": "https://github.com/acme/web/actions/runs/77"},
             {"databaseId": 70, "workflowName": "CI", "status": "completed",
@@ -210,6 +212,7 @@ fn gh_script() -> Value {
         "run_views": {"acme/web": {"77": {
             "databaseId": 77, "workflowName": "E2E", "status": "completed",
             "conclusion": "failure", "url": "https://github.com/acme/web/actions/runs/77",
+            "headBranch": "app/login", "headSha": "0123456789abcdef0123456789abcdef01234567",
             "jobs": [
                 {"databaseId": 501, "name": "e2e", "status": "completed", "conclusion": "failure"},
                 {"databaseId": 502, "name": "lint", "status": "completed", "conclusion": "success"}
@@ -562,6 +565,45 @@ fn a_run_s_steps_and_a_step_s_log_are_read_masked() {
         "{:?}",
         gh_calls(&user)
     );
+}
+
+#[test]
+fn runs_and_run_view_name_the_commit_of_a_github_run() {
+    let (user, _, mcp) = setup();
+
+    let runs = read(&mcp, json!({"action": "runs", "repository": "web"}));
+    let view = read(
+        &mcp,
+        json!({"action": "run_view", "repository": "web", "run": 77}),
+    );
+
+    assert!(runs.contains(", on app/login at 0123456  "), "{runs}");
+    assert!(view.contains(" on app/login at 0123456:"), "{view}");
+    // `gh` gives the fields it is asked for alone.
+    let asked = |start: &str| {
+        gh_calls(&user)
+            .iter()
+            .any(|call| call.starts_with(start) && call.contains("headSha"))
+    };
+    assert!(asked("run list") && asked("run view 77"));
+}
+
+#[test]
+fn runs_and_run_view_name_the_commit_of_a_bitbucket_run() {
+    let (_user, _, mcp) = setup();
+
+    let runs = read(&mcp, json!({"action": "runs", "repository": "api"}));
+    let view = read(
+        &mcp,
+        json!({"action": "run_view", "repository": "api", "run": 7}),
+    );
+
+    let line = runs.lines().find(|line| line.contains("#7")).unwrap();
+    assert!(line.ends_with(", on app/login at 7a7a7a7"), "{runs}");
+    // One the forge gives no commit of says none.
+    let line = runs.lines().find(|line| line.contains("#8")).unwrap();
+    assert!(line.ends_with(", on app/login"), "{runs}");
+    assert!(view.contains(" on app/login at 7a7a7a7, https"), "{view}");
 }
 
 #[test]

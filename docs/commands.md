@@ -226,7 +226,7 @@ In Full, a line runs with the user's own git settings and hooks, as in their ter
 
 **Where the remote leads.** The remote is the user's to change, in their own clone, and a
 workspace holds nothing of where it led when it was made: a push goes where the repository's
-remote leads now, and a write of `forge` (`create`, `merge`, `checks`) asks the forge the
+remote leads now, and a write of `forge` (`create`, `merge`, `rerun`) asks the forge the
 repository is declared on, which must be where the remote leads (below). An agent never changes the
 remote (`git remote` and `git config` writes are to judge, `docs/tools.md`); the push itself is
 the gate's, and once it lets it through it runs as the user's own (above).
@@ -240,7 +240,7 @@ act on a pull request by its number, and are in `docs/tools.md`:
 
 `forge {action, workspace?, repository, title?, body?, draft?, waive?, method?}`
 
-- `action`: `create`, `merge` or `checks`;
+- `action`: `create`, `merge` or `rerun`;
 - `repository`: one of the workspace's repositories, by its path; another is refused, and so is
   one with no forge declared, or whose declared forge is not where its remote leads;
 - `create` needs `title`, takes `body` and `draft`: `gh pr create -R github.com/<owner/name> --head <branch>
@@ -268,7 +268,7 @@ act on a pull request by its number, and are in `docs/tools.md`:
   reaches follow as the forge names them: `…, and its own strategies ff and squash-ff-only (no
   method reaches them)`), read then (`gh repo view … --json
   squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`); another failure is the forge's own;
-- `checks`: the failed runs of the branch's last commit (`gh run list -R … --branch <branch>`),
+- `rerun`: the failed runs of the branch's last commit (`gh run list -R … --branch <branch>`),
   each `gh run rerun <id> -R … --failed`; none failed is refused.
 
 It is run by the daemon with the user's own `gh`, as `forge` `show` is: the agent never gets a token.
