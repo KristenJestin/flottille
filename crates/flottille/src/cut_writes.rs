@@ -173,7 +173,7 @@ pub(crate) fn lost(said: &str) -> bool {
         "broken pipe",
         "i/o timeout",
         "timeout awaiting",
-        "client.timeout",
+        "timeout exceeded",
         "deadline exceeded",
         "timed out",
     ])
@@ -377,6 +377,7 @@ mod tests {
             "Error: 503 Service Unavailable",
             "Post \"https://api.github.com/graphql\": unexpected EOF",
             "read tcp 192.0.2.1:5->192.0.2.2:443: read: connection reset by peer",
+            "net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
         ] {
             assert!(lost(said), "{said}");
         }
