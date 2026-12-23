@@ -1966,6 +1966,51 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   #1443 (below); the foreground service and the notifications are #828's ("Notifications",
   "Built (#828)").
 
+### The app's update
+
+**The app updates itself, from within (#2384).** `Update.kt` finds the next version, checks its file and
+hands it to Android's installer; `UpdateCard.kt` says it. Kotlin and Android's own HTTPS client, no
+library, and nothing of the core.
+
+- **When it looks**: as the app comes in front (a start, or a return to it), at most once in six hours,
+  and with **Check now** in Settings. It reads one page of this repository's public releases, with no
+  account. A beta follows the betas and the releases; a release, and a build of a stable line (`rc`) or
+  of the next version (`next`), the releases only. An alpha, a debug build and one by hand look for
+  nothing, and say nothing of updates.
+- **What the requests say**: an address, `User-Agent: Flottille` and the type wanted. Nothing of the
+  hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone, each
+  redirect followed by hand and refused elsewhere.
+- **What the user sees**: one line on Needs you, `Flottille 0.7.5 is out`, whose **See** opens Settings.
+  There, **Updates** holds the card: its one action (**Update**, **Allow**, **Try again**,
+  **Continue**), the download's progress, and **What's new**, a fold with the release's own notes by
+  area, as the window says them. The cross of either hides both until the version after; Check now
+  says a hidden one again.
+- **What goes together**: a machine the phone says **needs an update** ("The version", above) is named in
+  the card, with the sentence of its refusal, before Update. The phone does not know which protocol
+  the next version speaks: a machine that speaks with it today, and would not after, is not foreseen.
+- **The checks**, before anything is installed: the size the release says, then the package, the
+  certificates (exactly the installed app's) and a higher version code. A file that fails one is
+  deleted, and the card says so.
+- **`REQUEST_INSTALL_PACKAGES`** is asked by the manifest for this alone. Android wants the user to allow
+  it once, on a page of its own: the card says why before it opens, and the update goes on by itself
+  as the app comes back. Android then asks to confirm each update. It could install some with no
+  question (`setRequireUserAction`, since Android 12): never used, since an update ends the app, under
+  the user's thumb and with a message half written.
+- **Nothing is left half done**: a download cut leaves no file; the installer's page, which Android
+  blocks without a word when the app is in the background, opens again as the app comes back; a
+  start gives up the sessions and the file of the one before; a beta that was cleaned from GitHub
+  is said, and the next one offered.
+- **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
+  settings, and the words written in a composer and not sent (`Drafts.kt`), which stay until they are:
+  not its pictures, nor its quotes. A message to a machine that is off is still refused, never queued.
+- **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
+  (`flottille-<version>.apk`) and GitHub's hosts, all in `Published`. Changing one leaves every phone
+  behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
+- **Tested** against a played GitHub (the tests never reach the real one): `UpdateTest`,
+  `UpdateCardTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, its
+  installer asking, and an update for real, the app paired with a hub then replaced by one of a higher
+  version code (`ci.sh`).
+
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is
 a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
 `org.flottille.app.MACHINE` and `AGENT`), so that a notification opens a session by those two ids.

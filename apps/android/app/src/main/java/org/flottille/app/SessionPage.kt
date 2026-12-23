@@ -1656,7 +1656,14 @@ private fun Composer(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    var text by remember(key) { mutableStateOf("") }
+    // Kept until it is sent: an update, as anything that ends the app, takes nothing the user wrote.
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    var text by remember(key) { mutableStateOf(drafts[key]) }
+    val write = { words: String ->
+        text = words
+        drafts[key] = words
+    }
     var sending by remember(key) { mutableStateOf(false) }
     val kept = quotes.filter { !it.removed }
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
@@ -1688,7 +1695,7 @@ private fun Composer(
                 } else {
                     phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                 }
-                text = ""
+                write("")
                 attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
@@ -1717,7 +1724,7 @@ private fun Composer(
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
             IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
-            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes, placeholder) }
+            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
                 if (stop) {

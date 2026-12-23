@@ -38,6 +38,16 @@ class FlottilleApplication : Application() {
     /** What the runners told, drawn once each for the life of the process; a test starts its own. */
     lateinit var notices: Notices
 
+    private val ownUpdates: UpdateModel? by lazy { updatesOf(this) }
+    private var playedUpdates: UpdateModel? = null
+
+    /** The app's own update; none for a build that looks for nothing. A test plays it, as it does the core. */
+    var updates: UpdateModel?
+        get() = playedUpdates ?: ownUpdates
+        set(value) {
+            playedUpdates = value
+        }
+
     /** The core. A test that plays it (a fake core and a fake server) sets this before the screens start. */
     var phone: Phone
         get() = played ?: real
@@ -114,8 +124,14 @@ class MainActivity : ComponentActivity() {
                 tunnels = tunnels,
                 background = background,
                 sounds = sounds,
+                updates = (application as FlottilleApplication).updates,
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as FlottilleApplication).updates?.inFront()
     }
 
     private fun keepReachable() {

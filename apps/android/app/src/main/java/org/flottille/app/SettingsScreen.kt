@@ -57,8 +57,8 @@ import org.flottille.app.ui.Motion
 import org.flottille.core.PhoneView
 
 /**
- * This device's name and role, whether Android lets it be told when an agent needs the user, the
- * members, and Remove this device. There is no Add a device: a
+ * This device's name and role, the app's own update, whether Android lets it be told when an agent
+ * needs the user, the members, and Remove this device. There is no Add a device: a
  * device is paired on the hub only (`docs/remote.md`, "Pairing"). Removing asks once.
  */
 @Composable
@@ -68,6 +68,7 @@ fun SettingsScreen(
     onRemove: () -> Unit,
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
+    updates: UpdateModel? = null,
 ) {
     val palette = LocalPalette.current
     var asking by remember { mutableStateOf(false) }
@@ -99,9 +100,10 @@ fun SettingsScreen(
                     Label("Role: ${view.role}", style = Type.Label, color = palette.mute)
                 }
             }
-            Entrance(1) { Notifications(kept, background) }
-            Entrance(2) { NotificationSound(sounds) }
-            Entrance(3) {
+            if (updates != null) Entrance(1) { UpdateSection(updates, view.machines) }
+            Entrance(2) { Notifications(kept, background) }
+            Entrance(3) { NotificationSound(sounds) }
+            Entrance(4) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                     Label("Devices of your hub", style = Type.Heading, color = palette.mute)
                     view.members.forEach { member ->
@@ -132,7 +134,7 @@ fun SettingsScreen(
                     }
                 }
             }
-            Entrance(4) {
+            Entrance(5) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                     Label(
                         "A device is added on your hub's host, with flottille-hub pair. Removing this phone makes your hub forget it.",
@@ -208,7 +210,7 @@ private fun NotificationSound(sounds: NotifySounds) {
         // No gap between the groups: the space of a folded one goes with it.
         Column {
             NotifySound.singles.groupBy { it.group!! }.forEach { (group, singles) ->
-                SoundGroup(group, singles.size, group in open) { open = if (group in open) open - group else open + group }
+                FoldRow(group, singles.size, group in open, "sounds:$group") { open = if (group in open) open - group else open + group }
                 Shown(group in open) { SoundChoices(singles, chosen, choose, Modifier.padding(bottom = Space.Sm)) }
             }
         }
@@ -225,9 +227,9 @@ private fun SoundChoices(sounds: List<NotifySound>, chosen: NotifySound, onChoos
     }
 }
 
-/** A group of sounds: its name, how many it holds, and a chevron that turns as they unfold. */
+/** The head of a fold (a group of sounds): its name, how many it holds, and a chevron that turns as they unfold. */
 @Composable
-private fun SoundGroup(name: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+internal fun FoldRow(name: String, count: Int, open: Boolean, tag: String, onToggle: () -> Unit) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -237,7 +239,7 @@ private fun SoundGroup(name: String, count: Int, open: Boolean, onToggle: () -> 
         Modifier
             .fillMaxWidth()
             .background(fill, RoundedCornerShape(10.dp))
-            .testTag("sounds:$name")
+            .testTag(tag)
             .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
             .padding(horizontal = Space.Sm, vertical = Space.Md),
@@ -252,7 +254,7 @@ private fun SoundGroup(name: String, count: Int, open: Boolean, onToggle: () -> 
 
 /** A control that comes and goes with what it is for: it unfolds and fades in, folds and fades out. */
 @Composable
-private fun Shown(visible: Boolean, content: @Composable () -> Unit) {
+internal fun Shown(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible,
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),

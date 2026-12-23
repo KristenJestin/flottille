@@ -78,5 +78,33 @@ for runner in org.flottille.core.test org.flottille.app.test; do
     "$out/instrument-$runner.txt" | head -60
   grep -q '^OK (' "$out/instrument-$runner.txt" || failed=true
 done
+
+# What an update keeps, on a real one: the app of version code 1, paired with a hub that runs here,
+# is replaced by the same app of version code 2, and must be the same phone to the hub.
+step "an update keeps the pairing and what waits"
+cargo build --locked -p flottille-hub
+hub=(target/debug/flottille-hub --state "$out/hub" --public-url http://127.0.0.1:7448)
+"${hub[@]}" --listen 127.0.0.1:7448 >"$out/hub.log" 2>&1 &
+hub_pid=$!
+trap 'kill "$hub_pid" 2>/dev/null || true' EXIT
+"$adb" reverse tcp:7448 tcp:7448 >/dev/null
+survives() { # <before | after> [<argument> <value>]
+  local log=$out/instrument-update-$1.txt
+  timeout 300 "$adb" shell am instrument -w -r -e update "$@" \
+    -e class org.flottille.app.UpdateOnThePhoneTest#the_pairing_and_what_waits_survive_an_update \
+    org.flottille.app.test/androidx.test.runner.AndroidJUnitRunner >"$log" 2>&1 || true
+  grep -E 'INSTRUMENTATION_STATUS: (test|stack)=|OK \(|FAILURES|Exception|Error' "$log" | head -30
+  grep -q '^OK (' "$log" || { tail -20 "$out/hub.log"; failed=true; }
+}
+for _ in $(seq 1 50); do [ -S "$out/hub/hub.sock" ] && break; sleep 0.2; done
+"${hub[@]}" pair >"$out/pair.txt" 2>&1 &
+for _ in $(seq 1 50); do [ "$(wc -l <"$out/pair.txt")" -ge 3 ] && break; sleep 0.2; done
+"$adb" shell pm clear org.flottille.app >/dev/null
+survives before -e code "$(sed -n 3p "$out/pair.txt")"
+"$android/gradle.sh" :app:assembleDebug -Pflottille.versionCode=2 >"$out/gradle-update.log" 2>&1 ||
+  { tail -40 "$out/gradle-update.log"; exit 1; }
+"$adb" install -r "$android/app/build/outputs/apk/debug/app-debug.apk"
+"${hub[@]}" role pixel viewer
+survives after
 step "done"
 [ "$failed" = false ]

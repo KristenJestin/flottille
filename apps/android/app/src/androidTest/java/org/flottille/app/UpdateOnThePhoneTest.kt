@@ -1,0 +1,134 @@
+package org.flottille.app
+
+import android.accessibilityservice.AccessibilityService
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayInputStream
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The app's update against a real Android: what it reads of a file, its installer, and what an update keeps. */
+@RunWith(AndroidJUnit4::class)
+class UpdateOnThePhoneTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val application = instrumentation.targetContext.applicationContext as FlottilleApplication
+    private val installer get() = application.packageManager.packageInstaller
+
+    private fun until(what: String, holds: () -> Boolean) {
+        val limit = System.currentTimeMillis() + 30_000
+        while (!holds()) {
+            check(System.currentTimeMillis() < limit) { "$what within 30 s" }
+            Thread.sleep(100)
+        }
+    }
+
+    @Test
+    fun android_says_whose_a_file_is() {
+        val packages = AndroidPackages(application)
+        val installed = packages.installed()!!
+        assertEquals("org.flottille.app", installed.packageName)
+        assertTrue("$installed", installed.signers.single().matches(Regex("[0-9a-f]{64}")))
+        assertEquals("the app's own APK, as a file", installed, packages.archive(File(application.packageCodePath)))
+        val tests = packages.archive(File(instrumentation.context.packageCodePath))
+        assertEquals("org.flottille.app.test", tests?.packageName)
+        assertEquals(NOT_FLOTTILLE, refusal(tests, installed))
+        val junk = File(application.cacheDir, "junk.apk").apply { writeText("no APK") }
+        assertNull(packages.archive(junk))
+        assertNull("a debug build looks for nothing", updatesOf(application))
+    }
+
+    /** The app's own APK handed to Android's installer, which asks: its answer comes back to the update. */
+    @Test
+    fun android_s_installer_asks_and_what_is_given_up_is_gone() {
+        val apk = File(application.packageCodePath)
+        val page = "https://github.com/KristenJestin/flottille/releases/download/v0.7.5/flottille-0.7.5.apk"
+        val listing = JSONArray().put(
+            JSONObject().put("tag_name", "v0.7.5").put(
+                "assets",
+                JSONArray().put(JSONObject().put("name", "flottille-0.7.5.apk").put("size", apk.length()).put("browser_download_url", page)),
+            ),
+        )
+        val real = AndroidPackages(application)
+        val folder = File(application.cacheDir, "update-test")
+        val model = UpdateModel(
+            AppVersion(0, 7, 4),
+            GitHub { url, _ ->
+                Response(200, null, if (url.toString() == page) apk.inputStream() else ByteArrayInputStream(listing.toString().toByteArray()))
+            },
+            object : Packages by real {
+                override fun archive(apk: File) = real.archive(apk)?.let { it.copy(versionCode = it.versionCode + 1) }
+
+                override fun canInstall() = true
+            },
+            SessionInstaller(application),
+            UpdateMemory(application),
+            folder,
+            CoroutineScope(Dispatchers.Main),
+        )
+        application.updates = model
+        try {
+            instrumentation.runOnMainSync(model::check)
+            until("the release offered") { model.state is UpdateState.Offered }
+            instrumentation.runOnMainSync(model::update)
+            until("the installer asks: ${model.state}") { (model.state as? UpdateState.Installing)?.asks == true }
+            assertEquals(1, installer.mySessions.size)
+            instrumentation.runOnMainSync(model::hide)
+            until("the session given up") { installer.mySessions.isEmpty() }
+            assertEquals(emptyList<String>(), folder.list()!!.toList())
+        } finally {
+            application.updates = null
+            // The installer's page, when it showed, is not left over the next test.
+            instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            application.getSharedPreferences("update", 0).edit().clear().commit()
+        }
+    }
+
+    /**
+     * Run twice by `ci.sh`, an update of the app between the two: `before` pairs this phone with a real
+     * hub and leaves a message not sent and a setting; `after` finds them again, and the hub takes the
+     * phone, whose role it changed while the app was being replaced.
+     */
+    @Test
+    fun the_pairing_and_what_waits_survive_an_update() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val stage = arguments.getString("update")
+        assumeTrue("ci.sh runs it, around an update", stage != null)
+        val phone = application.phone
+        val session = SessionKey("server", "a1")
+        val sound = NotifySound.of("zen-mention")!!
+        val code = application.packageManager.getPackageInfo(application.packageName, 0).longVersionCode
+        if (stage == "before") {
+            assertFalse(phone.view.joined)
+            assertEquals(1, code)
+            runBlocking { phone.join(arguments.getString("code")!!, "pixel", "controller") }
+            assertEquals("controller", phone.view.role)
+            Drafts(application)[session] = "and the tests"
+            ChannelSounds(application) {}.choose(sound)
+            UpdateMemory(application).hidden = AppVersion(0, 7, 5)
+            // Written behind the caller: on the disk before the app is ended.
+            for (kept in listOf("drafts", ChannelSounds.PREFS, "update")) application.getSharedPreferences(kept, 0).edit().commit()
+        } else {
+            assertEquals("the app was updated", 2, code)
+            assertTrue("the phone is paired still", phone.view.joined)
+            assertEquals("pixel", phone.view.name)
+            assertEquals("and the tests", Drafts(application)[session])
+            assertEquals(sound, ChannelSounds(application) {}.chosen)
+            assertEquals(AppVersion(0, 7, 5), UpdateMemory(application).hidden)
+            // The device key opens still: the hub takes the phone and tells it what it missed.
+            runBlocking { withTimeout(30_000) { phone.views().first { it.role == "viewer" } } }
+        }
+    }
+}

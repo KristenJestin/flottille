@@ -12,6 +12,9 @@
          once the user exempted the app from battery optimisation (Settings asks it). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- The app installs its own next version, and nothing else: Android asks the user once to allow
+         it, then to confirm each update (Update.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- A phone without a camera pastes the pair code. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
@@ -77,6 +80,10 @@
         <!-- An answer from a notification: only the app's own PendingIntents reach it. -->
         <receiver
             android:name=".AnswerReceiver"
+            android:exported="false" />
+        <!-- What Android's installer says of the app's update: only the app's own PendingIntent reaches it. -->
+        <receiver
+            android:name=".InstallStatus"
             android:exported="false" />
         <!-- The connection comes back at boot and after an update. -->
         <receiver

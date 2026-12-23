@@ -4,8 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -100,10 +103,12 @@ fun FlottilleApp(
     tunnels: TunnelHost = TunnelHost.None,
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
+    updates: UpdateModel? = null,
 ) {
     FlottilleTheme {
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val context = LocalContext.current
         var view by remember { mutableStateOf(phone.view) }
         // Joining ends when the user says so (the result is shown first), and starts again when the
         // phone is no member: it was removed.
@@ -146,6 +151,7 @@ fun FlottilleApp(
             if (!view.joined) {
                 joining = true
                 settings = false
+                Drafts(context).clear()
             }
         }
         // What of a share could not be taken is said once, as the other results are.
@@ -189,6 +195,7 @@ fun FlottilleApp(
                         onSharedPlaced()
                     },
                     onToast = { toast = it },
+                    updates = updates,
                 )
                 NewSessionSheet(
                     visible = newSession && view.role != "viewer",
@@ -255,6 +262,7 @@ fun FlottilleApp(
                         view = view,
                         background = background,
                         sounds = sounds,
+                        updates = updates,
                         onBack = { settings = false },
                         onRemove = {
                             scope.launch {
@@ -295,6 +303,7 @@ private fun Main(
     sharing: Boolean,
     onDiscard: () -> Unit,
     onToast: (String) -> Unit,
+    updates: UpdateModel?,
 ) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxSize()) {
@@ -320,6 +329,14 @@ private fun Main(
             AnimatedVisibility(sharing, enter = fadeIn(Motion.spec(Motion.ENTER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
                 FButton("Discard", onDiscard, kind = ButtonKind.Ghost, modifier = Modifier.testTag("share-discard"))
             }
+        }
+        // The next version, on the first page only.
+        if (updates != null) {
+            AnimatedVisibility(
+                tab == Tab.NeedsYou,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) { UpdateLine(updates, onSettings, Modifier.padding(horizontal = Space.Lg)) }
         }
         Box(Modifier.weight(1f)) {
             AnimatedContent(
