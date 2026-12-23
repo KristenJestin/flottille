@@ -404,7 +404,7 @@ change one.
 `assignee` on Jira takes the assignee away). An empty `body` of an `edit` empties the description:
 `gh issue edit --body ""` on GitHub, and on Jira the document of one paragraph with no words, given
 to `acli` as any description is. An empty `description` of a `milestone_edit` empties the
-milestone's. Any other field given empty (`title`, `labels`, `milestone`, a worklog's `comment`…) is
+milestone's. The answer ends with `Its description is empty now.` Any other field given empty (`title`, `labels`, `milestone`, a worklog's `comment`…) is
 refused by its name before the user is asked (`refused: tickets edit: title is given empty: leave
 it out to keep it as it is, or say what it becomes; nothing was written`; a list of blank names is an
 empty one), and so is a field of

@@ -1184,7 +1184,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   the answer says the failure and which earlier command had already changed the pull request.
   **A field given empty is not one left out** (#2356, `crates/flottille/src/given.rs`): an empty
   `body` empties the description (`--body ""`, `--description ""`), its card saying `It empties its
-  description`; any other field given empty (`title`, `base`, a list) is refused by its name before
+  description`, and the answer ends with `Its description is empty now.`, then `It was: …`, the first
+  2,000 characters of the former one, masked, when the look before the edit had read it (a pull
+  request's); any other field given empty (`title`, `base`, a list) is refused by its name before
   the user is asked, and so is a field the edit does not take. The edits of `tickets` follow the
   same rule.
   `draft` is for `create` and `edit` (on `merge` it is refused at once). A comment is `gh pr comment`, `bkt pr comment

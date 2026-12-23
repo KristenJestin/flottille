@@ -133,3 +133,25 @@ pub(crate) fn untaken(tool: &str, args: &Value) -> Option<String> {
         edit.action
     ))
 }
+
+/// How many characters of a description that was emptied are given back.
+const FORMER: usize = 2_000;
+
+/// The end of the answer of an edit that emptied a description: agents fill optional fields with
+/// `""` by habit, and in Auto or Full nobody reads the card. `was` is what it held, when the call
+/// had read it, so that it can be put back.
+pub(crate) fn emptied(was: Option<&str>) -> String {
+    let now = " Its description is empty now.";
+    let Some(was) = was.map(str::trim).filter(|was| !was.is_empty()) else {
+        return now.to_owned();
+    };
+    // Someone else's words, as those a read shows.
+    crate::web::shown(was, crate::web::Source::Link);
+    let was = crate::forge::masked(was);
+    let cut = match was.chars().count() > FORMER {
+        true => " (its first 2,000 characters)",
+        false => "",
+    };
+    let was: String = was.chars().take(FORMER).collect();
+    format!("{now} It was{cut}: {was}")
+}

@@ -3269,15 +3269,26 @@ async fn forge_note(
     // Only an open pull request is changed, and Bitbucket's own refusal says too little: the state
     // is read, which writes nothing, before anything is asked of the forge to write.
     let mut seen = None;
+    // The description as that look shows it.
+    let mut held = None;
     if action == "edit" {
         let state = match &forge {
             Forge::GitHub { .. } => match seen_of(&forge, number).await {
-                Ok(found) => Some(seen.insert(found).state),
+                Ok(found) => {
+                    held = found.body.clone();
+                    Some(seen.insert(found).state)
+                }
                 Err(refusal) => return refusal,
             },
             // Its own page, not the list's newest 50: a pull request outside them is still
             // edited, and so is one whose state cannot be read (the forge then says).
-            Forge::Bitbucket { .. } => bitbucket::state_now(&forge, number).await,
+            Forge::Bitbucket { .. } => match bitbucket::state_now(&forge, number).await {
+                Some((state, body)) => {
+                    held = body;
+                    Some(state)
+                }
+                None => None,
+            },
         };
         if let Some(state) = state.filter(|state| *state != "open") {
             return not_open(number, &slug, state);
@@ -3485,6 +3496,9 @@ async fn forge_note(
                     "number": number.parse::<u64>().unwrap_or_default()});
                 said.push_str(&started::after_change(daemon, agent, &target, &forge, before).await);
             }
+            if body == Some("") {
+                said.push_str(&crate::given::emptied(held.as_deref()));
+            }
             Outcome::Done(said)
         }
     }
@@ -3670,6 +3684,8 @@ pub(crate) struct Seen {
     pub base: String,
     /// From the repository itself, not from a fork of it.
     pub own: bool,
+    /// Its description, where the same read gives it (GitHub).
+    pub body: Option<String>,
 }
 
 /// What `forge edit`, `close` and `reopen` read of the pull request `number` before they act: a
@@ -3687,7 +3703,7 @@ async fn seen_of(forge: &Forge, number: u64) -> Result<Seen, Outcome> {
         };
     }
     let (repo, numbered) = (forge.gh_repository(), number.to_string());
-    let fields = "state,headRefName,baseRefName,isCrossRepository";
+    let fields = "state,headRefName,baseRefName,isCrossRepository,body";
     match gh_json(&["pr", "view", &numbered, "-R", &repo, "--json", fields]).await {
         Ok(viewed) => Ok(Seen {
             state: match viewed["state"].as_str() {
@@ -3704,6 +3720,7 @@ async fn seen_of(forge: &Forge, number: u64) -> Result<Seen, Outcome> {
                 .unwrap_or_default()
                 .to_owned(),
             own: viewed["isCrossRepository"] != true,
+            body: viewed["body"].as_str().map(str::to_owned),
         }),
         Err(why) => Err(Outcome::Failed(why)),
     }

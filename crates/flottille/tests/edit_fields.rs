@@ -13,6 +13,8 @@ use common::User;
 use common::mcp::Mcp;
 use serde_json::{Value, json};
 
+/// How the answer of an edit that emptied a description ends.
+const EMPTY: &str = "Its description is empty now.";
 const OLD: &str = "2026-01-05T09:00:00Z";
 
 fn forge_edit(fields: Value) -> Value {
@@ -81,6 +83,7 @@ fn an_empty_body_empties_the_description() {
     ] {
         let answer = write(&github, &mcp, "forge", forge_edit(fields));
         found(&answer, "Pull request #12 of acme/app was changed");
+        assert!(answer.text.contains(EMPTY), "{}", answer.text);
     }
     let empty = || Some(String::new());
     assert_eq!(
@@ -97,6 +100,7 @@ fn an_empty_body_empties_the_description() {
     for fields in [json!({"body": ""}), json!({"body": "", "title": "Login"})] {
         let answer = write(&github, &mcp, "tickets", with(ticket.clone(), fields));
         found(&answer, "#3 of acme/app was changed");
+        assert!(answer.text.contains(EMPTY), "{}", answer.text);
     }
     assert_eq!(
         given(github.gh_received(), "issue edit", "--body"),
@@ -110,6 +114,7 @@ fn an_empty_body_empties_the_description() {
     for fields in [json!({"body": ""}), json!({"body": "", "title": "Login"})] {
         let answer = write(&bitbucket, &mcp, "forge", forge_edit(fields));
         found(&answer, "Pull request #12 of acme/app was changed");
+        assert!(answer.text.contains(EMPTY), "{}", answer.text);
     }
     assert_eq!(
         given(bitbucket.bkt_received(), "pr edit", "--description"),
@@ -125,6 +130,7 @@ fn an_empty_body_empties_the_description() {
     for fields in [json!({"body": ""}), json!({"body": "", "title": "Login"})] {
         let answer = write(&jira, &mcp, "tickets", with(ticket.clone(), fields));
         found(&answer, "ABC-7 was changed.");
+        assert!(answer.text.contains(EMPTY), "{}", answer.text);
     }
     let edits: Vec<Value> = jira
         .acli_received()
@@ -153,6 +159,37 @@ fn the_card_says_that_the_description_is_emptied() {
     let card = card(&user);
     assert!(card.contains("It empties its description"), "{card}");
     assert!(!card.contains("Its body"), "{card}");
+}
+
+#[test]
+fn the_answer_gives_back_the_description_it_emptied() {
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let was = format!("What it does, with {token}. {}", "long ".repeat(500));
+    let github = user();
+    let mcp = on_github(&github);
+    github.gh_script(json!({"pulls": {"acme/app": {"app/login": pull(json!({"body": was}))}}}));
+    let bitbucket = user();
+    let on_bitbucket = on_bitbucket(&bitbucket);
+    let mut page = cloud_pull(OLD);
+    page["description"] = json!(was);
+    bitbucket.bkt_script(json!({"pulls": {"acme/app": [page]},
+        "api": {"/repositories/acme/app/pullrequests/12": page}}));
+
+    for (user, mcp) in [(&github, &mcp), (&bitbucket, &on_bitbucket)] {
+        let edit = forge_edit(json!({"title": "Login", "body": ""}));
+        let answer = write(user, mcp, "forge", edit);
+        let (_, given) = answer.text.split_once(EMPTY).expect(&answer.text);
+        let start = " It was (its first 2,000 characters): What it does, with ";
+        assert!(given.starts_with(start), "{given}");
+        assert!(!answer.text.contains(&token), "{}", answer.text);
+        let long = given.matches("long").count();
+        assert!((300..400).contains(&long), "{long}: {given}");
+
+        // One that is not emptied is not given back.
+        let answer = write(user, mcp, "forge", forge_edit(json!({"title": "Login"})));
+        assert!(!answer.text.contains(EMPTY), "{}", answer.text);
+        assert!(!answer.text.contains("It was"), "{}", answer.text);
+    }
 }
 
 #[test]
@@ -305,6 +342,7 @@ fn no_edit_drops_a_field_it_was_given() {
         json!({"action": "milestone_edit", "milestone": "v1", "description": ""}),
     );
     found(&answer, "was changed");
+    assert!(answer.text.contains(EMPTY), "{}", answer.text);
     assert_eq!(
         given(
             github.gh_received(),

@@ -2965,7 +2965,11 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             }
             let done = match action {
                 "comment" => format!("The comment was posted on #{number} of {slug}."),
-                "edit" => format!("#{number} of {slug} was changed."),
+                "edit" => {
+                    let emptied = body.filter(|body| body.is_empty());
+                    let end = emptied.map_or(String::new(), |_| crate::given::emptied(None));
+                    format!("#{number} of {slug} was changed.{end}")
+                }
                 "close" => match reason {
                     Some(reason) => format!("#{number} of {slug} was closed as {reason}."),
                     None => format!("#{number} of {slug} was closed."),
@@ -3800,7 +3804,9 @@ async fn write_work_item(
             if let (Some(body), "edit", false) = (body, action, described) {
                 crate::posts::record_body(daemon, on, &crate::adf::round_trip(body));
             }
-            Outcome::Done(format!("{note}{key} was changed."))
+            let emptied = body.filter(|body| body.is_empty());
+            let end = emptied.map_or(String::new(), |_| crate::given::emptied(None));
+            Outcome::Done(format!("{note}{key} was changed.{end}"))
         }
         Err(why) => why.into(),
     };

@@ -474,12 +474,16 @@ pub(super) async fn edit(project: &Project, asked: &TicketsCall) -> Outcome {
     }
     match forge::gh_write(&args).await {
         Ok(_) => Outcome::Done(format!(
-            "The milestone {} of {slug} was {}.",
+            "The milestone {} of {slug} was {}.{}",
             milestone.named(),
             match state {
                 Some("closed") => "closed",
                 Some("open") => "reopened",
                 _ => "changed",
+            },
+            match asked.description.as_deref() {
+                Some(text) if text.trim().is_empty() => crate::given::emptied(None),
+                _ => String::new(),
             }
         )),
         Err(why) => why
