@@ -3,7 +3,9 @@
 //! the forge or the tracker holds from then on, `{"pr create": {"pulls": {"acme/app": {…}}}}`. It
 //! is laid over the script (an object into the one it has, anything else in its place; `{}` for a
 //! write that changed nothing), then the fake says nothing until it is killed, a minute at most.
-//! `"$now"` in it is the time of the call (`2026-12-23T09:00:00Z`), `"$now_jira"` the same as Jira
+//! `gateway` says the same of a write whose answer a gateway lost: the fake ends with 1 at once,
+//! saying `HTTP 504: 504 Gateway Timeout`.
+//! `"$now"` in them is the time of the call (`2026-12-23T09:00:00Z`), `"$now_jira"` the same as Jira
 //! writes it and `"$now_ms"` in milliseconds since the epoch.
 
 use std::path::Path;
@@ -11,16 +13,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-/// Does the write `args` and never comes back, when the script says it is cut.
+/// Does the write `args` and never comes back, when the script says it is cut, or ends as one whose
+/// answer was lost.
 pub fn cut(dir: &Path, script: &Value, args: &[String]) {
     let said = args.join(" ");
-    let Some((_, held)) = script["cut"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .find(|(call, _)| said.starts_with(call.as_str()))
-    else {
-        return;
+    let of = |key: &str| {
+        script[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(call, _)| said.starts_with(call.as_str()))
+            .map(|(_, held)| held)
+    };
+    let (held, lost) = match (of("cut"), of("gateway")) {
+        (Some(held), _) => (held, false),
+        (_, Some(held)) => (held, true),
+        _ => return,
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -31,6 +39,10 @@ pub fn cut(dir: &Path, script: &Value, args: &[String]) {
     let beside = dir.join("script.json.new");
     std::fs::write(&beside, changed.to_string()).expect("the script");
     std::fs::rename(&beside, dir.join("script.json")).expect("the script");
+    if lost {
+        eprintln!("HTTP 504: 504 Gateway Timeout");
+        std::process::exit(1);
+    }
     std::thread::sleep(Duration::from_secs(60));
     std::process::exit(1);
 }
