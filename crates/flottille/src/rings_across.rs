@@ -218,14 +218,17 @@ pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
             return;
         };
         let mut failed = false;
-        if said != Some(last) {
+        // Nothing is said before an input is known.
+        if let Some((at, focused)) = last
+            && said != last
+        {
             let here = RingHere {
-                age_ms: last.map(|(at, _)| now_ms().saturating_sub(at)),
-                focused: last.is_some_and(|(_, focused)| focused),
+                age_ms: now_ms().saturating_sub(at),
+                focused,
             };
             match send_within(&remote, &link, Ring::Here(here)).await {
                 Some(Ok(_)) => {
-                    said = Some(last);
+                    said = last;
                     wait = RETRY;
                 }
                 Some(Err(LinkError::Declined { reason, .. })) if reason == UNKNOWN_MESSAGE => {

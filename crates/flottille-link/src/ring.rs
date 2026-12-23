@@ -25,8 +25,8 @@ pub enum Ring {
     Show(Box<RingSays>),
     /// These were answered or read: the receiver shows them no more. Answered `{}`.
     Over(Vec<u64>),
-    /// How long ago the user last gave a window of the sender an input: told when a link is made and
-    /// at each input. Answered `{}`.
+    /// How long ago the user last gave a window of the sender an input: told when a link is made,
+    /// once one is known, and at each input. Answered `{}`.
     Here(RingHere),
     /// The user answered this one from the sender's desktop. Answered `{}`, or refused with why.
     Act(RingAct),
@@ -82,9 +82,8 @@ pub struct RingSays {
 /// Where the user is, as a machine says it of itself: an age, since no two clocks agree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RingHere {
-    /// How long ago its windows had their last input, in milliseconds; none when it knows of none.
-    #[serde(default)]
-    pub age_ms: Option<u64>,
+    /// How long ago its windows had their last input, in milliseconds.
+    pub age_ms: u64,
     /// Whether one of them is focused.
     #[serde(default)]
     pub focused: bool,

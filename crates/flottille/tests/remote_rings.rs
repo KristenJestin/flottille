@@ -782,7 +782,7 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
 
     // From now on the user is at the pc.
     let here = flottille_link::Ring::Here(flottille_link::RingHere {
-        age_ms: Some(0),
+        age_ms: 0,
         focused: false,
     });
     let here = flottille_link::Message::Machine(flottille_link::MachineMessage::Ring(here));
