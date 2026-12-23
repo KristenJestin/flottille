@@ -404,6 +404,9 @@ enum Command {
         /// The lines of one ticket together, instead of those of one day
         #[arg(long)]
         by_ticket: bool,
+        /// Read the forge and the tracker again, past what is kept 5 minutes
+        #[arg(long)]
+        fresh: bool,
         #[arg(long)]
         json: bool,
     },
@@ -982,11 +985,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             bot,
             by,
             by_ticket,
+            fresh,
             json,
         } => done_command::run(
             &paths,
             serde_json::json!({"from": from, "to": to, "project": project, "bot": bot, "by": by,
-                "by_ticket": by_ticket}),
+                "by_ticket": by_ticket, "fresh": fresh}),
             json,
         )?,
         Command::Mcp => pilot::run(&paths)?,

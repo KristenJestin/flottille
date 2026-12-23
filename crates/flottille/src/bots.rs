@@ -2434,7 +2434,7 @@ mod tests {
             json!({"action": {"type": "string", "enum": ["machines", "done"]},
                 "project": {"type": "string"}, "from": {"type": "string"},
                 "to": {"type": "string"}, "by": {"type": "string"},
-                "by_ticket": {"type": "boolean"}})
+                "by_ticket": {"type": "boolean"}, "fresh": {"type": "boolean"}})
         );
         let said = project["description"].as_str().unwrap();
         assert!(!said.contains("guide"), "{said}");

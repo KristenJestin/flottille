@@ -392,6 +392,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_alone_is_asked_back_with_its_source() {
+        let named = |source: &str| Who {
+            name: "Maya Lind".into(),
+            source: source.into(),
+            ..Who::default()
+        };
+        let said = [named("Bitbucket"), named("Bitbucket"), named("")];
+        let people = People::of(said.iter());
+        assert_eq!(people.number(&said[0]), people.number(&said[1]));
+        assert_ne!(people.number(&said[0]), people.number(&said[2]));
+        assert_eq!(people.all()[0].to_json()["sources"], json!(["Bitbucket"]));
+    }
+
+    #[test]
     fn an_address_github_gives_says_the_login() {
         let said = [
             github("maya"),

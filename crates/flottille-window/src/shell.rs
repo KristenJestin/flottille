@@ -8481,6 +8481,9 @@ impl Shell {
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             crate::project::ProjectPage::tick(&page, now, cx);
         }
+        if let Some(done) = self.bot_done.read(cx).tab() {
+            done.update(cx, |done, cx| done.tick(now, cx));
+        }
         if let Some(page) = self.project_settings.clone() {
             // The project's file is the user's to edit by hand too.
             let project = page.read(cx).name().to_owned();

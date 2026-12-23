@@ -38,6 +38,8 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, problem_line};
+use crate::model::ago;
+use crate::shell::now_ms;
 
 /// The periods offered: the days of each, none for two dates typed.
 pub const PERIODS: [(&str, &str); 4] = [
@@ -52,6 +54,9 @@ pub const GROUPINGS: [(&str, &str); 2] = [("day", "By day"), ("ticket", "By tick
 
 /// The entry of a bot's menu that opens its dialog.
 pub const ENTRY: &str = "What was done";
+
+/// What the daemon answers a read that another of the same view took the place of.
+const REPLACED: &str = "another read took its place";
 
 /// How many lines a page of the list holds.
 pub const PAGE: usize = 50;
@@ -110,12 +115,13 @@ impl Person {
         let id = value["id"].as_str()?.to_owned();
         let name = value["name"].as_str()?.to_owned();
         let you = value["you"] == true;
-        Some(Person {
-            id,
-            known: json!({"name": name.trim_end_matches(" (you)"), "you": you,
-                "emails": value["emails"], "logins": value["logins"], "ids": value["ids"]}),
-            name,
-        })
+        let mut known = json!({"name": name.trim_end_matches(" (you)"), "you": you,
+            "emails": value["emails"], "logins": value["logins"], "ids": value["ids"]});
+        // Someone known by a name alone is one of the source that says it.
+        if let Some(source) = value["sources"][0].as_str() {
+            known["source"] = json!(source);
+        }
+        Some(Person { id, known, name })
     }
 
     /// Whether `other` is the same person: the user, or an identity in common.
@@ -152,6 +158,16 @@ struct Answer {
     markdown: String,
     groups: Vec<Lines>,
     several: bool,
+    /// When the forges and the trackers were read: what is kept of them is some minutes old.
+    read_at: Option<u64>,
+}
+
+/// `Read 3m ago`, once what was read is a minute old.
+fn read_said(now: u64, read_at: Option<u64>) -> Option<SharedString> {
+    match ago(now, read_at?) {
+        now if now == "now" => None,
+        ago => Some(format!("Read {ago} ago").into()),
+    }
 }
 
 /// A group as drawn: its key, how many lines it holds, and its rows.
@@ -423,6 +439,10 @@ pub struct DoneTab {
     started: bool,
     asked: u64,
     reading: bool,
+    /// The last read goes past what is kept.
+    fresh: bool,
+    /// The last read was made again, another having taken its place.
+    again: bool,
     read: Option<Result<Answer, String>>,
     choice: Choice,
     /// The days last asked.
@@ -434,6 +454,8 @@ pub struct DoneTab {
     rows: Grouped<String, Rc<Line>>,
     /// How many lines are drawn.
     most: usize,
+    /// How old the answer is, as it is said.
+    age: Option<SharedString>,
     /// When the lines that left have folded away, and are let go.
     tidy_at: Option<Instant>,
     /// The name of each group, those that leave too.
@@ -452,6 +474,8 @@ impl DoneTab {
             started: false,
             asked: 0,
             reading: false,
+            fresh: false,
+            again: false,
             read: None,
             choice: Choice::default(),
             days: (today(), today()),
@@ -460,6 +484,7 @@ impl DoneTab {
             people: Vec::new(),
             rows: Grouped::new("done-groups"),
             most: PAGE,
+            age: None,
             tidy_at: None,
             names: HashMap::new(),
         };
@@ -529,6 +554,8 @@ impl DoneTab {
     pub fn read(&mut self, fresh: bool, cx: &mut Context<Self>) {
         self.asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         self.reading = true;
+        self.fresh = fresh;
+        self.again = false;
         self.most = PAGE;
         self.days = self.chosen_days();
         self.keep(cx);
@@ -585,7 +612,14 @@ impl DoneTab {
         if then.asked != self.asked {
             return;
         }
+        // Two reads of this view that crossed: the last one is still wanted.
+        if !self.again && answer.as_ref().is_err_and(|why| why.contains(REPLACED)) {
+            self.read(self.fresh, cx);
+            self.again = true;
+            return;
+        }
         self.reading = false;
+        self.most = PAGE;
         self.read = Some(match answer {
             Ok(answer) => {
                 self.people = people_of(&answer);
@@ -605,13 +639,48 @@ impl DoneTab {
             })
             .unwrap_or_default();
         self.names.extend(named);
+        self.age = self.age_now(now_ms());
+        self.arrange(cx);
+        cx.notify();
+    }
+
+    fn age_now(&self, now: u64) -> Option<SharedString> {
+        read_said(now, self.answer()?.read_at)
+    }
+
+    /// The age moves on by itself: drawn again only when its text changes.
+    pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        let age = self.age_now(now);
+        if self.age != age {
+            self.age = age;
+            cx.notify();
+        }
+    }
+
+    /// Folds the group `key`, or unfolds it. A folded group takes none of the page: its lines are
+    /// given back to those after it, and taken again with it.
+    fn fold(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
+        let groups = self.answer().map_or(&[][..], |answer| &answer.groups);
+        let of = groups.iter().find(|of| of.key == key);
+        let lines = of.map_or(0, |of| of.lines.len().min(PAGE));
+        match open {
+            true => {
+                self.choice.folded.remove(&key);
+                self.most += lines;
+            }
+            false => {
+                self.choice.folded.insert(key);
+                self.most = self.most.saturating_sub(lines).max(PAGE);
+            }
+        }
+        self.keep(cx);
         self.arrange(cx);
         cx.notify();
     }
 
     /// Draws the next lines after those shown.
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
-        if self.has_more() {
+        if !self.reading && self.has_more() {
             self.most += PAGE;
             self.arrange(cx);
             cx.notify();
@@ -623,6 +692,7 @@ impl DoneTab {
             answer
                 .groups
                 .iter()
+                .filter(|group| !self.choice.folded.contains(&group.key))
                 .map(|group| group.lines.len())
                 .sum::<usize>()
                 > self.most
@@ -637,14 +707,19 @@ impl DoneTab {
         let mut keys: Vec<String> = Vec::new();
         let mut lines: Vec<(String, String, Rc<Line>)> = Vec::new();
         for group in self.answer().map_or(&[][..], |answer| &answer.groups) {
-            if left == 0 {
+            // A folded one is its heading: its first lines are held for when it unfolds.
+            let folded = self.choice.folded.contains(&group.key);
+            let most = if folded { PAGE } else { left };
+            if most == 0 {
                 break;
             }
             keys.push(group.key.clone());
-            for (id, line) in group.lines.iter().take(left) {
+            for (id, line) in group.lines.iter().take(most) {
                 lines.push((id.clone(), group.key.clone(), line.clone()));
             }
-            left = left.saturating_sub(group.lines.len());
+            if !folded {
+                left = left.saturating_sub(group.lines.len());
+            }
         }
         // The groups drawn before stay while their last lines fold away.
         let gone: Vec<String> = self
@@ -670,6 +745,7 @@ impl DoneTab {
             // The days shown, to be changed: nothing to read yet.
             self.choice.dates = Some(self.days);
             self.make_dates(window, cx);
+            self.keep(cx);
             cx.notify();
             return;
         }
@@ -781,8 +857,11 @@ impl DoneTab {
             .rows
             .groups()
             .map(|group| {
+                // The rows of a folded group are drawn while it folds away, not after.
+                let drawn = self.tidy_at.is_some() || !self.choice.folded.contains(group.group);
                 let rows = group
                     .rows()
+                    .filter(|_| drawn)
                     .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
                     .collect();
                 // All its lines, those of the next pages too; none once it leaves.
@@ -851,15 +930,7 @@ impl DoneTab {
                     .open(!self.choice.folded.contains(&key))
                     .on_toggle(move |open, _, cx| {
                         let toggled = toggled.clone();
-                        this.update(cx, |tab, cx| {
-                            match open {
-                                true => tab.choice.folded.remove(&toggled),
-                                false => tab.choice.folded.insert(toggled),
-                            };
-                            tab.keep(cx);
-                            cx.notify();
-                        })
-                        .ok();
+                        this.update(cx, |tab, cx| tab.fold(toggled, open, cx)).ok();
                     })
                     .child(items),
             );
@@ -971,6 +1042,7 @@ impl Answer {
             markdown: value["markdown"].as_str().unwrap_or_default().to_owned(),
             groups,
             several,
+            read_at: value["read_at"].as_u64(),
         }
     }
 }
@@ -1033,8 +1105,19 @@ impl Render for DoneTab {
                  own tasks and decisions."
             }
         };
+        let age = self.age.clone().filter(|_| !self.reading);
         let header = Section::new("done", title)
             .sentence(sentence)
+            .trailing(presence_of("done-age-block", age, move |said| {
+                div()
+                    .id("done-age")
+                    .reads(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            }))
             .action(
                 Button::quiet("done-again", "Check again")
                     .disabled(self.reading)
@@ -1224,5 +1307,14 @@ mod tests {
         assert!(whole.is(&person("m1", json!([]), json!(["m1"]))));
         assert!(whole.is(&person("Maya", json!(["MAYA"]), json!([]))));
         assert!(!whole.is(&person("bob", json!(["bob"]), json!(["b1"]))));
+    }
+
+    #[test]
+    fn someone_known_by_a_name_alone_is_asked_with_the_source_that_says_it() {
+        let maya = json!({"id": "Maya Lind", "name": "Maya Lind", "you": false, "emails": [],
+            "logins": [], "ids": [], "sources": ["Bitbucket"]});
+        let known = Person::of(&maya).unwrap().known;
+        assert_eq!(known["name"], "Maya Lind");
+        assert_eq!(known["source"], "Bitbucket");
     }
 }

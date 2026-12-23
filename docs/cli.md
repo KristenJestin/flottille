@@ -2077,7 +2077,7 @@ By purpose, effort:
     high  603,190 (cache reads 40%)
 ```
 
-### `flottille done [--from <day>] [--to <day>] [--project <P> | --bot <B>] [--by <who>] [--by-ticket] [--json]`
+### `flottille done [--from <day>] [--to <day>] [--project <P> | --bot <B>] [--by <who>] [--by-ticket] [--fresh] [--json]`
 
 What was done between two days, both included ([`done.md`](done.md)): the pull requests merged, the
 tickets closed or moved, the time logged, the commits that came with no pull request, the sessions
@@ -2085,7 +2085,8 @@ that reported, the bots' tasks done with their proof and the decisions noted; th
 what could not be read, then each line by day. The last seven days without `--from` and `--to`.
 `--project` keeps one project; `--bot` reads those of a bot's scope, with its own tasks and
 decisions; `--by` keeps one person: `me`, a login, an e-mail or a name; `--by-ticket` puts the
-lines of a ticket together. It prints Markdown, `--json` prints `done.show` (`docs/protocol.md`).
+lines of a ticket together; `--fresh` reads the forge and the tracker again, past what is kept five
+minutes, whose age is said. It prints Markdown, `--json` prints `done.show` (`docs/protocol.md`).
 The window's **Done** tab of a project, and **What was done** in a bot's "⋯", show the same.
 
 ```

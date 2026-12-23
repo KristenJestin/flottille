@@ -72,6 +72,16 @@ impl<V: Clone> Memo<V> {
         asked: &str,
         call: impl Future<Output = Result<V, String>>,
     ) -> Result<V, String> {
+        self.of_if(asked, |_| true, call).await
+    }
+
+    /// The same, an answer `keeps` refuses not kept: it may be another later.
+    pub(crate) async fn of_if(
+        &self,
+        asked: &str,
+        keeps: impl FnOnce(&V) -> bool,
+        call: impl Future<Output = Result<V, String>>,
+    ) -> Result<V, String> {
         let known = |kept: &Mutex<HashMap<String, V>>| {
             let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.get(asked).cloned()
@@ -80,6 +90,9 @@ impl<V: Clone> Memo<V> {
             return Ok(known);
         }
         let said = one(call).await?;
+        if !keeps(&said) {
+            return Ok(said);
+        }
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -133,6 +146,18 @@ pub struct Line {
     pub agent: Option<String>,
     /// The machine that has it, when it is another one.
     pub machine: Option<String>,
+}
+
+impl Line {
+    /// What makes it the same thing as another line: its id, which a page or a commit has alone. A
+    /// move Flottille saw says the ticket's number, which each project has its own of.
+    fn one_thing(&self) -> (String, String) {
+        let project = match self.id.starts_with(own::SEEN) {
+            true => self.project.clone(),
+            false => String::new(),
+        };
+        (project, self.id.clone())
+    }
 }
 
 /// What one source gave.
@@ -445,12 +470,12 @@ impl Part {
             .collect();
         self.lines
             .retain(|line| !(line.id.starts_with(own::SEEN) && stood_in.contains(&line.project)));
-        let mut known: HashSet<String> = self.lines.iter().map(|line| line.id.clone()).collect();
+        let mut known: HashSet<(String, String)> = self.lines.iter().map(Line::one_thing).collect();
         self.lines.extend(
             other
                 .lines
                 .into_iter()
-                .filter(|line| line.kind != Kind::Unknown && known.insert(line.id.clone()))
+                .filter(|line| line.kind != Kind::Unknown && known.insert(line.one_thing()))
                 .map(|mut line| {
                     // Where a pull request was read says nothing; where a session is, does.
                     if matches!(line.kind, Kind::Session | Kind::Task | Kind::Decision) {
@@ -1097,6 +1122,7 @@ fn answered(
         nothing: nothing.as_deref(),
         several: projects.len() > 1,
         by_ticket: asked.by_ticket,
+        age: flottille_core::store::now_ms().saturating_sub(read_at),
         people: &people,
     };
     loop {
@@ -1180,6 +1206,8 @@ pub struct Told {
     pub to: Option<String>,
     pub by: Option<String>,
     pub by_ticket: bool,
+    /// Past what is kept.
+    pub fresh: bool,
 }
 
 /// `project {"action": "done"}`: a session reads its project's, a bot its scope's or one project
@@ -1206,6 +1234,7 @@ pub async fn tool(
         to: told.to,
         by: told.by.map(By::Named),
         by_ticket: told.by_ticket,
+        fresh: told.fresh,
         ..Asked::default()
     };
     match show(daemon, asked, None).await {
@@ -1244,6 +1273,37 @@ mod tests {
         assert!(kept.of("a", async { Err("no".to_owned()) }).await.is_err());
         assert_eq!(kept.of("a", async { Ok(1) }).await, Ok(1));
         assert_eq!(kept.of("a", async { Ok(2) }).await, Ok(1));
+    }
+
+    #[test]
+    fn two_projects_tickets_of_one_number_are_two() {
+        let part = |project: &str| Part {
+            lines: vec![Line {
+                id: format!("{}#7:closed:1", own::SEEN),
+                kind: Kind::TicketClosed,
+                ticket: Some("#7".into()),
+                project: project.into(),
+                ..Line::default()
+            }],
+            ..Part::default()
+        };
+        let mut all = part("api");
+        all.add(part("web"), None);
+        assert_eq!(all.lines.len(), 2);
+        // Another machine calls `api` by another name.
+        all.add(part("server-api").renamed(|_| "api".into()), Some("server"));
+        assert_eq!(all.lines.len(), 2);
+        let lines: Vec<&Line> = all.lines.iter().collect();
+        assert_eq!(totals(&lines)["tickets_closed"], 2);
+    }
+
+    #[tokio::test]
+    async fn what_may_still_change_is_asked_again() {
+        let kept: Memo<bool> = Memo::new();
+        let keeps = |came: &bool| *came;
+        assert_eq!(kept.of_if("a", keeps, async { Ok(false) }).await, Ok(false));
+        assert_eq!(kept.of_if("a", keeps, async { Ok(true) }).await, Ok(true));
+        assert_eq!(kept.of_if("a", keeps, async { Ok(false) }).await, Ok(true));
     }
 
     #[test]

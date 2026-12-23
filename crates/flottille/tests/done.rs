@@ -654,6 +654,15 @@ fn grouping_and_keeping_a_person_ask_nothing_again() {
         assert!(done(&user, again)["totals"]["pulls"].as_u64().unwrap() > 0);
     }
     assert_eq!(asked_since(&user, first), Vec::<String>::new());
+    // Someone known by a name alone is asked with the source that says it.
+    let by = |who: Value| {
+        let mut again = asked.clone();
+        again["by"] = who;
+        done(&user, again)
+    };
+    let nobody = by(json!({"name": "Maya Lind", "source": "Bitbucket"}));
+    let nothing = nobody["nothing"].as_str().unwrap();
+    assert!(nothing.starts_with("Nothing by Maya Lind in "), "{nothing}");
 
     // Checked again, the lists are read; what never changes is not: how each commit came, whose
     // it is, who closed each issue.

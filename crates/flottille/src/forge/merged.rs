@@ -113,9 +113,12 @@ fn merged_into(base: &str) -> String {
 /// Whether each commit came with a pull request: what became of a commit never changes, so it is
 /// asked once for the daemon's life.
 static CAME: Memo<bool> = Memo::new();
+/// How long after a commit its forge may still say which pull request it came with.
+const LINKED_LATE_MS: u64 = 60 * 60_000;
 
 /// Whether the commit `sha` came to the branch `base` with a pull request, as the forge says it.
-async fn came_with_one(forge: &Forge, base: &str, sha: &str) -> Result<bool, String> {
+/// A commit made at `at` a short while ago that came with none may still be linked to one.
+async fn came_with_one(forge: &Forge, base: &str, sha: &str, at: u64) -> Result<bool, String> {
     let asked = async {
         match forge {
             Forge::GitHub { owner, name } => {
@@ -128,23 +131,24 @@ async fn came_with_one(forge: &Forge, base: &str, sha: &str) -> Result<bool, Str
             Forge::Bitbucket { .. } => bitbucket::came_with_a_pull(forge, base, sha).await,
         }
     };
-    let key = format!("{}\t{base}\t{sha}", forge.slug());
-    match CAME.of(&key, asked).await {
+    let settled = at + LINKED_LATE_MS < flottille_core::store::now_ms();
+    let key = format!("{forge:?}\t{base}\t{sha}");
+    match CAME.of_if(&key, |came| *came || settled, asked).await {
         // A commit GitHub does not have was not pushed yet: it came with none, for now.
         Err(why) if why.contains("(HTTP 422)") || why.contains("(HTTP 404)") => Ok(false),
         came => came,
     }
 }
 
-/// Of the commits `shas` of the branch `base`, those that came with no pull request, and why some
+/// Of the commits `asked` of the branch `base`, each with when it was made, those that came with no pull request, and why some
 /// could not be told, with how many: an unknown is never said to be on its own.
 pub(crate) async fn on_their_own(
     forge: &Forge,
     base: &str,
-    shas: Vec<String>,
+    asked: Vec<(String, u64)>,
 ) -> (Vec<String>, Option<(usize, String)>) {
-    let read = at_once(shas.into_iter().map(|sha| async move {
-        let came = came_with_one(forge, base, &sha).await;
+    let read = at_once(asked.into_iter().map(|(sha, at)| async move {
+        let came = came_with_one(forge, base, &sha, at).await;
         (sha, came)
     }))
     .await;

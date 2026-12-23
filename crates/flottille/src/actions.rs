@@ -130,6 +130,8 @@ struct ProjectCall {
     to: Option<String>,
     by: Option<String>,
     by_ticket: Option<bool>,
+    /// done: read again what is kept of the period.
+    fresh: Option<bool>,
     /// done, a bot's: one project of its scope.
     project: Option<String>,
 }
@@ -1856,6 +1858,7 @@ async fn performed(
             to: call.to,
             by: call.by,
             by_ticket: call.by_ticket == Some(true),
+            fresh: call.fresh == Some(true),
         };
         return crate::done::tool(daemon, grant, told).await;
     }

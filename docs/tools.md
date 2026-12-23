@@ -1864,7 +1864,7 @@ The file is written where it stands, its comments kept.
 
 - **Reads run at once.** `list` and `show` of `tasks`, `skills` and `commands`, `setup` `list`,
   `project` `settings`, `rules`, `about`, `machines` and `done`.
-- **What was done**: `project {"action": "done", from?, to?, by?, by_ticket?, project?}` says what
+- **What was done**: `project {"action": "done", from?, to?, by?, by_ticket?, fresh?, project?}` says what
   was done between two days ([`done.md`](done.md)): the totals, what could not be read, then each
   line by day or by ticket, as Markdown. A session reads its project's; a bot its scope's, or one
   `project` of it (another is refused, as a session that names one is). `by` is `me`, a login, an

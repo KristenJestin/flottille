@@ -4373,8 +4373,9 @@ dollars is never in it.
 machine's without); the last seven days when left out; 366 at most. `project` keeps one project,
 `bot` (its id or its name) reads those of its scope with its own tasks and decisions, every project
 without either. `by` keeps one person: `me`, a login, an e-mail or a name, or a
-person as `people` says them (`{"name", "emails", "logins", "ids"}`). `by_ticket` groups by
-ticket rather than by day. `fresh` goes past what is kept of the period. `view` names the view that
+person as `people` says them (`{"name", "emails", "logins", "ids"}`, and `source`, one of its
+`sources`, for someone known by a name alone). `by_ticket` groups by
+ticket rather than by day. `fresh` goes past what is kept of the period, read at `read_at`. `view` names the view that
 asks: its next read ends this one, answered `replaced`. It reads the forge, the tracker and the other machines: it answers in
 seconds, not at once. `refused` for a period, a zone or a person that is none or several,
 `not-found` for no such project or bot. It answers:

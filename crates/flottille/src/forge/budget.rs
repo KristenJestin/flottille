@@ -21,6 +21,8 @@ const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
 /// How often what is left of GraphQL is read, while something is asked.
 const LEFT_EVERY_MS: u64 = 5 * MINUTE_MS;
+/// And after this many calls of what was done between two dates, which asks many at once.
+const LEFT_EVERY_CALLS: u32 = 50;
 /// Under this share left, a thing that moved is read again by the daemon every `SLOW_MS` at most.
 const LOW: f64 = 0.25;
 const SLOW_MS: u64 = 4 * MINUTE_MS;
@@ -65,6 +67,8 @@ struct State {
     /// whole again (the resets it says of one move by a second), with that time.
     left: BTreeMap<(String, u64), (f64, u64)>,
     left_at: u64,
+    /// The calls of `done` since.
+    left_since: u32,
     /// Whether a read of the daemon waits because little is left.
     held: bool,
     notice: Option<Notice>,
@@ -86,6 +90,22 @@ impl State {
             .filter(|(_, reset)| *reset > now)
             .copied()
             .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// Whether what is left is to be read again now.
+    fn looks(&mut self, now: u64) -> bool {
+        // The first comes after a while: a daemon that asks little asks nothing more.
+        let first = self.left_at == 0;
+        let many = self.left_since >= LEFT_EVERY_CALLS;
+        if !first && !many && now < self.left_at + LEFT_EVERY_MS {
+            return false;
+        }
+        self.left_at = now;
+        if first && !many {
+            return false;
+        }
+        self.left_since = 0;
+        true
     }
 
     fn low(&self) -> Option<u64> {
@@ -155,6 +175,9 @@ pub(super) fn asked() {
     }
     let (_, counts) = state.hours.back_mut().expect("the hour just added");
     counts.entry(who).or_default().asked += 1;
+    if who == "done" {
+        state.left_since += 1;
+    }
 }
 
 /// The call just made was answered "not modified".
@@ -178,13 +201,7 @@ pub(super) async fn look() {
     }
     {
         let (now, mut state) = (now_ms(), STATE.lock().unwrap());
-        // The first comes after a while: a daemon that asks little asks nothing more.
-        let first = state.left_at == 0;
-        if !first && now < state.left_at + LEFT_EVERY_MS {
-            return;
-        }
-        state.left_at = now;
-        if first {
+        if !state.looks(now) {
             return;
         }
     }
@@ -470,6 +487,18 @@ pub(crate) fn status() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_left_is_read_again_after_many_calls_of_what_was_done() {
+        let mut state = State::default();
+        assert!(!state.looks(1_000), "the first comes after a while");
+        state.left_since = LEFT_EVERY_CALLS - 1;
+        assert!(!state.looks(2_000));
+        state.left_since = LEFT_EVERY_CALLS;
+        assert!(state.looks(3_000));
+        assert!(!state.looks(4_000), "counted anew");
+        assert!(state.looks(3_000 + LEFT_EVERY_MS));
+    }
 
     #[test]
     fn a_limit_is_known_from_what_gh_says_of_it_and_from_nothing_else() {

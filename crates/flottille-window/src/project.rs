@@ -696,6 +696,8 @@ impl ProjectPage {
 
     /// The times move on: a block is drawn again only when one of its texts changes.
     pub fn tick(page: &Entity<Self>, now: u64, cx: &mut gpui_kit::App) {
+        let done = page.read(cx).done.clone();
+        done.update(cx, |done, cx| done.tick(now, cx));
         for block in page.read(cx).blocks.clone() {
             if block.read(cx).times_changed(now) {
                 block.update(cx, |_, cx| cx.notify());

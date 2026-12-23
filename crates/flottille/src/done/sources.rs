@@ -471,10 +471,10 @@ async fn commits_of(
         read.people.extend(logins_of(forge, &commits).await);
     }
     // A forge may give the start of a hash alone.
-    let left: Vec<String> = commits
+    let left: Vec<(String, u64)> = commits
         .iter()
-        .map(|commit| commit.sha.clone())
-        .filter(|sha| {
+        .map(|commit| (commit.sha.clone(), commit.at))
+        .filter(|(sha, _)| {
             !merges
                 .iter()
                 .filter_map(|pull| pull.commit.as_deref())
@@ -482,7 +482,7 @@ async fn commits_of(
         })
         .collect();
     let own: HashSet<String> = match forge {
-        None => left.into_iter().collect(),
+        None => left.into_iter().map(|(sha, _)| sha).collect(),
         Some(forge) => {
             let unasked = left.len().saturating_sub(MOST_ASKED);
             if unasked > 0 {
@@ -495,7 +495,8 @@ async fn commits_of(
             let (own, unknown) = merged::on_their_own(forge, &base.branch, asked).await;
             if let Some((count, why)) = unknown {
                 read.notes.push(format!(
-                    "whether {count} of them came with a pull request could not be read ({why})"
+                    "whether {count} of them came with a pull request could not be read ({})",
+                    plain(why)
                 ));
             }
             own.into_iter().collect()
@@ -581,6 +582,7 @@ async fn of_tracker(
                     .cloned(),
             ),
             Err(why) => {
+                *why = plain(std::mem::take(why));
                 if !seen.is_empty() {
                     why.push_str("; the moves Flottille saw are listed, dated when it did");
                 }
@@ -600,6 +602,21 @@ async fn of_tracker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forge_s_own_failure_is_said_in_plain_words_and_any_other_whole() {
+        let said = |why: &str| plain(why.to_owned());
+        assert_eq!(
+            said("gh pr list failed: HTTP 502: Bad Gateway"),
+            "GitHub did not answer (502)"
+        );
+        for other in [
+            "gh api failed: HTTP 404",
+            "GitHub did not answer (502); more",
+        ] {
+            assert_eq!(said(other), other);
+        }
+    }
 
     #[test]
     fn a_ticket_is_found_in_a_title_or_a_branch_and_never_in_another_word() {

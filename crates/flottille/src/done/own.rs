@@ -340,7 +340,22 @@ pub(super) fn seen_moves(
             }
         })
     })?;
+    lines.values_mut().for_each(|lines| numbered(lines));
     Ok(lines)
+}
+
+/// The same change of one ticket made twice in a day is two: the second says so in its id, on every
+/// machine that saw both.
+fn numbered(lines: &mut [Line]) {
+    lines.sort_by_key(|line| line.at);
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for line in lines {
+        let times = times.entry(line.id.clone()).or_default();
+        *times += 1;
+        if *times > 1 {
+            line.id.push_str(&format!(":{times}"));
+        }
+    }
 }
 
 /// The move an event of a ticket says, if it says one.
@@ -449,6 +464,31 @@ mod tests {
         let line = seen_move(&closed).unwrap();
         assert_eq!(line.ticket.as_deref(), Some("#7"));
         assert_eq!(line.who.unwrap().logins, ["maya"]);
+    }
+
+    #[test]
+    fn two_reopenings_of_a_day_are_two() {
+        let reopened = |at: u64| {
+            let mut event = event(
+                "item.changed",
+                json!({"project": "app", "source": "github", "key": "7", "state": "open",
+                    "changes": {"state": {"from": "closed", "to": "open"}}}),
+            );
+            event.at += at;
+            seen_move(&event).unwrap()
+        };
+        let ids = |minutes: u64| {
+            let mut lines = vec![reopened(7_200_000 + minutes), reopened(minutes)];
+            numbered(&mut lines);
+            lines.into_iter().map(|line| line.id).collect::<Vec<_>>()
+        };
+        let here = ids(0);
+        assert_ne!(here[0], here[1]);
+        assert_eq!(
+            here,
+            ids(180_000),
+            "another machine saw them a little later"
+        );
     }
 
     #[test]

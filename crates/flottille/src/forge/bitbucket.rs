@@ -1845,7 +1845,7 @@ fn cloud_merge(activity: &[Value]) -> Option<(&Value, u64)> {
 async fn one_merged(forge: &Forge, context: &str, value: &Value) -> Result<Option<Merged>, String> {
     // Merged once, it stays so: its activity is read once for the daemon's life.
     static READ: Memo<Option<Merged>> = Memo::new();
-    let key = format!("{}\t{}", forge.slug(), value["id"]);
+    let key = format!("{forge:?}\t{}", value["id"]);
     READ.of(&key, merged_page(forge, context, value)).await
 }
 

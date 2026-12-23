@@ -581,7 +581,8 @@ const SERVED: [Definition; 42] = [
                 "from": {"type": "string", "description": "done: the first day, 2026-12-14; the last seven days when left out."},
                 "to": {"type": "string", "description": "done: the last day, included; today when left out."},
                 "by": {"type": "string", "description": "done: one person's alone: me (the user), a login, an e-mail or a name."},
-                "by_ticket": {"type": "boolean", "description": "done: the lines of one ticket together rather than those of one day."}
+                "by_ticket": {"type": "boolean", "description": "done: the lines of one ticket together rather than those of one day."},
+                "fresh": {"type": "boolean", "description": "done: read the forge and the tracker again; what they said is kept 5 minutes otherwise, its age said."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1386,7 +1387,8 @@ const BOT_PROJECT: Definition = Definition {
             "from": {"type": "string"},
             "to": {"type": "string"},
             "by": {"type": "string"},
-            "by_ticket": {"type": "boolean"}
+            "by_ticket": {"type": "boolean"},
+            "fresh": {"type": "boolean"}
         }, "required": ["action"], "additionalProperties": false})
     },
 };

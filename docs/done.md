@@ -42,7 +42,10 @@ A forge's limit is the account's, shared by every machine and every agent.
   at a moment, the login of an e-mail, the activity of a merged pull request.
 - **What a period said is kept 5 minutes** (one when a source could not be read), by its days and its
   scope: grouping it or keeping one person of it asks nothing. What this machine's store holds is read
-  each time. **Check again** (`fresh`) goes past what is kept.
+  each time. What is a minute old says so (`read 3 minutes ago`, beside **Check again** in the window);
+  **Check again**, `--fresh` and an agent's `fresh` go past what is kept.
+- **A commit of the last hour that came with no pull request is asked again**: its forge may link it
+  later. What is left of GitHub's limit is read again every 50 of these calls.
 - **Six calls at once**, whatever the projects, the repositories and the clients that ask.
 - They are **the daemon's own reads** for GitHub's reserve ([`forges.md`](forges.md), "GitHub's limit"):
   near the limit they wait, and what is left is the agents' and the user's.
@@ -99,7 +102,7 @@ said. A machine that is off, or of a version that cannot say it, is a line of `N
   on **Check again**; the wait takes the place of the totals and the lines at every read. The two dates
   start as the days shown, are read once both are whole and in order, and say what is wrong under
   their field. The days are this machine's, whichever machine reads them. Fifty lines are drawn at a
-  time (**Show more**, or the page's end in sight). What was chosen is kept while the window is open.
+  time (**Show more**, or the page's end in sight), those of a folded group not counted. What was chosen is kept while the window is open.
 - **Pull requests** says who merged each and when, and keeps those of one author, or merged in the
   last 7, 30 or 90 days ([`items.md`](items.md)): offered where a date is known (Bitbucket Cloud's list
   says none), with how many have none.

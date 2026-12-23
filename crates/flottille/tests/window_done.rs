@@ -400,6 +400,117 @@ fn a_long_list_is_drawn_fifty_lines_at_a_time(cx: &mut TestAppContext) {
     assert!(!present(cx, "done-more"));
 }
 
+/// An answer of the daemon: a day of `count` lines each, the last first drawn, read `minutes` ago.
+fn answer(days: &[(&str, usize)], minutes: u64) -> Value {
+    let now = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap();
+    let groups: Vec<Value> = days
+        .iter()
+        .map(|(day, count)| {
+            let lines: Vec<Value> = (0..*count)
+                .map(|n| {
+                    json!({"id": format!("{day}-{n}"), "kind": "commit", "day": day,
+                        "what": format!("Work {n}"), "project": "app"})
+                })
+                .collect();
+            json!({"key": day, "name": day, "url": null, "lines": lines})
+        })
+        .collect();
+    json!({"projects": ["app"], "said": "some work", "nothing": null, "markdown": "# Done",
+        "read_at": now - minutes * 60_000, "groups": groups, "people": [], "apart": [],
+        "not_read": []})
+}
+
+/// Gives the tab `said` for its last read.
+fn told(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: Result<Value, String>) {
+    tab(shell, cx).update_in(cx, |tab, _, cx| {
+        let asked = tab.asked();
+        tab.answered(asked, said, cx);
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_folded_group_takes_none_of_the_page(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, &row(12), "#12");
+    cx.simulate_resize(size(px(1280.), px(9000.)));
+    let days = [("2026-12-01", 10), ("2026-12-02", 30), ("2026-12-03", 60)];
+    told(&shell, cx, Ok(answer(&days, 0)));
+    let line = |day: &str, n: usize| format!("done-line-{day}-{n}");
+    assert!(present(cx, &line("2026-12-03", 49)));
+    assert!(!present(cx, &line("2026-12-03", 50)));
+    assert!(!present(cx, "done-group-2026-12-02"), "past the page");
+
+    // Folded, its lines are given back to the days after it.
+    click(&shell, cx, "done-group-2026-12-03");
+    settle(cx);
+    assert!(present(cx, &line("2026-12-02", 29)));
+    assert!(present(cx, &line("2026-12-01", 9)));
+    assert!(!present(cx, &line("2026-12-03", 0)));
+    assert!(!present(cx, "done-more"), "nothing more is to be seen");
+
+    // Unfolded, it is as it was, and more is drawn a page at a time, never while a read runs.
+    click(&shell, cx, "done-group-2026-12-03");
+    settle(cx);
+    assert!(present(cx, &line("2026-12-03", 49)));
+    let tab = tab(&shell, cx);
+    tab.update_in(cx, |tab, _, cx| {
+        tab.read(false, cx);
+        for _ in 0..5 {
+            tab.load_more(cx);
+        }
+    });
+    told(&shell, cx, Ok(answer(&days, 0)));
+    assert!(!present(cx, &line("2026-12-03", 50)), "a page, again");
+}
+
+#[gpui_kit::test]
+fn what_is_kept_says_its_age_beside_check_again(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, &row(12), "#12");
+    assert!(!present(cx, "done-age"), "just read");
+    told(&shell, cx, Ok(answer(&[("2026-12-01", 1)], 3)));
+    assert_eq!(label(cx, "done-age").as_deref(), Some("Read 3m ago"));
+}
+
+#[gpui_kit::test]
+fn a_read_whose_place_was_taken_is_asked_once_more(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, &row(12), "#12");
+    let tab = tab(&shell, cx);
+    let asked = |cx: &mut VisualTestContext| tab.read_with(cx, |tab, _| tab.asked());
+    let first = asked(cx);
+    let taken = || Err("another read took its place".to_owned());
+    tab.update_in(cx, |tab, _, cx| {
+        tab.answered(first.clone(), taken(), cx);
+        let second = tab.asked();
+        assert_ne!(second, first);
+        tab.answered(second.clone(), taken(), cx);
+        assert_eq!(tab.asked(), second, "once");
+    });
+    settle(cx);
+    assert!(present(cx, "done-problem"));
+}
+
+#[gpui_kit::test]
+fn the_dates_are_kept_before_one_is_changed(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, &row(12), "#12");
+    click(&shell, cx, "done-period-dates");
+    until(&shell, cx, "the fields", |cx| present(cx, "done-from-box"));
+    click(&shell, cx, "settings");
+    until(&shell, cx, "the settings", |cx| !present(cx, "done-tab"));
+    click(&shell, cx, "project-app");
+    click(&shell, cx, "project-tabs-done");
+    until(&shell, cx, "the fields again", |cx| {
+        present(cx, "done-from-box")
+    });
+}
+
 #[gpui_kit::test]
 fn a_session_of_a_bot_s_dialog_opens_with_the_dialog_closed(cx: &mut TestAppContext) {
     let user = user();

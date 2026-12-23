@@ -20,6 +20,8 @@ pub(super) struct Of<'a> {
     pub several: bool,
     /// The groups are tickets, not days: each line says its own day.
     pub by_ticket: bool,
+    /// How long ago the forges and the trackers were read, in milliseconds.
+    pub age: u64,
     pub people: &'a People,
 }
 
@@ -29,6 +31,12 @@ fn counted(count: u64, one: &str, many: &str) -> String {
         1 => format!("1 {one}"),
         n => format!("{n} {many}"),
     }
+}
+
+/// How old what is said is, once it is a minute: `read 3 minutes ago`.
+fn age_said(age: u64) -> Option<String> {
+    let minutes = age / 60_000;
+    (minutes > 0).then(|| format!("read {} ago", counted(minutes, "minute", "minutes")))
 }
 
 /// The totals as one sentence, those of nothing left out.
@@ -178,12 +186,13 @@ pub(super) fn markdown(
     };
     let who = of.person.clone().unwrap_or_else(|| "everyone".to_owned());
     let mut text = format!(
-        "# What was done, {} to {}\n\n{} · {} · the days in {}\n\n",
+        "# What was done, {} to {}\n\n{} · {} · the days in {}{}\n\n",
         period.from,
         period.to,
         escaped(&whose),
         escaped(&who),
         period.zone_name,
+        age_said(of.age).map_or_else(String::new, |age| format!(" · {age}")),
     );
     match of.nothing {
         Some(nothing) => text.push_str(&format!("{}\n", escaped(nothing))),
@@ -224,6 +233,13 @@ pub(super) fn markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_kept_says_its_age() {
+        assert_eq!(age_said(59_000), None);
+        assert_eq!(age_said(61_000).as_deref(), Some("read 1 minute ago"));
+        assert_eq!(age_said(200_000).as_deref(), Some("read 3 minutes ago"));
+    }
     use serde_json::json;
 
     #[test]
