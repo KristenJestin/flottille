@@ -96,12 +96,12 @@ class PhoneViewTest {
             notices = listOf(
                 org.flottille.core.ffi.NoticeView(
                     machine = "server", notification = 12uL, kind = "request", session = "a1",
-                    title = "Request #7 waits for you", excerpt = "Run make", request = 7uL,
+                    title = "Request #7 waits for you", excerpt = "Run make", request = 7uL, words = "w1",
                 ),
             ),
             dismissed = listOf(org.flottille.core.ffi.DismissedView(machine = "server", notification = 11uL)),
         ).toPhoneView()
-        assertEquals(listOf(Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7)), view.notices)
+        assertEquals(listOf(Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1")), view.notices)
         assertEquals(listOf(Dismissed("server", 11)), view.dismissed)
     }
 

@@ -51,27 +51,28 @@ pub fn approve(
 ) -> Result<()> {
     let mut client = Client::connect_or_start(paths)?;
     let mut asked = json!({"number": number, "discard": discard});
-    let words = match (words, discard) {
-        (Some(words), _) => Some(words),
-        // What goes for good is read first: said here, with the command that answers it.
-        (None, true) => {
+    let words = match words {
+        Some(words) => Some(words),
+        None => {
             let request = request_of(&mut client, number)?;
-            let words = request["words"].as_str().map(str::to_owned);
-            // One that loses nothing is just removed.
-            if !lost_by(&request).is_empty() {
+            let discards = discard && !lost_by(&request).is_empty();
+            // What goes for good, or what changed since it was allowed, is read first: said here,
+            // with the command that answers it.
+            if discards || asked_again(&request) {
                 let (whole, words) = whole_of(&mut client, number)?;
                 print!("{whole}");
+                let (nothing, discard) = match discard {
+                    true => ("nothing was discarded", " --discard"),
+                    false => ("nothing was allowed", ""),
+                };
                 return Err(format!(
-                    "nothing was discarded: read what is above, then run `flottille approve \
-                     {number} --discard --read {words}`"
+                    "{nothing}: read what is above, then run `flottille approve \
+                     {number}{discard} --read {words}`"
                 )
                 .into());
             }
-            words
+            request["words"].as_str().map(str::to_owned)
         }
-        (None, false) => request_of(&mut client, number)?["words"]
-            .as_str()
-            .map(str::to_owned),
     };
     if let Some(words) = words {
         asked["words"] = words.into();
@@ -126,6 +127,17 @@ fn request_of(client: &mut Client, number: u64) -> Result<Value> {
         .find(|request| request["number"] == number)
         .cloned()
         .unwrap_or_default())
+}
+
+/// Whether `request` was allowed once already, and changed.
+fn asked_again(request: &Value) -> bool {
+    let reasons: Vec<&str> = request["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    flottille_protocol::words::asked_again(&reasons)
 }
 
 /// What goes for good, then what stays on this machine, set in from the request's line.

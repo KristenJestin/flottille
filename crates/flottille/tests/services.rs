@@ -1039,6 +1039,51 @@ fn a_held_run_says_the_services_it_starts() {
 }
 
 #[test]
+fn a_service_started_meanwhile_voids_no_allow_of_what_needs_it() {
+    let user = User::with_fake_agent();
+    services_file(
+        &user,
+        &format!(
+            "{}{}",
+            listening(&user, "db", 0, &[]),
+            listening(&user, "auth", 0, &["db"])
+        ),
+    );
+    project(&user, &["db"]);
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "api"}}),
+    )
+    .unwrap();
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let start = held(&mcp.call("services", json!({"action": "start", "name": "auth"})));
+    let create = held(&mcp.call("workspace", json!({"action": "create", "name": "one"})));
+    for number in [start, create] {
+        let says = request(&user, number)["says"].to_string();
+        assert!(says.contains("the service db"), "{says}");
+    }
+
+    // Another session starts it before the user answers: each call does less.
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    eventually("db", || show(&user, "db")["state"] == "ready");
+    for number in [start, create] {
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+        let path = user.path("state/flottille/flottille.db");
+        let answer = || {
+            flottille_core::store::Store::open_read_only(&path)
+                .unwrap()
+                .delivery(&format!("approval-{number}"))
+                .unwrap()
+        };
+        eventually("the answer", || answer().is_some());
+        let body = answer().unwrap().body;
+        assert!(body.contains("and Flottille has now done it"), "{body}");
+    }
+}
+
+#[test]
 fn an_agent_s_stop_of_a_service_that_does_not_run_is_refused_at_once() {
     let user = User::with_fake_agent();
     services_file(&user, &listening(&user, "db", 0, &[]));

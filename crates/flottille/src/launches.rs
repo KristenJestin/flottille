@@ -1349,6 +1349,7 @@ async fn with_agent(
             decided_at: None,
             place: Some(format!("workspace {workspace}")),
             digest: None,
+            does: None,
         };
         let (request, _) = daemon
             .write(|store| {

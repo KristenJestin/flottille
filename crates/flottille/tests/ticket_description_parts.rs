@@ -746,12 +746,15 @@ fn a_part_changed_before_the_user_allows_it_is_not_written() {
     // Someone changes the section on the site meanwhile.
     user.acli_script(json!({"items": {"ABC-1": work_item(
         long_document_with(3, "Install the tools last."))}}));
-    let answer = allow(&user, number);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
 
-    assert!(!answer.contains("has now done it"), "{answer}");
     assert!(
-        answer.contains("changed since the user allowed it"),
-        "{answer}"
+        again["says"]
+            .to_string()
+            .contains("Install the tools last."),
+        "{again}"
     );
     assert!(descriptions_sent(&user).is_empty(), "nothing was sent");
 }

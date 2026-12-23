@@ -1893,6 +1893,7 @@ impl Inner {
                 "request" => row["request"].as_u64().unwrap_or_default(),
                 _ => 0,
             },
+            words: said("words"),
         });
         drop(state);
         self.note(Note::Changed);

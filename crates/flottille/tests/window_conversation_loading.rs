@@ -672,6 +672,60 @@ fn a_waiting_request_that_cannot_be_shown_is_said(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_request_asked_again_waits_on_the_page_with_its_new_card(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    // Its card says what the call no longer does.
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+             sensitive, identity, held_by, forwards, state, created_at, kind, says) VALUES (?1, \
+             'held', 'commands', ?2, ?2, '[]', 0, 'held', 'user', '[]', 'pending', \
+             1790000000000, 'action', '[\"Add another command\"]')",
+            [
+                &lead,
+                &json!({"action": "add", "name": "ship", "description": "Ships it",
+                    "instructions": "Push the branch."})
+                .to_string(),
+            ],
+        )
+        .unwrap();
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = opened(&user, &lead, &proxy, cx);
+    until(&shell, cx, "its Allow", |cx| present(cx, "allow-1"));
+    settle(cx);
+
+    cx.update(|window, cx| window.click("allow-1", cx));
+
+    until(&shell, cx, "its new card", |cx| {
+        let page = session_page(&shell, cx).unwrap();
+        page.read_with(cx, |page, _| page.shown_card(1))
+            .is_some_and(|card| {
+                card.decision.is_none()
+                    && card.says.concat().contains("Push the branch.")
+                    && card
+                        .why
+                        .is_some_and(|why| why.contains("changed since the user allowed it"))
+            })
+    });
+    settle(cx);
+    assert!(present(cx, "allow-1"), "it is answered as any other");
+
+    // Allowed as it is now, it is done and waits no more.
+    cx.update(|window, cx| window.click("allow-1", cx));
+    until(&shell, cx, "the record", |cx| {
+        let page = session_page(&shell, cx).unwrap();
+        page.read_with(cx, |page, _| page.shown_card(1))
+            .is_some_and(|card| card.decision.as_deref() == Some("once"))
+    });
+    eventually("the command", Duration::from_secs(20), || {
+        user.call("command.show", json!({"project": "app", "name": "ship"}))
+            .is_ok()
+    });
+}
+
+#[gpui_kit::test]
 fn a_session_opened_again_shows_what_the_window_holds_at_once(cx: &mut TestAppContext) {
     let user = user();
     let lead = lead(&user);

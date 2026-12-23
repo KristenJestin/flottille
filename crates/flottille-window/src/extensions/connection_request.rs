@@ -70,6 +70,9 @@ pub struct Proposal {
     pub secrets: Vec<Secret>,
     /// Still what the request says: one that is not would not be done.
     pub current: bool,
+    /// What names the words of the request it was read of: what Accept is to. None from a machine
+    /// of before.
+    pub words: Option<String>,
     pub why: Option<String>,
     /// The connection waits for the user's review (#1031): the review is the first thing the
     /// dialog offers, and a `set` waits for it.
@@ -179,6 +182,7 @@ impl Proposal {
                 .map(Secret::of)
                 .collect(),
             current: value["current"] == true,
+            words: value["words"].as_str().map(str::to_owned),
             why: value["why"].as_str().map(str::to_owned),
             review: value["review"] == true,
         }
@@ -462,9 +466,14 @@ impl ConnectionRequest {
         self.deciding = true;
         self.error = None;
         self.waits_for = None;
+        let mut asked = json!({"number": number});
+        let read = self.proposal.as_ref().and_then(|p| p.as_ref().ok());
+        if let Some(words) = read.and_then(|p| p.words.clone()) {
+            asked["words"] = words.into();
+        }
         self.ask(
             "approval.approve",
-            json!({"number": number}),
+            asked,
             Then::Decided {
                 number,
                 accepted: true,
