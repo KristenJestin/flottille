@@ -27,9 +27,70 @@ type Holder = Box<dyn Fn(&Path) -> Result<Option<Held>, String> + Send + Sync>;
 
 static HOLDER: OnceLock<Holder> = OnceLock::new();
 
+/// A repository of a project, where the project is.
+pub struct Main {
+    pub checkout: PathBuf,
+    /// The folders its project's workspaces are made in.
+    pub places: Vec<PathBuf>,
+}
+
+/// Says which project's repository a folder is in, that is no workspace's nor a review's.
+type Mains = Box<dyn Fn(&Path) -> Option<Main> + Send + Sync>;
+
+static MAINS: OnceLock<Mains> = OnceLock::new();
+
 /// Set once, as the daemon starts to serve.
-pub fn find(holder: Holder) {
+pub fn find(holder: Holder, mains: Mains) {
     let _ = HOLDER.set(holder);
+    let _ = MAINS.set(mains);
+}
+
+/// The folders of the repository `dir` is in, which its git writes: the checkout or the copy, and
+/// its git folder; with `places`, those its workspaces are made in. `pins` are `dir`'s. None for a
+/// folder of no project.
+pub(super) async fn folders(dir: &Path, pins: &[Pin], places: bool) -> Vec<PathBuf> {
+    if !pins.is_empty() {
+        // A copy with no repository is pinned to none.
+        return pins
+            .iter()
+            .filter(|(name, _)| ["GIT_WORK_TREE", "GIT_COMMON_DIR"].contains(name))
+            .map(|(_, folder)| folder.into())
+            .collect();
+    }
+    let of = dir.to_owned();
+    let read = answered(dir, limit(), move || {
+        let main = MAINS.get()?(&of)?;
+        // Its `.git` may be a file a run wrote: only one that leads to a repository is followed,
+        // which no run can make in a folder it cannot write.
+        let git = shared(&main.checkout).filter(|git| {
+            git.join("HEAD").is_file()
+                && is_folder(&git.join("objects"))
+                && git.join("refs").is_dir()
+        });
+        let places = main.places.into_iter().filter(|_| places);
+        Some(
+            git.into_iter()
+                .chain([main.checkout])
+                .chain(places)
+                .collect(),
+        )
+    });
+    read.await.ok().flatten().unwrap_or_default()
+}
+
+/// The folders of the repository an agent's run in `dir` is left to write in a folder kept
+/// read-only (`pushed::opened`).
+pub async fn opened(dir: &Path) -> crate::pushed::Opened {
+    if !crate::pushed::keeps_folders() {
+        return Default::default();
+    }
+    let Ok(pins) = pins(dir).await else {
+        return Default::default();
+    };
+    let folders = folders(dir, &pins, false).await;
+    crate::timings::spawn_blocking(move || crate::pushed::opened(&folders))
+        .await
+        .unwrap_or_default()
 }
 
 /// The folders whose read has not come back: a mount that no longer answers. Git is refused there
@@ -38,7 +99,10 @@ pub fn find(holder: Holder) {
 static SILENT: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
 /// The environment that keeps git to a repository.
-type Pins = Vec<(&'static str, OsString)>;
+type Pins = Vec<Pin>;
+
+/// A variable of it, and its value.
+pub(super) type Pin = (&'static str, OsString);
 
 /// How long a folder is waited for.
 fn limit() -> Duration {
