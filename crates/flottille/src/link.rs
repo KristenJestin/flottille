@@ -208,6 +208,9 @@ pub struct Remote {
     /// What the face of each of this machine's bots shows, while its member is a runner: a message
     /// of its own, which changes in a turn where the bots do not (`docs/bots.md`, "Its face").
     faces: tokio::sync::watch::Sender<Option<flottille_link::FaceList>>,
+    /// What each of this machine's bots is to the user's other bots, while its member is a runner:
+    /// a message of its own (`docs/bots.md`, "Bots between them").
+    cards: tokio::sync::watch::Sender<Option<flottille_link::CardList>>,
     /// What this machine's routines hold for the user, while its member is a runner: sent as a
     /// message of its own, as the projects are (#1893).
     routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
@@ -426,6 +429,7 @@ impl Remote {
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
             faces: tokio::sync::watch::Sender::new(None),
+            cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
@@ -813,6 +817,16 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.cards.subscribe(),
+            MachineMessage::Cards,
+            Some((
+                name.to_owned(),
+                "what this machine's bots are for: its bots are listed there, to its bots by their \
+                 names alone",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.routines.subscribe(),
             MachineMessage::Routines,
             Some((
@@ -1064,7 +1078,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, faces)) =
+        let (offers, sessions, projects, pilots, routines, words, (bots, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1097,7 +1111,7 @@ impl Remote {
                     remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
-                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon)))
+                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon), cards_of(&daemon)))
                         .unwrap_or_default(),
                 )
             })
@@ -1147,6 +1161,13 @@ impl Remote {
             });
         }
         self.offer_faces(faces);
+        if let Some(cards) = cards {
+            self.cards.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&cards);
+                *current = Some(cards);
+                changed
+            });
+        }
     }
 
     /// Offers `faces`, the faces of this machine's bots, when they changed.
@@ -1216,6 +1237,42 @@ impl Remote {
             .map_err(|error| error.to_string())?;
         crate::across::bots_listed(&daemon, &hex_of(key), &list.bots);
         let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        Ok(json!({}))
+    }
+
+    /// The cards of the bots of the machine of key `key`, said over its link: kept beside its bots
+    /// under the same conditions as them (`took_bots`), for this machine's bots alone.
+    fn took_cards(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::CardList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists bots",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let cards = serde_json::to_value(&list.cards).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&hex_of(key), &member.name, "cards", &cards, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
         Ok(json!({}))
     }
 
@@ -1853,6 +1910,61 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
     })
 }
 
+/// What each of this machine's bots is to the user's other bots, as the machines it links to keep
+/// it; `None` when the store cannot be read.
+fn cards_of(daemon: &Daemon) -> Option<flottille_link::CardList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::CardList {
+        cards: bots
+            .iter()
+            .map(crate::bot_talk::card)
+            .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// A bot of another machine as that machine last listed it.
+pub(crate) struct BotElsewhere {
+    /// Its machine's key, as hex, and name.
+    pub machine: String,
+    pub name: String,
+    pub linked: bool,
+    pub bot: flottille_link::LightBot,
+    /// `None` from a machine of before, which says none.
+    pub card: Option<flottille_link::LightCard>,
+}
+
+/// The bots of the user's other machines, each with its card, for this machine's bots
+/// (`docs/bots.md`, "Bots between them").
+pub(crate) fn bots_and_cards_elsewhere(daemon: &Daemon) -> Vec<BotElsewhere> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let peers = remote.peers().machines;
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(machine, ..)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
+        .flat_map(|(machine, name, list, _)| {
+            let linked = remote.linked_now(&machine);
+            let bots: Vec<flottille_link::LightBot> =
+                serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+            let cards: Vec<flottille_link::LightCard> =
+                serde_json::from_value(list["cards"].clone()).unwrap_or_default();
+            bots.into_iter()
+                .map(|bot| BotElsewhere {
+                    machine: machine.clone(),
+                    name: name.clone(),
+                    linked,
+                    card: cards.iter().find(|card| card.bot == bot.id).cloned(),
+                    bot,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Forgets the faces the machine `machine` (hexadecimal) said of its bots, when it said any.
 fn forget_faces(daemon: &Daemon, machine: &str) {
     let kept = daemon
@@ -2434,6 +2546,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 .unwrap_or_else(|_| Err("the faces could not be taken".to_owned()));
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the faces {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Cards(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_cards(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the cards could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the cards {name} lists were not kept: {why}");
                 }
                 received.answer(answer);
             }

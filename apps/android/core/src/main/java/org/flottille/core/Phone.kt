@@ -157,6 +157,8 @@ data class BotSettings(
     val scope: List<String>,
     val staleDays: Int,
     val ceiling: Long,
+    /** Set apart from the user's other bots: it writes to none and takes no message of theirs. */
+    val apart: Boolean = false,
     val botModel: String = "",
     val botEffort: String = "",
     val sessionsModel: String = "",
@@ -175,6 +177,7 @@ data class BotChanges(
     val scope: List<String>? = null,
     val staleDays: Int? = null,
     val ceiling: Long? = null,
+    val apart: Boolean? = null,
     val showWork: Boolean? = null,
     val default: Boolean? = null,
 )

@@ -498,7 +498,10 @@ fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<Bot
         || !task.sessions.is_empty();
     let card = started && !task.carded;
     task.carded |= card;
-    task.updated_at = now_ms();
+    // An update that changes nothing moves nothing.
+    if was.is_none_or(|was| *was != task) {
+        task.updated_at = now_ms();
+    }
     let task = daemon
         .write(|store| {
             let kept = match was {
