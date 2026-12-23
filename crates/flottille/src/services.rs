@@ -1379,10 +1379,13 @@ pub fn named(
     args: &Value,
 ) -> Option<(String, Vec<String>)> {
     let services = load(daemon).unwrap_or_default();
-    let (what, words, folder, mut service) = match tool {
+    let (what, words, folder, mut service, beside) = match tool {
         "run" => {
-            let (name, words, folder, service) = runs::named(daemon, place, args)?;
-            (format!("It runs the task {name}"), words, folder, service)
+            let task = runs::named(daemon, place, args)?;
+            // Another `PATH` is another program: its variables are those of its place.
+            let beside = json!([place.variables, task.restarts]);
+            let what = format!("It runs the task {}", task.name);
+            (what, task.words, task.folder, task.service, beside)
         }
         "services" if args["action"] == "start" => {
             let name = args["name"].as_str()?;
@@ -1395,6 +1398,7 @@ pub fn named(
                 words,
                 folder,
                 service,
+                Value::Null,
             )
         }
         _ => return None,
@@ -1403,7 +1407,8 @@ pub fn named(
         words,
         folder.path.to_string_lossy(),
         service.ready,
-        service.url
+        service.url,
+        beside
     ]);
     let pin = pin(daemon, &services, &held, &service.needs);
     service.folder = Some(match (folder.shown.as_str(), &place.workspace) {
@@ -1411,7 +1416,15 @@ pub fn named(
         (".", None) => "the project folder".to_owned(),
         (shown, _) => shown.to_owned(),
     });
-    Some((format!("{what}: {}", said(&service)), pin))
+    let mut said = format!("{what}: {}", said(&service));
+    if let Some(restarts) = beside[1].as_array().filter(|names| !names.is_empty()) {
+        let names: Vec<&str> = restarts.iter().filter_map(Value::as_str).collect();
+        said.push_str(&format!(
+            "; once it exits with 0, it restarts {} where it ran",
+            names.join(", ")
+        ));
+    }
+    Some((said, pin))
 }
 
 /// What a call runs and what it would start for it, as digests, never the words, which may hold a
@@ -1446,7 +1459,8 @@ pub fn pin(
 const UP: &str = " up";
 
 /// Whether what was `read` (a `pin`) is what the call would run `now`: the same lines, and those of
-/// the services it would start. One that is up is not started, and compares nothing.
+/// the services it would start. One that is up is not started, and compares nothing; one that was up
+/// then and is not now would start on a line nobody read, and is not the same.
 pub fn same(read: &[String], now: &[String]) -> bool {
     let own = |pin: &[String]| -> Vec<String> {
         let own = pin.iter().filter(|each| !each.contains(' '));
@@ -1456,10 +1470,7 @@ pub fn same(read: &[String], now: &[String]) -> bool {
         && now
             .iter()
             .filter(|each| each.contains(' ') && !each.ends_with(UP))
-            .all(|each| {
-                read.iter()
-                    .any(|read| read.strip_suffix(UP).unwrap_or(read) == each)
-            })
+            .all(|each| read.contains(each))
 }
 
 /// How the line begins that says the services a call starts before what it names.
@@ -1522,7 +1533,7 @@ fn said(service: &Service) -> String {
     if service.ask_before_running {
         notes.push("judged each time it starts".into());
     }
-    format!("`{}` ({})", service.line, notes.join(", "))
+    runs::visible(&format!("`{}` ({})", service.line, notes.join(", ")))
 }
 
 /// The `services` tool, once the gate let it through.

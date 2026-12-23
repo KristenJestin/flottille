@@ -324,7 +324,7 @@ fn a_task_of_another_machine_edited_after_the_request_is_not_run_by_its_allow() 
 }
 
 #[test]
-fn an_always_allow_of_a_task_of_another_machine_asks_again_when_its_line_changed() {
+fn the_call_after_an_allowed_one_asks_again_with_the_line_of_then_of_another_machine() {
     let (_hub, pc, server) = machines();
     let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
     let run = json!({"task": "api", "project": "site"});

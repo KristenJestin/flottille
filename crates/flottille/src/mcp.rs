@@ -4545,7 +4545,7 @@ fn verdict_of(
         let verdict = classified(daemon, grant, "setup", &write);
         let verdict = match step.kind() {
             flottille_core::project::StepKind::Task(task) => {
-                let run = json!({"task": task});
+                let run = json!({"task": task, "params": step.params});
                 let first = crate::services::started_first(daemon, &grant.place, "run", &run);
                 with_services(daemon, grant, "run", &run, &first, verdict)
             }

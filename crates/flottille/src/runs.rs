@@ -601,13 +601,20 @@ pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
         .map_or_else(Vec::new, |request| request.args)
 }
 
-/// The task a call to `run` names, as it would run now: its name, the words it starts, the folder,
-/// and the rest as a service says it. `None` for a line, and for a call that does not fit.
-pub fn named(
-    daemon: &Daemon,
-    place: &Place,
-    args: &Value,
-) -> Option<(String, Vec<String>, Resolved, Service)> {
+/// The task a call to `run` names, as it would run now.
+pub struct NamedTask {
+    pub name: String,
+    /// The words it starts, its values after its line.
+    pub words: Vec<String>,
+    pub folder: Resolved,
+    /// Its line, its needs and the rest, as a service says them.
+    pub service: Service,
+    /// The tasks it restarts once it succeeds.
+    pub restarts: Vec<String>,
+}
+
+/// The task a call to `run` names. `None` for a line, and for a call that does not fit.
+pub fn named(daemon: &Daemon, place: &Place, args: &Value) -> Option<NamedTask> {
     let args = serde_json::from_value::<RunArguments>(args.clone()).ok()?;
     let request = request(daemon, place, args).ok()?;
     let service = Service {
@@ -619,7 +626,16 @@ pub fn named(
         ask_before_running: false,
     };
     let words = [request.words, request.args].concat();
-    Some((request.name?, words, request.folder, service))
+    let name = request.name?;
+    let project = projects::load_project(daemon, &place.project).ok()?;
+    let restarts = project.tasks.get(&name)?.restarts().to_vec();
+    Some(NamedTask {
+        name,
+        words,
+        folder: request.folder,
+        service,
+        restarts,
+    })
 }
 
 /// The services a call to `run` would start first: those its task needs; none for a call that does
@@ -1250,6 +1266,23 @@ pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLi
     })
 }
 
+/// Whether a character of a line does not show, or turns the text around it.
+fn unseen(c: char) -> bool {
+    flottille_link::hidden(c)
+        || (c.is_control() && !matches!(c, '\n' | '\t'))
+        || (c.is_whitespace() && !c.is_ascii())
+}
+
+/// What a card says of a line someone else wrote, each `unseen` character by its number.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match unseen(c) {
+            true => format!("[U+{:04X}]", u32::from(c)),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
 /// The words of a line of the user's, or why it is not read.
 fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
     if line.contains(secrets::MASK) {
@@ -1259,11 +1292,6 @@ fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
         ));
     }
     // What the user reads must be what is there: nothing invisible, nothing that turns the text.
-    let unseen = |c: char| {
-        flottille_link::hidden(c)
-            || (c.is_control() && !matches!(c, '\n' | '\t'))
-            || (c.is_whitespace() && !c.is_ascii())
-    };
     if let Some(c) = line.chars().find(|c| unseen(*c)) {
         return Err(format!(
             "It holds a character that does not show (U+{:04X}): what you read is not what would \

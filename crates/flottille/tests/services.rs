@@ -2053,8 +2053,8 @@ fn a_task_edited_after_the_request_is_not_run_by_its_allow() {
         assert!(again["says"].to_string().contains(made), "{again}");
         assert!(
             again["reasons"].to_string().contains(
-                "what the task api runs (its line, its folder or what it needs) changed since \
-                 the user allowed it"
+                "what the task api runs (its line, its folder, its variables or what it needs) \
+                 changed since the user allowed it"
             ),
             "{again}"
         );
@@ -2145,10 +2145,9 @@ fn a_service_edited_after_the_request_is_not_started_by_its_allow() {
     assert_eq!(service_runs(&user, "db"), 0);
 }
 
-/// There is no "always allow" (`docs/tools.md`): an Allow is for one call of the line it was
-/// given to, so the next one asks again whatever its line.
+/// There is no "always allow" (`docs/tools.md`).
 #[test]
-fn an_always_allow_of_a_task_asks_again_when_its_line_changed() {
+fn the_call_after_an_allowed_one_asks_again_with_the_task_s_line_of_then() {
     let user = User::with_fake_agent();
     let app = project(&user, &[]);
     let (agent, mcp) = root(&user, None);
@@ -2217,5 +2216,118 @@ fn a_task_s_request_of_a_version_that_kept_no_line_is_asked_again() {
         again["says"].to_string().contains("touch made.txt"),
         "{again}"
     );
+    // The clients show its words, not the bare name.
+    assert_eq!(again["kind"], "action", "{again}");
     assert!(!app.join("made.txt").exists(), "it ran");
+}
+
+#[test]
+fn a_setup_s_task_with_a_required_value_has_its_service_judged_in_auto() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    project(&user, &[]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "full");
+    // Only the user's word lets this line run, never the judge's.
+    done(mcp.call(
+        "services",
+        json!({"action": "add", "name": "mongo", "folder": folder(&user, "mongo"),
+            "line": "git push --force origin main"}),
+    ));
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api", "needs": ["mongo"],
+            "params": [{"name": "path", "kind": "string", "pattern": "[a-z.]+", "position": 1}]}),
+    )
+    .unwrap();
+    user.call(
+        "setup.add",
+        json!({"project": "app", "step": {"task": "api", "params": {"path": "src"}}}),
+    )
+    .unwrap();
+    set_mode(&user, &agent, "auto");
+
+    let number = held(&mcp.call("workspace", json!({"action": "create", "name": "two"})));
+
+    let asked = request(&user, number);
+    assert_eq!(asked["class"], "base", "{asked}");
+    assert!(
+        asked["reasons"].to_string().contains("the service mongo"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_service_up_at_the_request_and_stopped_since_is_not_started_by_its_allow() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &["db"]);
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+    let says = request(&user, number)["says"].to_string();
+    assert!(!says.contains(&server(0)), "{says}");
+
+    user.call("service.stop", json!({"name": "db"})).unwrap();
+    eventually("db stopped", || show(&user, "db")["state"] == "stopped");
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains(&server(0)), "{again}");
+    assert_eq!(service_runs(&user, "db"), 0);
+}
+
+#[test]
+fn a_variable_of_the_project_changed_after_the_request_asks_again() {
+    let user = User::with_fake_agent();
+    let app = project(&user, &[]);
+    edit_task(&user, "touch made.txt");
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{text}\n[variables]\nTARGET = \"elsewhere\"\n"),
+    )
+    .unwrap();
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert!(
+        again["reasons"].to_string().contains("its variables"),
+        "{again}"
+    );
+    assert!(!app.join("made.txt").exists(), "it ran");
+}
+
+#[test]
+fn the_card_of_a_task_shows_what_its_line_hides_and_what_it_restarts() {
+    let user = User::with_fake_agent();
+    project(&user, &[]);
+    user.call(
+        "task.add",
+        json!({"project": "app", "name": "web", "line": "sleep 60", "serve": true}),
+    )
+    .unwrap();
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api", "line": "touch a\u{202e}b",
+            "then": {"restart": ["web"]}}),
+    )
+    .unwrap();
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+
+    let card = request(&user, number);
+    assert_eq!(
+        card["says"][0],
+        "It runs the task api: `touch a[U+202E]b` (in the project folder); once it exits with 0, \
+         it restarts web where it ran",
+        "{card}"
+    );
 }

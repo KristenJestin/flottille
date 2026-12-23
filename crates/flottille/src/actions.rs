@@ -474,7 +474,7 @@ pub fn names(tool: &str, args: &Value) -> String {
         "services" => format!("the service {}", name("name").unwrap_or_default()),
         _ => "a task of its setup".to_owned(),
     };
-    format!("what {what} runs (its line, its folder or what it needs)")
+    format!("what {what} runs (its line, its folder, its variables or what it needs)")
 }
 
 /// Adds to the `card` of a `forge` call, and to the gate's `ask`, what is read on the forge before
@@ -2838,6 +2838,8 @@ async fn create_says(
     says.extend(bases.iter().map(|(path, base)| {
         format!("The repository {path} starts from {base}, in place of its base rule")
     }));
+    // Read again after the last wait: the setup said is the one held to.
+    let project = &projects::load_project(daemon, &project.name).map_err(refused)?;
     let chosen = crate::workspaces::chosen_setup(project, steps).map_err(refused)?;
     // The services a step starts first, by its line: said on it, and held to by none.
     let mut started = Vec::new();
@@ -2864,6 +2866,7 @@ async fn create_says(
                         )
                         .unwrap_or_default();
                         let line = flottille_core::params::shown(&task.line, &args);
+                        let line = crate::runs::visible(&line);
                         let at = match (&step.repository, step.for_each_repository) {
                             (None, false) => format!(
                                 " in {}",
@@ -2872,7 +2875,7 @@ async fn create_says(
                             _ => String::new(),
                         };
                         started.push((says.len(), format!(". It runs `{line}`{at}")));
-                        let what = json!([task.line, args, task.repository]);
+                        let what = json!([task.line, args, task.repository, project.variables]);
                         pins.extend(crate::services::pin(daemon, &services, &what, &task.needs));
                     }
                     let run = json!({"task": task, "params": step.params});

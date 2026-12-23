@@ -632,3 +632,55 @@ fn agent_launch_with_new_workspace_and_steps_runs_those_and_its_card_lists_them(
     });
     assert_eq!(recorded(&user, "login"), ["own", "seed"]);
 }
+
+#[test]
+fn a_task_of_the_setup_edited_while_its_creation_with_a_base_is_checked_is_not_run() {
+    // A `git` that waits in the check of the base's name, once the test arms it.
+    let user = User::with_fake_agent();
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let [armed, waits, release] = ["armed", "waits", "release"].map(|name| user.path(name));
+    let script = user.path("fake-git");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *check-ref-format*)\n  if [ -e '{}' ]; then touch '{}'; \
+             while [ ! -e '{}' ]; do sleep 0.05; done; fi;;\nesac\nexec '{real}' \"$@\"\n",
+            armed.display(),
+            waits.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let user = user.with_env("FLOTTILLE_TEST_GIT", script.to_str().unwrap());
+    project(&user);
+    let task = |method: &str, line: &str| {
+        user.call(
+            method,
+            json!({"project": "app", "name": "seed", "line": line}),
+        )
+        .unwrap();
+    };
+    task("task.add", "touch first.txt");
+    step(&user, json!({"task": "seed"}));
+    let mcp = root(&user);
+    let number = held(mcp.call(
+        "workspace",
+        json!({"action": "create", "name": "login", "base": {".": "main"}}),
+    ));
+
+    std::fs::write(&armed, "").unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    eventually("the base checked", || waits.exists());
+    task("task.edit", "touch another.txt");
+    std::fs::write(&release, "").unwrap();
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains("another.txt"), "{again}");
+    assert!(workspace(&user, "login").is_err(), "the workspace was made");
+}

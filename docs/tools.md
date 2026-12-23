@@ -3734,8 +3734,10 @@ steps would run twice.
 `new_workspace`) name a line that anyone may edit while the request waits. The card says that line,
 its folder and what it needs, first (`It runs the task deploy: …`), and so do the judge's prompt and
 `flottille approvals`; the request keeps a digest of them, with the lines and folders of the services
-needed (digests, since a line may hold a secret the card masks). A service that is up when it is
-compared is not started, and compares nothing. When it
+needed, the project's variables and the tasks it restarts (digests, since a line or a variable may
+hold a secret the card masks). A service that is up when it is compared is not started, and compares
+nothing; one that was up and stopped since asks again, its line now on the card. A character of a
+line that does not show, or that turns the text, is said by its number (`[U+202E]`). When it
 is allowed, what the name gives now is compared with it: changed, nothing runs and the request waits
 again with the new line, its last reason saying what changed; allowed then, the agent's answer says
 that it changed since the user first allowed it. A request of a version that kept no digest is asked

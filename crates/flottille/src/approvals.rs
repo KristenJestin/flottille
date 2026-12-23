@@ -163,11 +163,7 @@ pub fn ask(
             .map(|reason| mcp::masked(reason, &grant.place))
             .collect(),
         base: ask.class == gate::Class::Base,
-        // What it names is said in words: every client shows them in place of the bare name.
-        kind: match card.pin {
-            Some(_) => Kind::Action,
-            None => ask.kind,
-        },
+        kind: kind_of(&card, ask.kind),
         says: card.says,
         judgement,
         held_by: holder(daemon, &grant.agent),
@@ -262,6 +258,15 @@ pub fn ask(
                 None,
             )
         }
+    }
+}
+
+/// The kind of a request with this card: what a call names is said in words, which every client
+/// shows in place of the bare name.
+fn kind_of(card: &actions::Card, asked: Kind) -> Kind {
+    match card.pin {
+        Some(_) => Kind::Action,
+        None => asked,
     }
 }
 
@@ -1019,6 +1024,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
             (reasons, ask.class == gate::Class::Base, digest)
         }
     };
+    let kind = kind_of(&card, request.kind);
     let digest = card.pin.or(digest);
     reasons.retain(|reason| !reason.starts_with(ASKED_AGAIN));
     // For whom it is asked, as when it was held.
@@ -1031,6 +1037,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     Ok(Request {
         says: card.says,
         does: Some(card.does),
+        kind,
         reasons,
         base,
         digest,
