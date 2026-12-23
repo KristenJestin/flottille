@@ -92,6 +92,9 @@
 //! string `"unreadable"` has a `bkt pr checks --json` answer without `statuses`, as a `bkt` whose
 //! output changed shape.
 //!
+//! `cut` (`{"pr create": {"pulls": {…}}}`) makes a write that is done and never answered
+//! (`crates/flottille-fake-gh/src/cut.rs`).
+//!
 //! # Page sizes
 //!
 //! Bitbucket Cloud refuses a `pagelen` above the maximum of the endpoint (`400 Bad Request:
@@ -113,6 +116,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+#[path = "../../flottille-fake-gh/src/cut.rs"]
+mod cut;
 #[path = "../../flottille-fake-gh/src/sign_in.rs"]
 mod sign_in;
 
@@ -158,6 +163,7 @@ fn main() {
             script
         }
     };
+    cut::cut(&dir, &script, &args);
     std::process::exit(answer(&script, &args));
 }
 

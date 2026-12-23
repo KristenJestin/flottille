@@ -3122,10 +3122,15 @@ fn a_merge_that_times_out_is_read_back() {
     let timeout = "the merge did not answer within 2 s: it may have happened; check the pull \
                    request";
 
-    // It went through meanwhile: said merged.
+    // It went through meanwhile, by someone its page does not name: merged, and not claimed.
     let answer = merging(json!({"id": 12, "state": "MERGED"}));
     assert!(!answer.error, "{}", answer.text);
-    assert!(answer.text.contains("was merged"), "{}", answer.text);
+    assert!(
+        answer.text.contains("is merged into main"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("was merged"), "{}", answer.text);
     assert!(
         answer.text.contains("did not answer within 2 s"),
         "{}",
@@ -3258,7 +3263,7 @@ fn a_merge_still_open_at_the_end_of_its_bound_is_told_not_merged() {
 }
 
 #[test]
-fn a_refused_merge_whose_page_says_merged_was_merged() {
+fn a_refused_merge_whose_page_says_merged_is_merged_and_not_claimed() {
     let user = User::with_fake_agent().with_fake_bkt();
     let answer = cloud_merge(
         &user,
@@ -3268,7 +3273,7 @@ fn a_refused_merge_whose_page_says_merged_was_merged() {
 
     assert!(!answer.error, "{}", answer.text);
     assert!(
-        answer.text.contains("was merged into main"),
+        answer.text.contains("is merged into main"),
         "{}",
         answer.text
     );

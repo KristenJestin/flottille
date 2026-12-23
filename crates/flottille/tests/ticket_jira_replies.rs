@@ -1020,6 +1020,35 @@ fn a_created_description_with_a_mention_is_set_through_jiras_api() {
 }
 
 #[test]
+fn a_cut_creation_with_a_mention_is_done_and_says_its_description_is_not_set() {
+    let jira = Jira::with_comments(json!([]));
+    let user = user(&jira).with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "4500");
+    jira_with(&user, Some("jira-time"));
+    entry(&user);
+    let mcp = root_in(&user);
+    let made = json!({"key": "ABC-7", "self": format!("https://{SITE}/rest/api/3/issue/7"),
+        "fields": {"summary": "A new one", "created": "$now_jira"}});
+    user.acli_script(json!({"items": {},
+        "cut": {"jira workitem create": {"items": {"ABC-7": made}}}}));
+
+    let done = written(
+        &user,
+        &mcp,
+        json!({"action": "create", "title": "A new one", "project": "ABC",
+            "body": format!("Ask [@Ben Sample](mention:{BEN})")}),
+    );
+
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+    assert!(
+        done.contains(&format!("https://{SITE}/browse/ABC-7")),
+        "{done}"
+    );
+    assert!(done.contains("was not set"), "{done}");
+    assert!(done.contains("set it with edit"), "{done}");
+    assert!(!done.contains("nothing was done"), "{done}");
+}
+
+#[test]
 fn a_description_with_a_mention_without_a_tracker_entry_is_refused() {
     let jira = Jira::with_comments(json!([]));
     let user = user(&jira);

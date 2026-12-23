@@ -9,6 +9,8 @@ mod common;
 
 #[path = "../commit_checks.rs"]
 mod commit_checks;
+#[path = "../cut_writes.rs"]
+mod cut_writes;
 #[path = "../doctor.rs"]
 mod doctor;
 #[path = "../doctor_forges.rs"]

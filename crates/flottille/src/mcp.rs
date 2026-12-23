@@ -2048,6 +2048,10 @@ pub enum Outcome {
     Invalid(String),
     /// It could not be done.
     Failed(String),
+    /// Whether it was done is not known: a write to a forge or a tracker was cut off, and what was
+    /// read back does not say (`cut_writes`). Its sentence stands alone: whoever shows it never
+    /// adds that it failed, nor that nothing was done.
+    Unknown(String),
     /// The gate held it for an answer: the waiting text.
     Held(String),
 }
@@ -2057,7 +2061,8 @@ impl Outcome {
         match self {
             Outcome::Done(_) => "ok",
             Outcome::Refused(_) | Outcome::Invalid(_) => "refused",
-            Outcome::Failed(_) => "failed",
+            // The word released clients know; `unknown` stands beside it where it is kept.
+            Outcome::Failed(_) | Outcome::Unknown(_) => "failed",
             Outcome::Held(_) => "held",
         }
     }
@@ -3286,6 +3291,7 @@ impl ServerHandler for Handler {
                 Outcome::Refused(text)
                 | Outcome::Invalid(text)
                 | Outcome::Failed(text)
+                | Outcome::Unknown(text)
                 | Outcome::Held(text) => (text, true),
             };
             let content = vec![ContentBlock::text(cut(&text, RESULT_LIMIT))];
@@ -3647,6 +3653,8 @@ pub(crate) struct Played {
     pub(crate) request: Option<u64>,
     /// The id its whole result is kept under, when it was cut.
     pub(crate) result: Option<String>,
+    /// Whether it was done is not known (`Outcome::Unknown`), beside the word `failed`.
+    pub(crate) unknown: bool,
 }
 
 /// A call of an agent of another machine, stood in for by `grant` (`across::session_call`),
@@ -3708,6 +3716,7 @@ async fn played_whole(
         word: "failed",
         request: None,
         result: None,
+        unknown: false,
     })
 }
 
@@ -4179,8 +4188,9 @@ async fn played_through(
     );
     let error = matches!(
         outcome,
-        Outcome::Refused(_) | Outcome::Invalid(_) | Outcome::Failed(_)
+        Outcome::Refused(_) | Outcome::Invalid(_) | Outcome::Failed(_) | Outcome::Unknown(_)
     );
+    let unknown = matches!(outcome, Outcome::Unknown(_));
     let word = outcome.word();
     let (text, limit) = match (shaped, outcome) {
         // Masked there of that machine's secrets, and here of this one's, whatever its outcome: a
@@ -4189,6 +4199,7 @@ async fn played_through(
             true,
             Outcome::Done(text)
             | Outcome::Failed(text)
+            | Outcome::Unknown(text)
             | Outcome::Held(text)
             | Outcome::Refused(text)
             | Outcome::Invalid(text),
@@ -4227,6 +4238,7 @@ async fn played_through(
         word,
         request,
         result: cut.map(|cut| cut.id),
+        unknown,
     }
 }
 
@@ -4288,9 +4300,10 @@ fn log_call(
     });
     let (text, error) = match outcome {
         Outcome::Done(text) | Outcome::Held(text) => (text, None),
-        Outcome::Refused(text) | Outcome::Invalid(text) | Outcome::Failed(text) => {
-            (text, Some(text))
-        }
+        Outcome::Refused(text)
+        | Outcome::Invalid(text)
+        | Outcome::Failed(text)
+        | Outcome::Unknown(text) => (text, Some(text)),
     };
     daemon.developer.write(
         "call",
@@ -5198,6 +5211,7 @@ fn record(
     | Outcome::Refused(text)
     | Outcome::Invalid(text)
     | Outcome::Failed(text)
+    | Outcome::Unknown(text)
     | Outcome::Held(text)) = outcome;
     crate::filled::served(daemon, &grant.agent, tool, text);
     // What the call took in hand, before `recorded` goes into the event.
@@ -5224,6 +5238,9 @@ fn record(
     // failure when the agent then calls again right.
     if matches!(outcome, Outcome::Invalid(_)) {
         data["input_refused"] = true.into();
+    }
+    if matches!(outcome, Outcome::Unknown(_)) {
+        data["unknown"] = true.into();
     }
     // A time that cannot be logged for want of the project's vault entry: the window offers its
     // Settings, where the user chooses one.
@@ -5267,6 +5284,7 @@ fn shown(outcome: Outcome, place: &Place) -> (String, usize) {
         Outcome::Done(text) => (masked(&text, place), RESULT_LIMIT),
         Outcome::Held(text) => (text, RESULT_LIMIT),
         Outcome::Refused(text) | Outcome::Invalid(text) => (text, ERROR_LIMIT),
+        Outcome::Unknown(text) => (masked(&text, place), ERROR_LIMIT),
         Outcome::Failed(text) => (
             masked(&format!("the call failed: {text}"), place),
             ERROR_LIMIT,
@@ -5336,6 +5354,10 @@ async fn perform(
         Outcome::Failed(text) if !failed.is_empty() => {
             let said = crate::incidents::said(daemon, &grant.agent, &failed).await;
             Outcome::Failed(format!("{text}\n\n{}", said.join("\n")))
+        }
+        Outcome::Unknown(text) if !failed.is_empty() => {
+            let said = crate::incidents::said(daemon, &grant.agent, &failed).await;
+            Outcome::Unknown(format!("{text}\n\n{}", said.join("\n")))
         }
         // A read of several repositories that answered for some and failed for others.
         Outcome::Done(text) if !failed.is_empty() => {

@@ -518,6 +518,8 @@ expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop o
 - **When the daemon stops** while a session writes its handoff, the session is let finish it as a
   bot is let compact, in the same phase and under the same cap ("Its compaction"): past the cap,
   its turn is cut and it leaves none (`the daemon stopped before it wrote it`).
+- **When that turn is cut** otherwise (the daemon killed), the turn that takes it up again
+  (`docs/agents.md`, "A death") ends the session as the cut one would have (#2362).
 - **Machines are one**: the bot's stop reaches the session's machine as every call of its does,
   naming the tasks the session serves, and is played there through the same code, the bot's
   stand-in its caller; the session's subscriptions go to that stand-in, whose deliveries reach the

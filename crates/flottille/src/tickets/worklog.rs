@@ -21,6 +21,7 @@ use url::{Host, Url};
 
 use super::TicketsCall;
 use super::worklogs::{Current, Site, own_worklog};
+use crate::cut_writes::{self, Unwritten};
 use crate::daemon::Daemon;
 use crate::forge::masked;
 use crate::mcp::Outcome;
@@ -254,7 +255,10 @@ pub async fn change_says(
         .await
         .map_err(|outcome| match outcome {
             Outcome::Refused(why) => why,
-            Outcome::Failed(why) | Outcome::Invalid(why) | Outcome::Held(why) => {
+            Outcome::Failed(why)
+            | Outcome::Unknown(why)
+            | Outcome::Invalid(why)
+            | Outcome::Held(why) => {
                 // A card without the worklog would say less than what is changed.
                 format!("refused: {why}; nothing was written")
             }
@@ -333,7 +337,7 @@ pub async fn change(daemon: &Daemon, project: &Project, asked: &TicketsCall, key
                 key.text(),
                 described(&now.time, now.started, &now.comment)
             )),
-            Err(why) => Outcome::Failed(why),
+            Err(why) => why.into(),
         };
     }
     let change = match changes(&args) {
@@ -367,7 +371,7 @@ pub async fn change(daemon: &Daemon, project: &Project, asked: &TicketsCall, key
                 change.comment.as_deref().unwrap_or(&now.comment),
             )
         )),
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -441,6 +445,7 @@ pub fn says(
         Outcome::Refused(why)
         | Outcome::Invalid(why)
         | Outcome::Failed(why)
+        | Outcome::Unknown(why)
         | Outcome::Held(why)
         | Outcome::Done(why) => why,
     })?;
@@ -581,13 +586,16 @@ pub async fn log_time(
                 .replace(&authorization, "***"),
         )
     };
+    let not_known = |why: String| -> Outcome {
+        cut_writes::unknown("the time was logged", &why, "check the work item").into()
+    };
     match answer {
-        Err(_) => Outcome::Failed(format!(
-            "the worklog was not confirmed: {site} did not answer in {} s; check the work item \
-             before logging it again",
+        Err(_) => not_known(format!(
+            "{site} did not answer in {} s",
             worklog_time().as_secs()
         )),
-        Ok(Err(why)) => Outcome::Failed(clean(&why)),
+        Ok(Err(Unwritten::Cut(why))) => not_known(clean(&why)),
+        Ok(Err(Unwritten::Refused(why))) => Outcome::Failed(clean(&why)),
         Ok(Ok((status, text))) if status.is_success() => {
             let id = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -599,6 +607,10 @@ pub async fn log_time(
                 id.map_or_else(String::new, |id| format!(" (worklog {})", clean(&id)))
             ))
         }
+        Ok(Ok((status, text))) if cut_writes::lost_status(status.as_u16()) => not_known(format!(
+            "Jira on {site} answered {status}: {}",
+            first_words(&text, clean)
+        )),
         Ok(Ok((status, text))) => Outcome::Failed(format!(
             "Jira on {site} answered {status} and logged nothing: {}",
             first_words(&text, clean)
@@ -653,7 +665,7 @@ async fn post(
     url: &Url,
     authorization: &str,
     body: &Value,
-) -> Result<(http::StatusCode, String), String> {
+) -> Result<(http::StatusCode, String), Unwritten> {
     request(
         http::Method::POST,
         url,
@@ -665,14 +677,15 @@ async fn post(
 }
 
 /// One call of `method` (with `body` as JSON, if any): the status and the first `limit` bytes of
-/// the answer. A redirect is not followed, since the credentials would go with it.
+/// the answer. A redirect is not followed, since the credentials would go with it. What fails before
+/// the request is sent is a refusal; after it, the site may have done what it asks (`cut_writes`).
 pub(super) async fn request(
     method: http::Method,
     url: &Url,
     authorization: &str,
     body: Option<&Value>,
     limit: usize,
-) -> Result<(http::StatusCode, String), String> {
+) -> Result<(http::StatusCode, String), Unwritten> {
     let host = url.host_str().unwrap_or_default().to_owned();
     let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what} {host}: {error}");
     let port = url.port_or_known_default().unwrap_or(443);
@@ -682,7 +695,7 @@ pub(super) async fn request(
     let io: Box<dyn crate::web::Io> = if url.scheme() == "https" {
         let name = match url.host() {
             Some(Host::Domain(name)) => rustls_name(name)?,
-            _ => return Err(format!("no name for TLS for {host}")),
+            _ => return Err(format!("no name for TLS for {host}").into()),
         };
         let config = crate::web::tls().map_err(|e| failed("no TLS for", &e))?;
         Box::new(
@@ -720,12 +733,12 @@ pub(super) async fn request(
     let response = sender
         .send_request(request)
         .await
-        .map_err(|e| failed("no answer from", &e))?;
+        .map_err(|e| Unwritten::Cut(failed("no answer from", &e)))?;
     let status = response.status();
     let mut incoming = response.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = incoming.frame().await {
-        let frame = frame.map_err(|e| failed("the answer broke off from", &e))?;
+        let frame = frame.map_err(|e| Unwritten::Cut(failed("the answer broke off from", &e)))?;
         if let Ok(data) = frame.into_data() {
             let room = limit - bytes.len();
             bytes.extend_from_slice(&data[..data.len().min(room)]);

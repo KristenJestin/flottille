@@ -3111,6 +3111,7 @@ mod tests {
             Outcome::Refused(why)
             | Outcome::Invalid(why)
             | Outcome::Failed(why)
+            | Outcome::Unknown(why)
             | Outcome::Held(why) => {
                 panic!("not done: {why}")
             }
@@ -3120,7 +3121,10 @@ mod tests {
     fn refusal(outcome: Outcome) -> String {
         match outcome {
             Outcome::Refused(why) | Outcome::Invalid(why) => why,
-            Outcome::Done(text) | Outcome::Failed(text) | Outcome::Held(text) => {
+            Outcome::Done(text)
+            | Outcome::Failed(text)
+            | Outcome::Unknown(text)
+            | Outcome::Held(text) => {
                 panic!("not refused: {text}")
             }
         }

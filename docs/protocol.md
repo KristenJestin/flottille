@@ -1407,8 +1407,9 @@ list of `{"id", "text"}` (`C1`…), `decisions` of `{"id", "question", "decision
 number), "text", "options", "recommended", "reason", "state" (`open` or `answered`), "decision"
 (the `D` it became, `null` while open)}`; `writer` the agent id of the session that writes it,
 `null` for a spec no session was started for; `ticket_write` what became of its last write to its
-ticket (mode `ticket`), `{"state": "written" | "changed" | "failed", "problem"}` (what it says:
-where it was written, which ticket changed, why it failed), `null` before a Ready wrote or since a
+ticket (mode `ticket`), `{"state": "written" | "changed" | "failed", "problem", "unknown"}` (what it says:
+where it was written, which ticket changed, why it failed; `unknown` is `true` beside `failed` for a
+write that was cut off and may have been done), `null` before a Ready wrote or since a
 Back to draft; `departures` an internal spec's draft comment of where it departs from its tickets,
 and `departures_posted_at` when the user posted it, `null` before; `amendments` those its
 development sessions proposed, as `spec.amendments` gives them. A `C` or a `D` an accepted
@@ -1469,7 +1470,8 @@ the user rewrites while the spec is a Draft loses it (written again as it was, i
 - `spec.departures {spec, post?}`: an internal spec's departures, `{"spec", "departures",
   "offered" (Done, and something to post), "posted_at", "tickets"}`. With `post`, posts them on each
   of its tickets as a comment through the tracker's own write, once: `refused` before Done, when
-  empty or already posted, and for a spec of another mode; `unavailable` when the tracker refuses.
+  empty or already posted, and for a spec of another mode; `unavailable` when the tracker refuses,
+  with the data `{"unknown": true}` when the comment was cut off and may be posted.
 - `spec.develop {spec}`, "Launch development": makes a workspace `spec-<n>` (`spec-<n>-<k>` when
   that name is taken, `k` from 2: the first free name, whoever made the others) linked to the spec's first ticket (a workspace has one), then starts a
   `lead` session for the user in it, a root neither led nor handed, whose first message, sent once
@@ -2839,7 +2841,8 @@ KiB, or a `from` with no agent; `invalid-params` for another field.
 
 `delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
 (`invalid-params` otherwise): the answer and the events name it, and a message sent again with the
-same id is stored once. The window names each message it sends, so that one written to a machine
+same id is stored once. A command of an extension typed as the message (`/review`) is run once by
+that id too: sent again, it answers as a message does, unless it was refused the first time. The window names each message it sends, so that one written to a machine
 that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
 since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
 `bot.send` takes it too.

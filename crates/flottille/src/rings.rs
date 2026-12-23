@@ -114,6 +114,29 @@ struct Screen {
     /// The id of the bus they were shown on.
     bus: Option<String>,
     notifications: Vec<OnDesktop>,
+    /// The refusals of an answer, which a file of before does not have.
+    #[serde(default)]
+    refusals: Vec<(Shown, Page)>,
+}
+
+/// The page a click on a notification opens: names only, nothing that was said.
+#[derive(Clone, Serialize, Deserialize)]
+struct Page {
+    from: Origin,
+    session: Option<String>,
+    bot: bool,
+    link: Option<String>,
+}
+
+impl Page {
+    fn of(from: Origin, says: &RingSays) -> Page {
+        Page {
+            from,
+            session: says.session.clone(),
+            bot: says.bot,
+            link: says.link.clone(),
+        }
+    }
 }
 
 /// What rings, and what it rang.
@@ -122,8 +145,8 @@ pub struct Rings {
     sounds: Sounds,
     /// By the server that shows each and its number there.
     pub(crate) shown: Mutex<HashMap<Shown, Showing>>,
-    /// The refusals of an answer the desktop shows, each with what it is of: a click opens its page.
-    refusals: Mutex<HashMap<Shown, (Origin, RingSays)>>,
+    /// The refusals of an answer the desktop shows, each with the page a click on it opens.
+    refusals: Mutex<HashMap<Shown, Page>>,
     /// The notifications of other machines rung in the window here.
     pub(crate) toasted: Mutex<Vec<Toasted>>,
     /// Those of other machines taken off this desktop, their machine being off or this daemon
@@ -300,10 +323,25 @@ impl Rings {
                 });
             }
         }
-        // Not closed yet: a daemon killed now leaves them to the next.
-        notifications.extend(self.left.lock().unwrap().notifications.iter().cloned());
+        let mut refusals: Vec<(Shown, Page)> = {
+            let refusals = self.refusals.lock().unwrap();
+            let on = refusals.iter();
+            on.map(|(shown, page)| (shown.clone(), page.clone()))
+                .collect()
+        };
+        // Not taken back yet: a daemon killed now leaves them to the next.
+        {
+            let left = self.left.lock().unwrap();
+            notifications.extend(left.notifications.iter().cloned());
+            refusals.extend(left.refusals.iter().cloned());
+        }
         let bus = self.bus.lock().unwrap().clone();
-        self.write(DESKTOP_FILE, &Screen { bus, notifications });
+        let screen = Screen {
+            bus,
+            notifications,
+            refusals,
+        };
+        self.write(DESKTOP_FILE, &screen);
     }
 
     fn write(&self, name: &str, value: &impl Serialize) {
@@ -380,7 +418,8 @@ pub async fn run(
 
 /// Closes what the daemon before this one left on the desktop, whose buttons nothing answers any
 /// more; this machine's own that still wait are shown again, with no sound. Those of another
-/// machine are, once it says that they wait.
+/// machine are, once it says that they wait. A refusal stays, with what the user had written: a
+/// click on it opens its page still.
 async fn take_back(daemon: &Arc<Daemon>, hears: &Hears) {
     let bus = daemon.rings.desktop.bus().await;
     let left = std::mem::take(&mut *daemon.rings.left.lock().unwrap());
@@ -392,6 +431,7 @@ async fn take_back(daemon: &Arc<Daemon>, hears: &Hears) {
         {
             daemon.rings.desktop.close(shown).await;
         }
+        (daemon.rings.refusals.lock().unwrap()).extend(left.refusals);
     }
     *daemon.rings.bus.lock().unwrap() = bus;
     let own: Vec<u64> = (left.notifications.iter())
@@ -1195,10 +1235,10 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
     };
     let (from, says, action) = match heard {
         Heard::Closed { server, number } => {
-            let shown = (server.clone(), number);
-            daemon.rings.refusals.lock().unwrap().remove(&shown);
-            let gone = (daemon.rings.shown.lock().unwrap()).remove(&(server, number));
-            if gone.is_some() {
+            let shown = (server, number);
+            let refusal = daemon.rings.refusals.lock().unwrap().remove(&shown);
+            let gone = daemon.rings.shown.lock().unwrap().remove(&shown);
+            if refusal.is_some() || gone.is_some() {
                 daemon.rings.keep_screen();
             }
             return;
@@ -1212,13 +1252,21 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
                 let refusals = daemon.rings.refusals.lock().unwrap();
                 refusals.get(&(server.clone(), number)).cloned()
             };
-            let refusal = refusal.map(|(from, says)| (from, says, Offers::default()));
-            let Some((from, says, offers)) = refusal.or_else(|| showing(server, number)) else {
+            let open = |page: Page| {
+                let daemon = daemon.clone();
+                tokio::spawn(async move { opened(&daemon, page).await });
+            };
+            if let Some(page) = refusal {
+                if key == "default" {
+                    open(page);
+                }
+                return;
+            }
+            let Some((from, says, offers)) = showing(server, number) else {
                 return;
             };
             if key == "default" {
-                let daemon = daemon.clone();
-                tokio::spawn(async move { opened(&daemon, from, says).await });
+                open(Page::of(from, &says));
                 return;
             }
             (from, says, answer_of(&offers, &key))
@@ -1322,22 +1370,22 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, act: RingAct) -> Result<(), Str
 
 /// The default action: the page of what the notification is of, in this machine's window. An
 /// incident opens its page with the system's handler.
-async fn opened(daemon: &Arc<Daemon>, from: Origin, says: RingSays) {
-    let Some(session) = says.session else {
-        if let Some(link) = says.link {
+async fn opened(daemon: &Arc<Daemon>, page: Page) {
+    let bot = page.bot;
+    let Some(session) = page.session else {
+        if let Some(link) = page.link {
             flottille_window::open::system()(std::path::Path::new(&link));
         }
         return;
     };
     // A bot's conversation is its page, never a session's, and is named the same on every machine.
-    let machine = from
-        .filter(|_| !says.bot)
+    let machine = (page.from)
+        .filter(|_| !bot)
         .map(|from| crate::rings_across::name_of(daemon, &from));
     let page = row_of(&session, machine.as_deref());
     let daemon = daemon.clone();
     // Off the runtime: a bot's page waits for the window's answer.
-    let opened =
-        crate::timings::spawn_blocking(move || open_page(&daemon.paths, &page, says.bot)).await;
+    let opened = crate::timings::spawn_blocking(move || open_page(&daemon.paths, &page, bot)).await;
     if let Ok(Err(error)) = opened {
         eprintln!("flottille daemon: the window cannot be started: {error}");
     }
@@ -1383,8 +1431,11 @@ async fn refused(
     };
     let desktop = &daemon.rings.desktop;
     if let Some(shown) = desktop.notify(&hears_of(daemon), &outgoing).await {
-        let mut refusals = daemon.rings.refusals.lock().unwrap();
-        refusals.insert(shown, (from, says.clone()));
+        let page = Page::of(from, says);
+        daemon.rings.refusals.lock().unwrap().insert(shown, page);
+        let bus = daemon.rings.desktop.bus().await;
+        *daemon.rings.bus.lock().unwrap() = bus;
+        daemon.rings.keep_screen();
     }
 }
 

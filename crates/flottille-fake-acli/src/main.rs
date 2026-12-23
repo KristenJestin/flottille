@@ -54,7 +54,8 @@
 //! A script's `fail.search_jql` (`{"fixVersion = \"2.5\"": "✗ Error: boom"}`) makes a search whose JQL
 //! holds one of its keys end with 1, saying that value: one query fails, the others answer.
 //!
-//! A JQL that names `currentUser()` is answered with the script's `mine_search`, none without:
+//! `project = "P" AND creator = currentUser() AND created >= "-Nm"` finds the script's `items` it
+//! says (`created_by`). Any other JQL that names `currentUser()` is answered with the script's `mine_search`, none without:
 //! the work items of the signed-in user. One that asks `assignee = currentUser()` alone (no
 //! `reporter`) is answered with the script's `assigned_search` when it has one. A search whose `--fields` is `key` alone prints `null`
 //! for each work item it finds, as the real one was seen to: `key` is no field of `fields`.
@@ -169,6 +170,9 @@
 //! `die` ends the process by a signal, before or after the move; `unreadable_after_move` makes
 //! a `view` end with 1 once the work item has moved.
 //!
+//! `cut` (`{"jira workitem create": {"items": {…}}}`) makes a write that is done and never
+//! answered (`crates/flottille-fake-gh/src/cut.rs`).
+//!
 //! The sign-in (#1185): `jira auth login` and `jira auth logout` play the scripted sign-in every
 //! fake shares (`crates/flottille-fake-gh/src/sign_in.rs`), and `jira auth status` says what it
 //! left.
@@ -178,6 +182,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+#[path = "../../flottille-fake-gh/src/cut.rs"]
+mod cut;
 #[path = "../../flottille-fake-gh/src/sign_in.rs"]
 mod sign_in;
 
@@ -209,6 +215,7 @@ fn main() {
         eprintln!("✗ Error: invalid ADF: {why}");
         std::process::exit(1);
     }
+    cut::cut(&dir, &script, &args);
     std::process::exit(answer(&dir, &script, &args));
 }
 
@@ -327,6 +334,33 @@ fn found_by(jql: &str, item: &Value) -> bool {
         }
     }
     true
+}
+
+/// Whether `project = "P" AND creator = currentUser() AND created >= "-Nm"` finds a work item, `user`
+/// being the signed-in one: one that says no creator is theirs, one that says no `created` is
+/// found, as a site finds it whatever a view of it shows.
+fn created_by(jql: &str, item: &Value, user: &str) -> bool {
+    let fields = &item["fields"];
+    let project = item["key"].as_str().and_then(|key| key.split('-').next());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let minutes = quoted_after(jql, "created >= ").and_then(|window| {
+        window
+            .strip_prefix('-')?
+            .strip_suffix('m')?
+            .parse::<u64>()
+            .ok()
+    });
+    quoted_after(jql, "project = ").as_deref() == project
+        && fields["creator"]["displayName"]
+            .as_str()
+            .is_none_or(|creator| creator == user)
+        && minutes.is_some_and(|minutes| {
+            let at = fields["created"].as_str().and_then(seconds_of);
+            at.is_none_or(|at| at + minutes * 60 >= now)
+        })
 }
 
 /// The text of a field: a string as it is, an Atlassian Document Format tree as its text nodes.
@@ -515,14 +549,26 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
             let assigned = rest.iter().any(|word| {
                 word.contains("assignee = currentUser()") && !word.contains("reporter")
             }) && script["assigned_search"].is_array();
-            let answered = match (assigned, theirs) {
+            // Those they created are the script's items of that project and those minutes, which
+            // hold no other `creator` than its `user`.
+            let created = jql.contains("creator = currentUser()");
+            let answered = match (assigned, theirs && !created) {
                 (true, _) => "assigned_search",
                 (_, true) => "mine_search",
                 _ => "search",
             };
             let mut found: Vec<Value> = match &script[answered] {
                 Value::Array(items) => items.clone(),
-                _ if theirs => Vec::new(),
+                _ if theirs && !created => Vec::new(),
+                _ if created => {
+                    let user = script["user"].as_str().unwrap_or("Casey Example");
+                    script["items"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|items| items.values().cloned())
+                        .filter(|item| created_by(jql, item, user))
+                        .collect()
+                }
                 _ => {
                     let jql = value(rest, "--jql").unwrap_or_default();
                     script["items"]

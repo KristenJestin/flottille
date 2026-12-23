@@ -644,6 +644,9 @@ pub struct Call {
     /// The daemon refused it for its input, the tool's own rule, before anything ran
     /// (`input_refused` of `agent.tool_served`).
     pub input_refused: bool,
+    /// Whether it was done is not known: a write that was cut off (`unknown` of
+    /// `agent.tool_served`). It ended as `failed`, and is not said to have.
+    pub unknown: bool,
     /// It was refused for its input and a call of the same tool then passed in the same turn: the
     /// agent got it right, so it is no failure to count.
     pub retried: bool,
@@ -949,6 +952,8 @@ pub struct Summary {
     pub failed: usize,
     /// The calls refused for their input and made again right.
     pub retried: usize,
+    /// The writes that were cut off: whether they were done is not known.
+    pub unknown: usize,
     /// How long it took, from its first step to its last; none while a step runs.
     pub ms: Option<u64>,
     /// The step running now, as the line names it.
@@ -989,6 +994,7 @@ impl Summary {
                         call.until.into_iter().for_each(&mut seen);
                         match call.state {
                             CallState::Failed if call.retried => summary.retried += 1,
+                            CallState::Failed if call.unknown => summary.unknown += 1,
                             CallState::Failed => summary.failed += 1,
                             CallState::Running => summary.running = Some(running(call)),
                             _ => {}
@@ -1125,6 +1131,7 @@ pub struct Conversation {
     pictured: HashMap<String, Vec<String>>,
     /// The calls the daemon refused for their input, by their id.
     input_refused: HashSet<String>,
+    unknown: HashSet<String>,
     /// The calls of the turn running, in order: a refusal is retried by a later one of its turn.
     turn: Vec<String>,
     /// The text of each `session_send` call, by its id, then, once held, by its request.
@@ -1257,6 +1264,7 @@ impl Conversation {
             memory_said: HashMap::new(),
             pictured: HashMap::new(),
             input_refused: HashSet::new(),
+            unknown: HashSet::new(),
             turn: Vec::new(),
             sends: HashMap::new(),
             held_sends: HashMap::new(),
@@ -1629,6 +1637,7 @@ impl Conversation {
                     cut: self.cuts.get(&text("id")).copied(),
                     pictures: self.pictured.get(&text("id")).cloned().unwrap_or_default(),
                     input_refused: self.input_refused.contains(&text("id")),
+                    unknown: self.unknown.contains(&text("id")),
                     retried: false,
                     reason: None,
                 };
@@ -1753,6 +1762,7 @@ impl Conversation {
                 };
                 let cut = data["cut"]["left_out"].as_u64();
                 let refused = data["input_refused"] == true;
+                let unknown = data["unknown"] == true;
                 let pictures: Vec<String> = data["pictures"]
                     .as_array()
                     .into_iter()
@@ -1769,6 +1779,7 @@ impl Conversation {
                 if by.is_none()
                     && cut.is_none()
                     && !refused
+                    && !unknown
                     && pictures.is_empty()
                     && memory.is_null()
                 {
@@ -1785,6 +1796,9 @@ impl Conversation {
                 }
                 if refused {
                     self.input_refused.insert(key.to_owned());
+                }
+                if unknown {
+                    self.unknown.insert(key.to_owned());
                 }
                 // The call is shown already: its step says who let it through and that its
                 // result was cut.
@@ -1804,6 +1818,7 @@ impl Conversation {
                             call.pictures = pictures;
                         }
                         call.input_refused |= refused;
+                        call.unknown |= unknown;
                         if !memory.is_null() {
                             memory_said(call, &memory);
                         }
@@ -6785,6 +6800,20 @@ mod tests {
             })
             .collect();
         (Summary::of(c.blocks(), c.times()), calls)
+    }
+
+    #[test]
+    fn a_write_whose_end_is_not_known_reads_unknown_not_failed() {
+        let mut events = ended(1, "a", "forge", None, "failed");
+        events[1].data["unknown"] = json!(true);
+
+        let (said, calls) = summed(&[events]);
+
+        assert_eq!((said.failed, said.unknown), (0, 1), "{said:?}");
+        assert!(calls[0].unknown, "{calls:?}");
+        let line = crate::session::group_line(&said, false).join(" · ");
+        assert!(line.contains("1 unknown"), "{line}");
+        assert!(!line.contains("failed"), "{line}");
     }
 
     const TWO_WORDS: &str = "refused: a title is 3 to 8 words, this one has 2";

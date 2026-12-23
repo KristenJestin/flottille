@@ -202,6 +202,12 @@ the fix is in `crates/flottille/src/tickets.rs` (`work_item`).
 reference. A ticket the tracker does not know, a call that fails or is cut, an answer that is not
 JSON: the same, with the tracker's own first line, masked. The rest of Flottille works as before.
 
+**A write that is cut is not a failure**: it is read back, and said done or not known
+([`forges.md`](forges.md), "A write cut off"). A creation is found by its title among those the
+signed-in user made since the call began. **Assumed**, as the other shapes of this page: that
+`acli`'s search takes `creator` and `created` in its JQL, and that a view with `*navigable` gives the
+work item's `created`; without it, the search's own window is what bounds it.
+
 ## When it is read
 
 **On demand**: `workspace.ticket {project, name}` (and so `flottille workspace show` and the
@@ -300,8 +306,9 @@ gate is not asked; nothing else writes a ticket for a spec.
   be as it last read it (it says "Flottille has not read ABC-8 yet"): the user chooses, as when it
   changed. A spec with no ticket creates one with its title, in the tracker's only Jira project
   (with several, the creation fails and says so); when the ticket is opened and its key cannot be
-  read, the spec says to link it with `spec link`. Any failure says why on the spec, which stays
-  Ready.
+  read, the spec says to link it with `spec link`. A creation that is cut is found by its title and
+  linked; not found, the spec says that it is not known whether the ticket was created, never that
+  none was. Any failure says why on the spec, which stays Ready.
 - **Internal.** The ticket is read, never written. The comment of where the spec departs from it
   is posted at Done only by the user (`spec.departures {post}`), on each ticket, and recorded by
   the id of the comment, as an agent's comment is: GitHub gives it, and on Jira it is bound by the
@@ -750,8 +757,8 @@ never several in turn**:
 killed on one it did. After it, the work item's status is read again, once, and compared (any case)
 with the one attempted: if it is that one, the work item `was closed`, `reopened` or `moved to` it,
 named as Jira spells it and not as the agent wrote it; if it is not, the answer is `ABC-1 was not
-moved to Done: it is in To Do`; and if it cannot be read, `the result is unknown`, asking to look at
-the work item before asking again. `nothing was written` is said only when `acli` refused (it ended
+moved to Done: it is in To Do`; and if it cannot be read, `it is not known whether ABC-1 was moved to
+Done`, asking to look at its status before asking for it again. `nothing was written` is said only when `acli` refused (it ended
 with an error of its own, with its first line) or when the status read back is the old one. When
 `acli` refuses, the statuses seen on the project's work items are said as seen, which does not say
 where the work item can move: `acli could not move ABC-1 from To Do to Blocked: …; nothing was
@@ -855,7 +862,7 @@ does (#362):
   "Sprint 42", without its assignee: …; acli did not assign it to "…": …; it exists with no
   assignee`).
 - **A creation `acli` answers without the new key** (on either path) is no success: the answer
-  says that what was done is not known, that it may have been opened, which of its sprint,
+  says that it is not known whether it was opened, which of its sprint,
   parent and assignee may not be set (in a sprint, the assignee was not set: its edit needs the
   key), and to look at the project before creating it again, with `acli`'s own words. The JSON definition has no default type (measured:
   `no value given for required property type`), so **a `sprint` without `type` is refused before

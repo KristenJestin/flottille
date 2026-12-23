@@ -614,7 +614,8 @@ repository started from: its rule's, or the `base` the workspace was made with,
   list is present and holds strategies that no method reaches. **After any error of `bkt pr
   merge`, and when it does not answer within the time of the forge's calls (30 s: `the merge did not
   answer within N s`), the pull request's page is read back before anything else is said**: when it
-  says `merged`, the answer is that it was merged. Bitbucket Cloud merges in the background (`202
+  says `merged`, the answer is that it was merged when Bitbucket had taken this merge, else that it is
+  merged and nothing more ("A write cut off"). Bitbucket Cloud merges in the background (`202
   Accepted` and a task), which `bkt` may not read (`cannot unmarshal string into Go value of type
   bbcloud.mergeTaskStatus`, v0.37.0), may stop following (`may still be running`, `completion is
   unknown`) or says is queued with exit code 0 (`Merge queued for pull request #N`, v0.43.1). After
@@ -881,6 +882,57 @@ same rules: spawned by the daemon, the repository named, its output masked, no t
 It never reaches a repository outside the agent's place, and is listed to every agent of a
 project whose repository declares a forge, in `main` as in a workspace. Until #141 it was
 `forge_read` and `forge_write`.
+
+### A write cut off
+
+One rule for **every write to a forge or a tracker** (`crates/flottille/src/cut_writes.rs`, #2354),
+through `gh`, `bkt`, `acli` or Jira's REST API: a call that gives no answer in 30 s, whose program is
+killed, or whose answer was lost on the way (HTTP 500, 502, 503 or 504, an end of file, a reset, a
+time-out the program says itself) says nothing of what it did. It is **an unknown outcome, never a failure**, and
+Flottille never sends it again by itself: it only reads.
+
+- **It is read back**, and when the thing is there the answer is the same as if the program had
+  answered, after the words `<call>: no answer in 30 s, but, read back, it is done.`:
+
+  | Write | What is read |
+  |---|---|
+  | a pull request opened | the pull requests of the branch into that base, opened since the call began |
+  | a ticket created | those the signed-in user created since, of that title (`gh issue list --author @me`; Jira: `project = "P" AND creator = currentUser() AND created >= "-1m"`, then each one's `created`) |
+  | a comment, a reply | the last comments: that text, on that line of the diff, since the call began, by the signed-in user where the forge says who they are (GitHub, Bitbucket Cloud), and none that Flottille had recorded or the same review had posted |
+  | an edit | each part that was asked (title, text, labels, people, base, draft, milestone): done when every one is as asked |
+  | a merge | the state: read back as merged, the answer is that it `is merged`, by whom when the forge says it, and what became of its branch; neither the method is said nor the merge recorded as the agent's, since the user may have merged it on the forge meanwhile |
+  | a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it; for a closing comment, whether it is there (Bitbucket Cloud: the page's `reason`) |
+  | a review | GitHub: the user's reviews since; Bitbucket: each comment, then the user's verdict on the page (Cloud) |
+  | a link, a thread resolved, a comment changed or deleted, a milestone created | the thing itself |
+
+- **Not there, or not readable**: `it is not known whether <what>: <why>; <what to look at> before
+  asking for it again`. It names what was read (`as asked: its title; not as asked: its labels`). Two
+  that match are both named, and none is chosen; one whose date cannot be read is named, never taken. A
+  write that Flottille does not read back (a
+  pipeline started, run again or stopped, a milestone changed, what goes through Jira's REST API)
+  says the same.
+- **No answer says that nothing was done unless it was read.** It is an outcome of its own
+  (`Outcome::Unknown`), whose sentence stands alone: the answer to an allowed request says `was
+  approved by the user, but how it ended is not certain: …`, never `but nothing was done`, and a call
+  answered at once has no `the call failed`. The events and the protocol keep the word released
+  clients know, `failed`, with `unknown: true` beside it.
+- **A refusal of the program stays a refusal**, said at once with its words: nothing is read back.
+  So is a call that never connected, which sent nothing. A status or a broken connection counts where
+  a program writes one, never in a name it quotes (a label called `timed out`).
+- **A command that makes several requests is read back after a refusal too** (`gh pr merge
+  --delete-branch`, `gh pr create` with reviewers or labels, a close with a comment or its branch's
+  deletion): it may be refused after the first was done. The answer says what is done and what is
+  not; when nothing is, the refusal stands.
+- **The write and its read-back take a minute at most**: 30 s for the write, 20 s for the whole
+  read-back. What was checked before it, and what follows a thing that was found (its subscription,
+  the checks it started), may take longer. A write of several steps stops at the one that was cut,
+  and says what is done and what was not asked.
+
+What dates a thing is the forge's clock, taken as the machine's to 5 s: with a clock further ahead,
+what was made is not found, and is said not known.
+
+A Bitbucket merge goes one step further ("`forge`'s writes on Bitbucket", above): one that is still
+open is followed, and its end told by a delivery.
 
 ### A workspace's base
 
@@ -1518,4 +1570,6 @@ the real one does, and is itself tested (`crates/flottille-fake-bkt/tests`).
 The timing scenarios make the fakes slow: `read_delay_ms` makes every read of the fake `bkt` (and of
 the fake `gh`) wait that long, `view_delay_ms` a view of the fake `acli`, and the fake `bkt` records
 the millisecond each call started at, so that a test sees which reads ran together without
-depending on how loaded the machine is; the time it checks has a wide margin.
+depending on how loaded the machine is; the time it checks has a wide margin. A write cut off is
+played by `cut` in the script of the three (`crates/flottille-fake-gh/src/cut.rs`): the fake does the
+write and never answers (`crates/flottille/tests/cut_writes.rs`).

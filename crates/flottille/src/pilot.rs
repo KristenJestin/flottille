@@ -358,6 +358,7 @@ fn shown(outcome: Outcome) -> (String, bool) {
         Outcome::Done(text) | Outcome::Held(text) => (text, RESULT_LIMIT, false),
         Outcome::Refused(text) | Outcome::Invalid(text) => (text, ERROR_LIMIT, true),
         Outcome::Failed(text) => (format!("the call failed: {text}"), ERROR_LIMIT, true),
+        Outcome::Unknown(text) => (text, ERROR_LIMIT, true),
     };
     (cut(&deliveries::escape(&text), limit), error)
 }

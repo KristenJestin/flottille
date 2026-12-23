@@ -4300,7 +4300,8 @@ impl Store {
     }
 
     /// Stores the answer of a decided request as the `approval` delivery of the agent that asked,
-    /// with its `approval.settled` event; `None` when it was stored already.
+    /// with its `approval.settled` event; `None` when it was stored already. An `outcome` of
+    /// `unknown` is said as `failed` with `unknown: true` beside it.
     pub fn settle(
         &mut self,
         request: &Request,
@@ -4324,13 +4325,14 @@ impl Store {
         if stored == 0 {
             return Ok(None);
         }
-        let event = append_agent_event(
-            &transaction,
-            &request.agent,
-            "approval.settled",
-            json!({"number": request.number, "agent": request.agent, "outcome": outcome,
-                "delivery": id}),
-        )?;
+        // The word released clients know, and beside it that nobody knows whether it was done.
+        let unknown = outcome == "unknown";
+        let mut data = json!({"number": request.number, "agent": request.agent,
+            "outcome": if unknown { "failed" } else { outcome }, "delivery": id});
+        if unknown {
+            data["unknown"] = true.into();
+        }
+        let event = append_agent_event(&transaction, &request.agent, "approval.settled", data)?;
         transaction.commit()?;
         Ok(Some(event))
     }
@@ -4417,6 +4419,26 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(Some(event))
+    }
+
+    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
+    /// agent reads. `false` when one of its id was stored already.
+    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
+        let taken = self.connection.execute(
+            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
+             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
+            params![id, agent, command, now_ms()],
+        )?;
+        Ok(taken > 0)
+    }
+
+    /// Gives `id` back: its command was refused, and nothing was done.
+    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
+            params![id, agent],
+        )?;
+        Ok(())
     }
 
     /// The agent's deliveries in one state, oldest first.
