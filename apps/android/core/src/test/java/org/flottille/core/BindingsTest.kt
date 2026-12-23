@@ -91,6 +91,21 @@ class BindingsTest {
     }
 
     @Test
+    fun a_time_between_messages_reads_as_the_window_s() {
+        val zone = java.time.ZoneId.of("Europe/Paris")
+        fun at(text: String) = java.time.LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
+        fun said(before: String, at: String, twelve: Boolean = false) =
+            FlottilleCore.timeBetween(at(before), at(at), at("2026-12-23T20:00"), zone, twelve)
+        assertEquals("09:12", said("2026-12-23T08:42", "2026-12-23T09:12"))
+        assertNull(said("2026-12-23T08:43", "2026-12-23T09:12"))
+        assertEquals("00:02", said("2026-12-22T23:58", "2026-12-23T00:02"))
+        assertEquals("Yesterday 18:40", said("2026-12-22T12:00", "2026-12-22T18:40"))
+        assertEquals("Yesterday 6:40 PM", said("2026-12-22T12:00", "2026-12-22T18:40", twelve = true))
+        // Before the clocks went back: each instant has its own offset.
+        assertEquals("24 October 14:05", said("2026-10-24T12:00", "2026-10-24T14:05"))
+    }
+
+    @Test
     fun a_panic_kept_is_read_once_at_the_next_start() {
         val folder = folder()
         assertNull(FlottilleCore.lastPanic(folder))

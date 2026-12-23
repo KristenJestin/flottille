@@ -31,9 +31,9 @@ pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepositor
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
     ArgumentView, AskOption, AskQuestion, AskView, BotView, ChildView, ConversationView,
-    DismissedView, Entry, FileLink, ListedProjectView, LossView, MachineView, MemberView,
-    NoticeView, ProjectView, RequestView, RunView, SessionView, SubjectView, TaskSessionView,
-    TaskView, ViewState, WorkspaceView,
+    DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView, MachineView,
+    MemberView, NoticeView, ProjectView, RequestView, RunView, SessionView, SubjectView,
+    TaskSessionView, TaskView, ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.
@@ -85,4 +85,24 @@ pub(crate) fn hello() -> flottille_link::Hello {
 #[uniffi::export]
 pub fn address_is_local(url: String) -> bool {
     flottille_protocol::address::is_local(&url)
+}
+
+/// An instant as the phone's clock reads it.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct Moment {
+    /// Milliseconds since the epoch.
+    pub ms: u64,
+    /// How far east of UTC the clock is at that instant, in seconds.
+    pub offset: i32,
+}
+
+/// The time that stands over a message of a bot's page said at `at`, the one before it said at
+/// `before`, read at `now`: `None` when they are close. The window's rule and its words.
+#[uniffi::export]
+pub fn time_between(before: Moment, at: Moment, now: Moment, twelve: bool) -> Option<String> {
+    let moment = |moment: Moment| flottille_protocol::message_times::Moment {
+        ms: moment.ms,
+        offset: moment.offset.into(),
+    };
+    flottille_protocol::message_times::between(moment(before), moment(at), moment(now), twelve)
 }

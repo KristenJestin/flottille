@@ -6,9 +6,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use flottille_core::question;
-use flottille_protocol::Event;
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::work::{self, Row};
+use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
 
 use crate::runs::CommandRow;
@@ -2799,12 +2799,8 @@ impl Conversation {
             // says how many, what it was given folded under it (`docs/memory.md`, "In the
             // window").
             (MEMORY_KIND, _) => {
-                let given = digest_given(&body);
-                let lines = given.lines().filter(|line| line.starts_with("- ")).count();
-                let said = match lines {
-                    1 => "Memory: 1 line".to_owned(),
-                    lines => format!("Memory: {lines} lines"),
-                };
+                let given = memory_given::inside(&body);
+                let said = memory_given::counted(&given);
                 Block::Notice {
                     kind: MEMORY_KIND.into(),
                     text: format!("{said}\n\n{given}"),
@@ -3078,21 +3074,6 @@ pub const WOKEN_BY_KIND: &str = "woken by";
 /// The kind of the digest of the memory a root is given (the daemon's `memory::digest::KIND`): a
 /// notice that folds what it was given under `Memory: 6 lines`.
 pub const MEMORY_KIND: &str = work::MEMORY;
-
-/// What a digest gave the agent, as the user reads it: inside its framing, unescaped.
-fn digest_given(body: &str) -> String {
-    let inner = body
-        .split_once('>')
-        .filter(|(open, _)| open.trim_start().starts_with("<flottille_memory"))
-        .map_or(body, |(_, rest)| rest);
-    inner
-        .trim()
-        .trim_end_matches("</flottille_memory>")
-        .trim()
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
 
 /// The kind of the line that says a session was started for the user, before its title.
 pub const STARTED_SESSION_KIND: &str = "started the session";
