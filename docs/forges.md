@@ -205,7 +205,7 @@ itself (`gh pr view <n> -R github.com/owner/name --json …`):
   run with no start (queued) is placed by the listing alone, the latest when listed after the
   other. A check is `pending` only when that run is queued or runs, and a cancelled run that is
   the latest still fails. `forge` `show`, `forge` `merge` and the items read the checks through
-  that one rule; `forge` `checks` runs again the latest run of each workflow of the
+  that one rule; `forge` `rerun` runs again the latest run of each workflow of the
   head (`gh run list … --json …,createdAt`) when it failed, and refuses when none did;
 - its comments (their number; `forge` `show` gives their text, and the reviews');
 - whose review is asked (`reviewRequests`: a person's login, a team's name), which the rounds of
@@ -375,9 +375,9 @@ make `forge show` fast, neither of which changes what is read or how a failure i
 - **What was read is given again for 30 s.** The daemon keeps the last pull request `forge show`
   read, by its forge and its number, and the next `forge show` of it (with or without `number`:
   the one without keeps what it read too) is answered from it without a call, saying so (`(as read
-  12 s ago; "fresh": true reads it again)`). `fresh: true` and `detail: full` read it again and keep
-  what they read. A read that fails is never kept. Any write through Flottille (`forge create`,
-  `comment`, `edit`, `merge`, `checks`, `close`, `reopen`, a pipeline's `run`, `stop` or `step`)
+  12 s ago; "fresh": true reads it again)`). `fresh: true`, `detail: full` and `forge checks` read
+  it again and keep what they read. A read that fails is never kept. Any write through Flottille (`forge create`,
+  `comment`, `edit`, `merge`, `rerun`, `close`, `reopen`, a pipeline's `run`, `stop` or `step`)
   drops everything kept, and a read that began before the write does not put back what it read.
   Time is the daemon's clock (`FLOTTILLE_TEST_CLOCK`, as everywhere).
 
@@ -544,12 +544,12 @@ server (nothing here calls Bitbucket). Files are the repository's, lines those o
   pipeline on the head while another build of it has statuses there, so a green #603 stands when
   #606 of the same pipeline was stopped, and a failed one stands too. A stopped build that is the
   only one says `stopped`, and the merge is refused saying `its checks were stopped (…): run them
-  again with forge checks`. Bitbucket Data Center has no pipelines: its statuses are read as `bkt`
+  again with forge rerun`. Bitbucket Data Center has no pipelines: its statuses are read as `bkt`
   gives them, a `STOPPED` one being `stopped`. **Open**: whether Bitbucket's own merge checks
   count a `STOPPED` status against the merge is not known without a real Bitbucket; Flottille
   refuses on it either way, which tells the agent to run the pipeline again.
 - **Flottille's own rerun is a branch run.** `bkt` has no way to start a pull request's pipeline:
-  `forge` `checks` runs the branch with `--selector-type pull-requests`, which Bitbucket records as
+  `forge` `rerun` runs the branch with `--selector-type pull-requests`, which Bitbucket records as
   a branch run (`pipeline_ref_target`) of the pull requests' definition. It has no `BITBUCKET_PR_*`
   variable and no merge with the destination, so it does not test what a real pull request
   pipeline tests. It is kept as the replacement of the pull request's failed run (it replaces the
@@ -631,7 +631,7 @@ repository started from: its rule's, or the `base` the workspace was made with,
   request fails, runs or was stopped, or while the review is `changes requested`
   (Data Center: a reviewer's `NEEDS_WORK` in the list; Cloud: a participant's `changes_requested`
   on the pull request's own page, read with `bkt api`), unless the user waives it.
-- `checks`: **Cloud only**; `bkt` has no re-run of one pipeline, only `pipeline run`, which starts
+- `rerun`: **Cloud only**; `bkt` has no re-run of one pipeline, only `pipeline run`, which starts
   one again. The newest 50 pipelines of the repository are read from the API (`sort=-created_on`,
   see the table), and the branch's are the ones whose `target.ref_name` is the branch (pushed) or
   whose `target.source` is (a pull request's). It is done when the newest of them (the highest
@@ -970,8 +970,8 @@ An agent asked to "run the CI for the tests" runs it itself: `forge` lists what 
 the recent runs, a run's steps and a step's log, runs **any pipeline of any branch** of the place's
 repositories with **any variables**, stops a run and acts on one of its steps. There is no list of
 allowed pipelines in Flottille: a deploy pipeline is run like the others, and the gate decides as
-for every forge write (Full runs it, Ask holds it for the user, Auto asks the judge). `checks`
-(re-run the failed) stays as it is. The repository is one of the place's, its declared forge
+for every forge write (Full runs it, Ask holds it for the user, Auto asks the judge). `rerun`
+(the failed jobs again; `checks` until 0.7.3) stays as it is. The repository is one of the place's, its declared forge
 checked against its remote, as for `comment` and `edit`. The branch is the one named (`branch`,
 which git must take for a branch's name), else the one the workspace's repository is on now, else,
 in `main`, the one the project's checkout is on. A `run` that names no branch has it worked out
@@ -992,14 +992,14 @@ pipeline view <run> --json`, `pipeline.target.ref_name`; GitHub `gh run view <ru
 headBranch`): a run on another branch than the one asked is **stopped** (as `stop` does) and
 answered as a failure naming both branches, and is not followed; a read that fails or names no
 branch does not fail the run, the answer says it could not be read back. (4) `runs` says each
-run's branch, `run_view` the run's, and the delivery that wakes the agent at a run's end names it
+run's branch and commit (`on fix/login at 1a2b3c4`), `run_view` the run's, and the delivery that wakes the agent at a run's end names it
 (`run #43 of api (custom: nightly on fix/login)`).
 
 | Action | GitHub (`gh`) | Bitbucket Cloud (`bkt`) |
 |---|---|---|
 | `pipelines {repository?, branch?}` (read) | the workflows of `.github/workflows/` that accept `workflow_dispatch`: name, file, inputs (required, type, options, default, description) | the pipelines of `bitbucket-pipelines.yml`: `default`, each of `branches`, `tags` and `pull-requests` by its pattern, each `custom` by its name with the variables it declares (default, allowed values, description) |
-| `runs {repository?, branch?}` (read) | `gh run list -R … [--branch <b>] --limit 20 --json databaseId,workflowName,status,conclusion,event,headBranch,createdAt,startedAt,updatedAt,url` | `bkt api /repositories/W/R/pipelines/ --param pagelen=50 --param sort=-created_on [--param target.ref_name=<b>]`, the API giving the branch's runs (the newest 50 of the branch, so a quiet branch's older runs are found): `build_number`, the selector, `state`, `trigger.name`, `created_on`, `duration_in_seconds` |
-| `run_view {repository?, run}` (read) | `gh run view <run> -R … --json databaseId,workflowName,status,conclusion,headBranch,url,jobs` | `bkt pipeline view <run> --json`: `steps[]` (`name`, `uuid`, `state.name`, `state.result.name`) |
+| `runs {repository?, branch?}` (read) | `gh run list -R … [--branch <b>] --limit 20 --json databaseId,workflowName,status,conclusion,event,headBranch,headSha,createdAt,startedAt,updatedAt,url` | `bkt api /repositories/W/R/pipelines/ --param pagelen=50 --param sort=-created_on [--param target.ref_name=<b>]`, the API giving the branch's runs (the newest 50 of the branch, so a quiet branch's older runs are found): `build_number`, the selector, `state`, `target.commit.hash`, `trigger.name`, `created_on`, `duration_in_seconds` |
+| `run_view {repository?, run}` (read) | `gh run view <run> -R … --json databaseId,workflowName,status,conclusion,headBranch,headSha,url,jobs` | `bkt pipeline view <run> --json`: `steps[]` (`name`, `uuid`, `state.name`, `state.result.name`); the branch and the commit, which `bkt` leaves out, from `bkt api …/pipelines/{uuid}` |
 | `run_logs {repository?, run, step}` (read) | `gh run view --job <id> -R … --log`, the job found by its name or id among the run's | `bkt pipeline logs <run> --step <uuid>`, the step found by its name or uuid |
 | `run {repository?, pipeline, branch?, variables?, follow?}` (write) | `gh workflow run <file> -R … --ref <b> -f k=v…`; the answer is the run's link when `gh` prints it | without variables `bkt pipeline run --ref <b> [--selector-type <t> --selector-pattern <p>]`, the run's number read by its uuid (`bkt api …/pipelines/{uuid}`) when it prints no `#N`; with variables the REST call through `bkt api` (table above); the answer is the run's number and link |
 | `follow_run {repository?, run}` (read) | `gh run view <run> -R … --json status,conclusion,startedAt,updatedAt,jobs,workflowName,headBranch,url` | `bkt pipeline view <run> --json` ("Following a run") |
@@ -1390,11 +1390,11 @@ that was stopped or timed out):
   "Rerun failed steps" is not in the public API), so both its calls say `the whole pipeline:
   Bitbucket cannot run one step again`. On **Bitbucket Cloud** the call fits the pipeline that
   failed, read from the build's own `target`, and is named only when its state says it failed
-  (`FAILED` or `ERROR`: `checks` refuses a pipeline that did not): a **pull request's** pipeline
-  (`pipeline_pullrequest_target`, or the `pull-requests` selector) is `forge {"action": "checks",
+  (`FAILED` or `ERROR`: `rerun` refuses a pipeline that did not): a **pull request's** pipeline
+  (`pipeline_pullrequest_target`, or the `pull-requests` selector) is `forge {"action": "rerun",
   "repository": "api"}`; a **branch's or a custom** pipeline is `forge {"action": "run",
   "repository": "api", "pipeline": "<its selector as `forge pipelines` names it: default, custom:
-  <name>, branches: <pattern>>", "branch": "<its ref_name>"}`, `checks` being the wrong call for it
+  <name>, branches: <pattern>>", "branch": "<its ref_name>"}`, `rerun` being the wrong call for it
   (it runs the pull request's definition). A **tag's** pipeline, or one whose selector `run`
   refuses, gets none: `bkt pipeline run` starts a branch run. `forge` `step` is refused there
   ("The CI family"). On **GitHub** it is

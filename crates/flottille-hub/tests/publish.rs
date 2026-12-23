@@ -527,7 +527,7 @@ fn the_release_carries_the_hub_archives_and_its_image_is_pushed_by_a_job_that_ru
     );
     assert!(!image.contains("ghcr.io/KristenJestin") && !image.contains("ghcr.io/kristenjestin"));
     // The release's own tag, and `latest` when its release is the latest; no alpha is pushed.
-    assert!(image.contains("isLatest"), "{image}");
+    assert!(image.contains("/releases/latest"), "{image}");
     assert!(
         image.contains("\"$CHANNEL\" != alpha")
             || image.contains("needs.build.outputs.channel != 'alpha'"),

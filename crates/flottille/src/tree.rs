@@ -1210,6 +1210,8 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             dropped = format!(" {why}.");
         }
     }
+    // Written to for another bot, it is bound as one started for it.
+    crate::bot_talk::lend(daemon, &caller.id, &child.id).map_err(failed)?;
     deliveries::deliver_message(
         daemon,
         &child.id,
@@ -1293,7 +1295,11 @@ pub fn session_of(
         }
         Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
             return Err(refused(format!(
-                "refused: {id} is a bot, not a session: only the user writes to a bot"
+                "refused: {id} is a bot, not a session: {}",
+                match crate::bots::is_bot(daemon, &caller.id) {
+                    true => "bot_send writes to a bot",
+                    false => "only the user writes to a bot",
+                }
             )));
         }
         Some(agent)
@@ -4324,6 +4330,28 @@ pub fn answers(delivery: &approval::Delivery, seq: u64, at: u64) -> bool {
         (None, Seen::Unknown) => false,
         (None, Seen::Before) => delivery.kind == approval::USER && delivery.created_at > at,
     }
+}
+
+/// Whether a question of the root's that `message` answers waits for its answer, now that the
+/// message was taken back.
+pub fn waits_without(
+    store: &Store,
+    id: &str,
+    message: &approval::Delivery,
+) -> flottille_core::Result<bool> {
+    for to in ["user", "pilot"] {
+        let open = unanswered_in(store, id, to, &[])?;
+        if open.iter().any(|question| answers_one(message, question)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`answers`], of a question as [`unanswered`] gives it.
+pub fn answers_one(delivery: &approval::Delivery, question: &Value) -> bool {
+    let of = |key: &str| question[key].as_u64().unwrap_or_default();
+    answers(delivery, of("seq"), of("at"))
 }
 
 /// [`unanswered_to`], as if the deliveries `without` had not been taken.

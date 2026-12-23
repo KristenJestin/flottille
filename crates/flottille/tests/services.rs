@@ -1682,6 +1682,23 @@ fn a_task_s_agent_is_told_when_a_service_it_needs_stops() {
 }
 
 #[test]
+fn a_service_goes_on_when_the_run_that_started_it_is_stopped() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &[]);
+    serving_api(&user, &["db"]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "full");
+    let run = run_of(&done(mcp.call("run", json!({"task": "api"}))));
+    let address = address(&user, "db");
+
+    done(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+
+    assert!(answers(&address), "the service was ended with the run");
+    assert_eq!(service_runs(&user, "db"), 1);
+}
+
+#[test]
 fn an_outside_service_that_stops_answering_is_said_to_what_needs_it() {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_FOLLOW_MS", "200");
     let (mut outside, address) = by_hand();

@@ -723,6 +723,25 @@ session, and it is never given back to that bot. `line` is the one line the wind
 draws: `Ada leads this session now, for its task "Fix the login": its reports and questions go to
 Ada.`, `Ada no longer leads this session: it is the user's again.`
 
+### `bot.talked`
+
+A message between two bots (`docs/bots.md`, "Bots between them"), an event of the conversation of
+each, on its machine: `{"message", "exchange", "starter", "pair", "n", "since_progress", "since_user", "writer", "from",
+"to", "text", "with", "line"}`, with `writer_mode` in the reader's and `waits` in the writer's. `message` is its id; `exchange` the exchange's, `starter` the id of the bot that started it,
+`pair` its name and the other's, `n` the message's place in it, from 1; `from` and `to` the names of
+who wrote it and to whom, `text` masked; `with` the id of the other bot. `line` is what the exchange is
+folded to, as of this message: `Ada → Grace · 3 messages`. `since_progress` and `since_user` are the
+counts that stop it, `writer` the id of who wrote it, `writer_mode` the mode it wrote in, `waits` true
+when the reader's machine was off. A client shows the messages of one
+`exchange` as one line, that of the greatest `n`, with the whole under it, in the order of `n`: two
+events may come in another order. Never quiet, and it rings nothing.
+
+### `bot.talk_settled`
+
+A `bot.talked` that waited for another machine left, in its writer's conversation: `{"exchange",
+"message", "taken"}`, `taken` false when it never reaches its reader (refused there, dropped after 30
+days, its writer removed or set apart).
+
 ### `bot.created_by`
 
 An event of the conversation of a bot another bot created (`docs/bots.md`, "The bots it

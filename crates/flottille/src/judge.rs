@@ -304,7 +304,8 @@ pub fn mode(daemon: &Daemon, agent: &str) -> GateMode {
         .read(|store| store.agent(&root))
         .ok()
         .flatten()
-        .map(|agent| agent.gate_mode)
+        // A bot in a turn another bot's message is in: the stricter of the two.
+        .map(|root| crate::bot_talk::mode(daemon, agent, &root))
         // An agent that cannot be read is judged by nobody.
         .unwrap_or(GateMode::Ask)
 }
@@ -782,12 +783,12 @@ fn session_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<(String,
         .read(|store| store.last_deliveries(&root, 32))
         .unwrap_or_default()
         .into_iter()
-        .filter(|delivery| delivery.kind == "session")
+        .filter(|delivery| matches!(delivery.kind.as_str(), "session" | crate::bot_talk::KIND))
         .take(MESSAGES)
         .map(|delivery| {
             let by = delivery
                 .id
-                .strip_prefix("session-")
+                .strip_prefix(&format!("{}-", delivery.kind))
                 .and_then(|rest| rest.split_once('-'))
                 .map_or("unknown", |(by, _)| by)
                 .to_owned();

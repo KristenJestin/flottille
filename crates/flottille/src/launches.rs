@@ -257,7 +257,7 @@ pub async fn launch(
                 actioned(&error.to_string(), machine, &asked.provider)
             ))
         })?;
-    let record = Launch {
+    let mut record = Launch {
         way: "out".into(),
         machine: hex(key.as_bytes()),
         launch: launch.clone(),
@@ -272,6 +272,11 @@ pub async fn launch(
         asked: serde_json::to_value(&message).unwrap_or_default(),
         at: now_ms(),
     };
+    // One started for another bot keeps its bound, whatever the mode of its tree becomes, and found
+    // again too.
+    if let Some(bound) = crate::bot_talk::bound(daemon, &caller.id) {
+        record.asked["lent"] = json!(bound);
+    }
     // Kept before the code goes, so that a child counts in the cap here from now on, and that what
     // became of it is asked whatever is cut or restarted.
     let sending = crate::across::launch_kept(daemon, &record, machine).map_err(refused)?;

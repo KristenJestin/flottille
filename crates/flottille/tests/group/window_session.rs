@@ -31,6 +31,8 @@ mod window_bot_no_queue;
 mod window_bot_questions;
 #[path = "../window_bot_rail.rs"]
 mod window_bot_rail;
+#[path = "../window_bot_talk.rs"]
+mod window_bot_talk;
 #[path = "../window_bot_tasks.rs"]
 mod window_bot_tasks;
 #[path = "../window_bot_tell.rs"]

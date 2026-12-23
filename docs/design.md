@@ -805,8 +805,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   ask), in every mode the session is switched to, Full included, whatever the prompt says; reads
   go through as usual (the files, the tracker's and the forge's reads, a `GET` with no header
   and no vault entry). It is checked before the call's class and before anything is read for the
-  call, against a list of what reads, each action checked against its code (`forge checks`
-  reruns failed runs: it is a write): a tool or an action it does not list is a write. The session
+  call, against a list of what reads, each action checked against its code (`forge rerun`
+  starts failed runs again: it is a write): a tool or an action it does not list is a write. The session
   is marked read only on its own row when the run starts, and so is any child it makes: removing
   the routine or its runs never lifts it. This is what makes "change nothing in the tracker"
   true. **Ask** or **Auto**: the gate
@@ -2116,7 +2116,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
   this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
   giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
-  message of the conversation, where they were. Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
+  message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the

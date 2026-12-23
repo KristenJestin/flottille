@@ -33,7 +33,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 20] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 21] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -54,6 +54,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 20] = [
     crate::bots::NOTEBOOK_KIND,
     crate::across::ANSWERED_LATE,
     crate::bot_sessions::PILOT_KIND,
+    crate::bot_talk::KIND,
 ];
 
 const MARK: &str = "[flottille:";
@@ -653,9 +654,22 @@ fn not_waiting(daemon: &Daemon, agent: &str, id: &str) -> Failure {
 /// Takes back a message the user wrote to the root while it still waits: the root never reads it.
 /// Checked and written in one transaction, so one the root took first is refused ("already read by
 /// the agent") and left as it was. Its text, and its pictures when `images`, come back, so that the
-/// user can change it and send it again; its picture files go either way.
+/// user can change it and send it again; its picture files go either way. A question it had
+/// answered, before a turn that failed gave it back, waits again.
 pub fn withdraw(daemon: &Daemon, agent: &str, id: &str, images: bool) -> Result<Value, Failure> {
-    let taken = daemon.write(|store| store.withdraw(agent, id))?;
+    let taken = daemon.write(|store| {
+        let (taken, event) = store.withdraw(agent, id)?;
+        if let Some(message) = &taken
+            && crate::tree::waits_without(store, agent, message)?
+        {
+            let change = AgentChange {
+                waiting_on_answer: Some(true),
+                ..AgentChange::default()
+            };
+            store.change_agent(agent, change, None)?;
+        }
+        Ok((taken, event))
+    })?;
     let Some(delivery) = taken else {
         return Err(not_waiting(daemon, agent, id));
     };
@@ -710,11 +724,13 @@ fn discard_pasted(paths: &Paths, agent: &str, text: &str) {
 
 /// How a message of the user's to `agent` is delivered: between its turns, as a session's waits
 /// for its step to end; a bot's in a step is taken at once, the step cut as Send now cuts it
-/// (#2118, `docs/bots.md`). Never while it files its memory or hands its conversation over, which
+/// (#2118, `docs/bots.md`). Never in a turn judged in another bot's stricter mode: what that bot
+/// asked would go on in the user's turn, in the bot's own mode. Never while it files its memory or hands its conversation over, which
 /// a cut would undo: the message waits for that, read first after it.
 pub fn user_urgency(daemon: &Daemon, agent: &Agent) -> &'static str {
     let at_once = agent.state == AgentState::Working
         && crate::bots::is_bot(daemon, &agent.id)
+        && crate::judge::mode(daemon, &agent.id) == agent.gate_mode
         && !crate::compaction::holding(daemon, &agent.id)
         && !crate::compaction::handing(daemon, &agent.id)
         && !crate::compaction::bot::remembering(daemon, &agent.id);
@@ -786,28 +802,64 @@ impl Prompt {
 /// The agent's queued deliveries as one prompt, taken: those that start a session first, then the
 /// others in their order. `None` when there is none, or the agent has ended.
 pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
-    take(daemon, agent, &[], None)
+    take(daemon, agent, None, None)
 }
 
-/// What waits for the agent, taken as `pump` does to join a prompt it took already, whose
-/// `images` count in the budget of the one prompt they make; only the deliveries of `kind` when
+/// What waits for the agent, taken as `pump` does to join `joined`, a prompt it took already, whose
+/// images count in the budget of the one prompt they make; only the deliveries of `kind` when
 /// given. The prompt taken already says whether the turn is quiet: what joins it never makes it
 /// so.
 pub fn pump_joining(
     daemon: &Daemon,
     agent: &str,
-    images: &[String],
+    joined: Option<&Prompt>,
     kind: Option<&str>,
 ) -> Option<Prompt> {
     let quiet = crate::compaction::bot::is_quiet(daemon, agent);
-    let taken = take(daemon, agent, images, kind);
+    let taken = take(daemon, agent, joined, kind);
     if !quiet {
         crate::compaction::bot::not_quiet(daemon, agent);
     }
     taken
 }
 
-fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> Option<Prompt> {
+/// What may be read with another bot's message: what Flottille says of the session itself, which asks
+/// nothing.
+const BESIDE_A_BOT_S: [&str; 6] = [
+    "instructions",
+    crate::memory::digest::KIND,
+    "resume",
+    "mode",
+    "tools",
+    crate::bots::NOTEBOOK_KIND,
+];
+
+/// Keeps in `queued` what one prompt of a bot may hold, joined to one that took `joined` or not
+/// (`docs/bots.md`, "Bots between them"): another bot's message is a turn of its own, after all that
+/// waits, so that its bound never falls on the user's work nor on another's.
+fn apart(queued: &mut Vec<Delivery>, joined: Option<&Prompt>) {
+    let talks = |d: &Delivery| d.kind == crate::bot_talk::KIND;
+    let beside = |d: &Delivery| BESIDE_A_BOT_S.contains(&d.kind.as_str());
+    if let Some(joined) = joined {
+        // What joins a prompt already taken never brings one, nor anything of another's to one.
+        let one = joined
+            .deliveries
+            .iter()
+            .any(|id| crate::bot_talk::is_one(id));
+        queued.retain(|d| !talks(d) && (!one || beside(d)));
+    } else if queued.iter().any(|d| !talks(d) && !beside(d)) {
+        queued.retain(|d| !talks(d));
+    } else if let Some(first) = queued.iter().find(|d| talks(d)).map(|d| d.id.clone()) {
+        queued.retain(|d| !talks(d) || d.id == first);
+    }
+}
+
+fn take(
+    daemon: &Daemon,
+    agent: &str,
+    joined: Option<&Prompt>,
+    kind: Option<&str>,
+) -> Option<Prompt> {
     // Its conversation is being summarised: what comes waits for the new session.
     if crate::compaction::holding(daemon, agent) {
         return None;
@@ -861,7 +913,11 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     if !user_first && queued.iter().any(|d| d.urgency == approval::REDIRECT) {
         queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
+    if user_first {
+        apart(&mut queued, joined);
+    }
     daemon.notes.unpin(agent);
+    let before = joined.map_or(&[][..], |joined| &joined.images);
     queued.truncate(fitting_images(daemon, agent, before, &queued));
     if kind.is_none() {
         let told = still_waits(daemon, &found, &queued);

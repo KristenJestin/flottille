@@ -362,6 +362,7 @@ fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
         .and_then(|pilot| crate::bot_sessions::bot_named(daemon, &pilot))
         .is_some_and(|pilot| pilot.trim().eq_ignore_ascii_case(bot.trim()));
     let answer = match led {
+        _ if crate::bots::is_bot(daemon, &caller.id) => "bot_send writes to it.".to_owned(),
         true => format!(
             "{bot} leads this session: report your result with report, ask what you need with \
              ask; each wakes {bot}."

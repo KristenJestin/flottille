@@ -12,6 +12,7 @@ use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::attached;
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
+use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
 use flottille_protocol::work::{self, Row};
 
@@ -855,6 +856,7 @@ impl View {
         self.parents.retain(|(of, _), _| of != machine);
         self.requests.retain(|(of, _), _| of != machine);
         self.asks.retain(|(of, _), _| of != machine);
+        self.answered.retain(|(of, _), _| of != machine);
         if self.followed.as_ref().is_some_and(|f| f.machine == machine) {
             self.followed = None;
         }
@@ -1446,6 +1448,8 @@ impl View {
                         self.answered.insert(key, ask);
                     }
                 }
+                // The agent took the answers: a turn that fails gives them back, and they may be
+                // taken back then.
                 None => self
                     .asks
                     .retain(|(at, _), ask| at != machine || ask.agent != agent),
@@ -1475,7 +1479,13 @@ impl View {
             "agent.ended" | "agent.failed" => Some("ended"),
             _ => None,
         };
-        if matches!(name, "agent.ended" | "agent.failed") {
+        // None of its questions waits any more, answered or not.
+        let closed = match name {
+            "agent.ended" | "agent.failed" | "agent.resumed" => true,
+            "agent.replaced" => data["questions_kept"] != true,
+            _ => false,
+        };
+        if closed {
             for asks in [&mut self.asks, &mut self.answered] {
                 asks.retain(|(at, _), ask| at != machine || ask.agent != agent);
             }
@@ -2218,8 +2228,45 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The exchanges between bots, each with the entry that says it.
+    let mut talks: HashMap<String, (usize, Talk)> = HashMap::new();
     for event in events {
         let data = &event["data"];
+        // One that waited for another machine left.
+        if event["name"] == talk::SETTLED {
+            if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
+                talk.settle(data);
+                entries[*at].summary = talk.line();
+                entries[*at].text = talk.whole();
+            }
+            continue;
+        }
+        // A message between this bot and another: its exchange is one line, the whole of it under
+        // it, which grows where it is.
+        if event["name"] == talk::TALKED {
+            let (at, talk) = talks
+                .entry(talk::exchange(data).to_owned())
+                .or_insert_with(|| (entries.len(), Talk::default()));
+            talk.add(data);
+            if *at == entries.len() {
+                entries.push(Entry {
+                    seq: event["seq"].as_u64().unwrap_or_default(),
+                    kind: "delivery".into(),
+                    text: String::new(),
+                    images: Vec::new(),
+                    link: String::new(),
+                    delivery: work::TALK.into(),
+                    summary: String::new(),
+                    files: Vec::new(),
+                    task: 0,
+                    work: false,
+                });
+                message = None;
+            }
+            entries[*at].summary = talk.line();
+            entries[*at].text = talk.whole();
+            continue;
+        }
         if event["name"] == "agent.prompted" {
             entries.extend(delivered(event, child, children));
             message = None;
@@ -2367,7 +2414,8 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
         .collect();
     let mut out = Vec::new();
     for (at, (kind, body)) in found.into_iter().enumerate() {
-        if replays(at) {
+        // Another bot's message is in its exchange's line (`bot.talked`).
+        if replays(at) || kind == "bot" {
             continue;
         }
         let entry = |kind: &str, text: String, delivery: &str, summary: String| Entry {
@@ -3934,6 +3982,88 @@ mod tests {
         assert!(say("delivery.withdrawn", back).is_empty());
     }
 
+    /// The asks shown after an ask answered from its card, `then`, and its answer taken back.
+    fn asks_once_taken_back(then: impl Fn(&mut View)) -> Vec<u64> {
+        let mut view = View::default();
+        say(
+            &mut view,
+            "agent.asked",
+            serde_json::json!({"agent": "a1", "to": "user", "question": "Ship?"}),
+        );
+        say(
+            &mut view,
+            "agent.answered",
+            serde_json::json!({"agent": "a1", "asked": 3, "answers": [{"text": "Yes"}]}),
+        );
+        then(&mut view);
+        say(
+            &mut view,
+            "delivery.withdrawn",
+            serde_json::json!({"agent": "a1", "deliveries": ["answer-3-a"]}),
+        );
+        view.state().asks.iter().map(|ask| ask.asked).collect()
+    }
+
+    fn say(view: &mut View, name: &str, data: Value) {
+        view.apply(
+            "server",
+            &serde_json::json!({"name": name, "seq": 3, "at": 1, "data": data}),
+        );
+    }
+
+    #[test]
+    fn an_answer_taken_back_after_a_replacement_or_a_resume_brings_no_question_back() {
+        for why in ["replaced", "resumed"] {
+            let asks = asks_once_taken_back(|view| {
+                say(
+                    view,
+                    &format!("agent.{why}"),
+                    serde_json::json!({"agent": "a1"}),
+                );
+                say(
+                    view,
+                    "agent.answered",
+                    serde_json::json!({"agent": "a1", "why": why}),
+                );
+            });
+            assert!(asks.is_empty(), "{why}: {asks:?}");
+        }
+        // A session replaced once its agent took the answer says nothing more of its questions.
+        let asks = asks_once_taken_back(|view| {
+            say(view, "agent.replaced", serde_json::json!({"agent": "a1"}));
+        });
+        assert!(asks.is_empty(), "{asks:?}");
+        // A bot's compaction keeps its questions, and another session's replacement is not its.
+        let asks = asks_once_taken_back(|view| {
+            say(
+                view,
+                "agent.replaced",
+                serde_json::json!({"agent": "a1", "questions_kept": true}),
+            );
+            say(view, "agent.replaced", serde_json::json!({"agent": "b1"}));
+        });
+        assert_eq!(asks, [3]);
+    }
+
+    #[test]
+    fn an_answer_taken_back_after_its_machine_was_forgotten_brings_no_question_back() {
+        let asks = asks_once_taken_back(|view| view.forget("server"));
+        assert!(asks.is_empty(), "{asks:?}");
+    }
+
+    #[test]
+    fn an_answer_taken_then_given_back_and_taken_back_brings_its_question_back() {
+        let asks = asks_once_taken_back(|view| {
+            say(
+                view,
+                "agent.answered",
+                serde_json::json!({"agent": "a1", "answered": [
+                    {"agent": "a1", "asked": 3, "why": "taken"}]}),
+            );
+        });
+        assert_eq!(asks, [3]);
+    }
+
     /// A view linked to `server` and `laptop`, as the members and the links say them.
     fn linked_to(names: &[&str]) -> View {
         let mut view = View::default();
@@ -4654,6 +4784,46 @@ mod tests {
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bot_s_exchange_with_another_is_one_line_that_opens_whole() {
+        use serde_json::json;
+        let talked = |seq: u64, n: u64, from: &str, text: &str, line: &str| {
+            json!({"name": "bot.talked", "seq": seq, "at": seq, "data": {"agent": "b1",
+                "exchange": "e1", "n": n, "from": from, "text": text, "line": line}})
+        };
+        let page = bot_page(json!([
+            talked(1, 1, "Ada", "Is it merged?", "Ada → Grace · 1 message"),
+            {"name": "agent.told", "seq": 2, "at": 2, "data": {"agent": "b1", "text": "I asked."}},
+            {"name": "agent.prompted", "seq": 3, "at": 3, "data": {"text":
+                "[flottille:bot]\nFrom the bot Grace, a colleague, not the user:\n\nYes."}},
+            talked(4, 2, "Grace", "Yes.", "Ada → Grace · 2 messages"),
+        ]));
+        let shown: Vec<(&str, &str, &str, bool)> = page
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.delivery.as_str(),
+                    entry.summary.as_str(),
+                    entry.text.as_str(),
+                    entry.work,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "bots",
+                    "Ada → Grace · 2 messages",
+                    "Ada: Is it merged?\n\nGrace: Yes.",
+                    false
+                ),
+                ("", "", "I asked.", false),
             ]
         );
     }
