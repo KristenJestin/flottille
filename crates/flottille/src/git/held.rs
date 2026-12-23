@@ -344,11 +344,13 @@ pub(super) fn plain(path: &Path) -> PathBuf {
 }
 
 /// Has the repository at `checkout` forget its copy `copy`, which is gone or is on a disk that is
-/// away: the record whose `gitdir` names it, and no other. Never `git worktree prune`, which forgets
+/// away: the record whose `gitdir` names it, as it is written or by its real path, which is what git
+/// writes, and no other. Never `git worktree prune`, which forgets
 /// every copy git cannot see, those of a disk that is not mounted with it (#2389).
 pub async fn forget_copy(checkout: &Path, copy: &Path) -> Result<(), String> {
-    let (of, git) = (checkout.to_owned(), copy.join(".git"));
+    let (of, copy) = (checkout.to_owned(), copy.to_owned());
     read_in(checkout, super::Class::Read, move || {
+        let gits = [copy.join(".git"), real(&copy).join(".git")];
         let common = shared(&of).ok_or_else(|| format!("{} is no repository", of.display()))?;
         let copies = common.join("worktrees");
         let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
@@ -359,7 +361,8 @@ pub async fn forget_copy(checkout: &Path, copy: &Path) -> Result<(), String> {
         for entry in entries {
             let own = entry.map_err(|error| failed(&copies, error))?.path();
             let names = is_folder(&own)
-                && small(&own.join("gitdir")).is_some_and(|to| plain(&own.join(line(&to))) == git);
+                && small(&own.join("gitdir"))
+                    .is_some_and(|to| gits.contains(&plain(&own.join(line(&to)))));
             if names {
                 std::fs::remove_dir_all(&own).map_err(|error| failed(&own, error))?;
             }
@@ -521,6 +524,31 @@ mod tests {
         runtime.block_on(forget_copy(checkout, &copy)).unwrap();
         std::fs::rename(dir.join("away"), dir.join("work")).unwrap();
         git(&other, &["status"]);
+    }
+
+    #[test]
+    fn a_copy_reached_through_a_link_is_forgotten_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let held = project(&dir);
+        let checkout = &held.of[0].1;
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("work"), &link).unwrap();
+        // Deleted by hand: git's record says `work/login`, Flottille's `link/login`.
+        std::fs::remove_dir_all(dir.join("work/login")).unwrap();
+        let copy = link.join("login");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+
+        let add = [
+            "worktree",
+            "add",
+            "--quiet",
+            copy.to_str().unwrap(),
+            "login",
+        ];
+        git(checkout, &add);
     }
 
     #[test]

@@ -3084,16 +3084,6 @@ async fn its_disk(
                     removal["moves"] = json!(false);
                     held._agent = None;
                 }
-                let told = removal["told"] == true;
-                removal["told"] = json!(true);
-                let kept = daemon.write(|store| {
-                    store
-                        .set_removal(workspace.id, Some(&removal))
-                        .map(|()| ((), None))
-                });
-                if let Err(error) = kept {
-                    eprintln!("flottille daemon: that a removal waits is not kept: {error}");
-                }
                 // Before it is told: it may be asked again at once.
                 let disk = disk.clone();
                 let mut waiting = daemon.waiting_removals.lock().unwrap();
@@ -3104,9 +3094,19 @@ async fn its_disk(
                 }
                 waiting.insert(workspace.id, Waiting { hold: held, disk });
                 drop(waiting);
-                if !told {
+                if removal["told"] != true {
                     let agent = removal["agent"].as_str();
                     waits_for_its_disk(daemon, workspace, agent, moved.as_ref());
+                }
+                // Kept once it is: a stop between the two tells it twice rather than never.
+                removal["told"] = json!(true);
+                let kept = daemon.write(|store| {
+                    store
+                        .set_removal(workspace.id, Some(&removal))
+                        .map(|()| ((), None))
+                });
+                if let Err(error) = kept {
+                    eprintln!("flottille daemon: that a removal waits is not kept: {error}");
                 }
             }
             None if !waits(daemon, workspace.id) => return None,
@@ -3568,18 +3568,22 @@ async fn removed(
             .await
             .map_err(Failure::refused)?
             == Presence::Away;
-        let waited = match away {
-            true => daemon
-                .waiting_removals
-                .lock()
-                .unwrap()
-                .remove(&workspace.id),
-            false => None,
-        };
-        let Some(_held) = waited else {
+        if !away {
             return Err(Failure::refused(format!(
                 "the disk of the workspace {} of project {} is mounted again: its removal goes \
                  on, with nothing more to ask",
+                workspace.name, workspace.project
+            )));
+        }
+        let waited = daemon
+            .waiting_removals
+            .lock()
+            .unwrap()
+            .remove(&workspace.id);
+        let Some(_held) = waited else {
+            return Err(Failure::refused(format!(
+                "the removal of the workspace {} of project {} waits no more: another request \
+                 has just ended its wait, with nothing more to ask",
                 workspace.name, workspace.project
             )));
         };

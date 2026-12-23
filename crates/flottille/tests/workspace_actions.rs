@@ -1680,7 +1680,11 @@ fn notified(user: &User) -> Vec<String> {
 fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
     let user = hanging_deletion();
     let away = Away::of(&user);
-    // A restart tells nothing again.
+    // A restart tells nothing again, once that it was told is kept.
+    eventually("that it was told kept", || {
+        let removals = store(&user).removals().unwrap();
+        removals.values().any(|removal| removal["told"] == true)
+    });
     killed(&user);
     user.status();
     std::thread::sleep(Duration::from_secs(7));
