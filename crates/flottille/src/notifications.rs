@@ -631,15 +631,17 @@ fn note(
             };
             let waiting = crate::tree::waiting_for_the_user(daemon, id).unwrap_or_default();
             let mut changed = Vec::new();
-            for seq in data["deliveries"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|delivery| flottille_core::question::answered_ask(delivery.as_str()?))
-                .filter(|seq| waiting.iter().any(|question| question["seq"] == *seq))
-            {
-                let source = format!("question:{id}:{seq}");
-                changed.extend(daemon.read(|store| store.reopen_notification(&source))?);
+            for delivery in data["deliveries"].as_array().into_iter().flatten() {
+                let delivery = delivery.as_str().unwrap_or_default();
+                let Some(message) = daemon.read(|store| store.delivery(delivery))? else {
+                    continue;
+                };
+                for question in &waiting {
+                    if crate::tree::answers_one(&message, question) {
+                        let source = format!("question:{id}:{}", question["seq"]);
+                        changed.extend(daemon.read(|store| store.reopen_notification(&source))?);
+                    }
+                }
             }
             changed
         }

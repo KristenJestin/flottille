@@ -28,6 +28,8 @@ pub struct BotSettings {
     pub stale_days: u32,
     /// The size of its context, in tokens, past which it compacts at rest.
     pub ceiling: u64,
+    /// Set apart from the user's other bots: it writes to none and takes no message of theirs.
+    pub apart: bool,
     /// The models of the bot, of its sessions and of its helpers, and their efforts: empty when
     /// left to the provider's recommended one.
     pub bot_model: String,
@@ -58,6 +60,8 @@ pub struct BotChanges {
     pub stale_days: Option<u32>,
     #[uniffi(default = None)]
     pub ceiling: Option<u64>,
+    #[uniffi(default = None)]
+    pub apart: Option<bool>,
     #[uniffi(default = None)]
     pub show_work: Option<bool>,
     #[uniffi(default = None)]
@@ -99,6 +103,7 @@ pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
             .as_u64()
             .map_or(STALE_DAYS, |days| days as u32),
         ceiling: bot["ceiling"].as_u64().unwrap_or(CEILING),
+        apart: bot["apart"] == true,
         bot_model: text(&models["bot"]),
         bot_effort: text(&models["bot_effort"]),
         sessions_model: text(&models["sessions"]),
@@ -131,6 +136,7 @@ pub(crate) fn set_params(bot: &str, changes: BotChanges) -> Value {
     put("role", changes.role.map(Value::from));
     put("stale_days", changes.stale_days.map(Value::from));
     put("ceiling", changes.ceiling.map(Value::from));
+    put("apart", changes.apart.map(Value::from));
     put("show_work", changes.show_work.map(Value::from));
     put("default", changes.default.map(Value::from));
     Value::Object(params)

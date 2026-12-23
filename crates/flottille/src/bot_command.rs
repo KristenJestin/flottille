@@ -120,6 +120,10 @@ pub enum BotAction {
         /// The size of its context, in tokens, past which it compacts at rest (20000 at least)
         #[arg(long)]
         ceiling: Option<u64>,
+        /// Set apart from your other bots (on), or among them (off): apart, it writes to none and
+        /// takes no message of theirs
+        #[arg(long, value_parser = ["on", "off"])]
+        apart: Option<String>,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -277,6 +281,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             scope,
             stale_days,
             ceiling,
+            apart,
             default,
             not_default,
             json,
@@ -320,6 +325,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if let Some(tokens) = ceiling {
                 params.insert("ceiling".into(), json!(tokens));
+            }
+            if let Some(apart) = apart {
+                params.insert("apart".into(), json!(apart == "on"));
             }
             if default || not_default {
                 params.insert("default".into(), json!(default));
@@ -528,9 +536,13 @@ fn shown_text(bot: &Value) -> String {
         None => model("bot"),
     };
     format!(
-        "{}\nMode: {}\nScope: {scope}\nRuns on: {runs_on}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        "{}\nMode: {}\nScope: {scope}\nOther bots: {}\nRuns on: {runs_on}\nSessions on: {}\nHelpers on: {}\nRole: {}",
         line(bot),
         bot["mode"].as_str().unwrap_or_default(),
+        match bot["apart"] == true {
+            true => "set apart",
+            false => "it talks with them",
+        },
         model("sessions"),
         model("helpers"),
         if role.is_empty() { "(empty)" } else { role }
