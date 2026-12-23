@@ -618,3 +618,70 @@ fn a_daemon_stop_past_its_cap_leaves_no_handoff_and_says_why() {
         "{handoff:?}"
     );
 }
+
+/// The daemon killed and started again, as a crash and the next command do.
+fn restart(user: &User) {
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    eventually("the daemon's death", || {
+        !std::path::Path::new(&format!("/proc/{daemon}")).exists()
+    });
+    user.status();
+}
+
+/// A session asked for its handoff plays `cut` until the daemon is killed, once the handoff on its
+/// task is `at`, then `taken_up` in the turn that takes the cut one up: the session ends with that
+/// turn, its handoff kept on its task.
+fn ends_once_taken_up(cut: Value, at: &str, taken_up: Value) {
+    let user = user_with(plain(), json!([]));
+    user.fake_script(json!({"turns": [
+        {"when": "Write your handoff", "times": 1, "do": cut},
+        {"when": "your last turn was cut", "do": taken_up},
+        {"when": "Fix the login.", "do": [{"say": "Waiting on CI."}]},
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
+    ]}));
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launch(&user, &mcp, "Login", "Fix the login.", id);
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+    assert!(!stop.error, "{}", stop.text);
+    let native = native(&user, &session);
+    eventually("the turn of its handoff", || {
+        prompts_of(&user, &native)
+            .iter()
+            .any(|prompt| prompt.contains("Write your handoff"))
+            && task(&user, &bot, id)["handoff"]["state"] == at
+    });
+
+    restart(&user);
+
+    eventually("the session's end", || state(&user, &session) == "ended");
+    let last = prompts_of(&user, &native).pop().unwrap();
+    assert!(last.contains("your last turn was cut"), "{last}");
+    let kept = task(&user, &bot, id);
+    assert_eq!(kept["handoff"]["state"], "written", "{kept}");
+    assert_eq!(kept["handoff"]["text"], HANDOFF, "{kept}");
+    let ended = user.call("agent.show", json!({"agent": session})).unwrap();
+    assert_eq!(
+        ended["agent"]["state_reason"], "ended by the bot Ada, its handoff kept on its task",
+        "{ended}"
+    );
+}
+
+#[test]
+fn a_session_whose_handoff_turn_a_restart_cut_ends_once_it_wrote_it() {
+    ends_once_taken_up(json!([{"hold": "never"}]), "asked", reporting(HANDOFF));
+}
+
+#[test]
+fn a_session_that_wrote_its_handoff_before_a_restart_cut_its_turn_ends_with_the_next() {
+    ends_once_taken_up(
+        json!([
+            {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}},
+            {"hold": "never"}
+        ]),
+        "written",
+        json!([{"say": "Done."}]),
+    );
+}
