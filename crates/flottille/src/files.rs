@@ -283,17 +283,17 @@ impl Context<'_> {
         {
             return Err(Outcome::Refused(why));
         }
+        // What Flottille gave the agent, or one of its tree, is out of its place and its own to
+        // read (#848, #2132, #2355).
+        let given = !write && self.given(&resolved);
         if self.approved == Some(Class::Judge)
             && !resolved.inside
+            && !given
             && let Some(why) = self.base_now(&resolved)
         {
             return Err(changed(&resolved, &why));
         }
-        // The gate lets an agent read its own pasted texts and attached files, out of its place
-        // (#848, #2132).
-        if self.approved.is_some()
-            || !write && gate::own_attached(&self.own(), self.agent, &resolved)
-        {
+        if self.approved.is_some() || given {
             return Ok(resolved);
         }
         match gate::contained(std::slice::from_ref(&resolved)) {
@@ -306,6 +306,13 @@ impl Context<'_> {
     /// nothing a read would not open).
     pub(crate) fn read_path(&self, named: &str) -> Result<Resolved, Outcome> {
         self.path(None, named, false)
+    }
+
+    /// Whether `path` is a file Flottille gave the agent or one of its tree (`gate::given`).
+    fn given(&self, path: &Resolved) -> bool {
+        gate::given(&self.own(), path, |of| {
+            crate::tree::of_its_tree(self.daemon, self.agent, of)
+        })
     }
 
     /// Why the gate would now hold a path outside the place for the user, if it would.

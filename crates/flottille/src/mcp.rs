@@ -4865,6 +4865,7 @@ fn decided(
         search: search.as_deref(),
         writable: &writable,
         groups: &groups,
+        reads: &|of| crate::tree::of_its_tree(daemon, &grant.agent, of),
     })
 }
 

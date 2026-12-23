@@ -3,6 +3,8 @@
 //! of the agent's folder of images, never base64 in the store or an event) and handed to the call
 //! in progress, which sends it as MCP `image` content (`docs/tools.md`, "Images in a result").
 
+use std::path::{Path, PathBuf};
+
 use crate::daemon::Daemon;
 
 /// The most images of one result that reach the agent, the biggest one of them and all of them
@@ -26,6 +28,8 @@ pub struct Taken {
     /// What was stored and goes to the agent.
     pub mime: &'static str,
     pub bytes: usize,
+    /// The file it is kept as, the agent's own to read.
+    pub file: PathBuf,
     /// Its size in pixels, from its header.
     pub size: Option<(u32, u32)>,
     /// What it was before it was scaled, when it was.
@@ -149,6 +153,7 @@ impl<'a> Pictures<'a> {
         Ok(Taken {
             mime,
             bytes: bytes.len(),
+            file: self.daemon.paths.images(self.agent).join(&name),
             size,
             scaled_from,
         })
@@ -186,6 +191,7 @@ pub fn described(named: &str, size: Option<(u32, u32)>, taken: &Result<Taken, St
             scaled_from: Some(before),
             mime,
             bytes,
+            file,
             size: after,
         }) => {
             let how = match (before.first_frame, *after == before.size) {
@@ -194,15 +200,26 @@ pub fn described(named: &str, size: Option<(u32, u32)>, taken: &Result<Taken, St
                 (true, true) => "its first frame, as",
             };
             format!(
-                "[image: {named}{}; {how} {} {}{}, is attached]",
+                "[image: {named}{}; {how} {} {}{}, {}]",
                 pixels(size),
                 size_said(*bytes),
                 kind_said(mime),
-                pixels(*after)
+                pixels(*after),
+                attached(file)
             )
         }
-        Ok(_) => format!("[image: {named}{}, is attached]", pixels(size)),
+        Ok(taken) => format!(
+            "[image: {named}{}, {}]",
+            pixels(size),
+            attached(&taken.file)
+        ),
     }
+}
+
+/// What the line of an image given says of it: that it is attached, and the file to open it again
+/// by. The agent's program may name a copy of its own, in a folder no agent reads.
+pub fn attached(file: &Path) -> String {
+    format!("is attached; use its file {}", file.display())
 }
 
 /// The name of a type as a line says it: `image/png` is PNG.

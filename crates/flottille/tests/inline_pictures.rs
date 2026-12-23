@@ -302,3 +302,38 @@ fn past_the_most_pictures_of_a_message_the_rest_are_refused_with_the_reason() {
         "{rest}"
     );
 }
+
+#[test]
+fn a_picture_flottille_gave_the_agent_is_shown_in_its_message() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "RECALL", "do": [{"recall": true}]}]}));
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let agent = user
+        .call("agent.run", json!({"project": "app", "message": "lead"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    idle(&user, &agent);
+    let images = user.path(&format!("data/flottille/images/{agent}"));
+    std::fs::create_dir_all(&images).unwrap();
+    let file = images.join("0a1b2c3d4e5f.png");
+    std::fs::write(&file, PNG).unwrap();
+
+    // The agent says again what it was told: the picture, by its path.
+    for message in [format!("![shot]({})", file.display()), "RECALL".to_owned()] {
+        user.call("agent.send", json!({"agent": agent, "message": message}))
+            .unwrap();
+        idle(&user, &agent);
+    }
+    eventually("the picture is said", || {
+        !pictures(&user, &agent).is_empty()
+    });
+
+    let shown = pictures(&user, &agent);
+    assert!(shown[0]["data"]["refused"].is_null(), "{shown:?}");
+    assert_eq!(shown[0]["data"]["kind"], "file", "{shown:?}");
+}
