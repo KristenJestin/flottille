@@ -518,9 +518,11 @@ fn body_of(daemon: &Arc<Daemon>, notification: &Notification, whole: Option<&str
         .filter(|part| !part.trim().is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+    // An agent's text is said in plain words, as the window says it; a request's call as it is.
+    let excerpt = notification::shown(&notification.kind, &notification.excerpt);
     let excerpt = match &notification.link {
-        Some(link) => format!("{}\n{link}", notification.excerpt),
-        None => notification.excerpt.clone(),
+        Some(link) => format!("{excerpt}\n{link}"),
+        None => excerpt,
     };
     let said = whole.unwrap_or(&excerpt);
     let body = match (place.is_empty(), said.is_empty()) {

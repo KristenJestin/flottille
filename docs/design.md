@@ -2519,13 +2519,15 @@ window is closed.
   own. A bot's message is titled by the bot, its face (or its picture) as the notification's
   picture where the server shows one, and says the start of the message in a line or two, cut at
   a word with "…": its Markdown reduced to its words (no list marker, no code fence, the
-  whitespace folded); no line of a place it does not have. **Every body is plain words, to every
-  server**: no `<b>`, no `<i>`, since some servers say `body-markup` and draw the body as plain
-  text, and nothing in the protocol tells them apart. For the same reason, a server that says
-  `body-markup` is given escaped only what it would read as markup, a `<` that starts a tag
+  whitespace folded); no line of a place it does not have. Any other text an agent wrote (a
+  question, a report, a routine's summary) is reduced to its words the same way, as the window
+  does (`notification::shown`); a request's call is said as it is. **Every body is plain words, to
+  every server**: no `<b>`, no `<i>`, since some servers say `body-markup` and draw the body as
+  plain text, and nothing in the protocol tells them apart. For the same reason, a server that
+  says `body-markup` is given escaped only what it would read as markup, a `<` that starts a tag
   (`<b`, `</`, `<!`, `<?`) and an `&` that starts an entity (`&lt;`, `&#38;`); `R&D`, `a & b` and
-  `1 < 2` are sent as they are. To any other server nothing is escaped. The app name is
-  Flottille, its icon and its launcher entry those of `docs/releases.md`, "The launcher entry".
+  `1 < 2` are sent as they are. To any other server nothing is escaped. The app name is Flottille,
+  its icon and its launcher entry those of `docs/releases.md`, "The launcher entry".
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
   opens its session (`flottille open <agent>`: the open window comes forward on it, or the
