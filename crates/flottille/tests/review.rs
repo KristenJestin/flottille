@@ -283,6 +283,49 @@ fn slash_review_starts_a_review_and_is_never_sent_to_the_agent() {
     );
 }
 
+#[test]
+fn a_command_sent_again_under_its_delivery_runs_once() {
+    let user = user();
+    let folder = project(&user);
+    let (session, _) = session(&user);
+    let send = |message: &str, delivery: &str| {
+        let sent = json!({"agent": session, "message": message, "delivery": delivery});
+        user.call("agent.send", sent)
+    };
+    // Refused, nothing was done: it runs under the same id once it can.
+    let (code, _) = send("/review", "user-a1").unwrap_err();
+    assert_eq!(code, "refused");
+    change(&user, &folder);
+
+    let first = send("/review", "user-a1").unwrap();
+    assert_eq!(first["command"]["round"], 1, "{first}");
+    let again = send("/review", "user-a1").unwrap();
+
+    assert_eq!(again["delivery"], "user-a1", "{again}");
+    assert!(again["command"].is_null(), "{again}");
+    assert_eq!(reviews(&user, &session).len(), 1);
+    // Nor does one under the id of a message.
+    send("hello", "user-b2").unwrap();
+    let under = send("/stop-review", "user-b2").unwrap();
+    assert_eq!(under["delivery"], "user-b2", "{under}");
+    assert_eq!(reviews(&user, &session)[0]["state"], "running");
+
+    // A bot has no project, so no extension's command: it reads the word, once.
+    let look = json!({"face": {"head": "dome", "colour": "teal"}});
+    let made = user.call("bot.create", json!({"name": "Ada", "look": look}));
+    let bot = made.unwrap()["bot"]["id"].clone();
+    for _ in 0..2 {
+        let sent = json!({"bot": bot, "message": "/review", "delivery": "user-c3"});
+        let sent = user.call("bot.send", sent).unwrap();
+        assert_eq!(sent["delivery"], "user-c3", "{sent}");
+    }
+    prompted(&user, &["/review"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let read = prompts(&user);
+    let read = read.iter().filter(|prompt| prompt.contains("/review"));
+    assert_eq!(read.count(), 1);
+}
+
 fn pilot_mcp_ready(user: &User) -> Mcp {
     pilot(user)
 }

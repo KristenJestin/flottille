@@ -2492,7 +2492,8 @@ window is closed.
   there) and its sound. A machine that goes off has its notifications taken off the others' screens,
   where nothing would answer them. Once two machines are linked again, whichever stopped, what was
   on a screen and still waits is shown there again, with no sound; a daemon that was killed closes
-  what it left on its desktop, and shows its own again so. Inside the quiet hours that waits until
+  what it left on its desktop, and shows its own again so. What says that an answer was refused
+  stays, and a click on it opens its page after a restart too. Inside the quiet hours that waits until
   they end. A ring that never reached a machine, cut on its way or its machine off when it came,
   rings there as new once it is back, if it needs the user (a request, a question, a vault ask),
   still waits, and the user is there or it is on no screen, one sound for all; what waits for no

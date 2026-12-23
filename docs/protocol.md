@@ -2839,7 +2839,8 @@ KiB, or a `from` with no agent; `invalid-params` for another field.
 
 `delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
 (`invalid-params` otherwise): the answer and the events name it, and a message sent again with the
-same id is stored once. The window names each message it sends, so that one written to a machine
+same id is stored once. A command of an extension typed as the message (`/review`) is run once by
+that id too: sent again, it answers as a message does, unless it was refused the first time. The window names each message it sends, so that one written to a machine
 that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
 since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
 `bot.send` takes it too.
