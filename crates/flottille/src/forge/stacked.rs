@@ -463,7 +463,9 @@ async fn before_edit(
     if seen.state != "open" {
         // Bitbucket's own word: declined, superseded.
         let state = match &forge {
-            Forge::Bitbucket { .. } => bitbucket::state_now(&forge, number).await,
+            Forge::Bitbucket { .. } => bitbucket::state_now(&forge, number)
+                .await
+                .map(|(state, _)| state),
             Forge::GitHub { .. } => None,
         };
         return Err(not_open(number, &forge.slug(), state.unwrap_or(seen.state)));

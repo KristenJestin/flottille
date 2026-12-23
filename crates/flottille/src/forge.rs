@@ -27,7 +27,7 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Before, Undone, Unwritten, settled, settled_in_steps};
+use crate::cut_writes::{self, Back, Before, Undone, Unwritten, settled_in_steps};
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -1749,16 +1749,15 @@ impl ForgeCall {
 
     /// Whether an `edit` changes something.
     fn changes(&self) -> bool {
-        let said = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
         let given = |list: &Option<Vec<String>>| list.as_ref().is_some_and(|l| !l.is_empty());
-        said(&self.title)
-            || said(&self.body)
+        self.title.is_some()
+            || self.body.is_some()
             || self.draft.is_some()
             || given(&self.reviewers_add)
             || given(&self.reviewers_remove)
             || given(&self.labels_add)
             || given(&self.labels_remove)
-            || said(&self.base)
+            || self.base.is_some()
     }
 }
 
@@ -3232,8 +3231,12 @@ async fn forge_note(
             "refused: forge {action} needs number, the pull request's: forge list lists them"
         ));
     };
-    let body = asked.body.as_deref().filter(|b| !b.trim().is_empty());
-    let title = asked.title.as_deref().filter(|t| !t.trim().is_empty());
+    // Given empty, an edit's body empties the description; a comment has none to say.
+    let body = match asked.body.as_deref() {
+        Some(body) if !body.trim().is_empty() => Some(body),
+        given => given.map(|_| "").filter(|_| action == "edit"),
+    };
+    let title = asked.title.as_deref();
     if let Some(why) = asked.malformed() {
         return Outcome::Refused(why);
     }
@@ -3266,15 +3269,26 @@ async fn forge_note(
     // Only an open pull request is changed, and Bitbucket's own refusal says too little: the state
     // is read, which writes nothing, before anything is asked of the forge to write.
     let mut seen = None;
+    // The description as that look shows it.
+    let mut held = None;
     if action == "edit" {
         let state = match &forge {
             Forge::GitHub { .. } => match seen_of(&forge, number).await {
-                Ok(found) => Some(seen.insert(found).state),
+                Ok(found) => {
+                    held = found.body.clone();
+                    Some(seen.insert(found).state)
+                }
                 Err(refusal) => return refusal,
             },
             // Its own page, not the list's newest 50: a pull request outside them is still
             // edited, and so is one whose state cannot be read (the forge then says).
-            Forge::Bitbucket { .. } => bitbucket::state_now(&forge, number).await,
+            Forge::Bitbucket { .. } => match bitbucket::state_now(&forge, number).await {
+                Some((state, body)) => {
+                    held = body;
+                    Some(state)
+                }
+                None => None,
+            },
         };
         if let Some(state) = state.filter(|state| *state != "open") {
             return not_open(number, &slug, state);
@@ -3425,7 +3439,21 @@ async fn forge_note(
             "read it with forge show".to_owned(),
         ),
     };
-    let (id, note) = match settled(done, (&what, &look), read).await {
+    // `gh pr edit` changes the labels, the reviewers and the rest each by a request of its own,
+    // and the draft is a second command. Each `bkt` command is one request, and one that fails says
+    // which were done.
+    let list = |names: &Option<Vec<String>>| names.is_some();
+    let requests = [
+        asked.title.is_some() || asked.body.is_some() || asked.base.is_some(),
+        list(&asked.labels_add),
+        list(&asked.labels_remove),
+        list(&asked.reviewers_add) || list(&asked.reviewers_remove),
+        asked.draft.is_some(),
+    ];
+    let several = action == "edit"
+        && matches!(forge, Forge::GitHub { .. })
+        && requests.into_iter().filter(|asked| *asked).count() > 1;
+    let (id, note) = match settled_in_steps(done, several, (&what, &look), read).await {
         Ok(done) => done,
         Err(why) => return why.into(),
     };
@@ -3467,6 +3495,9 @@ async fn forge_note(
                 let target = json!({"project": place.project, "repository": checkout.path,
                     "number": number.parse::<u64>().unwrap_or_default()});
                 said.push_str(&started::after_change(daemon, agent, &target, &forge, before).await);
+            }
+            if body == Some("") {
+                said.push_str(&crate::given::emptied(held.as_deref()));
             }
             Outcome::Done(said)
         }
@@ -3653,6 +3684,8 @@ pub(crate) struct Seen {
     pub base: String,
     /// From the repository itself, not from a fork of it.
     pub own: bool,
+    /// Its description, where the same read gives it (GitHub).
+    pub body: Option<String>,
 }
 
 /// What `forge edit`, `close` and `reopen` read of the pull request `number` before they act: a
@@ -3670,7 +3703,7 @@ async fn seen_of(forge: &Forge, number: u64) -> Result<Seen, Outcome> {
         };
     }
     let (repo, numbered) = (forge.gh_repository(), number.to_string());
-    let fields = "state,headRefName,baseRefName,isCrossRepository";
+    let fields = "state,headRefName,baseRefName,isCrossRepository,body";
     match gh_json(&["pr", "view", &numbered, "-R", &repo, "--json", fields]).await {
         Ok(viewed) => Ok(Seen {
             state: match viewed["state"].as_str() {
@@ -3687,6 +3720,7 @@ async fn seen_of(forge: &Forge, number: u64) -> Result<Seen, Outcome> {
                 .unwrap_or_default()
                 .to_owned(),
             own: viewed["isCrossRepository"] != true,
+            body: viewed["body"].as_str().map(str::to_owned),
         }),
         Err(why) => Err(Outcome::Failed(why)),
     }

@@ -1182,6 +1182,13 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   The steps are not one write: when a later one fails
   (`gh pr ready` after `gh pr edit`, `bkt pr publish` or the destination after `bkt pr edit`),
   the answer says the failure and which earlier command had already changed the pull request.
+  **A field given empty is not one left out** (#2356, `crates/flottille/src/given.rs`): an empty
+  `body` empties the description (`--body ""`, `--description ""`), its card saying `It empties its
+  description`, and the answer ends with `Its description is empty now.`, then `It was: …`, the first
+  2,000 characters of the former one, masked, when the look before the edit had read it (a pull
+  request's); any other field given empty (`title`, `base`, a list) is refused by its name before
+  the user is asked, and so is a field the edit does not take. The edits of `tickets` follow the
+  same rule.
   `draft` is for `create` and `edit` (on `merge` it is refused at once). A comment is `gh pr comment`, `bkt pr comment
   --text`. `edit` of a pull request that is not open is refused once allowed, before
   anything is written (`refused: the pull request #7 of acme/app is merged, not open; nothing was
@@ -1838,7 +1845,7 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   Sprint field are found before the user is asked: an unknown or ambiguous sprint, or a site whose
   Sprint field is not known, is refused then, and the card names the sprint and its board as the
   site does. A creation that loses its assignee, or that `acli` answers without its key, says
-  what may not be set. A label holding a comma is refused, a blank one left out; `board` is
+  what may not be set. A label holding a comma is refused, a blank one beside others left out (an `edit` given blank ones alone is refused); `board` is
   `sprints`' alone. The parent of an existing work
   item is set by `edit` through Jira's REST API (#1067); its sprint is refused, saying why:
   `acli`'s `edit` sets none. The

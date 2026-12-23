@@ -193,7 +193,7 @@ pub(super) fn unusable(project: &Project, action: &str, args: &Value) -> Option<
         "milestone_edit"
             if ["title", "description", "due", "state"]
                 .iter()
-                .all(|key| given(args, key).is_none()) =>
+                .all(|key| args[*key].is_null()) =>
         {
             Some(
                 "refused: tickets milestone_edit needs title, description, due or state: what \
@@ -474,12 +474,16 @@ pub(super) async fn edit(project: &Project, asked: &TicketsCall) -> Outcome {
     }
     match forge::gh_write(&args).await {
         Ok(_) => Outcome::Done(format!(
-            "The milestone {} of {slug} was {}.",
+            "The milestone {} of {slug} was {}.{}",
             milestone.named(),
             match state {
                 Some("closed") => "closed",
                 Some("open") => "reopened",
                 _ => "changed",
+            },
+            match asked.description.as_deref() {
+                Some(text) if text.trim().is_empty() => crate::given::emptied(None),
+                _ => String::new(),
             }
         )),
         Err(why) => why
