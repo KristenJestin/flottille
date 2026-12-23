@@ -549,6 +549,104 @@ fn a_launch_cut_while_it_starts_is_handed_later_with_the_mode_changed_meanwhile(
     prompted(&pc, "Launched");
 }
 
+/// Its place comes just as this machine asks what became of it (#2292).
+#[test]
+fn a_launch_that_starts_as_it_is_asked_about_is_running_and_known() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    waiting_no_time(&pc);
+    let look = server.user.path("held-state");
+    std::fs::write(&look, "").unwrap();
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "late");
+
+    let answer = launched(&mcp, on_server());
+    let text = done(&answer);
+    assert!(text.contains("was cut before it answered"), "{text}");
+    // The server looked, found nothing played, and the place started before it read its record.
+    eventually("the launch under way", || is_held(&server));
+    std::fs::remove_file(&look).unwrap();
+    a_while();
+    release(&server);
+
+    let child = found(&pc);
+    assert_eq!(titled(&server, "Prepare the export")["id"], child.as_str());
+    prompted(&server, BRIEF);
+    prompted(&pc, "Launched");
+}
+
+/// This machine is told that its launch never came while its code is still being taken there
+/// (#2292).
+#[test]
+fn a_launch_said_never_come_while_its_code_is_taken_leaves_nothing_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    let taking = server.user.path("held-receive");
+    std::fs::write(&taking, "").unwrap();
+    mcp.call_given_up("agent_launch", on_server(), || {
+        server.log().contains("holds the code of launch")
+    });
+    let launch = store(&pc).asked_calls(None).unwrap().remove(0).id;
+
+    // A crash: a daemon that stops takes its launch back as its link closes.
+    let daemon = pc.user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    offline(&server, "pc");
+    on(&pc);
+    eventually("the launch said never come", || asked(&pc) == 0);
+    std::fs::remove_file(&taking).unwrap();
+
+    eventually("the code taken", || {
+        server.log().contains("received . of project app from pc")
+    });
+    eventually("the launch forgotten", || waiting_there(&server) == 0);
+    let refs = || {
+        let kept = ["for-each-ref", "refs/flottille/incoming"];
+        server.git(&server.folder(), &kept)
+    };
+    eventually("its code gone", || refs().is_empty());
+    let travels = || store(&server).travels("in", None, &launch).unwrap();
+    eventually("its record gone", || travels().is_empty());
+}
+
+/// The end of a transfer looks at every launch of that machine, not only at the one whose code came
+/// (#2311).
+#[test]
+fn a_launch_never_come_frees_its_slot_after_another_transfer() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_root, mcp) = launcher(&pc, &server, "full");
+    let taking = server.user.path("held-receive");
+    std::fs::write(&taking, "").unwrap();
+    mcp.call_given_up("agent_launch", on_server(), || {
+        server.log().contains("holds the code of launch")
+    });
+    // Another launch of pc's, which it was told never came while that code is taken.
+    let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "INSERT INTO launches (way, machine, launch, caller, kind, project, state, asked, at) \
+             SELECT way, machine, 'lost1', caller, kind, project, state, asked, at FROM launches \
+             WHERE way = 'in';
+         INSERT INTO served_calls (caller, id, answer, at) \
+             SELECT caller || '@' || machine, launch, '{\"never\":true}', at FROM launches \
+             WHERE launch = 'lost1';",
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(waiting_there(&server), 2);
+
+    std::fs::remove_file(&taking).unwrap();
+
+    eventually("the other started", || {
+        server
+            .agents()
+            .iter()
+            .any(|agent| agent["title"] == "Prepare the export")
+    });
+    eventually("the lost one forgotten", || waiting_there(&server) == 0);
+}
+
 #[test]
 fn a_launch_is_known_after_this_machine_restarts_before_it_is_recorded() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
-use flottille_window::bots::page_face_id;
+use flottille_window::bots::{page_face_id, row_face_id};
 use flottille_window::conversation::Block;
 use flottille_window::queued::{WAITS, queued_button, queued_id};
 use flottille_window::session::{Reply, SENDING, SessionPage};
@@ -266,11 +266,14 @@ fn the_bot_s_face_listens_as_soon_as_a_message_is_taken(cx: &mut TestAppContext)
     // Not a word from the daemon yet: the face listens already, busy as in a turn.
     frame(cx);
     assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Busy"));
+    // On its row as on its page.
+    assert_eq!(label(cx, row_face_id(&id)).as_deref(), Some("Busy"));
 
     // Once the bot answered and rests, it is awake again.
     until(&shell, cx, "awake after its turn", |cx| {
         told(&user, &id) == 1
             && state(&user, &id) == "idle"
             && label(cx, page_face_id(&id)).as_deref() == Some("Awake")
+            && label(cx, row_face_id(&id)).as_deref() == Some("Awake")
     });
 }

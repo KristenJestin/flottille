@@ -22,12 +22,20 @@
 #   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
 # - the window's unit tests for a change of the phone's face (`apps/android/app/.../face/`), which
-#   the window's `face::phone` holds to the fixture both faces follow (#2027).
+#   the window's `face::phone` holds to the fixture both faces follow (#2027);
+# - for a changed file of a fake program's `src/` (`crates/flottille-fake-<name>/`), that crate's own
+#   tests, which say what the fake answers (#2303: the fake `bkt` changed and they did not run).
 #
 # The output is the arguments of `cargo nextest run` on one line: `-p <crate>` for each crate whose
 # unit tests run and, beside them, each crate of a binary (so that `--lib` builds those crates'
 # libraries only), `--lib`, `--test <binary>` for each binary built, and, when a grouped file is
 # selected, `-E <filterset>` with no space in it (the line is split on spaces by the workflow).
+#
+# With the argument `guards`, it prints instead what the job `guards` runs, the tests that hold a rule
+# over the whole repository, whatever `Tests:` says: the unit tests of the binary `flottille`,
+# `window_rules` and `window_parity`, and, when a `.rs` file changes (added, edited or deleted), the
+# other tests that read the sources (#2205): every binary of `crates/flottille-window/tests/` and
+# the `source_rules` below, of `group_daemon`, a binary the job builds anyway.
 #
 # Run in a checkout of the pull request. Reads BASE and HEAD (commits) and BODY (the description).
 # A name reaches a command line: only letters, digits, dashes and underscores are kept, and it
@@ -39,6 +47,30 @@ body=${BODY:-}
 # Its unit tests are the binary's, which the job `guards` runs.
 big=" flottille "
 valid='^[A-Za-z0-9_][A-Za-z0-9_-]*$'
+
+# The tests of `group_daemon` that read the sources and start nothing.
+source_rules=(
+  protocol::every_method_the_sources_name_is_catalogued
+  protocol::every_method_has_a_class
+  release::every_test_file_is_declared_by_exactly_one_group
+  release::every_path_a_group_declares_is_a_file_that_exists
+)
+if [ "${1:-}" = guards ]; then
+  rules=(window_rules)
+  daemon="test(/^window_parity::/)"
+  changed=$(git diff --name-only --no-renames "$BASE...$HEAD")
+  if grep -q '\.rs$' <<< "$changed"; then
+    for file in crates/flottille-window/tests/*.rs; do
+      name=$(basename "$file" .rs)
+      if [ -f "$file" ] && [ "$name" != window_rules ] && [[ $name =~ $valid ]]; then rules+=("$name"); fi
+    done
+    for name in "${source_rules[@]}"; do daemon+="|test(=$name)"; done
+  fi
+  args=(--bin flottille --test group_daemon)
+  for name in "${rules[@]}"; do args+=(--test "$name"); done
+  echo "${args[*]} -E !binary(=group_daemon)|$daemon"
+  exit 0
+fi
 
 binaries=()
 # `binary:file` of each grouped file selected, and the binaries run whole.
@@ -200,6 +232,13 @@ while IFS= read -r path; do
       ;;&
     apps/android/app/src/main/java/org/flottille/app/face/*)
       if ! has flottille-window ${crates[@]+"${crates[@]}"}; then crates+=(flottille-window); fi
+      ;;
+    crates/flottille-fake-*/src/*)
+      crate=${path#crates/}
+      crate=${crate%%/*}
+      for test in "crates/$crate/tests/"*.rs; do
+        if [ -f "$test" ]; then select_test_file "$test"; fi
+      done
       ;;
     crates/*/src/*)
       crate=${path#crates/}

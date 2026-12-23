@@ -173,9 +173,9 @@ then `done`, `skipped` (its repository is not in the workspace, or the creation 
 the step keeps what it was doing and the last 40 lines of its output (at most 8000 characters; its
 whole output, up to 64 KiB, is read with `workspace.step_output`),
 masked for secrets (the values of variables whose name holds `TOKEN`, `SECRET`, `PASS`,
-`CREDENTIAL`, `KEY` or `AUTH`, the longest first; private key blocks, or, without an end line, what
-looks like a part of the key after the header, the prose that follows kept; the `user:password` of a
-URL; JWTs and the tokens of the usual forges, registries and providers). A workspace is
+`CREDENTIAL`, `KEY` or `AUTH`, the longest first; private key blocks (PEM, PGP, SSH2, PuTTY), or,
+without an end line, what looks like a part of the key after the header, the prose that follows
+kept; the `user:password` of a URL; JWTs and the tokens of the usual forges, registries and providers). A workspace is
 `preparing`, `failed` or `ready`.
 
 | Step | |
@@ -303,7 +303,17 @@ each named (`the workspace login of project app is not removed, nothing was touc
 1a2b3c4d5e6f works in it; they end first`); it is checked again once the checks below are done,
 before anything is touched. From its start to its end the removal holds the workspace: no agent
 starts in it (`workspace login of project app is being removed: wait until it is done`), nor a
-preparation. Then nothing is touched unless:
+preparation. A folder still being deleted after 30 min is said (`the removal of the workspace login of
+project app has begun and goes on: …`), and the workspace is held until that ends: the removal is then
+finished with nothing more to ask, the workspace forgotten and its agent in `main`. When that end
+fails, the workspace stays listed and can be removed again, and the agent that asked is told (a
+`workspace-removal` delivery), or the user when none did or it has ended (a notification). A removal a
+daemon that stops cuts once files go is finished when it starts again, the workspace held from its
+start: but when something was put in it since the removal was checked (an old date hides nothing: the change of
+the inode is read too), nothing more is deleted, and
+it is told the same way. A command run that
+was allowed before the removal and starts during it is refused, looked at just before it starts.
+Then nothing is touched unless:
 
 - in each worktree made, `git status` shows no changed nor untracked file (`<file> holds work that
   is not committed`); the links Flottille made and the worktrees standing inside the root one are
@@ -422,8 +432,8 @@ or Full), in this order:
    folder (main), <folder>`.
 
 From 1 to its end, the session starts nothing in the workspace: its `run`, `agent_launch`,
-`fs_write` and `fs_edit` are refused (`refused: the workspace login is being removed: wait for the
-removal's answer`), and a request of these the user allows meanwhile is not executed. A request keeps the place its agent asked it in (`main`, or
+`fs_write` and `fs_edit` are refused (`refused: the workspace login is being removed: wait until it
+is done`), and a request of these the user allows meanwhile is not executed. A request keeps the place its agent asked it in (`main`, or
 `workspace <name>`): one that a slow judgement brings back after the move is refused, and one
 allowed once its agent works elsewhere is not run (`not run: asked in the workspace login, which
 you have left; ask again if it is still needed`). The user's

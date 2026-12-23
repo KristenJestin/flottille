@@ -1060,6 +1060,15 @@ async fn serve(
         Some(bus),
     ));
     watchdog::start(&daemon.watch, paths.sessions())?;
+    let working = Arc::downgrade(&daemon);
+    crate::pushed::work_is(Box::new(move || {
+        let Some(daemon) = working.upgrade() else {
+            return Vec::new();
+        };
+        let projects = daemon.projects.lock().unwrap().clone();
+        let work = daemon.read(|store| Ok(work_folders(&projects, Some(store))));
+        work.unwrap_or_default()
+    }));
     // Before any git runs where an agent writes: what each such folder is a copy of.
     let holder = Arc::downgrade(&daemon);
     crate::git::held::find(Box::new(move |dir| match holder.upgrade() {

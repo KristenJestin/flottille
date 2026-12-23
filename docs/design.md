@@ -2109,7 +2109,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
-  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. While its question waits it stays as the user left it: when the
+  page is left and opened again (a folded card then takes no focus), when another question comes beside it, and after the window starts
+  again (#2329, kept by this machine's window for a session or a bot of any machine); an answered one forgets it. Before it, a cross ("Close without an
   answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
   went; on a narrow window the header leaves the time out for them. Answered, the card leaves the dock
   at once, whether the agent works or not, for the place of a message of the user: the card folded to the answers (each question on one line, what was
@@ -2118,7 +2120,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
   message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
-  gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
+  gives the card, when it is not folded, the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the
   next one takes it. The dock unfolds and fades in, folds away once answered; a question, and
   the steps above it, slide in from the side of the move over `PANEL`; the dots' changes fade;
@@ -2169,7 +2171,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   chip or the tile removes the file, and an undo brings it back. The message is sent with each chip as its marker, and the daemon keeps the file in
   the agent's folder and says in the marker's place what the agent reads: the file itself when it is
   text (masked), the text extracted from an office document or a PDF, or that no text could be
-  extracted (`docs/protocol.md`, `agent.send`). A PDF's text is all the agent gets of it; a scan,
+  extracted (`docs/protocol.md`, `agent.send`). A pasted text that is nothing but full paths of files
+  of this machine (`/…` or `file://…`, one per line, 20 at most) attaches those files, in their order,
+  as a drop does (#2316: a file copied in a file manager may come as its path alone), and a toast says
+  "File attached · Ctrl+Shift+V to paste its path" the first time; with other words, a relative path,
+  a folder or a path that is not there, it stays text. A PDF's text is all the agent gets of it; a scan,
   which has none, is shown as a document once to an agent that takes one (Claude does), 20 pages
   and 5 MiB a session at most. A message carries 20 files at most, 20
   MiB each, 50 MiB together; one over it, an empty one or a folder is refused in a toast that says
@@ -2244,8 +2250,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
   branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
   answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
-  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
-  first card in sight; an agent's request for a vault entry is a card
+  Show all when its machine cut the list; a bot's rail has the section at the same place (#2327),
+  and the click on a bot whose dot says it waits brings its first card in sight, opening the rail
+  for it; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and
@@ -2519,10 +2526,15 @@ window is closed.
   own. A bot's message is titled by the bot, its face (or its picture) as the notification's
   picture where the server shows one, and says the start of the message in a line or two, cut at
   a word with "…": its Markdown reduced to its words (no list marker, no code fence, the
-  whitespace folded), bold and italics in the server's markup (`<b>`, `<i>`, the rest escaped)
-  when it says `body-markup`, plain text otherwise; no line of a place it does not have. Every
-  other body is escaped for a server that reads markup. The app name is Flottille, its icon and its launcher
-  entry those of `docs/releases.md`, "The launcher entry".
+  whitespace folded); no line of a place it does not have. Any other text an agent wrote (a
+  question, a report, a routine's summary) is reduced to its words the same way, as the window
+  does (`notification::shown`); a request's call is said as it is. **Every body is plain words, to
+  every server**: no `<b>`, no `<i>`, since some servers say `body-markup` and draw the body as
+  plain text, and nothing in the protocol tells them apart. For the same reason, a server that
+  says `body-markup` is given escaped only what it would read as markup, a `<` that starts a tag
+  (`<b`, `</`, `<!`, `<?`) and an `&` that starts an entity (`&lt;`, `&#38;`); `R&D`, `a & b` and
+  `1 < 2` are sent as they are. To any other server nothing is escaped. The app name is Flottille,
+  its icon and its launcher entry those of `docs/releases.md`, "The launcher entry".
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
   opens its session (`flottille open <agent>`: the open window comes forward on it, or the

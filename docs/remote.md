@@ -940,9 +940,14 @@ too.
   machine of the window, as on the session's own.
 - **The proof of a bot's task that is no link** (#2224) is served the same way, by the number of the
   `bot.task_proof` event that keeps it: a copy in the bot's folder on the bot's machine, whichever
-  machine it came from. A report or a run of another machine is asked of it by its id (`task-proof`,
-  a daemon's own call), judged there in the scope the call carries; a machine of before does not
-  know it, and the proof is refused.
+  machine it came from. A file of another machine is asked of it `masked` (`written-paths`): that
+  machine masks the text whole, with the values of its own files of secrets, before it cuts it into
+  chunks, and says so. The masked text is held in memory from the first chunk to the last, two files
+  at once and two minutes at most, so that a copy is of one version; one no longer held is copied
+  again from its start. The text of a machine of before, which masks nothing, is refused as a proof,
+  an SVG included; a PDF and what is no text (a PNG) are kept as they are (#2274). A report or a run
+  of another machine is asked of it by its id (`task-proof`, a daemon's own call), judged there in
+  the scope the call carries; a machine of before does not know it, and the proof is refused.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
@@ -1309,7 +1314,15 @@ local child's work; nothing moves your branch.*
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
-  may still start in it. Two launches of a new project at once make it once: the second takes the
+  may still start in it. The folder goes only when it holds nothing but what the launch sent: with a
+  file beside the repositories or checked out in one, a branch, a commit, a stash, a hook or a
+  setting of the user's (or in doubt), it is left where it is, only the project is forgotten, and the
+  user is told once, by a notification, where it is and what was found. A file the vault laid there
+  for the launch goes with it, unless it was changed since (its inode tells, which the store keeps,
+  never what it holds). Else it is renamed beside itself first (`.flottille-removed-…`), so that
+  its name is free at once, then deleted; one that cannot be yet is tried again by the sweep, after a
+  restart too, wherever projects are made by then: the store keeps the very folders renamed, and no
+  other is taken by its name. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
   (#1214): Settings, General, "Projects from other machines" (`travelled_folder.set`), on that
@@ -3649,7 +3662,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   launch is removed: until then the snapshot tells what was laid from work of the workspace's own,
   and a snapshot git no longer has makes every change of it a loss. A launch
   whose code never came whole (the sender gone mid-way) is forgotten an hour after it was asked, or
-  after the last of its code came, with its incoming refs; and a machine may leave 4 launches
+  after the last of its code came, with its incoming refs, and never while something of its machine
+  is being taken: one said never come meanwhile is forgotten once that is taken, whichever launch it was for; and a machine may leave 4 launches
   at most waiting for their code, its next refused until they are placed or forgotten.
 - The snapshot is laid with `read-tree -m -u HEAD <snapshot>`, then `reset`, on a workspace with
   no change of its own (refused otherwise): every change is unstaged, and a file `HEAD` does not
@@ -3894,7 +3908,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   cannot be reached, as a read or a stop is, rather than kept as a message is: a review started
   hours later, on a change that moved meanwhile, is not what the lead asked for. The lead calls it
   again once that machine is back. The lead's daemon sends `{"action": "start", "agent": <the
-  session>}` alone; that machine refuses any other argument rather than drop it. The refusal
+  session>}` alone; that machine refuses any other argument rather than drop it. Its `review {stop, agent}` (#2222)
+  goes the same way. The refusal
   says to call again once that machine is back, and does not promise a wake-up, as nothing comes
   back from a review that was not started. A machine not updated yet (it answers that `review` is
   no tool another machine calls) is told to the lead as a machine to update.

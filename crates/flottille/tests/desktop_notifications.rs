@@ -563,6 +563,58 @@ fn a_question_rings_too_and_what_only_tells_of_the_daemon_does_not() {
 }
 
 #[test]
+fn a_question_s_bold_is_said_as_plain_words() {
+    let user = User::with_fake_agent();
+    let Some(bus) = Bus::start(&user) else {
+        return;
+    };
+    let server = Notifications::start(&bus, &["actions", "body"]);
+    desktop::with_fake_audio(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "ask", "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {
+                "question": "Merge **the login page** with `main`?"}}},
+            {"say": "Waiting."}]}
+    ]}));
+    project(&user);
+
+    root(&user, "ask");
+
+    let told = server.wait_for(1);
+    assert_eq!(told[0].summary, "Asks you a question");
+    assert!(
+        told[0].body.ends_with("\nMerge the login page with main?"),
+        "{:?}",
+        told[0]
+    );
+}
+
+#[test]
+fn a_request_s_command_keeps_its_asterisks() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    let shared = desk.user.path("shared.txt");
+    std::fs::write(&shared, "shared\n").unwrap();
+
+    // Said whole, then too long for it: its excerpt.
+    for (at, rest) in [String::new(), format!(" {}", long_path())]
+        .into_iter()
+        .enumerate()
+    {
+        let line = format!("cat '**all**' {}{rest}", shared.display());
+        held_number(desk.mcp.call("run", json!({"line": line})));
+
+        let told = desk.server.wait_for(at + 1);
+        assert!(
+            told[at].body.contains("\nRun cat '**all**' "),
+            "{:?}",
+            told[at]
+        );
+    }
+}
+
+#[test]
 fn a_request_too_long_to_read_whole_offers_deny_and_open_but_no_allow() {
     let Some(desk) = desk(&["actions", "body"]) else {
         return;

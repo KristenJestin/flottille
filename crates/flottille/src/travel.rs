@@ -703,6 +703,17 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
             Ok(_held) if offer.back => {
                 came_back(&daemon, &remote, &link, &from, &name, offer).await
             }
+            // Forgotten since it was found, nothing being taken of its machine then.
+            Ok(_held)
+                if launch.as_ref().is_some_and(|launch| {
+                    crate::launches::open(&daemon, &launch.machine, &launch.launch).is_none()
+                }) =>
+            {
+                Err(format!(
+                    "launch {} is not waited for here any more: no code is taken for it",
+                    offer.launch
+                ))
+            }
             Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
         Git::Place(place) => match remote.receiving.hold(&link, &name).await {
@@ -726,6 +737,9 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         },
     };
     received.answer(answer);
+    // Its machine was told meanwhile that this launch, or another of its own, never came: nothing
+    // of it stays.
+    crate::launches::forget_never_come(&daemon, &hex(from.as_bytes())).await;
 }
 
 /// `git` about the project of this machine named `project`.

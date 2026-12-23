@@ -159,12 +159,17 @@ struct Found {
     size: Option<u64>,
 }
 
+/// How a path that leads nowhere is refused, and one outside what may be shown with no word of the
+/// user's: what a file of another machine is refused with here.
+const NOT_A_FILE: &str = "it is not a file";
+const OUTSIDE: &str = "is outside what this agent may show";
+
 /// What `resolved` leads to, where it is now, or why it is none: a regular file (a document or a
 /// program) or a folder, never a device, a fifo or a socket, which is looked at and never opened.
 /// A macOS `.app`, a folder `open` launches, is a program.
 fn found(resolved: Resolved) -> Result<Found, String> {
     use std::os::unix::fs::MetadataExt as _;
-    let not_a_file = || format!("{}: it is not a file", resolved.shown);
+    let not_a_file = || format!("{}: {NOT_A_FILE}", resolved.shown);
     if resolved.unfollowed.is_some() {
         return Err(not_a_file());
     }
@@ -502,7 +507,8 @@ pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
         .filter(|path| seen.insert(path.source.clone()))
         .take(MOST_PATHS)
         .collect();
-    let there = elsewhere(daemon, agent, written.iter().map(|path| path.path.as_str()));
+    let named = written.iter().map(|path| path.path.as_str());
+    let there = elsewhere(daemon, agent, named, false);
     for path in written {
         let found = match there.get(&path.path) {
             Some(found) => found.clone(),
@@ -534,16 +540,29 @@ pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
     said
 }
 
-/// What the path `named` a bot gives leads to, as the same path of its message is checked and
-/// found (`paths`), on this machine or the one it read it on. It reads the disk: run it off the
-/// async workers.
+/// What the path `named` a bot gives as a proof leads to, as the same path of its message is
+/// checked and found (`paths`), on this machine or the one it read it on, which masks what it sends
+/// of it. It reads the disk: run it off the async workers.
 pub fn path_given(daemon: &Arc<Daemon>, grant: &Grant, named: &str) -> Result<Value, String> {
-    match elsewhere(daemon, &grant.agent, std::iter::once(named)).remove(named) {
+    match elsewhere(daemon, &grant.agent, std::iter::once(named), true).remove(named) {
         Some(found) => found,
         None => {
             let full =
                 crate::judge::mode(daemon, &grant.agent) == flottille_core::agent::GateMode::Full;
-            path_of(daemon, grant, &message_roots(daemon, grant), full, named)
+            path_of(daemon, grant, &message_roots(daemon, grant), full, named).map_err(|why| {
+                // Only what a file of another machine is refused with, whether it is one or not.
+                let unknown = why.ends_with(NOT_A_FILE) || why.ends_with(OUTSIDE);
+                match unknown
+                    && crate::link::remote_of(daemon)
+                        .is_ok_and(|remote| !remote.runners().is_empty())
+                {
+                    true => format!(
+                        "{why}; if it is on another machine, read it there first (fs_read with its \
+                         project and machine), then give this path again"
+                    ),
+                    false => why,
+                }
+            })
         }
     }
 }
@@ -566,6 +585,7 @@ pub async fn whole(
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut tries = 0;
+    let mut again = 0;
     loop {
         let offset = bytes.len() as u64;
         let (size, chunk) = if found["there"].is_object() {
@@ -583,6 +603,12 @@ pub async fn whole(
                     Err(why) if why.message.contains("busy:") && tries < BUSY_TRIES => {
                         tries += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    // The rest of another masking of it could be of another version.
+                    Err(why) if why.message.contains(GONE) && again < GONE_TRIES => {
+                        again += 1;
+                        bytes.clear();
                         continue;
                     }
                     Err(why) => return Err(why.message),
@@ -610,14 +636,18 @@ pub async fn whole(
 
 /// How many times a chunk is asked again of a machine that is busy.
 const BUSY_TRIES: u32 = 20;
+/// How many times a copy is started again whose masked text its machine no longer holds.
+const GONE_TRIES: u32 = 2;
 
 /// What the other machines say of those of the paths `written` in a message of `agent` that it
 /// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. What
 /// such a machine refuses is never looked for here: the file of the same path here is another.
+/// `masked` asks for files served as they are kept, their secrets masked there.
 fn elsewhere<'a>(
     daemon: &Arc<Daemon>,
     agent: &str,
     written: impl Iterator<Item = &'a str>,
+    masked: bool,
 ) -> HashMap<String, Result<Value, String>> {
     let mut found = HashMap::new();
     // A session acts on its own machine: only a bot reads a project of another.
@@ -641,7 +671,9 @@ fn elsewhere<'a>(
         }
     }
     for (there, paths) in asked {
-        let answered = runtime.block_on(crate::across::paths_there(daemon, agent, there, &paths));
+        let answered = runtime.block_on(crate::across::paths_there(
+            daemon, agent, there, &paths, masked,
+        ));
         for (at, path) in paths.into_iter().enumerate() {
             let said = match &answered {
                 Ok(said) => said
@@ -658,8 +690,14 @@ fn elsewhere<'a>(
 
 /// What the paths `named` of a message of `stand_in`, a bot of another machine whose place here is
 /// the grant's project, lead to: each checked as one of a message of this machine's bot is, and
-/// kept (`SHOWN_ELSEWHERE`) for its file to be served by, `seq` naming it; or `refused`.
-pub fn paths_for(daemon: &Arc<Daemon>, grant: &Grant, named: &[String]) -> Vec<Value> {
+/// kept (`SHOWN_ELSEWHERE`) for its file to be served by, `seq` naming it; or `refused`. With
+/// `masked`, what is served of it is masked as a read of the grant's project is.
+pub fn paths_for(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    named: &[String],
+    masked: bool,
+) -> Vec<Value> {
     let full = crate::judge::mode(daemon, &grant.agent) == flottille_core::agent::GateMode::Full;
     let roots = message_roots(daemon, grant);
     named
@@ -668,6 +706,9 @@ pub fn paths_for(daemon: &Arc<Daemon>, grant: &Grant, named: &[String]) -> Vec<V
         .map(|named| {
             let kept = path_of(daemon, grant, &roots, full, named).and_then(|mut data| {
                 data["agent"] = grant.agent.as_str().into();
+                if masked {
+                    data["masked"] = grant.place.project.as_str().into();
+                }
                 let seq = daemon
                     .write(|store| {
                         let event = store.append_agent_event(
@@ -774,10 +815,7 @@ fn path_of(
             Verdict::Ask(_) if full => {}
             Verdict::Deny(why) => return Err(why),
             Verdict::Ask(_) => {
-                return Err(format!(
-                    "{} is outside what this agent may show",
-                    resolved.shown
-                ));
+                return Err(format!("{} {OUTSIDE}", resolved.shown));
             }
         }
     }
@@ -981,14 +1019,116 @@ pub async fn serve_file(
     let key = (agent, shown);
     let first = !SERVED.lock().unwrap().contains(&key);
     let own = own_folders(daemon);
-    let served = serve(target, mime, page, move |target| match first {
+    let (asked_of, copy) = (daemon.clone(), key.clone());
+    let masked = event.data["masked"].is_string();
+    let served = serve(target, mime, page, move |target| {
         // Once per file: what this machine never sends is decided before its first chunk.
-        true => never_served(&own, target, &shown_as),
-        false => Ok(()),
+        if first {
+            never_served(&own, target, &shown_as)?;
+        }
+        match event.data["masked"].as_str() {
+            Some(project) => masked_chunk(&copy, page, || {
+                masked_whole(&asked_of, &asked.agent, project, &event.data)
+            }),
+            None => read_chunk(target, page.0, page.1),
+        }
     })
     .await?;
+    // Its last chunk is served: nothing more is asked of it.
+    if masked && page.0.saturating_add(page.1) >= served["size"].as_u64().unwrap_or(0) {
+        MASKED.lock().unwrap().retain(|(copy, _)| *copy != key);
+    }
     SERVED.lock().unwrap().insert(key);
     Ok(served)
+}
+
+/// A file masked whole, by the session and the event that name it.
+type MaskedCopy = ((String, u64), Arc<Vec<u8>>);
+
+/// The masked files being copied by another machine, in memory only: every chunk of a copy is of
+/// the one text masked at its first.
+static MASKED: std::sync::Mutex<Vec<MaskedCopy>> = std::sync::Mutex::new(Vec::new());
+/// The most of them held at once: another copy waits, as when the machine is busy.
+const MOST_MASKED: usize = 2;
+/// How long one is held at most, its copy ended or not.
+const MASKED_HELD: std::time::Duration = std::time::Duration::from_secs(120);
+/// What a chunk after the first is refused with once its text is no longer held.
+const GONE: &str = "its masked text is no longer held: copy it again from its start";
+
+/// A chunk of the file `key` names, which `mask` gives masked, and its size: masked at the first
+/// chunk and held for the others.
+fn masked_chunk(
+    key: &(String, u64),
+    (offset, length): (u64, u64),
+    mask: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(u64, Vec<u8>), String> {
+    let held = MASKED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(copy, _)| copy == key)
+        .map(|(_, bytes)| bytes.clone());
+    let bytes = match held {
+        Some(bytes) => bytes,
+        None if offset > 0 => return Err(format!("refused: {GONE}")),
+        None => {
+            let bytes = Arc::new(mask()?);
+            if bytes.len() as u64 > length {
+                hold(key, &bytes)?;
+            }
+            bytes
+        }
+    };
+    let size = bytes.len() as u64;
+    let from = offset.min(size);
+    let to = from.saturating_add(length).min(size);
+    Ok((size, bytes[from as usize..to as usize].to_vec()))
+}
+
+/// Holds `bytes` for the next chunks of `key`, [`MASKED_HELD`] at most.
+fn hold(key: &(String, u64), bytes: &Arc<Vec<u8>>) -> Result<(), String> {
+    let mut copies = MASKED.lock().unwrap();
+    copies.retain(|(copy, _)| copy != key);
+    if copies.len() >= MOST_MASKED {
+        return Err(BUSY.to_owned());
+    }
+    copies.push((key.clone(), bytes.clone()));
+    let held = Arc::downgrade(bytes);
+    tokio::runtime::Handle::current().spawn(async move {
+        tokio::time::sleep(MASKED_HELD).await;
+        MASKED
+            .lock()
+            .unwrap()
+            .retain(|(_, bytes)| !std::ptr::eq(Arc::as_ptr(bytes), held.as_ptr()));
+    });
+    Ok(())
+}
+
+/// The file `shown` says, masked whole as a read of `agent`, a stand-in, in `project` is: a value
+/// cut by the end of a chunk would not be.
+fn masked_whole(
+    daemon: &Daemon,
+    agent: &str,
+    project: &str,
+    shown: &Value,
+) -> Result<Vec<u8>, String> {
+    let most = flottille_core::protocol::attached::MAX_FILE_BYTES as u64;
+    let target = shown["target"].as_str().unwrap_or_default();
+    let (size, bytes) = read_chunk(target, 0, most)?;
+    if size > most {
+        return Err(format!("refused: {target} is over {} MiB", most >> 20));
+    }
+    let record = daemon
+        .read(|store| store.agent(agent))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {agent}"))?;
+    let project =
+        crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?;
+    let grant = Grant {
+        place: Place::main(&project, project.folder.clone()),
+        ..crate::mcp::grant_of(daemon, &record)?
+    };
+    Ok(crate::bot_proofs::masked(daemon, &grant, shown, bytes))
 }
 
 /// A chunk of the file the daemon keeps in the folder of `agent` under `name`.
@@ -1010,32 +1150,31 @@ async fn serve_attached(
         return Err(none());
     }
     let target = path.to_string_lossy().into_owned();
-    serve(target, "application/octet-stream", page, |_| Ok(())).await
+    serve(target, "application/octet-stream", page, move |target| {
+        read_chunk(target, page.0, page.1)
+    })
+    .await
 }
 
-/// A chunk of the file at `target`, once this machine has room and time for it, and `judged` lets
-/// it go.
+/// What an asker is refused with while the machine serves all it takes: it asks again.
+const BUSY: &str =
+    "busy: this machine is serving as many files as it takes at once; ask again in a moment";
+
+/// The chunk `read` gives of the file at `target`, with the file's size, once this machine has room
+/// and time for it.
 async fn serve(
     target: String,
     mime: &str,
-    (offset, length): (u64, u64),
-    judged: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+    (offset, _): (u64, u64),
+    read: impl FnOnce(&str) -> Result<(u64, Vec<u8>), String> + Send + 'static,
 ) -> Result<Value, crate::projects::Failure> {
     use crate::projects::Failure;
-    let busy = || {
-        Failure::refused(
-            "busy: this machine is serving as many files as it takes at once; ask again in a moment",
-        )
-    };
+    let busy = || Failure::refused(BUSY);
     let _held = InFlight::enter().ok_or_else(busy)?;
-    let read = crate::timings::spawn_blocking(move || {
-        judged(&target)?;
-        read_chunk(&target, offset, length)
-    })
-    .await
-    .map_err(|error| Failure::new("internal", error.to_string()))?
-    .map_err(Failure::refused)?;
-    let (size, bytes) = read;
+    let (size, bytes) = crate::timings::spawn_blocking(move || read(&target))
+        .await
+        .map_err(|error| Failure::new("internal", error.to_string()))?
+        .map_err(Failure::refused)?;
     let wait = wait_for(
         bytes.len() as u64,
         std::time::Instant::now(),

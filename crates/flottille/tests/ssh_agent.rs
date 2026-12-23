@@ -3021,6 +3021,39 @@ fn a_dotfiles_update_that_relinks_the_git_config_keeps_the_push_lent() {
 }
 
 #[test]
+fn a_relinked_git_config_is_trusted_beside_an_added_project_and_not_once_it_is_removed() {
+    let (user, _agent, _bus) = user();
+    let link = user.path("home/gitlink/config");
+    let (user, a, own) = dotfiles(user, &link);
+    let mcp = session(&user, SSH_REMOTE);
+    // Added below the kept folder: the versions beside it stay kept.
+    let beside = user.path("home/dots/web");
+    user.git_init(&beside);
+    user.call("project.add", json!({"folder": beside, "name": "web"}))
+        .unwrap();
+
+    update(&user, &link, &a, &own);
+    let pushed = done(mcp.call(
+        "run",
+        json!({"line": "git push origin HEAD:refs/heads/added"}),
+    ));
+    assert!(pushed.contains("exited with code 0"), "{pushed}");
+    assert!(remote_has(&user, "added"), "{pushed}");
+
+    // Removed, the whole folder is kept again, which runs could write meanwhile.
+    user.call("project.remove", json!({"name": "web"})).unwrap();
+    let c = version(&user, "c", "[user]\n\tname = Other\n");
+    relink(&link, &c, &user.path("home/dots/versions/b/git-config"));
+    let pushed = mcp.call(
+        "run",
+        json!({"line": "git push origin HEAD:refs/heads/removed"}),
+    );
+
+    assert!(!remote_has(&user, "removed"), "{}", pushed.text);
+    assert!(pushed.text.contains("lent to no push"), "{}", pushed.text);
+}
+
+#[test]
 fn a_git_config_a_run_can_write_is_still_refused_after_a_change() {
     let (user, _agent, _bus) = user();
     // The settings are a file of the user's, in a folder a run can write.

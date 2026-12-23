@@ -992,6 +992,38 @@ fn following_a_run_its_repository_does_not_have_is_refused() {
     );
 }
 
+#[test]
+fn following_a_bitbucket_run_whose_page_cannot_be_read_is_refused() {
+    let (user, id, mcp) = setup();
+    // `bkt pipeline view` answers, without the uuid the API's page is read by.
+    let mut script = bkt_script();
+    let mut run = bitbucket_run(running());
+    run.as_object_mut().unwrap().remove("uuid");
+    script["pipelines"]["acme/api"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, run);
+    script["steps"]["acme/api"]["43"] = json!([]);
+    user.bkt_script(script);
+    idle(&user, &id);
+
+    let refused = mcp.call(
+        "forge",
+        json!({"action": "follow_run", "repository": "api", "run": 43}),
+    );
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("the run 43 of acme/api cannot be read")
+            && refused.text.contains("nothing is followed"),
+        "{}",
+        refused.text
+    );
+    assert!(subscriptions(&user).is_empty());
+}
+
 /// The fake `gh` with the pull request #12 of `web` on `app/login`, its rollup `checks`.
 fn gh_with_pull(user: &User, checks: Value) {
     let mut script = gh_script();

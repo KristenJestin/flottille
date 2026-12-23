@@ -897,14 +897,28 @@ kept in place below it included. Not kept, a link there being refused when its s
 relinked (below), the manager's folder stopping below it, and nothing kept at all when it is the
 folder above the file's (a relink is then refused saying so): a folder a project of Flottille's or its workspaces are in or that holds them
 (their folders as the projects' files and the store say at the daemon's start, whatever their
-name, and the default folder of the workspaces), the home itself, the base folders (`$XDG_CONFIG_HOME`, or `~/.config` when it is unset,
+name, and the default folder of the workspaces; then those the user adds, below), the home itself, the base folders (`$XDG_CONFIG_HOME`, or `~/.config` when it is unset,
 `~/.local`, `~/.local/share`, `~/.local/state`, `~/.cache`, resolved the same way), the folders
 a user keeps projects in by their usual names (`projects`, `workspaces`, `src`, `code`, `dev`,
 `repos`, `git`, `work`, `Documents`, `Downloads`, `Desktop` of the home), and Flottille's own: they hold every other
 program's files, which a run would lose. Each folder on the
 way to them that a command could rename or remove (its own folder is the user's, or one they may
 write) is bound onto itself there: a mount point is neither moved nor removed, so no folder on
-the way is renamed to put another file at the path. `~/.ssh` is the account's (the home of the
+the way is renamed to put another file at the path. **Which folders are kept is worked out again when the user adds a project, removes one, or
+chooses where workspaces go** (`project.add`, `project.remove`, `workspaces_folder.set`), by the
+rule of the start, for the commands started from then on: those that run keep what they had. A
+project added in `~/dots` is then written at once, and `~/dots/versions` stays kept where the
+project is not in it: adding one has at once the effect a restart has, and what else `~/dots` holds
+(its own `.git`) is then the runs' to write. Nothing else is worked out again: the settings files, their copies and what
+they were are the start's, since a restart ends every command that could write them and this does
+not. Only the folders the user named count: a projects' file changed by itself, or a checkout's
+`.git`, is one a run may have written, and opens nothing. A folder kept again after a removal is
+read-only but no longer trusted at a push until a restart, a command having been able to write in
+it meanwhile. Where the daemon's git cannot write because of a kept folder, its error names that
+folder and what to do: move the repository's folder out of it (a git folder a checkout's `.git`
+leads to only if it is that project's own, since a run may have written that `.git`), or restart
+the daemon where that leaves it writable, naming the folder it would open, the settings there being then no longer kept (once they move to another file, a
+push over SSH is refused until the daemon restarts). `~/.ssh` is the account's (the home of the
 user database, which `ssh` reads `~` as, whatever `HOME` says); the daemon makes it at its start
 (`0700`, as `ssh` would) when it is missing, since a folder that is not there could not be kept
 read-only. A command started at any time has them read-only from its start, and nothing it runs
@@ -1174,8 +1188,10 @@ The gaps, where the platform does not allow more:
   own folder (`~/dots/staging` beside `~/dots/versions`) is covered: that folder is kept. A
   manager that puts the file deeper in its versions (`versions/<n>/git/config`, or a copy of the
   home in each, `versions/<hash>/config/.config/git/config`) has its own folder kept, so a relink
-  to another version is accepted whatever the new version's settings say; and a project
-  added after the daemon's start in a kept folder, or holding one, finds it read-only to its runs until the daemon restarts. A process a run of an
+  to another version is accepted whatever the new version's settings say; and a kept folder is
+  read-only to a project whose file was written by hand since the start, and to a repository whose
+  `.git` is a file that leads there, until the first is found by a restart and the second moved
+  (above). A process a run of an
   older Flottille left behind, outside its session and without its marker, is not ended at the start, and has `~/.ssh` as that version left it;
 - the daemon's own fetch or listing of an SSH remote runs the user's `~/.ssh/config` with the
   lent agent, as a push does, under the same judgement; and the remote's URL is read just before

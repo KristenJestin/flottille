@@ -979,7 +979,9 @@ fn needs_a_project(tool: &str, args: &Value) -> bool {
     let given = |key: &str| !args[key].is_null();
     match tool {
         "forge" | "tickets" | "workspace" | "routine" | "agent_launch" | "vault" => true,
-        "review" => args["action"] == "start" && given("pull_request"),
+        "review" => {
+            matches!(args["action"].as_str(), Some("start" | "stop")) && given("pull_request")
+        }
         // `command` is `task`'s name of before.
         "run" => given("task") || given("command") || given("machine"),
         "run_status" => given("machine"),

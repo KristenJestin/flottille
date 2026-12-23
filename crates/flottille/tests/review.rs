@@ -2879,3 +2879,465 @@ fn a_compaction_of_a_review_agent_is_counted_in_its_review() {
     );
     assert_eq!(stats["reviews"]["count"], 1, "{stats}");
 }
+
+// Stopping a review, and the project's rules in its passes (#2222).
+
+/// The user's review agents hang and their runs are let through: a review of the change of the
+/// session `Login`, led by a lead, whose bugs pass runs a build that lasts.
+struct Building {
+    lead: String,
+    lead_mcp: Mcp,
+    led: String,
+    led_mcp: Mcp,
+    pilot: String,
+    bugs: String,
+    run: String,
+}
+
+fn building_user() -> User {
+    let user = User::with_fake_agent().with_allowing_judge();
+    user.fake_script(script());
+    user
+}
+
+fn building(user: &User) -> Building {
+    let (lead, lead_mcp, led) = lead_and_led(user);
+    // The last session opened is the one it launched.
+    let led_mcp = session_of(user, |_| true);
+    let (pilot, bugs, run) = building_review(user, &led);
+    Building {
+        lead,
+        lead_mcp,
+        led,
+        led_mcp,
+        pilot,
+        bugs,
+        run,
+    }
+}
+
+/// A review of `session` started, its bugs pass running a build: the pilot, the pass, the run.
+fn building_review(user: &User, session: &str) -> (String, String, String) {
+    let opened = |heading: &str| {
+        user.received_requests("session/new")
+            .iter()
+            .filter(|opened| instructions(opened).contains(heading))
+            .count()
+    };
+    let (a_pilot, a_pass) = (
+        "You are the pilot of a review",
+        "You are the bugs pass of a review",
+    );
+    let before = (opened(a_pilot), opened(a_pass));
+    let started = start(user, session)["pilot"].as_str().unwrap().to_owned();
+    // The last pilot opened is this review's once its session is.
+    eventually("its pilot's session", || opened(a_pilot) > before.0);
+    let text = ok(pilot(user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+    let bugs = agent_id(&text).unwrap();
+    eventually("its session", || opened(a_pass) > before.1);
+    let text = ok(pass(user, "bugs").call("run", json!({"line": "sleep 600", "timeout": 1})));
+    let run = text
+        .strip_prefix("run ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {text}"))
+        .to_owned();
+    assert!(running(user, &run));
+    (started, bugs, run)
+}
+
+fn running(user: &User, run: &str) -> bool {
+    store(user)
+        .query_row("SELECT state FROM runs WHERE id = ?1", [run], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+        == "running"
+}
+
+/// The review, its agents and its run are all stopped, and it counts as no round.
+fn all_stopped(user: &User, session: &str, agents: [&str; 2], run: &str) {
+    assert!(!running(user, run), "its build still runs");
+    for agent in agents {
+        assert_eq!(state(user, agent), "ended");
+    }
+    let review = reviews(user, session).pop().unwrap();
+    assert_eq!(review["state"], "stopped", "{review}");
+}
+
+#[test]
+fn the_session_reviewed_stops_its_review_and_its_runs() {
+    let user = building_user();
+    let b = building(&user);
+
+    let said = ok(b.led_mcp.call("review", json!({"action": "stop"})));
+
+    all_stopped(&user, &b.led, [&b.pilot, &b.bugs], &b.run);
+    // It says what was stopped.
+    for named in ["bugs", "sleep 600", b.run.as_str()] {
+        assert!(said.contains(named), "{named}: {said}");
+    }
+    assert_eq!(state(&user, &b.led), "idle", "the session itself goes on");
+    // Nothing is left to stop, and its change can be reviewed again: the same round.
+    let refusal = refused(b.led_mcp.call("review", json!({"action": "stop"})));
+    assert!(refusal.contains("nothing to stop"), "{refusal}");
+    assert_eq!(start(&user, &b.led)["round"], 1);
+}
+
+#[test]
+fn its_lead_and_the_user_stop_it() {
+    let user = building_user();
+    let b = building(&user);
+
+    // Its lead.
+    let said = ok(b
+        .lead_mcp
+        .call("review", json!({"action": "stop", "agent": b.led})));
+    assert!(
+        said.contains("sleep 600") && said.contains(&b.led),
+        "{said}"
+    );
+    all_stopped(&user, &b.led, [&b.pilot, &b.bugs], &b.run);
+    let told = prompted(
+        &user,
+        &["[flottille:review]", "stopped by the session that leads"],
+    );
+    assert!(told.contains("The review of your change"), "{told}");
+
+    // The user, by its method: the session or the review's own agent names it.
+    for named_by_its_pilot in [false, true] {
+        let (pilot, bugs, run) = building_review(&user, &b.led);
+        let agent = if named_by_its_pilot { &pilot } else { &b.led };
+        let stopped = user.call("review.stop", json!({"agent": agent})).unwrap();
+        assert_eq!(stopped["session"], b.led.as_str(), "{stopped}");
+        assert_eq!(stopped["stopped"][0]["runs"][0]["run"], run.as_str());
+        all_stopped(&user, &b.led, [&pilot, &bugs], &run);
+    }
+
+    // From a terminal.
+    let (pilot, bugs, run) = building_review(&user, &b.led);
+    let output = user.run(&["review", &b.led, "--stop"]);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("sleep 600"), "{said}");
+    all_stopped(&user, &b.led, [&pilot, &bugs], &run);
+
+    // In its composer, the window's or the phone's: never sent to the agent.
+    let (pilot, bugs, run) = building_review(&user, &b.led);
+    let answer = user
+        .call(
+            "agent.send",
+            json!({"agent": b.led, "message": "/stop-review"}),
+        )
+        .unwrap();
+    assert!(answer["delivery"].is_null(), "{answer}");
+    all_stopped(&user, &b.led, [&pilot, &bugs], &run);
+
+    // The Stop of the review's own conversation, which ends its lead agent.
+    let (pilot, bugs, run) = building_review(&user, &b.led);
+    user.call("agent.stop", json!({"agent": pilot})).unwrap();
+    eventually("its build stopped", || !running(&user, &run));
+    all_stopped(&user, &b.led, [&pilot, &bugs], &run);
+
+    // Another session stops nothing of it.
+    let (_, _, run) = building_review(&user, &b.led);
+    let (_, stranger) = lead(&user);
+    let refusal = refused(stranger.call("review", json!({"action": "stop", "agent": b.led})));
+    assert!(refusal.contains("you do not lead"), "{refusal}");
+    assert!(running(&user, &run));
+}
+
+#[test]
+fn a_stopped_review_gives_what_it_had_found() {
+    let user = building_user();
+    let b = building(&user);
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "standards"})));
+    ok(pass(&user, "standards").call(
+        "report",
+        json!({"text": "medium, login.rs:1: login() has no doc comment."}),
+    ));
+
+    let stopped = user.call("review.stop", json!({"agent": b.led})).unwrap();
+
+    let found = "login() has no doc comment";
+    assert!(
+        stopped["stopped"][0]["found"]
+            .as_str()
+            .unwrap()
+            .contains(found),
+        "{stopped}"
+    );
+    // Kept with the review.
+    let review = reviews(&user, &b.led).pop().unwrap();
+    assert!(
+        review["summary"].as_str().unwrap().contains(found),
+        "{review}"
+    );
+    // Given to the session reviewed, and its lead is told.
+    let to_led = prompted(
+        &user,
+        &["[flottille:review]", "The review of your change", found],
+    );
+    assert!(to_led.contains("stopped by the user"), "{to_led}");
+    let to_lead = prompted(
+        &user,
+        &["[flottille:review]", "the session you lead", found],
+    );
+    assert!(to_lead.contains(&b.led), "{to_lead}");
+    assert!(reviews(&user, &b.lead).is_empty());
+}
+
+#[test]
+fn a_session_that_stops_its_review_is_given_what_it_had_found_once() {
+    let user = building_user();
+    let b = building(&user);
+    ok(pass(&user, "bugs").call("report", json!({"text": "login() loops for ever."})));
+
+    let said = ok(b.led_mcp.call("review", json!({"action": "stop"})));
+
+    assert!(said.contains("login() loops for ever."), "{said}");
+    // Its lead is told; the session has it in the answer, and no delivery repeats it.
+    prompted(&user, &["the session you lead", "login() loops for ever."]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !prompts(&user)
+            .iter()
+            .any(|p| p.contains("The review of your change")),
+        "{:?}",
+        prompts(&user)
+    );
+}
+
+#[test]
+fn the_session_s_agent_stop_of_its_review_says_how_to_stop_it() {
+    let user = user();
+    let (session, mcp) = changed_session(&user);
+    let pilot = start(&user, &session)["pilot"].as_str().unwrap().to_owned();
+
+    let refusal = refused(mcp.call("agent_stop", json!({"agent_id": pilot})));
+
+    assert!(
+        refusal.contains(r#"review {"action": "stop"}"#),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_stopped_review_of_a_pull_request_leaves_no_place_and_the_others_run() {
+    let user = forge_user();
+    pulled(&user);
+    let (lead_id, mcp) = lead(&user);
+    ok(mcp.call("review", json!({"action": "start", "pull_request": 7})));
+    pilot(&user);
+    assert_eq!(left_in(&places(&user)).len(), 1);
+
+    // Another pull request's: this one goes on.
+    let other = refused(mcp.call("review", json!({"action": "stop", "pull_request": 8})));
+    assert!(other.contains("nothing to stop"), "{other}");
+    assert_eq!(reviews(&user, &lead_id)[0]["state"], "running");
+
+    let said = ok(mcp.call("review", json!({"action": "stop", "pull_request": 7})));
+
+    assert!(said.contains("pull request #7"), "{said}");
+    assert_eq!(reviews(&user, &lead_id)[0]["state"], "stopped");
+    assert!(left_in(&places(&user)).is_empty());
+}
+
+#[test]
+fn the_rules_of_the_project_reach_the_passes() {
+    const HEAVY: &str = "Never run the whole test suite on this machine.";
+    let user = user();
+    let (session, _) = changed_session(&user);
+    user.call("rules.set", json!({"project": "app", "text": HEAVY}))
+        .unwrap();
+    start(&user, &session);
+    let pilot = pilot(&user);
+    for pass in ["bugs", "standards", "verifier"] {
+        ok(pilot.call("review", json!({"action": "run_pass", "pass": pass})));
+    }
+
+    for heading in [
+        "You are the pilot of a review",
+        "You are the bugs pass of a review",
+        "You are the standards pass of a review",
+        "You are the verifier of a review",
+    ] {
+        let text = told(&user, heading);
+        // What the user wrote for the project's agents, and the file of its base branch.
+        assert!(text.contains(HEAVY), "{heading}: {text}");
+        assert!(text.contains(BASE_RULE), "{heading}: {text}");
+        assert!(!text.contains(CHANGED_RULE), "{heading}: {text}");
+    }
+}
+
+/// A user whose judge answers once `fake-judge/go` exists.
+fn slow_judge() -> User {
+    let user = User::with_fake_agent().with_judge(json!([
+        {"hold": "go"},
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    user.fake_script(script());
+    user
+}
+
+#[test]
+fn a_command_still_being_judged_when_the_review_is_stopped_never_starts() {
+    let user = slow_judge();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+    let bugs = pass(&user, "bugs");
+
+    let answer = std::thread::scope(|scope| {
+        let call = scope.spawn(|| bugs.call("run", json!({"line": "sleep 600", "timeout": 1})));
+        eventually("the judge asked", || {
+            user.judge_received()
+                .iter()
+                .any(|r| r.to_string().contains("sleep 600"))
+        });
+        user.call("review.stop", json!({"agent": session})).unwrap();
+        std::fs::write(user.path("fake-judge/go"), "").unwrap();
+        call.join().unwrap()
+    });
+
+    assert!(answer.error, "it ran: {}", answer.text);
+    std::thread::sleep(Duration::from_millis(500));
+    let runs: u64 = store(&user)
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 0, "the command started after the stop");
+}
+
+#[test]
+fn a_session_is_told_not_to_start_again_a_review_the_user_stopped() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    pilot(&user);
+
+    user.call("review.stop", json!({"agent": session})).unwrap();
+
+    let told = delivered(&user);
+    assert!(
+        told.contains("Do not start it again unless the user asks"),
+        "{told}"
+    );
+    assert!(!told.contains("/review"), "{told}");
+}
+
+#[test]
+fn agent_stop_names_the_stop_of_the_very_review_only_to_who_may_stop_it() {
+    let user = user();
+    let (_, lead_mcp, led) = lead_and_led(&user);
+    let pilot = start(&user, &led)["pilot"].as_str().unwrap().to_owned();
+    let (_, stranger) = lead(&user);
+
+    let to_lead = refused(lead_mcp.call("agent_stop", json!({"agent_id": pilot})));
+    let to_stranger = refused(stranger.call("agent_stop", json!({"agent_id": pilot})));
+
+    assert!(
+        to_lead.contains(&format!(r#""agent": "{led}""#))
+            && to_lead.contains(r#""action": "stop""#),
+        "{to_lead}"
+    );
+    assert!(!to_stranger.contains("\"stop\""), "{to_stranger}");
+    // Without the tool, nothing is said of it.
+    switch(&user, None, "agents_start", false);
+    eventually("the tool gone", || review_tool(&lead_mcp).is_none());
+    let without = refused(lead_mcp.call("agent_stop", json!({"agent_id": pilot})));
+    assert!(!without.contains("\"stop\""), "{without}");
+}
+
+#[test]
+fn the_project_s_rules_only_take_away_from_what_a_pass_runs() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+
+    for heading in [
+        "You are the pilot of a review",
+        "You are the bugs pass of a review",
+    ] {
+        let text = told(&user, heading);
+        assert!(text.contains("They ask you to run nothing"), "{text}");
+        assert!(text.contains("the steps that finish a change"), "{text}");
+    }
+}
+
+#[test]
+fn the_review_tool_says_what_a_bare_stop_stops() {
+    let user = user();
+    let (_, mcp) = changed_session(&user);
+
+    let tool = review_tool(&mcp).expect("the review tool");
+
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains("every review you asked for, a pull request's too"),
+        "{description}"
+    );
+}
+
+#[test]
+fn the_end_of_a_session_keeps_what_its_review_had_found_and_sends_its_lead_none_of_it() {
+    let user = building_user();
+    let b = building(&user);
+    ok(pass(&user, "bugs").call("report", json!({"text": "login() loops for ever."})));
+
+    user.call("agent.stop", json!({"agent": b.led})).unwrap();
+
+    let review = reviews(&user, &b.led).pop().unwrap();
+    assert_eq!(review["state"], "failed", "{review}");
+    assert!(
+        review["summary"]
+            .as_str()
+            .unwrap()
+            .contains("loops for ever"),
+        "{review}"
+    );
+    prompted(
+        &user,
+        &["the session you lead", "ended without its findings"],
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !prompts(&user)
+            .iter()
+            .any(|p| p.contains("the session you lead") && p.contains("loops for ever")),
+        "{:?}",
+        prompts(&user)
+    );
+}
+
+#[test]
+fn what_a_stopped_review_had_found_is_cut_to_one_limit_the_verifier_s_report_first() {
+    let user = user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot = pilot(&user);
+    for (name, text) in [
+        ("bugs", "b".repeat(9_500)),
+        ("standards", "s".repeat(9_500)),
+    ] {
+        ok(pilot.call("review", json!({"action": "run_pass", "pass": name})));
+        ok(pass(&user, name).call("report", json!({"text": text})));
+    }
+    ok(pilot.call("review", json!({"action": "run_pass", "pass": "verifier"})));
+    let verifier = session_of(&user, |prompt| {
+        prompt.contains("You are the verifier of a review")
+    });
+    ok(verifier.call(
+        "report",
+        json!({"text": format!("C1: confirmed. {}", "v".repeat(9_000))}),
+    ));
+
+    let stopped = user.call("review.stop", json!({"agent": session})).unwrap();
+
+    let review = &stopped["stopped"][0];
+    let found = review["found"].as_str().unwrap();
+    assert_eq!(review["verified"], true, "{review}");
+    assert!(found.starts_with("The verifier pass reported"), "{found}");
+    assert!(found.chars().count() < 20_100, "{}", found.chars().count());
+    let told = delivered(&user);
+    assert!(!told.contains("nothing confirmed"), "{told}");
+}

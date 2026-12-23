@@ -3330,3 +3330,78 @@ fn a_bot_of_another_machine_has_its_rail(first: &mut TestAppContext, second: &mu
     on_its_page(&shell, cx);
     assert!(!present(cx, task_line_id(task)));
 }
+
+#[gpui_kit::test]
+fn a_folded_question_of_a_bot_of_another_machine_is_folded_when_its_page_is_opened_again(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    server.user.fake_script(json!({"turns": [
+        {"when": "ask me", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which region?"}}},
+            {"say": "Asked."}]}
+    ]}));
+    let (bot, _mcp) = bot_on(&server);
+    let (session, _) = root(&pc, "auto");
+    server
+        .user
+        .call("bot.send", json!({"bot": bot, "message": "ask me"}))
+        .unwrap();
+    let on_its_page = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        until(shell, cx, "the server's bot", |cx| {
+            shell.read_with(cx, |shell, _| {
+                let mut bots = shell.snapshot().bots.iter();
+                bots.any(|b| b.id == bot && b.machine.as_deref() == Some("server"))
+            })
+        });
+        shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+        let shown = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                let page = shell.main().read(cx).session_page()?;
+                page.read(cx).ask_dock().read(cx).shown().cloned()
+            })
+        };
+        // The dock is the bot's, there before its page is read: the opening is over after that.
+        until(shell, cx, "its page read, its question's card", |cx| {
+            let read = shell.read_with(cx, |shell, cx| {
+                let page = shell.main().read(cx).session_page();
+                page.is_some_and(|page| {
+                    let page = page.read(cx);
+                    page.id() == bot && !page.conversation().read(cx).rows().is_empty()
+                })
+            });
+            read && shown(cx).is_some()
+        });
+        settle(shell, cx);
+        shown(cx).unwrap()
+    };
+    let (shell, cx) = window(&pc, first);
+    let card = on_its_page(&shell, cx);
+    let ask = card.read_with(cx, |card, _| card.seq());
+    let fold = gpui_kit::ElementId::Name(format!("ask-{ask}-question-fold").into());
+    cx.update(|window, cx| window.click(fold, cx));
+    settle(&shell, cx);
+    assert!(card.read_with(cx, |card, _| card.is_folded()));
+
+    // A session's page takes its place: the bot's is made again.
+    open_page(&shell, &session, cx);
+    until(&shell, cx, "the session's page in its place", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).session_page().cloned();
+            page.is_some_and(|page| page.read(cx).id() == session)
+        })
+    });
+    settle(&shell, cx);
+    let card = on_its_page(&shell, cx);
+    assert!(card.read_with(cx, |card, _| card.is_folded()), "as left");
+
+    // This machine's window keeps it, as for a bot of its own.
+    eventually("the fold kept", || {
+        pc.user.call("window.get", json!({})).unwrap()["state"][format!("ask-folded:{bot}:{ask}")]
+            == true
+    });
+    let (shell, cx) = window(&pc, second);
+    let card = on_its_page(&shell, cx);
+    assert!(card.read_with(cx, |card, _| card.is_folded()), "as left");
+}

@@ -731,3 +731,162 @@ fn a_file_s_marker_typed_by_hand_stays_text(cx: &mut TestAppContext) {
         "a marker with no file of the message is text, not a chip"
     );
 }
+
+/// What the toast of a file attached from its pasted path says, in its two lines.
+const PATH_TOAST: (&str, &str) = ("File attached", "Ctrl+Shift+V to paste its path");
+
+/// Puts `text` on the clipboard, all a file manager's copy is on Linux, and presses `keys`.
+fn paste(text: &str, keys: &str, cx: &mut VisualTestContext) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+    cx.simulate_keystrokes(keys);
+    frames(cx);
+    settle(cx);
+}
+
+/// Pastes `text` in a session's composer: it goes in the field as it is, and nothing is said.
+fn stays_text(
+    text: &str,
+    shell: &Entity<Shell>,
+    reply: &Entity<Reply>,
+    cx: &mut VisualTestContext,
+) {
+    cx.simulate_keystrokes("ctrl-a backspace");
+    paste(text, "ctrl-v", cx);
+    assert_eq!(pieces(reply, cx), [format!("text:{text}")]);
+    assert!(toasts(shell, cx).is_empty(), "{:?}", toasts(shell, cx));
+}
+
+#[gpui_kit::test]
+fn a_file_copied_in_a_file_manager_is_attached_when_pasted(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    cx.simulate_input("read ");
+    let shares = file(&user, "shares.csv", NOTES);
+    let mockup = file(&user, "my mockup.html", b"<p>Alder</p>");
+
+    paste(&shares.display().to_string(), "ctrl-v", cx);
+    assert_eq!(pieces(&reply, cx), ["text:read ", "chip:File 1"]);
+    assert_eq!(details(&reply, cx), ["shares.csv · 29 B"]);
+    let told = [(PATH_TOAST.0.to_owned(), PATH_TOAST.1.to_owned())];
+    assert_eq!(toasts(&shell, cx), told);
+
+    let address = format!("file://{}\r\n", mockup.display()).replace(' ', "%20");
+    paste(&address, "ctrl-v", cx);
+    assert_eq!(
+        details(&reply, cx),
+        ["shares.csv · 29 B", "my mockup.html · 12 B"]
+    );
+    assert!(toasts(&shell, cx).len() <= 1, "it is said once");
+}
+
+#[gpui_kit::test]
+fn several_files_copied_are_attached_in_their_order(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (_shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([1; 40]);
+    let files = [
+        file(&user, "terms.pdf", b"%PDF-1.4 not much of one"),
+        file(&user, "shot.png", &png),
+        file(&user, "shares.csv", NOTES),
+    ];
+    let text = files.map(|path| path.display().to_string()).join("\n\n");
+
+    paste(&text, "ctrl-v", cx);
+
+    assert_eq!(
+        pieces(&reply, cx),
+        ["chip:File 1", "chip:Image 1", "chip:File 2"]
+    );
+    assert_eq!(
+        details(&reply, cx),
+        ["terms.pdf · 24 B", "shares.csv · 29 B"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_path_pasted_with_other_words_stays_text(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let path = file(&user, "shares.csv", NOTES).display().to_string();
+
+    stays_text(&format!("read {path}"), &shell, &reply, cx);
+    stays_text(&format!("{path} please"), &shell, &reply, cx);
+    stays_text(&format!("{path}\nread it"), &shell, &reply, cx);
+    // More lines than a message carries files.
+    stays_text(&[path.as_str(); 21].join("\n"), &shell, &reply, cx);
+}
+
+#[gpui_kit::test]
+fn a_path_that_is_not_there_stays_text(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let path = file(&user, "shares.csv", NOTES).display().to_string();
+
+    stays_text(&format!("{path}.gone"), &shell, &reply, cx);
+    stays_text(&format!("{path}\n{path}.gone"), &shell, &reply, cx);
+    stays_text("documents/shares.csv", &shell, &reply, cx);
+    stays_text("~/documents/shares.csv", &shell, &reply, cx);
+}
+
+#[gpui_kit::test]
+fn a_folder_s_path_stays_text(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let path = file(&user, "shares.csv", NOTES);
+    let folder = path.parent().unwrap().display().to_string();
+
+    stays_text(&folder, &shell, &reply, cx);
+    let both = format!("{}\n{folder}", path.display());
+    stays_text(&both, &shell, &reply, cx);
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_v_pastes_the_path_as_text(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let path = file(&user, "shares.csv", NOTES).display().to_string();
+
+    paste(&path, "ctrl-shift-v", cx);
+
+    assert_eq!(pieces(&reply, cx), [format!("text:{path}")]);
+    assert!(toasts(&shell, cx).is_empty(), "{:?}", toasts(&shell, cx));
+}
+
+#[gpui_kit::test]
+fn a_file_copied_is_attached_in_the_new_session_composer_too(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        let atlas = flottille_window::shell::Selection::Project("atlas".into());
+        s.open(atlas, window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("composer-field", cx));
+    let path = file(&user, "shares.csv", NOTES);
+
+    paste(&path.display().to_string(), "ctrl-v", cx);
+
+    assert_eq!(
+        label("attachment-file-0", cx),
+        Some("File 1, shares.csv".into())
+    );
+}

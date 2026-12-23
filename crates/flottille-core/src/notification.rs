@@ -108,177 +108,122 @@ pub fn first_line(text: &str) -> String {
     )
 }
 
-/// A piece of a message's preview: its words, in bold or in italics as its Markdown said them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    pub text: String,
-    pub bold: bool,
-    pub italic: bool,
-}
-
 /// The longest a desktop notification's body says of a message, in characters: one or two lines.
 pub const BODY: usize = 90;
 
 /// The start of a Markdown message as the user reads it in a preview (#2109): its words, in
 /// order, the Markdown reduced to them (no emphasis marks, backticks, heading marks, list markers
-/// nor code fences), the blocks joined and the whitespace folded into single spaces, bold and
-/// italics kept apart for a reader that draws them. Masked as every excerpt is.
-pub fn preview(text: &str) -> Vec<Run> {
+/// nor code fences), the blocks joined and the whitespace folded into single spaces. Masked as
+/// every excerpt is.
+pub fn preview(text: &str) -> String {
     use markdown::mdast::Node;
-    fn push(runs: &mut Vec<Run>, text: &str, bold: bool, italic: bool) {
-        for piece in text.split_inclusive(char::is_whitespace) {
-            let (word, space) = match piece.strip_suffix(char::is_whitespace) {
-                Some(word) => (word, true),
-                None => (piece, false),
-            };
-            let ends_spaced = runs.last().is_none_or(|run| run.text.ends_with(' '));
-            if !word.is_empty() {
-                match runs.last_mut() {
-                    Some(run) if run.bold == bold && run.italic == italic => {
-                        run.text.push_str(word)
-                    }
-                    _ => runs.push(Run {
-                        text: word.to_owned(),
-                        bold,
-                        italic,
-                    }),
-                }
-            }
-            if space && !(word.is_empty() && ends_spaced) {
-                gap(runs);
+    fn push(words: &mut String, text: &str) {
+        for char in text.chars() {
+            match char.is_whitespace() {
+                true => gap(words),
+                false => words.push(char),
             }
         }
     }
-    fn gap(runs: &mut [Run]) {
-        if let Some(run) = runs.last_mut()
-            && !run.text.ends_with(' ')
-        {
-            run.text.push(' ');
+    fn gap(words: &mut String) {
+        if !words.is_empty() && !words.ends_with(' ') {
+            words.push(' ');
         }
     }
-    fn walk(node: &Node, runs: &mut Vec<Run>, bold: bool, italic: bool) {
+    fn walk(node: &Node, words: &mut String) {
         match node {
-            Node::Text(text) => push(runs, &text.value, bold, italic),
-            Node::InlineCode(code) => push(runs, &code.value, bold, italic),
-            Node::InlineMath(math) => push(runs, &math.value, bold, italic),
+            Node::Text(text) => push(words, &text.value),
+            Node::InlineCode(code) => push(words, &code.value),
+            Node::InlineMath(math) => push(words, &math.value),
             Node::Code(code) => {
-                push(runs, &code.value, bold, italic);
-                gap(runs);
+                push(words, &code.value);
+                gap(words);
             }
-            Node::Image(image) => push(runs, &image.alt, bold, italic),
-            Node::Break(_) => gap(runs),
-            Node::Strong(strong) => {
-                for child in &strong.children {
-                    walk(child, runs, true, italic);
-                }
-            }
-            Node::Emphasis(emphasis) => {
-                for child in &emphasis.children {
-                    walk(child, runs, bold, true);
-                }
-            }
+            Node::Image(image) => push(words, &image.alt),
+            Node::Break(_) => gap(words),
             // Raw HTML, a definition's address, a rule: nothing the user reads.
             Node::Html(_) | Node::Definition(_) | Node::ThematicBreak(_) => {}
             node => {
                 for child in node.children().into_iter().flatten() {
-                    walk(child, runs, bold, italic);
+                    walk(child, words);
                 }
                 // A block ends with a space: the next one's words do not run into its own.
                 if !matches!(
                     node,
-                    Node::Link(_) | Node::LinkReference(_) | Node::Delete(_)
+                    Node::Strong(_)
+                        | Node::Emphasis(_)
+                        | Node::Link(_)
+                        | Node::LinkReference(_)
+                        | Node::Delete(_)
                 ) {
-                    gap(runs);
+                    gap(words);
                 }
             }
         }
     }
     let masked = secrets::mask(text, &BTreeMap::new());
-    let mut runs = Vec::new();
+    let mut words = String::new();
     if let Ok(root) = markdown::to_mdast(&masked, &markdown::ParseOptions::gfm()) {
-        walk(&root, &mut runs, false, false);
+        walk(&root, &mut words);
     }
-    if let Some(last) = runs.last_mut() {
-        last.text.truncate(last.text.trim_end().len());
-    }
-    runs.retain(|run| !run.text.is_empty());
-    runs
+    words.truncate(words.trim_end().len());
+    words
 }
 
-/// `runs` cut to `max` characters at most, at the end of a word, with an ellipsis after it.
-pub fn cut(runs: &[Run], max: usize) -> Vec<Run> {
-    let total: usize = runs.iter().map(|run| run.text.chars().count()).sum();
-    if total <= max {
-        return runs.to_vec();
+/// `text` cut to `max` characters at most, at the end of a word, with an ellipsis after it.
+pub fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
     }
     // Room for the ellipsis; the cut goes back to the last space within it.
     let room = max.saturating_sub(1);
-    let flat: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let end = flat
+    let end = text
         .char_indices()
         .nth(room)
-        .map_or(flat.len(), |(at, _)| at);
-    let kept = match flat[..end].rfind(' ') {
+        .map_or(text.len(), |(at, _)| at);
+    let kept = match text[..end].rfind(' ') {
         // At a word, unless one word fills the whole room.
-        Some(space) if !flat[end..].starts_with(' ') => flat[..space].trim_end().len(),
-        _ => flat[..end].trim_end().len(),
+        Some(space) if !text[end..].starts_with(' ') => &text[..space],
+        _ => &text[..end],
     };
-    let mut out = Vec::new();
-    let mut at = 0;
-    for run in runs {
-        if at >= kept {
-            break;
+    format!("{}…", kept.trim_end())
+}
+
+/// A text for a notification server that says `body-markup`: only what it would read as markup is
+/// escaped, a `<` that starts a tag and an `&` that starts an entity. Some servers say it and draw
+/// the body as plain text, and nothing tells them apart (#2313): every other sign is sent as it is.
+pub fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, char) in text.char_indices() {
+        let after = &text[at + char.len_utf8()..];
+        match char {
+            '<' if starts_tag(after) => out.push_str("&lt;"),
+            '&' if starts_entity(after) => out.push_str("&amp;"),
+            char => out.push(char),
         }
-        let take = (kept - at).min(run.text.len());
-        out.push(Run {
-            text: run.text[..take].to_owned(),
-            ..run.clone()
-        });
-        at += run.text.len();
     }
-    if let Some(last) = out.last_mut() {
-        last.text.truncate(last.text.trim_end().len());
-    }
-    out.retain(|run| !run.text.is_empty());
-    out.push(Run {
-        text: "…".into(),
-        bold: false,
-        italic: false,
-    });
     out
 }
 
-/// The runs as plain text: no mark of any kind.
-pub fn plain(runs: &[Run]) -> String {
-    runs.iter().map(|run| run.text.as_str()).collect()
+/// Whether what follows a `<` makes it a tag, a closing one, a comment or an instruction.
+fn starts_tag(after: &str) -> bool {
+    after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
-/// The runs in the markup a notification server that says `body-markup` reads: bold as `<b>`,
-/// italics as `<i>`, every other character as itself, escaped.
-pub fn markup(runs: &[Run]) -> String {
-    runs.iter()
-        .map(|run| {
-            // The spaces around the words stay outside the marks.
-            let words = run.text.trim();
-            let (before, after) = run.text.split_once(words).unwrap_or_default();
-            let text = escaped(words);
-            let marked = match (run.bold, run.italic) {
-                (_, _) if words.is_empty() => text,
-                (true, true) => format!("<b><i>{text}</i></b>"),
-                (true, false) => format!("<b>{text}</b>"),
-                (false, true) => format!("<i>{text}</i>"),
-                (false, false) => text,
-            };
-            format!("{before}{marked}{after}")
-        })
-        .collect()
-}
-
-/// A text where a notification server reads markup: `&`, `<` and `>` said as themselves.
-pub fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+/// Whether what follows an `&` makes it an entity: `lt;`, `#38;`, `#x26;`.
+fn starts_entity(after: &str) -> bool {
+    let Some((name, _)) = after.split_once(';') else {
+        return false;
+    };
+    let all =
+        |text: &str, are: fn(&u8) -> bool| !text.is_empty() && text.bytes().all(|byte| are(&byte));
+    match name.strip_prefix('#') {
+        Some(number) => match number.strip_prefix(['x', 'X']) {
+            Some(hex) => all(hex, u8::is_ascii_hexdigit),
+            None => all(number, u8::is_ascii_digit),
+        },
+        None => all(name, u8::is_ascii_alphanumeric),
+    }
 }
 
 /// The kinds whose excerpt is an agent's own text, Markdown as it wrote it: a bot's message, a
@@ -297,7 +242,7 @@ pub const AGENT_TEXT: &[&str] = &[
 /// mark of Markdown, never the raw `**` or backticks), any other as it is.
 pub fn shown(kind: &str, excerpt: &str) -> String {
     match AGENT_TEXT.contains(&kind) {
-        true => plain(&preview(excerpt)),
+        true => preview(excerpt),
         false => excerpt.to_owned(),
     }
 }
@@ -305,7 +250,7 @@ pub fn shown(kind: &str, excerpt: &str) -> String {
 /// What the centre shows of a Markdown message (a bot's `tell`, a report): its preview as plain
 /// text on one line, cut at a word within `EXCERPT` characters.
 pub fn message(text: &str) -> String {
-    plain(&cut(&preview(text), EXCERPT))
+    cut(&preview(text), EXCERPT)
 }
 
 /// A value on one line, as compact JSON; nothing for no value.
@@ -740,18 +685,39 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_keeps_bold_and_italics_apart_for_a_server_that_draws_them() {
-        let runs = preview("**Fix** the <b> & _bug_ in `a<b`");
-        assert_eq!(plain(&runs), "Fix the & bug in a<b");
-        assert_eq!(markup(&runs), "<b>Fix</b> the &amp; <i>bug</i> in a&lt;b");
+    fn a_preview_drops_bold_and_italics_and_keeps_their_words() {
+        assert_eq!(
+            preview("**Fix** the <b> & _bug_ in `a<b`, ***now***"),
+            "Fix the & bug in a<b, now"
+        );
+    }
+
+    #[test]
+    fn only_a_tag_and_an_entity_are_escaped() {
+        for (text, said) in [
+            (
+                "<b>x</b> <!-- y --> <?z?>",
+                "&lt;b>x&lt;/b> &lt;!-- y --> &lt;?z?>",
+            ),
+            ("&lt; &#38; &#x26;", "&amp;lt; &amp;#38; &amp;#x26;"),
+        ] {
+            assert_eq!(escaped(text), said);
+        }
+        for text in [
+            "R&D, a & b, 1 < 2, a <= b, x -> y",
+            "a && b; c",
+            "&; &#; &#x; &#zz; &",
+            "é<",
+        ] {
+            assert_eq!(escaped(text), text);
+        }
     }
 
     #[test]
     fn a_long_preview_is_cut_at_a_word_with_an_ellipsis() {
-        let runs = preview("one **two** three four");
-        assert_eq!(plain(&cut(&runs, 12)), "one two…");
-        assert_eq!(markup(&cut(&runs, 12)), "one <b>two</b>…");
-        assert_eq!(plain(&cut(&runs, 40)), "one two three four");
+        let words = preview("one **two** three four");
+        assert_eq!(cut(&words, 12), "one two…");
+        assert_eq!(cut(&words, 40), "one two three four");
         let long = "word ".repeat(60);
         let said = message(&long);
         assert!(said.chars().count() <= EXCERPT, "{said}");

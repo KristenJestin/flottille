@@ -106,6 +106,31 @@ pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
     }
 }
 
+/// The bots that listen: a message the user sent each from its page waits to be read. Its face is
+/// busy meanwhile wherever it is drawn, before its daemon says it (#2118, #2317).
+#[derive(Default)]
+struct Listening(HashSet<String>);
+
+impl gpui_kit::Global for Listening {}
+
+/// Says whether the bot `id` listens; every face of it follows.
+pub(crate) fn say_listening(id: &str, listens: bool, cx: &mut App) {
+    if listens_now(id, cx) == listens {
+        return;
+    }
+    let said = &mut cx.default_global::<Listening>().0;
+    match listens {
+        true => said.insert(id.to_owned()),
+        false => said.remove(id),
+    };
+    cx.refresh_windows();
+}
+
+fn listens_now(id: &str, cx: &App) -> bool {
+    cx.try_global::<Listening>()
+        .is_some_and(|said| said.0.contains(id))
+}
+
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
     Head::ALL
@@ -127,7 +152,8 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
 /// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is
-/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before).
+/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before), or busy while it
+/// listens at rest ([`say_listening`]).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -144,15 +170,14 @@ pub fn face(
     else {
         return None;
     };
-    let face = Face::new(
-        id,
-        face_head(head),
-        face_shade(colour),
-        face_of(bot, waiting),
-    )
-    .size(size)
-    .mouth(*mouth)
-    .view(window, cx);
+    let expression = match face_of(bot, waiting) {
+        Expression::Awake if listens_now(&bot.id, cx) => Expression::Busy,
+        said => said,
+    };
+    let face = Face::new(id, face_head(head), face_shade(colour), expression)
+        .size(size)
+        .mouth(*mouth)
+        .view(window, cx);
     Some(face)
 }
 
@@ -210,6 +235,10 @@ pub fn rail_toggle_id() -> ElementId {
 }
 pub fn rail_toggle_counts_id() -> ElementId {
     "bot-rail-toggle-counts".into()
+}
+/// Its mark, while the rail is closed and something waits for the user in it.
+pub fn rail_toggle_waiting_id() -> ElementId {
+    "bot-rail-toggle-waiting".into()
 }
 
 pub fn bot_state_id(id: &str) -> ElementId {

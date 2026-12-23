@@ -2390,15 +2390,16 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     // Judged where the project is now, nothing read of where it was: the card reads that.
     let project = projects::load_project(daemon, &workspace.project).ok();
     let checkouts = Checkouts::now(&workspace, project.as_ref());
-    Some(numbered_again(&workspace, &checkouts))
+    let redone = crate::workspaces::done_but_missing(&workspace, &checkouts);
+    Some(numbered_again(&workspace, &redone))
 }
 
 /// A setup step a call plays: its number, the step, and the arguments its values froze.
 pub type Played = (usize, SetupStep, Vec<String>);
 
 /// The steps resuming a workspace does again, numbered from 1.
-fn numbered_again(workspace: &Workspace, checkouts: &Checkouts) -> Vec<Played> {
-    again(workspace, checkouts)
+fn numbered_again(workspace: &Workspace, redone: &[u32]) -> Vec<Played> {
+    again(workspace, redone)
         .into_iter()
         .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
         .enumerate()
@@ -2440,10 +2441,9 @@ fn numbered(steps: &[Played]) -> Vec<String> {
         .collect()
 }
 
-/// The steps of a workspace that resuming it does again: those not done, and the done ones whose
+/// The steps of a workspace that resuming it does again: those not done, and the `redone` ones, whose
 /// result is gone. Its worktrees are left out: they are no step of the setup.
-fn again<'a>(workspace: &'a Workspace, checkouts: &Checkouts) -> Vec<&'a Step> {
-    let redone = crate::workspaces::done_but_missing(workspace, checkouts);
+fn again<'a>(workspace: &'a Workspace, redone: &[u32]) -> Vec<&'a Step> {
     workspace
         .steps
         .iter()
@@ -2601,7 +2601,10 @@ async fn workspace_says(
                         )));
                     }
                     let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
-                    let again = numbered_again(&workspace, &checkouts);
+                    let redone = crate::workspaces::missing(&workspace, &checkouts)
+                        .await
+                        .map_err(Outcome::Failed)?;
+                    let again = numbered_again(&workspace, &redone);
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });

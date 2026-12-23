@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -196,6 +196,8 @@ pub enum LaunchFilter<'a> {
     Request(u64),
     /// Those with no agent yet, asked before then.
     Unplaced(u64),
+    /// Those whose agent is still to be stopped, its stop dropped while its machine was away.
+    Unstopped,
 }
 
 /// A run's process recorded while it runs (`run_processes`), what a daemon started after a crash
@@ -2009,6 +2011,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         WHERE tool = 'forge' AND json_extract(arguments, '$.action') = 'checks';
 "#,
     ),
+    (
+        "removals_cut",
+        r#"
+    -- A workspace's removal from the moment its files go (#2311), as JSON: what a daemon started
+    -- after one that stopped meanwhile needs to finish it. NULL when none is under way.
+    ALTER TABLE workspaces ADD COLUMN removal TEXT;
+    -- The folders of removed projects, renamed and not deleted yet, wherever they are.
+    CREATE TABLE left_folders (path TEXT PRIMARY KEY) STRICT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2611,6 +2623,56 @@ impl Store {
         let event = append_event(&transaction, event.0, event.1)?;
         transaction.commit()?;
         Ok(event)
+    }
+
+    /// Keeps that the removal of the workspace has begun to delete its files, with what finishes
+    /// it after a restart, or that it no longer goes on (`None`).
+    pub fn set_removal(&mut self, workspace: i64, removal: Option<&Value>) -> Result<()> {
+        self.connection.execute(
+            "UPDATE workspaces SET removal = ?2 WHERE id = ?1",
+            params![workspace, removal.map(Value::to_string)],
+        )?;
+        Ok(())
+    }
+
+    /// The removals that have begun to delete files ([`Store::set_removal`]), by workspace.
+    pub fn removals(&self) -> Result<HashMap<i64, Value>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, removal FROM workspaces WHERE removal IS NOT NULL")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, removal) = row?;
+            Ok((id, serde_json::from_str(&removal)?))
+        })
+        .collect()
+    }
+
+    /// Keeps `folder`, what is left of a removed project, until it is deleted.
+    pub fn add_left_folder(&mut self, folder: &Path) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO left_folders (path) VALUES (?1)",
+            params![path_text(folder)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn left_folders(&self) -> Result<Vec<PathBuf>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT path FROM left_folders ORDER BY path")?;
+        let rows = statement.query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_left_folder(&mut self, folder: &Path) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM left_folders WHERE path = ?1",
+            params![path_text(folder)?],
+        )?;
+        Ok(())
     }
 
     /// Forgets a workspace and moves the agent that worked in it to the project's `folder`
@@ -5527,8 +5589,9 @@ impl Store {
         machine: Option<&str>,
         filter: LaunchFilter<'_>,
     ) -> Result<Vec<Launch>> {
+        let unstopped = matches!(filter, LaunchFilter::Unstopped);
         let (launch, agent, request, agents, unplaced) = match filter {
-            LaunchFilter::All => (None, None, None, None, None),
+            LaunchFilter::All | LaunchFilter::Unstopped => (None, None, None, None, None),
             LaunchFilter::Named(launch) => (Some(launch), None, None, None, None),
             LaunchFilter::Agent(agent) => (None, Some(agent), None, None, None),
             LaunchFilter::Agents(agents) => {
@@ -5544,10 +5607,13 @@ impl Store {
              WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND (?3 IS NULL OR launch = ?3) \
              AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) \
              AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) \
-             AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) ORDER BY at, launch",
+             AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) \
+             AND (NOT ?8 OR json_type(asked, '$.unstopped') = 'object') ORDER BY at, launch",
         )?;
         let rows = statement.query_map(
-            params![way, machine, launch, agent, request, agents, unplaced],
+            params![
+                way, machine, launch, agent, request, agents, unplaced, unstopped
+            ],
             |row| {
                 Ok((
                     Launch {
@@ -5674,6 +5740,17 @@ impl Store {
             "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
              WHERE way = 'out' AND machine = ?1 AND launch = ?2",
             params![machine, launch, field, value.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The files laid from the vault for the launch `launch` of `machine`, sent here, as they were
+    /// just written: never what they hold.
+    pub fn note_laid(&mut self, machine: &str, launch: &str, laid: &Value) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.laid', json(?3)) \
+             WHERE way = 'in' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, laid.to_string()],
         )?;
         Ok(())
     }
@@ -14009,6 +14086,40 @@ mod tests {
         let machine = a_launch_out("started").machine;
         store.answered_launch(&machine, "running", 42).unwrap();
         assert_eq!(names(&store), [("running".to_owned(), json!(42))]);
+    }
+
+    #[test]
+    fn the_launches_that_wait_for_a_stop_are_read_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        for launch in ["running", "over", "stopped-since", "to-stop"] {
+            store
+                .record_launch(&Launch {
+                    launch: launch.into(),
+                    ..a_launch_out("ended")
+                })
+                .unwrap();
+        }
+        let machine = a_launch_out("ended").machine;
+        let args = json!({"agent_id": "there", "why": "parent-stopped"});
+        for (launch, value) in [
+            ("stopped-since", &args),
+            ("stopped-since", &Value::Null),
+            ("to-stop", &args),
+        ] {
+            store
+                .note_launch(&machine, launch, "unstopped", value)
+                .unwrap();
+        }
+
+        let waiting = store
+            .launches("out", Some(&machine), LaunchFilter::Unstopped)
+            .unwrap();
+
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(waiting[0].launch, "to-stop");
+        assert_eq!(waiting[0].asked["unstopped"], args);
+        let elsewhere = store.launches("out", Some("another"), LaunchFilter::Unstopped);
+        assert_eq!(elsewhere.unwrap(), []);
     }
 
     fn state_out(store: &Store) -> String {

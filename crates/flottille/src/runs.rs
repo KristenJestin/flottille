@@ -1821,6 +1821,21 @@ fn start(
     full: bool,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
+    // What came before took its time (the judge, the checks, the services): its agent may have
+    // been stopped meanwhile, its runs with it, or the removal of its workspace have begun. A line
+    // of the user's own is theirs, whatever became of the session.
+    let over = |run: &Run| {
+        let agent = run.agent.as_deref();
+        if !run.by_user && agent.is_some_and(|agent| crate::agents::has_ended(daemon, agent)) {
+            let why = "its session ended before it started: it was not run";
+            return Some((why.to_owned(), StoppedBy::Session));
+        }
+        crate::workspaces::no_run_in(daemon, agent, &run.folder)
+            .map(|why| (why, StoppedBy::Workspace))
+    };
+    if let Some((why, _)) = over(&run) {
+        return Err(why);
+    }
     // A lifted push, and a run in Full, have the daemon's own display already, and need none.
     let display = match lifted.is_some() || full {
         true => None,
@@ -1928,6 +1943,11 @@ fn start(
         .lock()
         .unwrap()
         .insert(going.run.id.clone(), going.clone());
+    // Over as it was spawned: the stop of its agent's or its workspace's runs may not have seen it.
+    if let Some((_, by)) = over(&going.run) {
+        *going.stopped_as.lock().unwrap() = Some(by);
+        going.stop.notify_one();
+    }
     if !going.needs.is_empty() {
         needed(daemon, &going, true);
         crate::services::follow_needs(daemon, &going.needs);
@@ -4893,6 +4913,40 @@ mod tests {
                 .map(|n| format!("line {n}\n").len() as u64)
                 .sum::<u64>()
         );
+    }
+
+    #[test]
+    fn the_rest_of_a_key_whose_start_was_dropped_is_masked() {
+        const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed: u64 = 2290;
+        let lines: Vec<String> = (0..50)
+            .map(|_| {
+                (0..64)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                        BASE64[(seed >> 33) as usize % 64] as char
+                    })
+                    .collect()
+            })
+            .collect();
+        let before = "a line before\n".repeat(OUTPUT_MARGIN / 14 + 1);
+        // What is kept starts in the middle of the key.
+        let after = "a line after\n".repeat((OUTPUT_KEPT - 25 * 65) / 13);
+        let mut output = Output::default();
+        output.push(
+            format!(
+                "{before}-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n{after}",
+                lines.join("\n")
+            )
+            .as_bytes(),
+        );
+        let kept = String::from_utf8_lossy(&output.kept).into_owned();
+        assert!(!kept.contains("BEGIN") && kept.contains(&lines[49]));
+
+        let said = output.masked(&BTreeMap::new(), &[]);
+
+        assert!(lines.iter().all(|line| !said.contains(line)), "{said}");
+        assert_eq!(said, format!("[masked]\n{after}"));
     }
 
     #[test]

@@ -31,6 +31,8 @@ mod forge_threads;
 mod forges;
 #[path = "../gate_exception.rs"]
 mod gate_exception;
+#[path = "../git_writes.rs"]
+mod git_writes;
 #[path = "../message_checks.rs"]
 mod message_checks;
 #[path = "../nested_repositories.rs"]

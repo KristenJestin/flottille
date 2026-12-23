@@ -12,7 +12,8 @@ use crate::remote_deliveries::{
 };
 use crate::remote_launch::{
     Machine, a_while, allowing, done, eventually, id_in, launched, pair, pc_and_server,
-    pc_and_server_as, prompted, refused, sent_with, server_user, titled,
+    pc_and_server_as, prompted, refused, sent_with, server_user, signed_out, titled,
+    with_a_login_that_goes,
 };
 
 use common::User;
@@ -1236,6 +1237,20 @@ fn an_answer_of_another_machine_is_taken_only_for_the_request_awaited_from_it_an
     for body in ["From the laptop.", "Replayed", "Never asked."] {
         assert_eq!(prompts_with(&pc, body), 0, "{body}");
     }
+}
+
+#[test]
+fn a_request_allowed_on_another_machine_wakes_a_session_that_was_signed_out() {
+    let (_hub, pc, server, night) = night_lead("runner");
+    with_a_login_that_goes(&pc);
+    let (asker, asking) = pc.root("ask");
+    let number = held(&asking.call("session_read", json!({"session": night})));
+    signed_out(&pc, &asker);
+
+    approve(&server, number);
+
+    prompted(&pc, "was approved by the user");
+    assert_eq!(pc.agent(&asker)["state_reason"], Value::Null);
 }
 
 #[test]

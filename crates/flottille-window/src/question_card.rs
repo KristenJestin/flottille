@@ -78,6 +78,8 @@ pub fn forget_sent_answers(cx: &mut App) {
 pub struct QuestionCard {
     seq: u64,
     session: String,
+    /// The agent that asks, its fold kept under it.
+    asker: String,
     page: WeakEntity<SessionPage>,
     /// The session's title and the time of the ask, which the row says.
     title: String,
@@ -107,7 +109,8 @@ pub struct QuestionCard {
     given: Option<Vec<Answer>>,
     /// The question shown, from 0.
     current: usize,
-    /// The card is folded to its header: its own, per ask, and a new card comes unfolded.
+    /// The card is folded to its header: its own, per ask, kept with the window's state while the
+    /// question waits. A new card comes unfolded.
     folded: bool,
     /// The card was asked for from the conversation: its ring lights once, then fades.
     pulsing: bool,
@@ -179,6 +182,7 @@ impl QuestionCard {
             .collect();
         QuestionCard {
             seq,
+            asker: session.clone(),
             session,
             page,
             title: String::new(),
@@ -306,10 +310,33 @@ impl QuestionCard {
         self.folded
     }
 
+    /// The card is made again for a question of `asker` that waits, folded or not as the user left
+    /// it.
+    pub fn restore(&mut self, asker: String, folded: bool) {
+        self.asker = asker;
+        self.folded = folded;
+    }
+
+    /// The window keeps the fold as it is now. Asked once this update is over: the page or the
+    /// shell may be the one updating.
+    fn keep_fold(&self, cx: &mut App) {
+        let (page, asker) = (self.page.clone(), self.asker.clone());
+        let (seq, folded) = (self.seq, self.folded);
+        cx.defer(move |cx| {
+            if let Some(page) = page.upgrade() {
+                page.read(cx)
+                    .shell()
+                    .update(cx, |shell, _| shell.set_ask_folded(&asker, seq, folded))
+                    .ok();
+            }
+        });
+    }
+
     /// Folds the card to its header, or unfolds it: what was chosen and written stays.
     pub fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
         if self.folded != folded {
             self.folded = folded;
+            self.keep_fold(cx);
             cx.notify();
         }
     }
@@ -317,7 +344,7 @@ impl QuestionCard {
     /// Brings the focus to the card, which lights its ring once: a folded card unfolds, the user
     /// asked for what it holds.
     pub fn summon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.folded = false;
+        self.fold(false, cx);
         window.focus(&self.focus, cx);
         self.pulsing = true;
         self._pulse = Some(cx.spawn(async move |this, cx| {
@@ -487,6 +514,8 @@ impl QuestionCard {
                 self.answered = false;
                 self.given = None;
                 self.sending = false;
+                // Its answer forgot its fold.
+                self.folded = false;
                 let sent = &mut cx.default_global::<SentAnswers>().0;
                 sent.remove(&(self.session.clone(), self.seq));
                 cx.notify();

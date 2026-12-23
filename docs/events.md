@@ -66,6 +66,13 @@ The project's file was edited: the daemon noticed it at its next request about p
 | `name` | The project's name. |
 | `folder` | Its folder. |
 
+### `project.folder_kept`
+
+The project made for another machine's launch that did not start is removed, and its folder is left
+where it is: it holds more than what the launch sent (`docs/remote.md`, "Which project"). `project`
+its name, `folder` its path, and `found` the first thing found, by its place in that folder. The user
+is told by a notification.
+
 ### `project.removed`
 
 The project was removed (`project.remove`), or its file is gone. Never its folder: a removal
@@ -433,10 +440,10 @@ daemon stops. The inbox says so (kind `connections`). Said once for as long as t
 | `name` | The connection's. |
 | `why` | Why the vault refused, masked. |
 
-### `review.started`, `review.progress`, `review.reported`, `review.failed`
+### `review.started`, `review.progress`, `review.reported`, `review.failed`, `review.stopped`
 
-A review of a session started, launched or ended a pass, reported, or ended without its findings
-(its pilot ended or failed first). `agent` is its pilot, so that a client following the session's
+A review of a session started, launched or ended a pass, reported, ended without its findings (its
+pilot ended or failed first), or was stopped. `agent` is its pilot, so that a client following the session's
 tree reads it again.
 
 | Field | |
@@ -444,7 +451,7 @@ tree reads it again.
 | `review`, `project`, `session`, `agent` | |
 | `round`, `passes` | `review.started`: its round (1 or 2) and the passes it may run. |
 | `findings`, `shown`, `changed` | `review.reported`: the findings delivered, those kept (`info` and the others), and what changed in the workspace during it, or `null`. |
-| `why` | `review.failed`. |
+| `why` | `review.failed`, and `review.stopped`: who stopped it. |
 
 ### `review.finding_changed`
 
@@ -997,6 +1004,17 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 | `project`, `workspace` | |
 | `teardown` | Each teardown step chosen, `{label, outcome, output?}`: `done`, `skipped` (the workspace has none of its repositories), or `failed` with the end of its output, the removal having gone on (`docs/projects.md`, "The teardown"). Absent when none ran. |
 
+### `workspace.removal_failed`
+
+The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
+finish: the workspace is still listed, and its removal may be asked again.
+
+| Field | |
+|---|---|
+| `project`, `workspace` | |
+| `agent` | The agent that asked for it, told by a delivery; `null` when the user asked, or when that agent has ended: the user is told by a notification. |
+| `why` | One line, in words. |
+
 ### The events of an item
 
 What a round of the items found changed on a pull request or a ticket ([`items.md`](items.md)).
@@ -1044,12 +1062,13 @@ pull request merged or closed by the same round.
 
 #### `item.checks`
 
-A pull request's checks ended: none runs now, and one was running, or its head commit moved.
+A pull request's checks ended: none runs now, and one was running, or its head commit moved, or it
+had none when it was last read.
 
 | Field | |
 |---|---|
 | `checks` | `passing` or `failing`, as one mark. |
-| `ended` | The checks that ended, `{name, state}`: those that were running, or all of them after a push. |
+| `ended` | The checks that ended, `{name, state}`: those that were running, or all of them after a push or when it had none. |
 
 #### `item.merged`, `item.closed`
 
@@ -1308,7 +1327,8 @@ A file or a folder of this machine that an agent of another machine showed, or w
 in its message, kept for that machine to be served the file by (`docs/remote.md`, "A file an agent
 showed"). Its agent is the caller's stand-in here; nothing is shown to the user of it on this
 machine: the agent's own machine says it, in its conversation. Its fields are those of
-`agent.link_shown` or `agent.path_shown` that say the file.
+`agent.link_shown` or `agent.path_shown` that say the file, and `masked`, the project it was read
+in, on a file given as the proof of a bot's task: its text is served masked as a read there is.
 
 #### `agent.picture_shown`
 

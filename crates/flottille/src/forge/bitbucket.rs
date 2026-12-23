@@ -1451,6 +1451,9 @@ pub(super) async fn failed_step_log(forge: &Forge, context: &str, build: u64) ->
             };
         }
     };
+    // Its selector, its branch and who stopped it are on the API's own page alone.
+    let page = super::pipelines::page_of(forge, context, &seen["pipeline"]["uuid"]).await;
+    let pipeline = page.as_ref().unwrap_or(&seen["pipeline"]);
     fn result(step: &Value) -> Option<&str> {
         step["state"]["result"]["name"]
             .as_str()
@@ -1474,9 +1477,9 @@ pub(super) async fn failed_step_log(forge: &Forge, context: &str, build: u64) ->
             masked(step["name"].as_str().unwrap_or("?"))
         ))),
         Some(_) => None,
-        None => match seen["pipeline"]["state"]["result"]["name"].as_str() {
+        None => match pipeline["state"]["result"]["name"].as_str() {
             Some("STOPPED") => Some(Ending::Stopped(
-                seen["pipeline"]["state"]["result"]["terminator"]["display_name"]
+                pipeline["state"]["result"]["terminator"]["display_name"]
                     .as_str()
                     .map(masked),
             )),
@@ -1485,7 +1488,7 @@ pub(super) async fn failed_step_log(forge: &Forge, context: &str, build: u64) ->
             ))),
         },
     };
-    let rerun = rerun_of(&seen["pipeline"]);
+    let rerun = rerun_of(pipeline);
     let Some(uuid) = uuid else {
         return Built {
             log: Err(format!("the pipeline #{build} has no failed step")),

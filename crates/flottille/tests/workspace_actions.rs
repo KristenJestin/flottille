@@ -1332,6 +1332,342 @@ fn a_run_started_while_the_workspace_is_removed_is_refused() {
     assert!(!folder.exists(), "recreated by a write");
 }
 
+/// What comes before a run (its checks, its services) takes its time, and the removal of its
+/// workspace may begin meanwhile.
+#[test]
+fn a_run_allowed_before_a_removal_does_not_start_once_it_has_begun() {
+    let user = user();
+    project(&user);
+    // Each says it was reached, then waits until the test lets it go.
+    let waiting = |name: &str| {
+        let at = user.path(name);
+        let script = user.path(&format!("{name}.sh"));
+        let text = format!(
+            "touch {0}.reached\nwhile [ ! -e {0}.go ]; do sleep 0.1; done\n",
+            at.display()
+        );
+        std::fs::write(&script, text).unwrap();
+        format!("sh {}", script.display())
+    };
+    let reached = |name: &str| user.path(&format!("{name}.reached")).exists();
+    let go = |name: &str| std::fs::write(user.path(&format!("{name}.go")), "").unwrap();
+    let check = format!("{} {{message}}", waiting("check"));
+    user.call(
+        "project.set_message_checks",
+        json!({"name": "app", "checks": [check]}),
+    )
+    .unwrap();
+    let step = json!({"label": "Wait", "run": waiting("teardown")});
+    user.call(
+        "setup.add",
+        json!({"project": "app", "teardown": true, "step": step}),
+    )
+    .unwrap();
+    let folder = login(&user);
+    let (_, mcp) = root_in_login(&user);
+    let commit = held(mcp.call("run", json!({"line": "git commit --allow-empty -m late"})));
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+
+    assert!(user.run(&["approve", &commit.to_string()]).status.success());
+    eventually("the check of the commit", || reached("check"));
+    assert!(
+        user.run(&["approve", &removal.to_string()])
+            .status
+            .success()
+    );
+    eventually("the teardown", || reached("teardown"));
+    go("check");
+
+    let body = answer_of(&user, commit).body;
+    assert!(
+        body.contains("the workspace login is being removed"),
+        "{body}"
+    );
+    assert!(folder.exists(), "the removal was over already");
+    go("teardown");
+    let body = answer_of(&user, removal).body;
+    assert!(body.contains("has now done it"), "{body}");
+    assert!(!folder.exists());
+}
+
+/// The deletion of the workspace `login` hangs, once begun, until [`deletion_ends`]; its limit is
+/// 5 s.
+fn hanging_deletion() -> User {
+    let user = user();
+    let deleted = user.path("data/flottille/workspaces/app/login.deleted");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", deleted.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_WALK_MS", "5000");
+    project(&user);
+    let folder = login(&user);
+    assert_eq!(folder.with_extension("deleted"), deleted);
+    std::fs::create_dir_all(&deleted).unwrap();
+    let pipe = deleted.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    user
+}
+
+fn deletion_ends(user: &User) {
+    let pipe = user.path("data/flottille/workspaces/app/login.deleted/.hangs");
+    let mut open = std::fs::OpenOptions::new();
+    let writer = open.read(true).write(true).open(&pipe).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    drop(writer);
+}
+
+/// A deletion that outlasts its limit goes on: what is written there meanwhile would go with it.
+#[test]
+fn a_workspace_still_being_deleted_past_the_limit_is_held_until_it_is() {
+    let user = hanging_deletion();
+    let (_, mcp) = root_in_login(&user);
+
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(&user, "approve", removal).body;
+
+    assert!(body.contains("has begun and goes on"), "{body}");
+    assert!(!body.contains("nothing was done"), "{body}");
+    // Neither its own agent nor another works there while it is deleted.
+    let write = || mcp.call("fs_write", json!({"path": "x", "content": "x"}));
+    let text = refused(write());
+    assert!(
+        text.contains("the workspace login is being removed"),
+        "{text}"
+    );
+    let another = json!({"project": "app", "workspace": "login", "message": "hello"});
+    let (_, why) = user.call("agent.run", another).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.prepare", login.clone()).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+
+    // It ends: the workspace is let go.
+    deletion_ends(&user);
+    eventually("the end of the deletion", || {
+        !write().text.contains("is being removed")
+    });
+}
+
+#[test]
+fn a_deletion_past_its_limit_finishes_the_removal_once_it_ends() {
+    let user = hanging_deletion();
+    let (id, mcp) = root_in_login(&user);
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(&user, "approve", removal).body;
+    assert!(body.contains("nothing more to ask"), "{body}");
+    assert!(
+        body.contains("this session goes on in the project's folder (main)"),
+        "{body}"
+    );
+    assert!(workspace(&user, "login").is_ok(), "gone before its folder");
+
+    deletion_ends(&user);
+
+    // Nothing asked again: it is not listed as ready with no folder.
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert_eq!(workspace(&user, "login").unwrap_err().0, "not-found");
+    let moved = agent(&user, &id);
+    assert_eq!(moved["workspace"], Value::Null, "{moved:#}");
+    assert_eq!(moved["folder"], user.path("work/app").to_str().unwrap());
+    eventually("its branch deleted", || {
+        user.git_output(&user.path("work/app"), &["branch", "--list", "*login*"])
+            .is_empty()
+    });
+}
+
+/// The daemon of `user` killed, as by a crash.
+fn killed(user: &User) {
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    eventually("the daemon gone", || {
+        // SAFETY: as above; signal 0 only asks whether it is there.
+        let there = unsafe { libc::kill(daemon as i32, 0) } == 0;
+        let state = std::fs::read_to_string(format!("/proc/{daemon}/stat")).unwrap_or_default();
+        !there || state.contains(") Z ")
+    });
+}
+
+/// The workspace `login`, half deleted, whose agent removes it, and the daemon is killed: the
+/// agent, and the workspace's folder.
+fn cut_removal(user: &User) -> (String, PathBuf) {
+    let (id, mcp) = root_in_login(user);
+    let folder = PathBuf::from(agent(user, &id)["folder"].as_str().unwrap());
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(user, "approve", removal).body;
+    assert!(body.contains("nothing more to ask"), "{body}");
+    killed(user);
+    // What it hung on is gone when it starts again.
+    deletion_ends(user);
+    (id, folder)
+}
+
+/// The removal that was cut began now: what is there was there before it. Git deletes the whole
+/// folder before the deletion that hangs, so a test that needs something left makes it after.
+fn begun_now(user: &User) {
+    // The clock that dates files moves by steps of a few milliseconds.
+    std::thread::sleep(Duration::from_millis(50));
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let changed = rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE workspaces SET removal = json_set(removal, '$.since', ?1) \
+             WHERE removal IS NOT NULL",
+            [now],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+#[test]
+fn a_removal_cut_by_a_restart_is_finished() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    // Its folder half gone: what was there before the removal, not deleted yet, in a folder the
+    // deletion took a file from.
+    std::fs::create_dir_all(folder.join("target")).unwrap();
+    std::fs::write(folder.join("target/old.o"), "old\n").unwrap();
+    std::fs::write(folder.join("target/gone.o"), "gone\n").unwrap();
+    begun_now(&user);
+    std::fs::remove_file(folder.join("target/gone.o")).unwrap();
+
+    user.status();
+
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!folder.exists());
+    let moved = agent(&user, &id);
+    assert_eq!(moved["workspace"], Value::Null, "{moved:#}");
+    assert_eq!(moved["folder"], user.path("work/app").to_str().unwrap());
+    eventually("its branch deleted", || {
+        user.git_output(&user.path("work/app"), &["branch", "--list", "*login*"])
+            .is_empty()
+    });
+}
+
+/// The agent `id` is told, with `why`, that a removal did not finish.
+fn told_unfinished(user: &User, id: &str, why: &str) {
+    let told = || {
+        store(user)
+            .last_deliveries_of(id, "workspace-removal", 9)
+            .unwrap()
+    };
+    eventually("the agent told", || !told().is_empty());
+    let body = &told()[0].body;
+    assert!(body.contains("did not finish"), "{body}");
+    assert!(body.contains(why), "{body}");
+}
+
+#[test]
+fn a_removal_cut_by_a_restart_keeps_what_was_written_since() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), "mine\n").unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "mine.txt was put there since the removal began");
+    assert!(folder.join("mine.txt").exists());
+    assert!(workspace(&user, "login").is_ok());
+}
+
+#[test]
+fn a_file_restored_with_its_old_date_since_a_cut_removal_is_kept() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    begun_now(&user);
+    // As `rsync -a`, `cp -p` or `tar` puts it back.
+    let mine = std::fs::File::create(folder.join("mine.txt")).unwrap();
+    let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+    mine.set_modified(before).unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "mine.txt was put there since the removal began");
+    assert!(folder.join("mine.txt").exists());
+}
+
+#[test]
+fn a_folder_moved_in_since_a_cut_removal_is_kept() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    // Its files are as old as they were: only the folder itself says it was moved.
+    let saved = user.path("saved");
+    std::fs::create_dir(&saved).unwrap();
+    std::fs::write(saved.join("mine.txt"), "mine\n").unwrap();
+    begun_now(&user);
+    std::fs::rename(&saved, folder.join("saved")).unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "saved was put there since the removal began");
+    assert!(folder.join("saved/mine.txt").exists());
+}
+
+/// The deletion that hangs ends on a folder it cannot delete.
+fn deletion_fails(user: &User) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let locked = user.path("data/flottille/workspaces/app/login/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x"), "x\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    deletion_ends(user);
+}
+
+/// The test's folder can be deleted again.
+fn unlocked(user: &User) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let locked = user.path("data/flottille/workspaces/app/login/locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_late_removal_that_fails_is_told() {
+    let user = hanging_deletion();
+    let (id, mcp) = root_in_login(&user);
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    answer(&user, "approve", removal);
+
+    deletion_fails(&user);
+
+    told_unfinished(&user, &id, "cannot remove");
+    unlocked(&user);
+    // It is let go: its removal may be asked again.
+    assert!(workspace(&user, "login").is_ok());
+    assert!(store(&user).removals().unwrap().is_empty());
+}
+
+#[test]
+fn a_late_removal_the_user_asked_that_fails_is_told_to_them() {
+    let user = hanging_deletion();
+    let (_, said) = user
+        .call(
+            "workspace.remove",
+            json!({"project": "app", "name": "login"}),
+        )
+        .unwrap_err();
+    assert!(said.contains("nothing more to ask"), "{said}");
+
+    deletion_fails(&user);
+
+    let told = || {
+        user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["title"] == "The workspace login is not removed")
+    };
+    eventually("the user told", told);
+    unlocked(&user);
+}
+
 #[test]
 fn a_command_ending_before_the_answer_does_not_refuse_the_removal() {
     let user = user();

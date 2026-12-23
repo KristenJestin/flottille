@@ -30,6 +30,22 @@ pub const COMMAND: &str = "review";
 pub const COMMAND_LINE: &str =
     "Review this session's change with fresh eyes: the findings come back to the session";
 
+/// The composer's own command that stops the review of the session.
+pub const STOP_COMMAND: &str = "stop-review";
+
+/// What `/stop-review` says there.
+pub const STOP_COMMAND_LINE: &str =
+    "Stop this session's review and its commands: what it had found comes back to the session";
+
+/// The composer's own commands while Review is on, each with its line.
+pub const COMMANDS: [(&str, &str); 2] =
+    [(COMMAND, COMMAND_LINE), (STOP_COMMAND, STOP_COMMAND_LINE)];
+
+/// Whether `name` is one of them.
+pub fn is_command(name: &str) -> bool {
+    COMMANDS.iter().any(|(command, _)| *command == name)
+}
+
 /// What the card of the checks' models says once under it.
 pub const MODELS_LINE: &str = "Models: the strongest of the session's provider unless you choose \
      one. Each check is a turn on your own quota.";
@@ -72,6 +88,8 @@ const PREVIEW: usize = 60;
 pub enum Then {
     /// `review.start` of a session.
     Started,
+    /// `review.stop` of a session.
+    Stopped,
 }
 
 /// `/review` in the composer of `session`: the daemon starts the review, or says why not.
@@ -80,6 +98,15 @@ pub fn start(asks: &crate::actions::Actions, session: &str) {
         method: "review.start".into(),
         params: json!({"agent": session}),
         then: super::Then::Review(Then::Started),
+    });
+}
+
+/// `/stop-review` in the composer of `session`: the daemon stops what runs of its reviews.
+pub fn stop(asks: &crate::actions::Actions, session: &str) {
+    asks.send(Command::Ask {
+        method: "review.stop".into(),
+        params: json!({"agent": session}),
+        then: super::Then::Review(Then::Stopped),
     });
 }
 
@@ -95,6 +122,11 @@ pub fn answered(_: &mut Registry, then: Then, answer: Result<Value, String>, cx:
             cx,
         ),
         (Then::Started, Err(why)) => toast(Toast::failure("No review started").detail(why), cx),
+        (Then::Stopped, Ok(_)) => toast(
+            Toast::success("Review stopped").detail("What it had found comes back to the session."),
+            cx,
+        ),
+        (Then::Stopped, Err(why)) => toast(Toast::failure("No review stopped").detail(why), cx),
     }
 }
 

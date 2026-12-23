@@ -524,6 +524,44 @@ fn laid_and_read_masked(text: &str, at: usize, secrets: &[&str]) {
 }
 
 #[test]
+fn a_file_the_vault_laid_goes_with_a_launch_that_then_fails_to_start() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    needing_env(&pc);
+    signed_in_there(&pc);
+    shared_env(&pc, &server);
+    led_there(&pc, "Ledger", "auto");
+    let request = the_request(&server);
+    let made = std::path::PathBuf::from(project(&server, "app")["folder"].as_str().unwrap());
+    // The file is laid, then the settings are refused: the project changed since it was asked.
+    let file = server.user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("max_children = 12\n", "max_children = 3\n");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    approve(&server, &request);
+
+    eventually("the launch refused", || {
+        server.log().contains("changed here since")
+    });
+    // It was laid: the store keeps which file, not what it holds.
+    let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    let laid: String = db
+        .query_row(
+            "SELECT json_extract(asked, '$.laid') FROM launches WHERE way = 'in'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(laid.contains(".env") && !laid.contains("s3cret"), "{laid}");
+    eventually("the folder and its secret gone", || !made.exists());
+    let projects = made.parent().unwrap();
+    eventually("nothing left of it", || {
+        std::fs::read_dir(projects).unwrap().next().is_none()
+    });
+}
+
+#[test]
 fn full_holds_a_launch_whose_setup_lays_a_file_and_names_its_entry() {
     // The agent reads the file whole, then its second line alone.
     let second = TWO_LINES.find("API_TOKEN").unwrap();

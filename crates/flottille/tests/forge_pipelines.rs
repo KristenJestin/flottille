@@ -1673,6 +1673,87 @@ fn a_run_the_forge_started_on_another_branch_is_stopped_and_said() {
 }
 
 #[test]
+fn a_bitbucket_run_with_variables_started_on_another_branch_is_stopped_and_said() {
+    let (user, id, mcp) = setup();
+    set_mode(&user, &id, "full");
+    bkt_run_on(&user, "develop");
+
+    let answer = run_now(
+        &mcp,
+        "api",
+        "custom: nightly",
+        json!({"variables": [{"key": "PREVIEW_SEED", "value": "7"}]}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    for said in ["app/login", "develop", "#43", "asked to stop"] {
+        assert!(answer.text.contains(said), "{said:?} in {}", answer.text);
+    }
+    assert!(
+        bkt_writes(&user)
+            .iter()
+            .any(|call| call.contains("/pipelines/{43}/stopPipeline")),
+        "{:?}",
+        bkt_writes(&user)
+    );
+}
+
+#[test]
+fn a_bitbucket_run_whose_branch_cannot_be_read_says_it_and_is_not_said_to_run_there() {
+    let (user, id, mcp) = setup();
+    set_mode(&user, &id, "full");
+    let unread = |answer: Answer, why: &str| {
+        assert!(!answer.error, "{}", answer.text);
+        assert!(
+            answer
+                .text
+                .contains("was asked on app/login, the branch your workspace is on")
+                && !answer.text.contains("was started on"),
+            "{}",
+            answer.text
+        );
+        let said = format!("Its branch could not be read back: {why}");
+        assert!(answer.text.contains(&said), "{said:?} in {}", answer.text);
+    };
+
+    // The API's page of the run names no branch.
+    let mut script = bkt_script();
+    script["pipelines"]["acme/api"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"uuid": "{43}", "build_number": 43}));
+    script["steps"]["acme/api"]["43"] = json!([]);
+    user.bkt_script(script);
+    unread(
+        run_now(&mcp, "api", "custom: nightly", json!({})),
+        "the forge names none",
+    );
+
+    // The run cannot be read at all, by its number (the API's answer) or by its uuid (`bkt`'s).
+    user.bkt_script(bkt_script());
+    unread(
+        run_now(
+            &mcp,
+            "api",
+            "custom: nightly",
+            json!({"variables": [{"key": "PREVIEW_SEED", "value": "7"}]}),
+        ),
+        "",
+    );
+    unread(
+        run_now(&mcp, "api", "custom: nightly", json!({})),
+        "the forge did not say the run's number",
+    );
+    assert!(
+        !bkt_writes(&user)
+            .iter()
+            .any(|call| call.contains("stopPipeline")),
+        "{:?}",
+        bkt_writes(&user)
+    );
+}
+
+#[test]
 fn the_bkt_call_passes_the_branch_as_ref() {
     let (user, id, mcp) = setup();
     set_mode(&user, &id, "full");

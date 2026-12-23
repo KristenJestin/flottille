@@ -180,8 +180,7 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         asked.question,
         &crate::commands::Message::plain(&message),
     )?;
-    crate::subscriptions::user_wrote(daemon, &agent.id);
-    crate::incidents::user_wrote(daemon, &agent.id);
+    user_wrote(daemon, &agent.id);
     // Its pilot was woken with the question and may answer it too: it is told at its next wake.
     if to == "pilot" {
         crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
@@ -396,7 +395,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 written.discard();
                 Failure::new("unavailable", "the message could not be stored")
             })?;
-            crate::subscriptions::user_wrote(daemon, &agent.id);
             // A routine's run the user writes to is theirs from now on (#1893).
             if agent.routine.is_some() {
                 daemon.write_all(|store| {
@@ -409,9 +407,8 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     ))
                 })?;
             }
-            wake_the_signed_out(daemon, &agent.id);
+            user_wrote(daemon, &agent.id);
             crate::quota::user_wrote(daemon, &agent.id);
-            crate::incidents::user_wrote(daemon, &agent.id);
             Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
         }
         "agent.answer" => answer(daemon, serde_json::from_value(params)?),
@@ -431,7 +428,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: AgentUnqueue = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
             refuse_any_child(daemon, &agent, "sends a message now")?;
-            deliveries::send_now(daemon, &agent.id, &asked.delivery)
+            let sent = deliveries::send_now(daemon, &agent.id, &asked.delivery)?;
+            wake_the_signed_out(daemon, &agent.id);
+            Ok(sent)
         }
         "agent.image" => {
             let asked: AgentImage = serde_json::from_value(params)?;
@@ -1382,15 +1381,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             .as_ref()
             .map(|launched| (launched.extension, launched.kind)),
     );
-    // An extension's agent reads the change, not the rules it brings: the files of its place and
-    // the project's own rules are left out, and the extension gives what it must read (a review's
-    // standards read from the base branch).
-    let (files, skills, mut rules) = match &new.launched {
-        Some(_) => (
-            Vec::new(),
-            Vec::new(),
-            crate::rules::effective(&daemon.paths, project),
-        ),
+    // An extension's agent reads the change, not the rules it brings: the files of its place are
+    // left out, and the extension gives what it must read (a review's, the files of the base
+    // branch). What the user wrote for the project's agents reaches it as any other.
+    let rules = crate::rules::effective(&daemon.paths, project);
+    let (files, skills) = match &new.launched {
+        Some(_) => (Vec::new(), Vec::new()),
         None => (
             roles::project_files(&project.folder, &repositories),
             project
@@ -1398,12 +1394,8 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
                 .iter()
                 .map(|(name, skill)| (name.clone(), skill.description.clone()))
                 .collect(),
-            crate::rules::effective(&daemon.paths, project),
         ),
     };
-    if new.launched.is_some() {
-        rules.own.clear();
-    }
     // A session a bot launched works for the bot, which keeps About you: it talks to the user.
     let for_bot = new
         .launched_by
@@ -1995,8 +1987,9 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
 }
 
 /// Whether the agent's login is gone (`turn_failures`): what is queued for it waits, started on
-/// nothing, until the user writes to it or to its root (`wake_the_signed_out`). A process would
-/// only fail the same way, and a parent writing back at once would loop.
+/// nothing, until the user writes to it, answers it (a question, a request held for them) or
+/// writes to its root (`wake_the_signed_out`). A process would only fail the same way, and a
+/// parent writing back at once would loop.
 fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
     daemon
         .read(|store| store.agent(id))
@@ -2011,9 +2004,18 @@ fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
         })
 }
 
-/// The user wrote to `root`: they may have signed in again. It and the agents of its tree that
-/// wait on a login gone lose that line and are rung, to take what waits for them.
-fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
+/// The user gave `id` their words, a message or the answer to a question: what every way to do so
+/// owes the session, once they are stored.
+pub(crate) fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
+    crate::subscriptions::user_wrote(daemon, id);
+    wake_the_signed_out(daemon, id);
+    crate::incidents::user_wrote(daemon, id);
+}
+
+/// The user wrote to `root`, or answered a request it made: they may have signed in again. It and
+/// the agents of its tree that wait on a login gone lose that line and are rung, to take what
+/// waits for them.
+pub(crate) fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
     let tree = daemon
         .read(|store| store.agent(root))
         .ok()
@@ -2384,6 +2386,15 @@ fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
         approval::BETWEEN_TURNS,
     );
     true
+}
+
+/// Whether the agent has ended or failed: nothing it asked for starts any more.
+pub(crate) fn has_ended(daemon: &Daemon, id: &str) -> bool {
+    daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| agent.state.is_final())
 }
 
 /// The user's words in the agent's last prompt, the turn its death cut.

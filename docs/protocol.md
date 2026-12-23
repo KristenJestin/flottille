@@ -233,6 +233,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `spec.amendment` | drive |
 | `spec.draft` | drive |
 | `review.start` | drive |
+| `review.stop` | drive |
 | `review.list` | read |
 | `review.finding` | drive |
 | `review.show` | read |
@@ -1534,10 +1535,20 @@ and the findings it delivers are told to the session (`docs/tools.md`, "Review")
   the project folder, while a review of the session runs, when the diff from the base is empty
   (or, in a second round, nothing changed and no finding is open), after two rounds, and at the
   children cap. Also `extension.act {"name": "review", "action": "start", "agent"}`.
+- `review.stop {agent}`: stops the reviews of the session `agent` that run, or, when `agent` is one
+  of a review's own agents, that review: its pilot, its passes and the commands they run, all ended
+  once it answers. `{"session", "stopped"}`, each `{"review", "round", "pull_request" (its number,
+  `null` for the session's change), "agents" (`{"agent", "kind", "pass"}`), "runs" (`{"run",
+  "line"}`), "found", "verified" (the verifier had reported)}`, `found` what the passes had found: each
+  one's report, or the last thing it said, 20,000 characters in all. `starting`, beside `stopped`,
+  says that another review of it is starting, which `review.stop` stops once it runs. It is kept as the review's `summary` and delivered to the session, and its lead is told.
+  `refused` when none runs, saying so when one is starting. `agent.send` of the message `/stop-review` alone does the same, the
+  `review` tool and `flottille review <session> --stop` too, and so does `agent.stop` of the pilot.
 - `review.list {session? | spec? | project?}`: `{"reviews"}`, each `{"review", "project",
   "session", "workspace", "pilot", "round", "spec", "state", "passes", "passes_done", "files",
   "changed", "summary", "why", "started_at", "ended_at", "agents", "delivered", "findings"}`:
-  `state` `running`, `done` or `failed` (its pilot ended without reporting, `why`), `changed` what
+  `state` `running`, `done`, `failed` (its pilot ended without reporting, `why`) or `stopped`
+  (`review.stop`, `why` saying who did), `summary` then what its passes had found, `changed` what
   changed in the workspace during it, `agents` its pilot and passes (`{"agent", "kind", "pass"}`),
   `findings` those it kept, each `{"id", "review", "severity", "confidence", "file", "lines",
   "concerns", "quote", "text", "case", "status", "settled_in"}`. Nothing of a project where Review
@@ -1721,7 +1732,10 @@ pictures decoded and written off the runtime's threads.
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`): whether that section of the rail
-  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. Beside
+  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. A key per question whose
+  card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
+  agent that asks: there only while the question waits and is folded (`docs/design.md` §10, the
+  dock), forgotten with its agent. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -3850,6 +3864,8 @@ bot's conversation.
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
 | `failure` | `Failed` | its reason | never |
+| `failure` | `The workspace login is not removed` | why its removal, which went on after its answer, did not finish (`workspace.removal_failed`) | never |
+| `failure` | `The folder of app is kept, its launch did not start` | what was found in the folder, and its path (`project.folder_kept`) | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
