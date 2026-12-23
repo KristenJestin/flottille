@@ -1160,7 +1160,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `launch` | Starts a session or a child for an agent of the sender (`agent_launch` with `machine`), judged by the receiving machine's gate ("A tree across machines"). |
 | `git` | Sends a bundle of a place's commits and its uncommitted work, or of a session's new commits on its way back ("What travels"). |
 | `deliver` | A delivery for the agent of the receiver that started that launch, of any kind its tree makes on one machine (a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, an extension's result, as `design.md` §5.2–5.3 make them), its kind a short word. Or, its `launch` `stand-in`, what the sender's daemon delivered to the full stand-in there of an agent of the receiver, after a call that agent made there (its run's end or readiness, a service its run needs, its subscription, its vault ask's answer, #1605; the reminder that a request of it is still unanswered, #1739): delivered to that agent as a delivery of the receiver's own, the answer of a request excepted, which comes by its `request-<n>`. Taken from a runner only (only a runner runs agents, so only its stand-ins run, subscribe or ask the vault), and for an agent of the receiver's own, never a stand-in there. Refused: what the user or a parent here says (`user`, `parent`), and, as no child sends its parent one on one machine, what only the receiver's daemon makes for its own agent (`instructions`, `brief`, `launched`, `resume`, `handoff`, `remember`, `mode`, `tools`, `reminder`, `children-status`, `quota-reset`, `workspace-base`, `unfollowed`, `task-stale`). A reminder of what is unanswered (`unanswered`) is taken under `stand-in` only: the machine that holds a request reminds the agent that asked there. Under `stand-in` from the agent's own machine, `user-wrote` says the user wrote to that agent: the receiver's stand-in of it forgets what it waited on (an outside service's incident, `docs/tools.md`), nothing is delivered, and one with no such stand-in does nothing; the sender keeps one per machine and agent at most, sent to each runner, and drops it unsaid when it is refused or too old (#1786). |
-| `call` | Any call of an agent of the sender, aimed at the machine it runs on: `agent` the agent it addresses there, `launch` the launch that started it from the sender (empty for one it did not start), with the caller's `project`, `title`, `tree`, `mode` and `tools`, and, for a bot, `bot` (its `home`, `all` and `projects`): its scope, its leave there as here (`docs/bots.md`, "Its scope"), kept for its stand-in so that the scope's code judges its calls there. Played there through the very path of that machine's agents' calls, the caller its full stand-in ("Sessions of another machine"): no list of the tools that may cross. Beside them, the sender's daemon's own: `following` (whether a pilot still follows the session it leads there), the close of what its agent started when that agent ends (`agent_stop` saying why), and `session_losses`, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation. A call of a machine of before names no project, mode nor tree for what its agent started there: those of the launch are taken. |
+| `call` | Any call of an agent of the sender, aimed at the machine it runs on: `agent` the agent it addresses there, `launch` the launch that started it from the sender (empty for one it did not start), with the caller's `project`, `title`, `tree`, `mode` and `tools`, and, for a bot, `bot` (its `home`, `all` and `projects`): its scope, its leave there as here (`docs/bots.md`, "Its scope"), kept for its stand-in so that the scope's code judges its calls there. Played there through the very path of that machine's agents' calls, the caller its full stand-in ("Sessions of another machine"): no list of the tools that may cross. Beside them, the sender's daemon's own: `following` (whether a pilot still follows the session it leads there), `tree-mode` (the mode of the tree of a child it started there, changed by the user, #2262), the close of what its agent started when that agent ends (`agent_stop` saying why), and `session_losses`, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation. A call of a machine of before names no project, mode nor tree for what its agent started there: those of the launch are taken. |
 | `capabilities` | What a runner offers: its projects, its agents signed in, its free slots ("Roles"). |
 | `share` | A vault entry or a connection the user shared, signed by their device ("Sharing"): `{"request", "entry", "secret"}`, the device's signed `vault.share` as the client wrote it, the entry's metadata, its secret; for a connection (`share_connection`), `{"request", "connection", "entries": [{"entry", "secret"}]}`, the signed `connection.share`, the declaration, and each entry the request names with its secret. |
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
@@ -1175,8 +1175,8 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 | `vault_renamed` | The user renamed a vault entry of the sender's (`vault.md`, "Renaming an entry"): `{"from", "to"}`. The receiver renames the copy of it the sender shared with it, if it holds one, through the user's own rename there, its connections following; anything else is left as it is. Kept by the sender until it is answered, sent to each runner of the user's. |
 
-No user method but the kept close, no `approval.approve`, no `agent.mode`, no `agent.send` as the
-user, no change of the member list (those go to the hub, signed by a device): an agent's call is the
+No user method but the kept close, no `approval.approve`, no `agent.mode` (a tree's change of mode
+reaches its own children there as a `tree-mode` call), no `agent.send` as the user, no change of the member list (those go to the hub, signed by a device): an agent's call is the
 agent's, never the user's. A machine that forwards a
 user's request does so on the `client` side, with the device's signature.
 
@@ -1415,6 +1415,20 @@ local child's work; nothing moves your branch.*
   for its user in every mode but Full, never the judge's (`this agent is a session another agent
   started for the user, …`). A `led` or `handed` session a machine started for an agent of
   another is, to its own gate, a session an agent started: a session it starts comes to the user.
+- **The mode of the tree is followed** (#2262). When the user changes the mode of a session or a
+  bot, each child of its tree on another machine takes it, both ways, and is told as on one
+  machine: a `tree-mode` `call` of its launch, which carries the mode as every call does, played
+  there through the code of a change made there, so that what that child started follows too. It
+  goes before everything else kept for that machine and is never refused for want of room, the
+  latest alone kept, and it is sent again whenever that machine links: what was lost on the way,
+  or a child known late, follows then. The user's change is answered once the linked machines took
+  it (5 seconds at most). What is still in Full then, on a machine that is slow or not linked
+  (which may run all the same), is said to the user once, as a notification and in the inbox
+  (`"Prepare the export" (agent …) on server is still in Full until server is back.`), and that is
+  resolved when the agent takes the mode or ends. A led session keeps its own mode, as on one
+  machine. A machine of before (0.7.2) refuses that call: the agent keeps its mode there, and the
+  user is told (`… is still in Full: server runs an older Flottille. It follows once server is
+  updated.`).
 - **The mode** is the caller's tree's, as for any session an agent starts on one machine, Full
   included: Full follows the tree, with no switch signed from a device and no time limit. A
   runner is the user ("Machines are one"); a call of a device of another role is never taken in
@@ -2919,8 +2933,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 - **A method the user's door refuses for a child here is refused for a child of another machine
   too, whole** (#1304): the user's two ways out stay (`agent.answer` and `agent.stop`, while its
   parent's machine is off), nothing else of the user reaches it. `agent.mode` is refused rather
-  than set on the child alone or forwarded to the parent's machine: forwarding would be a new
-  message of the link, and the mode of a session is set where it runs; the simpler refusal can be
+  than set on the child alone or forwarded to the parent's machine: the mode of a session is set
+  where it runs, and reaches its children from there (#2262); the simpler refusal can be
   replaced by a forward later. Its report and failure are left out of the user's notifications and
   inbox, its question to the user (while its parent's machine is off) is kept in them.
 - **An old remote child's depth is taken from its launch** (#1304): the store's repair puts a
