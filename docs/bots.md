@@ -983,6 +983,9 @@ what waits for it waits there; it comes back by itself with its machine.
   bottom from the first frame and stays there while earlier ones come above it; past 200 ms,
   `Loading earlier…` says so. The same once Show its work is turned off, on a session's page, for
   a bot of another machine and on the phone.
+- **The phone's page reads the same** (#2344): the times are the window's, by the same code, on the
+  phone's clock and in its hour format; **See its work** and **Hide its work** are in the menu of a
+  long press on a message it told (`docs/remote.md`, "The session page, as built").
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has

@@ -218,6 +218,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
             false
         }
 
+    override fun timeBetween(before: Long, at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String? = null
+
     override fun isLocal(url: String): Boolean =
         Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 

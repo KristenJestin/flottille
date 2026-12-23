@@ -139,6 +139,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun older(machine: String, agent: String) {
         olders += machine to agent
         holding?.await()
+        refuse("older")
         earlier[agent]?.let { state.value = state.value.copy(conversation = it) }
     }
 
@@ -380,6 +381,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
             tunnelsEnded = state.value.tunnelsEnded + TunnelEnd(held.tunnel, held.machine, held.run, reason),
         )
     }
+
+    /** What the core says stands over a message, by when the one before it and it were said. */
+    val times = mutableMapOf<Pair<Long, Long>, String>()
+
+    override fun timeBetween(before: Long, at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String? = times[before to at]
 
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 

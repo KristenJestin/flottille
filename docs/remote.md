@@ -1973,8 +1973,10 @@ recreated.
 - **Reading**: the page follows its session through the core (`follow`: the latest page of the
   conversation, `agent.show` with a `before` past every event, and the tree, `agent.tree`) **only
   while it is on screen and the machine is linked**, and drops it when it is left (`unfollow`). A
-  conversation is never loaded whole: **Earlier messages** asks the page before the oldest one held
-  (`older`). The thoughts and tool calls between two messages are one line (`3 steps`) until a tap
+  conversation is never loaded whole: the page before the oldest one held is asked (`older`) while
+  what is shown does not fill the page, and as the user scrolls near its top (#2344: the rows above
+  are no more than those in sight, as in the window), what they read staying in place. One that did
+  not come is not asked again by itself: **Earlier messages**, a quiet button at the top, asks it. The thoughts and tool calls between two messages are one line (`3 steps`) until a tap
   unfolds them; a message that arrives unfolds and fades in, what the page held when it opened is
   simply there. A picture sent in a message is read back (`agent.image`) and shown above its words,
   a placeholder fading into it.
@@ -1985,7 +1987,9 @@ recreated.
   labelled with its kind. A message still arriving is drawn as it grows, a fence still open as code.
   A message's text is a real selection (#1988): a long press selects a word, its handles a
   passage, and the system's menu offers **Copy** (`Copied`), **Quote** where the page has a
-  composer, and **Select all**; the whole message is copied by Select all, then Copy, as it is
+  composer, **See its work** on a message a bot told that its work led to (#2344: that stretch
+  unfolds above it, the list going to its start when it is out of sight, and **Hide its work** folds
+  it again; a screen reader has it as an action of the message), and **Select all**; the whole message is copied by Select all, then Copy, as it is
   drawn.
   **It follows its end** (#1442): it opens on its last message and keeps it in sight as messages
   arrive and unfold, until the user drags it up; then nothing moves it, and **New messages** says
@@ -3971,7 +3975,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   tree's icon is always in the top bar (the pilot is a row of its own). A request answered on
   another device leaves no record on the phone: the phone knows only the answers it gave. A
   request sits after the line that was the conversation's last when it came. The composer's field
-  says `Write to the agent` until something is written (its label for a screen reader is
+  says `Write to the agent` (`Write to Ada…` on a bot's page, #2344) until something is written (its label for a screen reader is
   `Message`). A delivery the core does not know by name is one line of its kind and its first
   words, as the window's notice. The machine's mark of #1249 is not drawn yet: the phone has no
   machine colour to draw it with; the subtitle names the machine.

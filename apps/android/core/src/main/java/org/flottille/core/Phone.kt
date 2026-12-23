@@ -1,5 +1,6 @@
 package org.flottille.core
 
+import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 
 /** A machine's state, which the screens say in words: a machine that needs an update is not offline. */
@@ -65,7 +66,16 @@ data class Entry(
     val task: Long = 0,
     /** A bot's work, as the window decides it: its page draws it only with "Show its work" on. */
     val work: Boolean = false,
+    /** For a bot's work, the message it told that this work led to ([seq]), when it offers to show it; 0 for the rest. */
+    val ledTo: Long = 0,
+    /** When it was said (milliseconds since the epoch). */
+    val at: Long = 0,
+    /** The memory an agent was given, as the list a `memory` delivery unfolds to in place of [text]. */
+    val given: List<GivenLine> = emptyList(),
 )
+
+/** One line of the memory given: [kind] is `part` (a heading), `memory` ([about]: its kind and its date) or `more`. */
+data class GivenLine(val kind: String, val text: String, val about: String = "")
 
 /**
  * A path of a file or a folder a message writes ([src], as written), which the machine of the session
@@ -582,6 +592,13 @@ interface Phone {
 
     /** Closes the tunnel [tunnel]. */
     fun closeTunnel(tunnel: String)
+
+    /**
+     * The time that stands over a message of a bot's page said at [at], the one before it said at
+     * [before], read at [now] on the clock of [zone], of [twelve] hours or of twenty-four: null
+     * when they are close. The window's rule and its words.
+     */
+    fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String?
 
     /** Whether [url] names the machine it is read on: it opens through a tunnel, any other as it is. */
     fun isLocal(url: String): Boolean

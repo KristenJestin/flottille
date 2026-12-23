@@ -1,5 +1,6 @@
 package org.flottille.core
 
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +207,9 @@ class RealPhone(
             throw PhoneException(refused.sentence())
         }
 
+    override fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? =
+        FlottilleCore.timeBetween(before, at, now, zone, twelve)
+
     override fun isLocal(url: String): Boolean = FlottilleCore.isLocal(url)
 
     override fun keepConnected(): AutoCloseable {
@@ -291,7 +295,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     Entry(
                         entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
-                        entry.task.toLong(), entry.work,
+                        entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
+                        entry.given.map { GivenLine(it.kind, it.text, it.about) },
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },

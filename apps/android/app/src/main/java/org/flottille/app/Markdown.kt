@@ -101,7 +101,7 @@ private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp
  * or asked for to draw it. A message still arriving is parsed again as it grows; a fence still
  * open is code until it closes, as CommonMark reads it. Its text is a real selection (a long press),
  * whose menu offers Copy, Select all and, when [onQuote] is given, Quote: the passage selected, as
- * it is drawn, handed to [onQuote].
+ * it is drawn, handed to [onQuote]; [offered] is what the message offers there of its own.
  * A link is handed to [onLink], never opened here: the page opens it as it opens a link card
  * (a page of the web in the browser, the machine's own through a tunnel, any other scheme not at all).
  * A path the machine said is a file of the session's place ([files]), in a line or a code span, is a
@@ -116,6 +116,7 @@ fun Markdown(
     files: List<FileLink> = emptyList(),
     onFile: (FileLink) -> Unit = {},
     onQuote: ((String) -> Unit)? = null,
+    offered: MenuEntry? = null,
 ) {
     val palette = LocalPalette.current
     val document = remember(source) { parser.parse(source) }
@@ -124,10 +125,11 @@ fun Markdown(
     val system = LocalClipboardManager.current
     val copied by rememberUpdatedState(onCopied)
     val quote by rememberUpdatedState(onQuote)
+    val offers by rememberUpdatedState(offered)
     val quoting = onQuote != null
     val clipboard = remember(system) { QuotingClipboard(system) }
     val toolbar = remember(view, presenter, clipboard, quoting) {
-        SelectionToolbar(view, presenter, clipboard, { copied() }, if (quoting) ({ passage -> quote?.invoke(passage) }) else null)
+        SelectionToolbar(view, presenter, clipboard, { copied() }, if (quoting) ({ passage -> quote?.invoke(passage) }) else null) { offers }
     }
     CompositionLocalProvider(LocalTextToolbar provides toolbar, LocalClipboardManager provides clipboard) {
         SelectionContainer(modifier) {

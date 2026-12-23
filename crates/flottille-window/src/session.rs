@@ -140,7 +140,7 @@ pub fn bot_off(name: &str, machine: &str) -> String {
 
 pub const SEND: &str = "Send";
 /// The line of the digest among a bot's work, what it was given folded under it.
-pub const BOTS_DIGEST: &str = "Its memory, as it was given";
+pub const BOTS_DIGEST: &str = crate::memory_given::OF_A_BOT;
 /// The link under it, to the bot's Memory.
 pub const OPEN_ITS_MEMORY: &str = "Open its memory";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
