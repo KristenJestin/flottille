@@ -1277,6 +1277,13 @@ async fn performed(
                  result:\n\n{text}"
             ),
         ),
+        // A write cut off is no failure: what it did is not known (`cut_writes`).
+        Outcome::Failed(why) if crate::cut_writes::is_unknown(&why) => (
+            "failed",
+            format!(
+                "Request #{number} ({tool}) {approved}, but how it ended is not certain: {why}"
+            ),
+        ),
         Outcome::Failed(why) => (
             "failed",
             format!(

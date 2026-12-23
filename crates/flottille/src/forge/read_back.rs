@@ -1,0 +1,238 @@
+//! What GitHub holds of a write whose `gh` was cut off (`cut_writes`): the pull request of the
+//! branch, the issue of that title, the last comments, the state, or the fields that were changed.
+//! Only reads. Bitbucket's are beside its writes (`bitbucket`).
+
+use serde_json::Value;
+
+use super::{Forge, gh_json, masked, me};
+use crate::cut_writes::{Back, same_list, same_text};
+
+/// Whether the forge dates a thing at `since` or later; one it gives no date is taken.
+fn made_since(at: &Value, since: u64) -> bool {
+    at.as_str()
+        .and_then(crate::session_read::form)
+        .is_none_or(|at| at >= since)
+}
+
+fn all(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+/// The pull request of `branch` into `base` opened since: its link.
+pub(super) async fn pull(
+    forge: &Forge,
+    (branch, base): (&str, &str),
+    since: u64,
+) -> Result<Back<String>, String> {
+    let repo = forge.gh_repository();
+    let listed = gh_json(&[
+        "pr",
+        "list",
+        "-R",
+        &repo,
+        "--head",
+        branch,
+        "--state",
+        "all",
+        "--limit",
+        "10",
+        "--json",
+        "number,url,baseRefName,isCrossRepository,createdAt",
+    ])
+    .await?;
+    let found = all(&listed)
+        .filter(|pull| pull["isCrossRepository"] != true && pull["baseRefName"] == base)
+        .filter(|pull| made_since(&pull["createdAt"], since))
+        .map(|pull| (masked(text(&pull["url"])), masked(text(&pull["url"]))))
+        .collect();
+    Ok(Back::only(
+        found,
+        "no pull request of the branch opened since was found",
+    ))
+}
+
+/// The issue titled `title` the user opened since: its link.
+pub(crate) async fn issue(forge: &Forge, title: &str, since: u64) -> Result<Back<String>, String> {
+    let repo = forge.gh_repository();
+    let listed = gh_json(&[
+        "issue",
+        "list",
+        "-R",
+        &repo,
+        "--author",
+        "@me",
+        "--state",
+        "all",
+        "--limit",
+        "30",
+        "--json",
+        "number,title,url,createdAt",
+    ])
+    .await?;
+    let found = all(&listed)
+        .filter(|issue| same_text(text(&issue["title"]), title))
+        .filter(|issue| made_since(&issue["createdAt"], since))
+        .map(|issue| (masked(text(&issue["url"])), masked(text(&issue["url"]))))
+        .collect();
+    Ok(Back::only(
+        found,
+        "no issue of that title opened since was found",
+    ))
+}
+
+/// The user's comment of `body` posted since on the pull request or the issue `number` (`kind`,
+/// `pr` or `issue`): the id its link holds.
+pub(crate) async fn comment(
+    forge: &Forge,
+    (kind, number): (&str, &str),
+    body: &str,
+    since: u64,
+) -> Result<Back<Option<String>>, String> {
+    let repo = forge.gh_repository();
+    let viewed = gh_json(&[kind, "view", number, "-R", &repo, "--json", "comments"]).await?;
+    let found = all(&viewed["comments"])
+        .filter(|comment| comment["viewerDidAuthor"] != false)
+        .filter(|comment| made_since(&comment["createdAt"], since))
+        .filter(|comment| same_text(text(&comment["body"]), body))
+        .map(|comment| {
+            let link = masked(text(&comment["url"]));
+            let id = crate::posts::comment_id(&link);
+            (link, id)
+        })
+        .collect();
+    Ok(Back::only(found, "it is not among the comments read back"))
+}
+
+/// The user's review of the pull request `number` submitted since, in `state` (`APPROVED`…).
+pub(super) async fn review(
+    forge: &Forge,
+    number: &str,
+    (state, body): (&str, &str),
+    since: u64,
+) -> Result<Back<()>, String> {
+    let repo = forge.gh_repository();
+    let viewed = gh_json(&["pr", "view", number, "-R", &repo, "--json", "reviews"]).await?;
+    let me = me(forge).await;
+    let found = all(&viewed["reviews"])
+        .filter(|review| review["state"] == state && made_since(&review["submittedAt"], since))
+        .filter(|review| {
+            me.as_ref()
+                .is_none_or(|me| masked(text(&review["author"]["login"])) == *me)
+        })
+        .filter(|review| same_text(text(&review["body"]), body))
+        .map(|review| (format!("a review of {}", text(&review["submittedAt"])), ()))
+        .collect();
+    Ok(Back::only(found, "it is not among the reviews read back"))
+}
+
+/// The state of the pull request or the issue `number`, now: `open`, `closed` or `merged`.
+pub(crate) async fn state(forge: &Forge, (kind, number): (&str, &str)) -> Result<String, String> {
+    let repo = forge.gh_repository();
+    let viewed = gh_json(&[kind, "view", number, "-R", &repo, "--json", "state"]).await?;
+    match text(&viewed["state"]).to_ascii_lowercase() {
+        state if state.is_empty() => Err(format!("gh {kind} view said no state")),
+        state => Ok(masked(&state)),
+    }
+}
+
+/// What a change of a pull request or an issue asked, each part none (or empty) when left alone.
+#[derive(Default)]
+pub(crate) struct Edit<'a> {
+    pub(crate) title: Option<&'a str>,
+    pub(crate) body: Option<&'a str>,
+    /// Those put on, those taken off.
+    pub(crate) labels: (&'a [String], &'a [String]),
+    /// A pull request's reviewers, an issue's assignees (`@me` for the user).
+    pub(crate) people: (&'a [String], &'a [String]),
+    /// `Some(None)` takes the milestone off.
+    pub(crate) milestone: Option<Option<&'a str>>,
+    pub(crate) base: Option<&'a str>,
+    pub(crate) draft: Option<bool>,
+}
+
+/// Whether the pull request or the issue `number` is now as `asked`, part by part.
+pub(crate) async fn edited(
+    forge: &Forge,
+    (kind, number): (&str, &str),
+    asked: Edit<'_>,
+) -> Result<Back<()>, String> {
+    let (fields, people, people_said) = match kind {
+        "pr" => (
+            "title,body,labels,reviewRequests,baseRefName,isDraft",
+            "reviewRequests",
+            "its reviewers",
+        ),
+        _ => (
+            "title,body,labels,assignees,milestone",
+            "assignees",
+            "its assignees",
+        ),
+    };
+    let repo = forge.gh_repository();
+    let now = gh_json(&[kind, "view", number, "-R", &repo, "--json", fields]).await?;
+    let mut parts = Vec::new();
+    if let Some(title) = asked.title {
+        parts.push(("its title", Some(same_text(text(&now["title"]), title))));
+    }
+    if let Some(body) = asked.body {
+        parts.push(("its text", Some(same_text(text(&now["body"]), body))));
+    }
+    let (add, remove) = asked.labels;
+    if !add.is_empty() || !remove.is_empty() {
+        let held: Vec<String> = all(&now["labels"])
+            .map(|label| text(&label["name"]).to_owned())
+            .collect();
+        parts.push(("its labels", Some(same_list(&held, add, remove))));
+    }
+    let (add, remove) = asked.people;
+    if !add.is_empty() || !remove.is_empty() {
+        // A team is asked as `org/team`, and may be said by its last part alone.
+        let held: Vec<String> = all(&now[people])
+            .flat_map(|who| [&who["login"], &who["slug"], &who["name"]])
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mine = |name: &String| name == "@me";
+        let me = match add.iter().chain(remove).any(mine) {
+            true => me(forge).await,
+            false => Some(String::new()),
+        };
+        let named = |names: &[String], me: &str| -> Vec<String> {
+            names
+                .iter()
+                .map(|name| match mine(name) {
+                    true => me.to_owned(),
+                    false => {
+                        let last = name.rsplit('/').next().unwrap_or(name);
+                        match held.iter().any(|held| held.eq_ignore_ascii_case(last)) {
+                            true => last.to_owned(),
+                            false => name.clone(),
+                        }
+                    }
+                })
+                .collect()
+        };
+        parts.push((
+            people_said,
+            me.map(|me| same_list(&held, &named(add, &me), &named(remove, &me))),
+        ));
+    }
+    if let Some(milestone) = asked.milestone {
+        let held = now["milestone"]["title"].as_str();
+        parts.push(("its milestone", Some(held == milestone)));
+    }
+    if let Some(base) = asked.base {
+        parts.push(("its base", Some(now["baseRefName"] == base)));
+    }
+    if let Some(draft) = asked.draft {
+        parts.push((
+            "its draft state",
+            now["isDraft"].as_bool().map(|d| d == draft),
+        ));
+    }
+    Ok(Back::as_asked(&parts))
+}

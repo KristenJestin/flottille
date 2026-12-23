@@ -882,6 +882,44 @@ It never reaches a repository outside the agent's place, and is listed to every 
 project whose repository declares a forge, in `main` as in a workspace. Until #141 it was
 `forge_read` and `forge_write`.
 
+### A write cut off
+
+One rule for **every write to a forge or a tracker** (`crates/flottille/src/cut_writes.rs`, #2354),
+through `gh`, `bkt`, `acli` or Jira's REST API: a call that gives no answer in 30 s, or whose
+program is killed, says nothing of what it did. It is **an unknown outcome, never a failure**, and
+Flottille never sends it again by itself: it only reads.
+
+- **It is read back**, and when the thing is there the answer is the same as if the program had
+  answered, after the words `<call>: no answer in 30 s, but, read back, it is done.`:
+
+  | Write | What is read |
+  |---|---|
+  | a pull request opened | the pull requests of the branch into that base, opened since the call began |
+  | a ticket created | those the signed-in user created since, of that title (`gh issue list --author @me`; Jira: `project = "P" AND creator = currentUser() AND created >= "-1m"`, then each one's `created`) |
+  | a comment, a reply | the last comments: that text, since the call began, by the signed-in user where the forge says who they are (GitHub, Bitbucket Cloud) |
+  | an edit | each part that was asked (title, text, labels, people, base, draft, milestone): done when every one is as asked |
+  | a merge, a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it |
+  | a review | GitHub: the user's reviews since; Bitbucket: each comment, then the user's verdict on the page (Cloud) |
+  | a link, a thread resolved, a comment changed or deleted, a milestone created | the thing itself |
+
+- **Not there, or not readable**: `it is not known whether <what>: <why>; <what to look at> before
+  asking for it again`. It names what was read (`as asked: its title; not as asked: its labels`). Two
+  that match are both named, and none is chosen. A write that Flottille does not read back (a
+  pipeline started, run again or stopped, a milestone changed, what goes through Jira's REST API)
+  says the same.
+- **No answer says that nothing was done unless it was read.** The answer to an allowed request
+  says `was approved by the user, but how it ended is not certain: …`, never `but nothing was done`,
+  and a call answered at once has no `the call failed`.
+- **A refusal of the program stays a refusal**, said at once with its words: nothing is read back.
+- **Within a minute**: 30 s for the write, 20 s for the whole read-back. A write of several steps
+  stops at the one that was cut, and says what it had done and what it did not ask.
+
+What dates a thing is the forge's clock, taken as the machine's to 5 s: with a clock further ahead,
+what was made is not found, and is said not known.
+
+A Bitbucket merge goes one step further ("`forge`'s writes on Bitbucket", above): one that is still
+open is followed, and its end told by a delivery.
+
 ### A workspace's base
 
 A workspace's pull request goes into the base its repository started from (`docs/workspaces.md`,
@@ -1518,4 +1556,6 @@ the real one does, and is itself tested (`crates/flottille-fake-bkt/tests`).
 The timing scenarios make the fakes slow: `read_delay_ms` makes every read of the fake `bkt` (and of
 the fake `gh`) wait that long, `view_delay_ms` a view of the fake `acli`, and the fake `bkt` records
 the millisecond each call started at, so that a test sees which reads ran together without
-depending on how loaded the machine is; the time it checks has a wide margin.
+depending on how loaded the machine is; the time it checks has a wide margin. A write cut off is
+played by `cut` in the script of the three (`crates/flottille-fake-gh/src/cut.rs`): the fake does the
+write and never answers (`crates/flottille/tests/cut_writes.rs`).

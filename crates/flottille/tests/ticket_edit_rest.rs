@@ -465,7 +465,10 @@ fn a_fix_version_of_an_existing_work_item_is_set_through_the_api() {
 /// What the agent is told of an edit whose change Jira may or may not have applied: not that
 /// nothing was written.
 fn not_confirmed(said: &str) {
-    assert!(said.contains("not confirmed"), "{said}");
+    assert!(
+        said.contains("it is not known whether the change was made"),
+        "{said}"
+    );
     assert!(said.contains("check the work item"), "{said}");
     assert!(!said.contains("nothing was written"), "{said}");
     assert!(!said.contains(SECRET), "{said}");

@@ -2549,7 +2549,10 @@ async fn departures(daemon: Arc<Daemon>, asked: Departures) -> std::result::Resu
             .map_err(|why| {
                 Failure::new(
                     "unavailable",
-                    format!("the departures were not posted on {ticket}: {why}"),
+                    match crate::cut_writes::is_unknown(&why) {
+                        true => why,
+                        false => format!("the departures were not posted on {ticket}: {why}"),
+                    },
                 )
             })?;
         daemon.write(|store| {

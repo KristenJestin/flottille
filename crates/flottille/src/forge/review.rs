@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use super::{
     Checkout, Forge, ForgeCall, NO_FORGE, after, bitbucket, chosen, declared_forge, gh_json,
-    gh_text, place_checkouts, signed_in_to_write,
+    gh_write, place_checkouts, read_back, signed_in_to_write,
 };
+use crate::cut_writes::{self, settled};
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
 use crate::place::Place;
@@ -231,9 +232,10 @@ pub(super) async fn review(daemon: &Daemon, place: &Place, asked: ForgeCall) -> 
     for text in &posted {
         crate::posts::record_comment(daemon, on, None, text);
     }
-    if let Err(why) = done {
-        return Outcome::Failed(why);
-    }
+    let note = match done {
+        Ok(note) => note,
+        Err(why) => return Outcome::Failed(why),
+    };
     let what = match verdict {
         "approve" => "The approval",
         "request_changes" => "The change request",
@@ -245,14 +247,15 @@ pub(super) async fn review(daemon: &Daemon, place: &Place, asked: ForgeCall) -> 
         n => format!(", with {n} comments on lines,"),
     };
     Outcome::Done(format!(
-        "{what}{with} was posted on pull request #{number} of {slug}."
+        "{note}{what}{with} was posted on pull request #{number} of {slug}."
     ))
 }
 
 /// GitHub's review API: the verdict, the body and the comments in one call, so that a review is
 /// posted whole or not at all. An approval or a change request is given for the commit the user
 /// read (`commit_id`), so that it never lands on a later one. The JSON goes through a file `gh`
-/// reads, which is gone once it is done.
+/// reads, which is gone once it is done. The words that come before the answer, when the call was
+/// cut and the review read back (`cut_writes`).
 async fn github(
     forge: &Forge,
     number: u64,
@@ -260,7 +263,7 @@ async fn github(
     body: Option<&str>,
     inline: &[Inline],
     head: Option<String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let event = match verdict {
         "approve" => "APPROVE",
         "request_changes" => "REQUEST_CHANGES",
@@ -281,7 +284,8 @@ async fn github(
         .map_err(|error| error.to_string())?;
     let path = format!("repos/{}/pulls/{number}/reviews", forge.slug());
     let file = input.path().to_string_lossy().into_owned();
-    gh_text(&[
+    let since = cut_writes::since();
+    let written = gh_write(&[
         "api",
         &path,
         "--hostname",
@@ -292,13 +296,36 @@ async fn github(
         &file,
     ])
     .await
-    .map(|_| ())
+    .map(|_| ());
+    let state = match event {
+        "APPROVE" => "APPROVED",
+        "REQUEST_CHANGES" => "CHANGES_REQUESTED",
+        _ => "COMMENTED",
+    };
+    let (what, look) = unsure(forge, number);
+    let numbered = number.to_string();
+    let said = (state, body.unwrap_or_default());
+    let read = Box::pin(read_back::review(forge, &numbered, said, since));
+    settled(written, (&what, look), read)
+        .await
+        .map(|((), note)| note)
+}
+
+/// What a review that was cut may have done, and where to look for it.
+fn unsure(forge: &Forge, number: u64) -> (String, &'static str) {
+    let what = format!(
+        "the review was posted on pull request #{number} of {}",
+        forge.slug()
+    );
+    (what, "read it with forge show")
 }
 
 /// `bkt`'s comments, then its verdict: the body, each comment on a line (`bkt pr comment --file
 /// --to-line`), then `bkt pr approve` or, on Cloud, the API's `request-changes`. The verdict
 /// comes last, so that a comment that fails leaves the pull request without it. What the forge
-/// took is pushed to `posted`, and a failure says how many comments that is.
+/// took is pushed to `posted`, and a failure says how many comments that is. A step that was cut is
+/// read back and is the last one asked: the words that come before the answer when it was the
+/// review's last, else what is left to post.
 async fn bitbucket_review<'a>(
     forge: &Forge,
     number: u64,
@@ -306,7 +333,7 @@ async fn bitbucket_review<'a>(
     body: Option<&'a str>,
     inline: &'a [Inline],
     posted: &mut Vec<&'a str>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let context = bitbucket::Contexts::default().of(forge).await?;
     let id = number.to_string();
     // What the forge already took, as a failure says it.
@@ -326,29 +353,44 @@ async fn bitbucket_review<'a>(
         let done = done(posted);
         after(why, &done.iter().map(String::as_str).collect::<Vec<_>>())
     };
-    if let Some(body) = body {
-        let sent = super::markdown::for_bitbucket(body);
-        let flags = ["--text", &sent];
+    let (what, look) = unsure(forge, number);
+    let last = |posted: &[&str]| {
+        verdict == "comment" && posted.len() == inline.len() + usize::from(body.is_some())
+    };
+    let stopped = |note: String, posted: &[&str]| {
+        let note = note.trim_end().trim_end_matches('.');
+        failed(
+            format!("{note}; the rest of the review was not sent"),
+            posted,
+        )
+    };
+    let places = body.map(|body| (body, None)).into_iter();
+    for (text, at) in places.chain(inline.iter().map(|i| (i.body.as_str(), Some(i)))) {
+        let sent = super::markdown::for_bitbucket(text);
+        let line = at.map(|i| i.line.to_string()).unwrap_or_default();
+        let mut flags = vec!["--text", sent.as_str()];
+        if let Some(i) = at {
+            flags.extend(["--file", &i.path, "--to-line", &line]);
+        }
         let args = bitbucket::command(forge, &context, &["pr", "comment", &id], &flags);
-        bitbucket::text(&args).await?;
-        posted.push(body);
-    }
-    for i in inline {
-        let line = i.line.to_string();
-        let sent = super::markdown::for_bitbucket(&i.body);
-        let flags = ["--text", &sent, "--file", &i.path, "--to-line", &line];
-        let args = bitbucket::command(forge, &context, &["pr", "comment", &id], &flags);
-        bitbucket::text(&args)
+        let since = cut_writes::since();
+        let written = bitbucket::write_text(&args).await.map(|_| None);
+        let read = Box::pin(bitbucket::commented(forge, number, text, since));
+        let (_, note) = settled(written, (&what, look), read)
             .await
             .map_err(|why| failed(why, posted))?;
-        posted.push(&i.body);
+        posted.push(text);
+        if !note.is_empty() {
+            return match last(posted) {
+                true => Ok(note),
+                false => Err(stopped(note, posted)),
+            };
+        }
     }
-    match verdict {
+    let (written, state) = match verdict {
         "approve" => {
             let args = bitbucket::command(forge, &context, &["pr", "approve", &id], &[]);
-            bitbucket::text(&args)
-                .await
-                .map_err(|why| failed(why, posted))?;
+            (bitbucket::write_text(&args).await, "approved")
         }
         "request_changes" => {
             let path = format!(
@@ -356,11 +398,13 @@ async fn bitbucket_review<'a>(
                 bitbucket::cloud_repository(forge)
             );
             let args = ["api", &path, "--context", &context, "--method", "POST"];
-            bitbucket::text(&args)
-                .await
-                .map_err(|why| failed(why, posted))?;
+            (bitbucket::write_text(&args).await, "changes_requested")
         }
-        _ => {}
-    }
-    Ok(())
+        _ => return Ok(String::new()),
+    };
+    let read = Box::pin(bitbucket::judged(forge, number, state));
+    settled(written.map(|_| ()), (&what, look), read)
+        .await
+        .map(|((), note)| note)
+        .map_err(|why| failed(why, posted))
 }

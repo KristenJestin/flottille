@@ -5218,6 +5218,10 @@ fn shown(outcome: Outcome, place: &Place) -> (String, usize) {
         Outcome::Done(text) => (masked(&text, place), RESULT_LIMIT),
         Outcome::Held(text) => (text, RESULT_LIMIT),
         Outcome::Refused(text) | Outcome::Invalid(text) => (text, ERROR_LIMIT),
+        // A write cut off is no failure: what it did is not known (`cut_writes`).
+        Outcome::Failed(text) if crate::cut_writes::is_unknown(&text) => {
+            (masked(&text, place), ERROR_LIMIT)
+        }
         Outcome::Failed(text) => (
             masked(&format!("the call failed: {text}"), place),
             ERROR_LIMIT,

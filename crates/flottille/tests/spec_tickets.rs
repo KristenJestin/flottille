@@ -769,6 +769,43 @@ fn a_created_ticket_whose_key_cannot_be_read_says_to_link_it() {
     assert!(!problem.contains("no ticket was created"), "{problem}");
 }
 
+#[test]
+fn a_spec_s_ticket_created_by_a_cut_call_is_linked_or_said_unknown() {
+    // Created, never answered: found by its title, and linked.
+    let made = json!({"key": "ABC-9",
+        "self": "https://example.atlassian.net/rest/api/3/issue/10009",
+        "fields": {"summary": "Sign in with a link", "created": "$now_jira"}});
+    let ready = |cut: Value| {
+        let user = User::with_fake_agent()
+            .with_fake_acli()
+            .with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "4500");
+        jira_project(&user);
+        specs_on(&user);
+        user.acli_script(json!({"items": {}, "cut": {"jira workitem create": cut}}));
+        let made = user
+            .call(
+                "spec.new",
+                json!({"project": "app", "title": "Sign in with a link", "mode": "ticket"}),
+            )
+            .unwrap();
+        let spec = made["spec"].as_u64().unwrap();
+        complete(&user, spec);
+        user.call_within("spec.ready", json!({"spec": spec}), Duration::from_secs(30))
+            .unwrap()
+    };
+
+    let written = ready(json!({"items": {"ABC-9": made}, "mine_search": [made]}));
+    assert_eq!(written["ticket_write"]["state"], "written", "{written}");
+    assert!(written.to_string().contains("ABC-9"), "{written}");
+
+    // Not found: never that no ticket was created.
+    let unknown = ready(json!({}));
+    assert_eq!(unknown["ticket_write"]["state"], "failed", "{unknown}");
+    let problem = unknown["ticket_write"]["problem"].as_str().unwrap();
+    assert!(problem.contains("it is not known whether"), "{problem}");
+    assert!(!problem.contains("no ticket was created"), "{problem}");
+}
+
 const DEPARTURES: &str = "The ticket asks for a passkey too: left out, decided in D1.";
 
 /// An internal spec of ABC-7, Done, with its departures written: the spec's number.

@@ -11,7 +11,8 @@ use flottille_core::project::Project;
 use flottille_core::ticket::Key;
 use serde_json::Value;
 
-use super::{TicketsCall, acli_run, and_listed, jira_site};
+use super::{TicketsCall, acli_run, acli_write, and_listed, jira_site};
+use crate::cut_writes::{Back, Unwritten, same_text, settled};
 use crate::daemon::Daemon;
 use crate::forge::{self, masked};
 use crate::mcp::Outcome;
@@ -436,6 +437,16 @@ pub(super) async fn link(project: &Project, asked: &TicketsCall, key: &Key) -> O
     }
 }
 
+/// Whether the work item `key` has that link now, for a write that was cut: the type's name, the end
+/// `key` is on and the other work item.
+async fn linked(site: &str, key: &str, link: (&str, End, &str)) -> Result<bool, String> {
+    let (kind, end, other) = link;
+    let links = seen_on(site, key).await?;
+    Ok(links
+        .iter()
+        .any(|link| same(&link.other, other) && same(&link.kind, kind) && link.end == end))
+}
+
 async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink: bool) -> Outcome {
     if let Err(problem) = jira_site(site, "written").await {
         return Outcome::Failed(problem);
@@ -457,6 +468,8 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
             End::Inward => End::Outward,
         })
     );
+    let link = (found.name.as_str(), end, other);
+    let look = "read its links with tickets show, fresh,";
     if unlink {
         let links = match seen_on(site, ticket).await {
             Ok(links) => links,
@@ -475,12 +488,20 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
                 }
             ));
         };
-        return match acli_run(&[
+        let written = acli_write(&[
             "jira", "workitem", "link", "delete", "--id", &there.id, "--yes",
         ])
         .await
-        {
-            Ok(_) => Outcome::Done(format!("The link was removed: {sentence} ({back}).")),
+        .map(|_| ());
+        let read = Box::pin(async {
+            let held = linked(site, ticket, link).await?;
+            Ok(Back::as_asked(&[("the link's removal", Some(!held))]))
+        });
+        let what = format!("the link was removed: {sentence}");
+        return match settled(written, (&what, look), read).await {
+            Ok(((), note)) => {
+                Outcome::Done(format!("{note}The link was removed: {sentence} ({back})."))
+            }
             Err(why) => Outcome::Failed(why),
         };
     }
@@ -491,7 +512,7 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
         End::Inward => (ticket, other),
     };
     // `--type` takes the type's name, as a real site was seen to.
-    match acli_run(&[
+    let written = acli_write(&[
         "jira",
         "workitem",
         "link",
@@ -505,8 +526,14 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
         "--yes",
     ])
     .await
-    {
-        Ok(_) => Outcome::Done(format!("The link was made: {sentence} ({back}).")),
+    .map(|_| ());
+    let read = Box::pin(async {
+        let held = linked(site, ticket, link).await?;
+        Ok(Back::as_asked(&[("the link", Some(held))]))
+    });
+    let what = format!("the link was made: {sentence}");
+    match settled(written, (&what, look), read).await {
+        Ok(((), note)) => Outcome::Done(format!("{note}The link was made: {sentence} ({back}).")),
         Err(why) => Outcome::Failed(why),
     }
 }
@@ -566,9 +593,36 @@ async fn github_link(
         }
         (_, true) => gh_api_bare(&format!("{base}/dependencies/blocked_by/{id}"), "DELETE").await,
     };
-    match result {
-        Ok(_) if unlink => Outcome::Done(format!("The link was removed in {slug}: {sentence}.")),
-        Ok(_) => Outcome::Done(format!("The link was made in {slug}: {sentence}.")),
+    let read = Box::pin(async {
+        let list = match relation {
+            Relation::Parent | Relation::Child => "sub_issues",
+            Relation::Blocks | Relation::BlockedBy => "dependencies/blocked_by",
+        };
+        let path = format!("{base}/{list}?per_page=100");
+        let listed = forge::gh_json(&["api", &path]).await?;
+        let held = listed.as_array().map(|issues| {
+            issues.iter().any(|issue| {
+                issue["id"]
+                    .as_u64()
+                    .is_some_and(|held| held.to_string() == id)
+            })
+        });
+        Ok(Back::as_asked(&[(
+            if unlink {
+                "the link's removal"
+            } else {
+                "the link"
+            },
+            held.map(|held| held != unlink),
+        )]))
+    });
+    let done = if unlink { "removed" } else { "made" };
+    let what = format!("the link was {done} in {slug}: {sentence}");
+    let look = "read its links on GitHub";
+    match settled(result.map(|_| ()), (&what, look), read).await {
+        Ok(((), note)) => {
+            Outcome::Done(format!("{note}The link was {done} in {slug}: {sentence}."))
+        }
         Err(why) => Outcome::Failed(why),
     }
 }
@@ -582,12 +636,12 @@ async fn issue_id(slug: &str, number: u64) -> Result<u64, String> {
         .ok_or_else(|| format!("gh api {path} answered no id"))
 }
 
-async fn gh_api(path: &str, method: &str, field: &str) -> Result<String, String> {
-    forge::gh_text(&["api", path, "--method", method, "-F", field]).await
+async fn gh_api(path: &str, method: &str, field: &str) -> Result<String, Unwritten> {
+    forge::gh_write(&["api", path, "--method", method, "-F", field]).await
 }
 
-async fn gh_api_bare(path: &str, method: &str) -> Result<String, String> {
-    forge::gh_text(&["api", path, "--method", method]).await
+async fn gh_api_bare(path: &str, method: &str) -> Result<String, Unwritten> {
+    forge::gh_write(&["api", path, "--method", method]).await
 }
 
 /// The id of a comment as the agent names it: GitHub's `issuecomment-501` (or its number), or
@@ -644,6 +698,41 @@ async fn owned(
     Ok((ticket, id))
 }
 
+/// The comment `id` of a Jira work item now, for a change of it that was cut: its text, or none when
+/// the work item does not hold it.
+async fn jira_comment(site: &str, key: &str, id: &str) -> Result<Option<String>, String> {
+    let item = super::viewed(key, site, "comment").await?;
+    Ok(super::work_item_comments(&item["fields"])
+        .into_iter()
+        .find(|comment| comment.id.as_deref() == Some(id))
+        .map(|comment| comment.body))
+}
+
+/// The same of an issue's, at `path` of GitHub's API.
+async fn github_comment(path: &str) -> Result<Option<String>, String> {
+    match forge::gh_json(&["api", path]).await {
+        Ok(comment) => Ok(Some(
+            comment["body"].as_str().unwrap_or_default().to_owned(),
+        )),
+        Err(why) if why.contains("HTTP 404") => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
+/// Whether the comment read back is as asked: gone for a deletion, else of the text `sent`.
+fn comment_as_asked(held: Option<String>, sent: Option<&str>) -> Back<()> {
+    let part = match sent {
+        Some(_) => "the comment's text",
+        None => "the comment's removal",
+    };
+    let done = match (held, sent) {
+        (held, None) => held.is_none(),
+        (Some(held), Some(sent)) => same_text(&held, sent),
+        (None, Some(_)) => false,
+    };
+    Back::as_asked(&[(part, Some(done))])
+}
+
 /// `tickets comment_edit` and `comment_delete`: only a comment Flottille recorded as posted by an
 /// agent (`posts`), else refused, whatever its author's name says.
 pub(super) async fn comment(
@@ -671,6 +760,11 @@ pub(super) async fn comment(
         item.as_str(),
     );
     let done = |what: &str| format!("The comment {id} of {reference} was {what}.");
+    let (changed, look) = (
+        format!("the comment {id} of {reference} was changed"),
+        "read it with tickets show, fresh,",
+    );
+    let deleted = format!("the comment {id} of {reference} was deleted");
     match (&project.tracker, key) {
         (Some(ProjectTracker::Jira { site, .. }), Key::Jira(key)) => {
             // A text that mentions someone is changed through Jira's REST API, with the project's
@@ -697,14 +791,18 @@ pub(super) async fn comment(
                 return Outcome::Failed(problem);
             }
             if delete {
-                return match acli_run(&[
+                let written = acli_write(&[
                     "jira", "workitem", "comment", "delete", "--key", key, "--id", &id,
                 ])
                 .await
-                {
-                    Ok(_) => {
+                .map(|_| ());
+                let read = Box::pin(async {
+                    Ok(comment_as_asked(jira_comment(site, key, &id).await?, None))
+                });
+                return match settled(written, (&deleted, look), read).await {
+                    Ok(((), note)) => {
                         crate::posts::drop_comment(daemon, on, &id);
-                        Outcome::Done(done("deleted"))
+                        Outcome::Done(note + &done("deleted"))
                     }
                     Err(why) => Outcome::Failed(why),
                 };
@@ -714,7 +812,7 @@ pub(super) async fn comment(
                 Ok(file) => file,
                 Err(why) => return Outcome::Failed(why),
             };
-            match acli_run(&[
+            let written = acli_write(&[
                 "jira",
                 "workitem",
                 "comment",
@@ -728,10 +826,16 @@ pub(super) async fn comment(
                 file.path(),
             ])
             .await
-            {
-                Ok(_) => {
-                    crate::posts::replace_comment(daemon, on, &id, &crate::adf::round_trip(body));
-                    Outcome::Done(done("changed"))
+            .map(|_| ());
+            let posted = crate::adf::round_trip(body);
+            let read = Box::pin(async {
+                let held = jira_comment(site, key, &id).await?;
+                Ok(comment_as_asked(held, Some(&posted)))
+            });
+            match settled(written, (&changed, look), read).await {
+                Ok(((), note)) => {
+                    crate::posts::replace_comment(daemon, on, &id, &posted);
+                    Outcome::Done(note + &done("changed"))
                 }
                 Err(why) => Outcome::Failed(why),
             }
@@ -747,16 +851,19 @@ pub(super) async fn comment(
             let number = id.trim_start_matches("issuecomment-");
             let path = format!("repos/{}/issues/comments/{number}", forge.slug());
             if delete {
-                return match gh_api_bare(&path, "DELETE").await {
-                    Ok(_) => {
+                let written = gh_api_bare(&path, "DELETE").await.map(|_| ());
+                let read =
+                    Box::pin(async { Ok(comment_as_asked(github_comment(&path).await?, None)) });
+                return match settled(written, (&deleted, look), read).await {
+                    Ok(((), note)) => {
                         crate::posts::drop_comment(daemon, on, &id);
-                        Outcome::Done(done("deleted"))
+                        Outcome::Done(note + &done("deleted"))
                     }
                     Err(why) => Outcome::Failed(why),
                 };
             }
             let body = body.expect("a body: the call was checked");
-            match forge::gh_text(&[
+            let written = forge::gh_write(&[
                 "api",
                 &path,
                 "--method",
@@ -765,10 +872,13 @@ pub(super) async fn comment(
                 &format!("body={body}"),
             ])
             .await
-            {
-                Ok(_) => {
+            .map(|_| ());
+            let read =
+                Box::pin(async { Ok(comment_as_asked(github_comment(&path).await?, Some(body))) });
+            match settled(written, (&changed, look), read).await {
+                Ok(((), note)) => {
                     crate::posts::replace_comment(daemon, on, &id, body);
-                    Outcome::Done(done("changed"))
+                    Outcome::Done(note + &done("changed"))
                 }
                 Err(why) => Outcome::Failed(why),
             }

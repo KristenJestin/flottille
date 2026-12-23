@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::worklog::{entry_of, no_entry, request, rest_url};
 use super::{TicketsCall, jql_quoted, people};
+use crate::cut_writes;
 use crate::daemon::Daemon;
 use crate::forge::masked;
 use crate::mcp::Outcome;
@@ -187,7 +188,7 @@ impl Site<'_> {
     /// `PUT /rest/api/3/<path>` with `body` as JSON: Jira answers a change with `204` and nothing
     /// to read, or says why it refused. A write: "nothing was written" is said of a status that is no
     /// success alone; a time-out, or a failure once the request is sent, may follow a change Jira
-    /// applied, so it is said as not confirmed.
+    /// applied, so it is said as not known.
     pub(super) async fn put(&self, path: &str, body: &Value) -> Result<(), String> {
         self.write(http::Method::PUT, path, Some(body))
             .await
@@ -198,13 +199,13 @@ impl Site<'_> {
     /// says a refusal and a doubt.
     pub(super) async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
         let text = self.write(http::Method::POST, path, Some(body)).await?;
-        serde_json::from_str(&text).map_err(|_| {
-            format!(
-                "the change was not confirmed: Jira on {} answered what is not JSON; check the \
-                 work item before changing it again",
-                self.site
-            )
-        })
+        serde_json::from_str(&text)
+            .map_err(|_| self.unknown(&format!("Jira on {} answered what is not JSON", self.site)))
+    }
+
+    /// A change that may have been made, said as every write that was cut (`cut_writes`).
+    fn unknown(&self, why: &str) -> String {
+        cut_writes::unknown("the change was made", why, "check the work item")
     }
 
     /// `DELETE /rest/api/3/<path>`: Jira answers `204`, or says why it refused; said as `put` says
@@ -226,16 +227,12 @@ impl Site<'_> {
         )
         .await;
         match answer {
-            Err(_) => Err(format!(
-                "the change was not confirmed: {} did not answer in {} s; check the work item \
-                 before changing it again",
+            Err(_) => Err(self.unknown(&format!(
+                "{} did not answer in {} s",
                 self.site,
                 read_time().as_secs()
-            )),
-            Ok(Err(why)) => Err(format!(
-                "{}; the change was not confirmed: check the work item before changing it again",
-                self.clean(&why)
-            )),
+            ))),
+            Ok(Err(why)) => Err(self.unknown(&self.clean(&why))),
             Ok(Ok((status, text))) if status.is_success() => {
                 crate::feature_keys::heard(self.daemon, &self.feature, status);
                 Ok(text)

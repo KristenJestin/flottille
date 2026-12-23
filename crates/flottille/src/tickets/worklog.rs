@@ -582,10 +582,10 @@ pub async fn log_time(
         )
     };
     match answer {
-        Err(_) => Outcome::Failed(format!(
-            "the worklog was not confirmed: {site} did not answer in {} s; check the work item \
-             before logging it again",
-            worklog_time().as_secs()
+        Err(_) => Outcome::Failed(crate::cut_writes::unknown(
+            "the time was logged",
+            &format!("{site} did not answer in {} s", worklog_time().as_secs()),
+            "check the work item",
         )),
         Ok(Err(why)) => Outcome::Failed(clean(&why)),
         Ok(Ok((status, text))) if status.is_success() => {
