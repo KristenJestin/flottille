@@ -3883,7 +3883,10 @@ A notification is:
   "read_at": null,
   "resolved": false,
   "needs_you": true,
-  "request": 3
+  "request": 3,
+  "words": "a1b2c3",
+  "whole": "Read .env\nit reads a file that holds secrets",
+  "offers": {"allow": true, "deny": true}
 }
 ```
 
@@ -3897,10 +3900,27 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row, and `words` those of that request while
 it waits, which an Allow given from the row gives back: what a client answers from the row (the
-phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
+phone's Allow), never another request of the same session; `whole` is its call and why it was held,
+when both can be said uncut. `question` is the number of the question a `question` row is about
+(`questions[].seq` of `agent.tree`), absent on every other row: an answer from the row is
+`agent.answer` with it and the row's `session`. `link` is an `incident` row's incident page, absent
 on every other row: what a client opens with the system's handler. `event` is the number of the
 event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
 bot's conversation.
+
+`offers`, while the row is not resolved, is what may be answered from a notification of it, decided
+here once for every client (`docs/design.md`, §11): a client draws it and works nothing out. What is
+not offered is absent, and `{}` is only opened:
+
+- `allow` and `deny`: a request's (`approval.approve` with `words`, `approval.deny`). `allow` only
+  with `whole`, which the client then shows: what is allowed is what is read.
+- `choices`: a question's, each a button by its label, which answers it (`agent.answer`,
+  `{"choices": [label]}`): one question alone with one choice to make, at most four of at most 24
+  characters.
+- `written`: `{"label", "placeholder"}`, the user's own words are taken, in a field of that button
+  (`Answer`, `Reply`) which says that while it is empty (`Your answer`, `Message Ada`): a
+  question's answer (`agent.answer`, `{"text"}`), or a message to the bot a `told` row is of
+  (`bot.send`), after which the row is read (`notifications.read`).
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|

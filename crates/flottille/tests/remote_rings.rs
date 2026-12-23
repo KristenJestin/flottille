@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::desktop::{self, Bus, Notifications, Notified, Window};
 use common::mcp::{Mcp, server_of};
+use flottille_link::RingAction;
 use serde_json::{Value, json};
 
 /// A machine with a desktop: its notification server, and the sounds it played.
@@ -26,7 +27,7 @@ struct Screen {
 impl Screen {
     fn of(user: &User) -> Option<Screen> {
         let bus = Bus::start(user)?;
-        let desktop = Notifications::start(&bus, &["actions", "body"]);
+        let desktop = Notifications::start(&bus, &["actions", "body", "inline-reply"]);
         let played = desktop::with_fake_audio(user);
         Some(Screen {
             _bus: bus,
@@ -62,6 +63,10 @@ fn desk_on(pc: User) -> Option<Desk> {
     server.fake_script(json!({"turns": [
         {"when": "status", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which branch?"}}},
+            {"say": "Asked."}]},
+        {"when": "choose", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [{"question": "Which one?",
+                "options": [{"label": "main"}, {"label": "dev"}]}]}}},
             {"say": "Asked."}]},
         {"when": "again", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Merged."}}},
@@ -236,6 +241,45 @@ fn an_answer_from_that_notification_reaches_the_bot() {
         state_of(&desk, &bot, number) == "denied"
     });
     desk.at_pc.desktop.wait_closed(asked.id);
+}
+
+/// What the user answered the questions of the agent `id` of the server.
+fn answers(desk: &Desk, id: &str) -> Vec<Value> {
+    let shown = desk.server.user.call("agent.show", json!({"agent": id}));
+    (shown.unwrap()["events"].as_array().unwrap().iter())
+        .filter(|event| event["name"] == "agent.answered" && event["data"]["answers"].is_array())
+        .map(|event| event["data"]["answers"].clone())
+        .collect()
+}
+
+#[test]
+fn a_choice_and_a_reply_from_that_notification_reach_the_bot() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let _window = at_the_pc(&desk);
+
+    send(&desk, &bot, "choose");
+    let asked = desk.at_pc.desktop.wait_for(1)[0].clone();
+    assert_eq!(asked.buttons(), ["main", "dev", "Answer"], "{asked:?}");
+    assert_eq!(asked.hint("x-flottille-machine"), Some("server"));
+    assert_eq!(asked.hint("x-flottille-bot"), Some(bot.as_str()));
+    assert_eq!(asked.hint("x-flottille-expression"), Some("asking"));
+    desk.at_pc.desktop.invoke(asked.id, asked.key_of("dev"));
+    eventually("the choice", || {
+        answers(&desk, &bot) == [json!([{"choices": ["dev"]}])]
+    });
+    desk.at_pc.desktop.wait_closed(asked.id);
+
+    send(&desk, &bot, "again");
+    let told = desk.at_pc.desktop.wait_for(2)[1].clone();
+    assert_eq!(told.buttons(), ["Reply"], "{told:?}");
+    desk.at_pc.desktop.reply(told.id, "Now the export");
+    eventually("the message", || {
+        let prompts = desk.server.user.received_requests("session/prompt");
+        (prompts.iter()).any(|prompt| prompt.to_string().contains("Now the export"))
+    });
 }
 
 #[test]
@@ -996,13 +1040,23 @@ impl Speaking {
     }
 
     fn act(&self, notification: u64, allow: bool, words: Option<&str>) -> Result<Value, String> {
-        use flottille_link::{MachineMessage, Message, Ring, RingAct, RingAction};
+        let action = match allow {
+            true => RingAction::Allow,
+            false => RingAction::Deny,
+        };
+        self.does(notification, action, words)
+    }
+
+    fn does(
+        &self,
+        notification: u64,
+        action: RingAction,
+        words: Option<&str>,
+    ) -> Result<Value, String> {
+        use flottille_link::{MachineMessage, Message, Ring, RingAct};
         let act = Ring::Act(RingAct {
             notification,
-            action: match allow {
-                true => RingAction::Allow,
-                false => RingAction::Deny,
-            },
+            action,
             words: words.map(str::to_owned),
         });
         let message = Message::Machine(MachineMessage::Ring(act));
@@ -1056,6 +1110,13 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
     speaking.wait_told(3);
     assert!(speaking.act(3, true, Some("0000")).is_err(), "not whole");
     assert_eq!(state_of(&desk, &root, 3), "pending");
+    // What it did not offer: a choice, words on a request.
+    for action in [
+        RingAction::Choose("Yes".to_owned()),
+        RingAction::Write("Yes".to_owned()),
+    ] {
+        assert!(speaking.does(3, action, None).is_err(), "not offered");
+    }
 
     // A viewer answers nothing, a controller does.
     let role = |role| {

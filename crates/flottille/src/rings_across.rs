@@ -665,16 +665,21 @@ async fn acted(daemon: &Arc<Daemon>, peer: PublicKey, act: RingAct) -> Result<()
     let rows = daemon
         .read(|store| store.notifications_of(&[act.notification]))
         .map_err(|error| error.to_string())?;
-    let number = rows
-        .first()
-        .and_then(|(_, source)| rings::request_of(source))
-        .ok_or_else(|| "the notification is of no request".to_owned())?;
-    if act.action == RingAction::Allow
-        && (act.words.is_none() || rings::whole_of(daemon, number).is_none())
-    {
-        return Err("it is allowed from its card only, which says it whole".to_owned());
+    let (row, source) = rows.first().ok_or("the notification is gone")?;
+    let offers = rings::says_of(daemon, row, source).offers;
+    match &act.action {
+        RingAction::Allow if act.words.is_none() || !offers.allow => {
+            return Err("it is allowed from its card only, which says it whole".to_owned());
+        }
+        RingAction::Choose(choice) if !offers.choices.contains(choice) => {
+            return Err("it is no choice the notification offers".to_owned());
+        }
+        RingAction::Write(_) if offers.written.is_none() => {
+            return Err("the notification takes no written answer".to_owned());
+        }
+        _ => {}
     }
-    rings::answer(daemon, number, act.action, act.words).await
+    rings::answer(daemon, act.notification, act.action, act.words).await
 }
 
 /// The user's answer, given on this machine's desktop, to a notification of the machine of `from`.

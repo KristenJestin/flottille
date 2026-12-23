@@ -134,15 +134,34 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             store.unread_notifications()?,
         ))
     })?;
+    // The bots' names, masked once for all their messages.
+    let bots: std::collections::HashMap<String, String> =
+        match rows.iter().any(|row| row.kind == "told") {
+            true => (daemon.read(|store| store.bots())?.into_iter())
+                .map(|bot| (bot.id, crate::rings::masked(&bot.name)))
+                .collect(),
+            false => Default::default(),
+        };
     let mut rows: Vec<Value> = rows
         .iter()
         .map(|row| {
             let mut said = json!(row);
+            if row.resolved {
+                return said;
+            }
             // What an Allow given from the row is to, while its request waits.
-            if let Some(number) = row.request.filter(|_| !row.resolved)
+            let mut whole = None;
+            if let Some(number) = row.request
                 && let Ok(Some(request)) = daemon.read(|store| store.request(number))
             {
                 said["words"] = request.words().into();
+                whole = crate::rings::whole_of(daemon, number).map(|whole| whole.text);
+            }
+            let bot = row.session.as_ref().and_then(|id| bots.get(id));
+            let bot = bot.map(String::as_str);
+            said["offers"] = json!(crate::rings::offers_of(daemon, row, whole.is_some(), bot));
+            if let Some(whole) = whole {
+                said["whole"] = whole.into();
             }
             said
         })

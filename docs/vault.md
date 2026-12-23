@@ -1056,8 +1056,9 @@ The gaps, where the platform does not allow more:
   refused there too, user namespaces or not;
 - where a confined command may reach the session bus (the kernel refuses user namespaces, or
   the bus found at the start was replaced), it could own the notification server's name and say
-  what the user clicked: the desktop's notifications of a request then offer Deny and Open, never
-  Allow (`docs/design.md`, §11), and Allow is given in the window;
+  what the user clicked, or wrote: the desktop's notifications then offer Deny and Open, never
+  Allow, a question's choices nor a written answer (`docs/design.md`, §11), which are given in the
+  window;
 - where the kernel refuses user namespaces, Landlock denies the browsers' profiles
   (`$XDG_STATE_HOME/flottille/browsers`) itself, and the folders on the way to it, the home
   among them, lose the right to make, remove or rename an entry directly in them, for every

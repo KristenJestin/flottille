@@ -51,6 +51,8 @@ mod large_store;
 mod message_paths;
 #[path = "../no_leftovers.rs"]
 mod no_leftovers;
+#[path = "../notification_answers.rs"]
+mod notification_answers;
 #[path = "../notification_settings.rs"]
 mod notification_settings;
 #[path = "../notifications.rs"]

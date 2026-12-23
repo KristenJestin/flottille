@@ -59,6 +59,10 @@ pub struct Notification {
     /// shows it in the bot's conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<u64>,
+    /// For a question's row, the number of the question (`agent.asked`, `questions[].seq` of
+    /// `agent.tree`): what an answer from the row is to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<u64>,
 }
 
 /// The prefix of an incident's `source`, its link after it.
@@ -111,41 +115,74 @@ pub fn first_line(text: &str) -> String {
 /// The longest a desktop notification's body says of a message, in characters: one or two lines.
 pub const BODY: usize = 90;
 
-/// The start of a Markdown message as the user reads it in a preview (#2109): its words, in
-/// order, the Markdown reduced to them (no emphasis marks, backticks, heading marks, list markers
-/// nor code fences), the blocks joined and the whitespace folded into single spaces. Masked as
-/// every excerpt is.
-pub fn preview(text: &str) -> String {
-    use markdown::mdast::Node;
-    fn push(words: &mut String, text: &str) {
+/// The words of a Markdown message as the user reads them (#2109), in order: the Markdown reduced
+/// to them (no emphasis marks, backticks, heading marks, list markers nor code fences), the blocks
+/// joined and the whitespace folded into single spaces; and which of them are bold or in italics.
+/// Masked as every excerpt is.
+#[derive(Default)]
+pub struct Words {
+    pub plain: String,
+    /// The parts of `plain` with a style, in order, none over another.
+    styled: Vec<(std::ops::Range<usize>, Style)>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Style {
+    bold: bool,
+    italic: bool,
+}
+
+impl Words {
+    pub fn of(text: &str) -> Words {
+        let masked = secrets::mask(text, &BTreeMap::new());
+        let mut words = Words::default();
+        if let Ok(root) = markdown::to_mdast(&masked, &markdown::ParseOptions::gfm()) {
+            words.walk(&root, Style::default());
+        }
+        words.plain.truncate(words.plain.trim_end().len());
+        words
+    }
+
+    fn push(&mut self, text: &str, style: Style) {
+        let start = self.plain.len();
         for char in text.chars() {
             match char.is_whitespace() {
-                true => gap(words),
-                false => words.push(char),
+                true => self.gap(),
+                false => self.plain.push(char),
             }
         }
-    }
-    fn gap(words: &mut String) {
-        if !words.is_empty() && !words.ends_with(' ') {
-            words.push(' ');
+        if style.bold || style.italic {
+            self.styled.push((start..self.plain.len(), style));
         }
     }
-    fn walk(node: &Node, words: &mut String) {
+
+    fn gap(&mut self) {
+        if !self.plain.is_empty() && !self.plain.ends_with(' ') {
+            self.plain.push(' ');
+        }
+    }
+
+    fn walk(&mut self, node: &markdown::mdast::Node, style: Style) {
+        use markdown::mdast::Node;
         match node {
-            Node::Text(text) => push(words, &text.value),
-            Node::InlineCode(code) => push(words, &code.value),
-            Node::InlineMath(math) => push(words, &math.value),
+            Node::Text(text) => self.push(&text.value, style),
+            Node::InlineCode(code) => self.push(&code.value, style),
+            Node::InlineMath(math) => self.push(&math.value, style),
             Node::Code(code) => {
-                push(words, &code.value);
-                gap(words);
+                self.push(&code.value, style);
+                self.gap();
             }
-            Node::Image(image) => push(words, &image.alt),
-            Node::Break(_) => gap(words),
+            Node::Image(image) => self.push(&image.alt, style),
+            Node::Break(_) => self.gap(),
             // Raw HTML, a definition's address, a rule: nothing the user reads.
             Node::Html(_) | Node::Definition(_) | Node::ThematicBreak(_) => {}
             node => {
+                let style = Style {
+                    bold: style.bold || matches!(node, Node::Strong(_)),
+                    italic: style.italic || matches!(node, Node::Emphasis(_)),
+                };
                 for child in node.children().into_iter().flatten() {
-                    walk(child, words);
+                    self.walk(child, style);
                 }
                 // A block ends with a space: the next one's words do not run into its own.
                 if !matches!(
@@ -156,18 +193,44 @@ pub fn preview(text: &str) -> String {
                         | Node::LinkReference(_)
                         | Node::Delete(_)
                 ) {
-                    gap(words);
+                    self.gap();
                 }
             }
         }
     }
-    let masked = secrets::mask(text, &BTreeMap::new());
-    let mut words = String::new();
-    if let Ok(root) = markdown::to_mdast(&masked, &markdown::ParseOptions::gfm()) {
-        walk(&root, &mut words);
+
+    /// The words cut as [`cut`] does, for a notification server that says `body-markup`: `<b>` and
+    /// `<i>` where they are so, the rest escaped.
+    pub fn marked(&self, max: usize) -> String {
+        let said = cut(&self.plain, max);
+        let (kept, end) = match said.strip_suffix('…') {
+            Some(kept) if said != self.plain => (kept.len(), "…"),
+            _ => (said.len(), ""),
+        };
+        let (mut out, mut at) = (String::new(), 0);
+        for (range, style) in &self.styled {
+            let (from, to) = (range.start.min(kept), range.end.min(kept));
+            if from == to {
+                continue;
+            }
+            out.push_str(&escaped(&self.plain[at..from]));
+            let part = escaped(&self.plain[from..to]);
+            out.push_str(&match (style.bold, style.italic) {
+                (true, true) => format!("<b><i>{part}</i></b>"),
+                (true, false) => format!("<b>{part}</b>"),
+                _ => format!("<i>{part}</i>"),
+            });
+            at = to;
+        }
+        out.push_str(&escaped(&self.plain[at..kept]));
+        out.push_str(end);
+        out
     }
-    words.truncate(words.trim_end().len());
-    words
+}
+
+/// The start of a Markdown message as the user reads it in a preview: its [`Words`], plain.
+pub fn preview(text: &str) -> String {
+    Words::of(text).plain
 }
 
 /// `text` cut to `max` characters at most, at the end of a word, with an ellipsis after it.
@@ -189,41 +252,11 @@ pub fn cut(text: &str, max: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// A text for a notification server that says `body-markup`: only what it would read as markup is
-/// escaped, a `<` that starts a tag and an `&` that starts an entity. Some servers say it and draw
-/// the body as plain text, and nothing tells them apart (#2313): every other sign is sent as it is.
+/// A text for a notification server that says `body-markup`, which reads it as the text it is.
 pub fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for (at, char) in text.char_indices() {
-        let after = &text[at + char.len_utf8()..];
-        match char {
-            '<' if starts_tag(after) => out.push_str("&lt;"),
-            '&' if starts_entity(after) => out.push_str("&amp;"),
-            char => out.push(char),
-        }
-    }
-    out
-}
-
-/// Whether what follows a `<` makes it a tag, a closing one, a comment or an instruction.
-fn starts_tag(after: &str) -> bool {
-    after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-}
-
-/// Whether what follows an `&` makes it an entity: `lt;`, `#38;`, `#x26;`.
-fn starts_entity(after: &str) -> bool {
-    let Some((name, _)) = after.split_once(';') else {
-        return false;
-    };
-    let all =
-        |text: &str, are: fn(&u8) -> bool| !text.is_empty() && text.bytes().all(|byte| are(&byte));
-    match name.strip_prefix('#') {
-        Some(number) => match number.strip_prefix(['x', 'X']) {
-            Some(hex) => all(hex, u8::is_ascii_hexdigit),
-            None => all(number, u8::is_ascii_digit),
-        },
-        None => all(name, u8::is_ascii_alphanumeric),
-    }
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The kinds whose excerpt is an agent's own text, Markdown as it wrote it: a bot's message, a
@@ -693,24 +726,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_tag_and_an_entity_are_escaped() {
-        for (text, said) in [
-            (
-                "<b>x</b> <!-- y --> <?z?>",
-                "&lt;b>x&lt;/b> &lt;!-- y --> &lt;?z?>",
-            ),
-            ("&lt; &#38; &#x26;", "&amp;lt; &amp;#38; &amp;#x26;"),
-        ] {
-            assert_eq!(escaped(text), said);
-        }
-        for text in [
-            "R&D, a & b, 1 < 2, a <= b, x -> y",
-            "a && b; c",
-            "&; &#; &#x; &#zz; &",
-            "é<",
-        ] {
-            assert_eq!(escaped(text), text);
-        }
+    fn the_words_are_marked_bold_and_in_italics_and_the_rest_is_escaped() {
+        let marked = |text: &str, max: usize| Words::of(text).marked(max);
+        assert_eq!(
+            marked("**Fix** R&D _bug_ in `a<b`, ***now***", 90),
+            "<b>Fix</b> R&amp;D <i>bug</i> in a&lt;b, <b><i>now</i></b>"
+        );
+        assert_eq!(
+            marked("# A **bold *and slanted* title**\n- one", 90),
+            "A <b>bold </b><b><i>and slanted</i></b><b> title</b> one"
+        );
+        // Cut where the plain words are, never within a tag.
+        assert_eq!(marked("one **two three** four", 12), "one <b>two</b>…");
+        assert_eq!(marked("**one** two three", 8), "<b>one</b> two…");
+        assert_eq!(marked("the end…", 90), "the end…");
     }
 
     #[test]

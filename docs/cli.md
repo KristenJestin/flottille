@@ -2067,7 +2067,7 @@ session did to a ticket or a pull request, a report, a failure. Oldest first, ea
 the unread: `1 need you · 4 new`, those that wait for you (a request, a question, a vault entry)
 and the others, apart. `--unread` lists only the unread ones; `--json` prints `notifications.list`:
 `{"notifications": [{"id", "at", "kind", "session", "project", "workspace", "title", "excerpt",
-"read_at", "resolved", "needs_you"}], "unread": {"needs_you", "new"}}`.
+"read_at", "resolved", "needs_you", "offers"}], "unread": {"needs_you", "new"}}`.
 
 ```
 $ flottille notifications --unread
