@@ -39,7 +39,7 @@ pub const DELAY_MS: u64 = 30_000;
 pub const AWAY_MS: u64 = 2 * 60_000;
 /// An input said to come later than this is taken from a clock that is wrong, and not counted:
 /// it would keep the phone silent until that time.
-const AHEAD_MS: u64 = 60_000;
+pub const AHEAD_MS: u64 = 60_000;
 /// The rows of the centre looked at, the last ones.
 const LOOKED: usize = 200;
 /// How long the hub may take to take a notice.

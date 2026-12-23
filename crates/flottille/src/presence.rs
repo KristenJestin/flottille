@@ -26,11 +26,11 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use flottille_core::store::now_ms;
-use flottille_link::{InFront, PublicKey};
+use flottille_link::{InFront, PublicKey, Role};
 
 use crate::daemon::Daemon;
 use crate::link::Remote;
-use crate::phone::{AWAY_MS, recent};
+use crate::phone::{AHEAD_MS, AWAY_MS, recent};
 
 /// How long a presence holds without being told again: two of the window's 30 seconds, and room.
 pub const STALE_MS: u64 = 75_000;
@@ -122,6 +122,11 @@ impl Presences {
         self.windows.lock().unwrap().active(now_ms())
     }
 
+    /// When the user last gave a window of this machine an input.
+    fn input(&self) -> Option<u64> {
+        self.windows.lock().unwrap().input
+    }
+
     /// The pages in front of the user here ([`Windows::in_front`]).
     fn in_front(&self) -> Vec<String> {
         self.windows.lock().unwrap().in_front(now_ms())
@@ -186,6 +191,51 @@ pub fn in_sight(daemon: &Daemon, session: &str) -> bool {
         || in_front_elsewhere(daemon)
             .iter()
             .any(|(_, id)| id == session)
+}
+
+/// The machine the user is at, as far as this one knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    Here,
+    There(PublicKey),
+    /// No window of any machine was given an input since the machines are linked.
+    Unknown,
+}
+
+/// Where the user is: the machine whose window had the last input, however long ago, this one's as
+/// its windows say it and the others' as the hub tells it (`client.presence`), a focused one first
+/// in the same second. A viewer is not counted: nothing is answered nor read there. With remote
+/// off, there is this machine alone. It checks the member list: called on a blocking thread.
+pub fn at(daemon: &Daemon) -> At {
+    let Some(Ok(remote)) = daemon.link() else {
+        return At::Here;
+    };
+    let latest = now_ms().saturating_add(AHEAD_MS) / 1000;
+    let here = daemon
+        .presence
+        .input()
+        .map(|at| (at / 1000, !daemon.presence.focused().is_empty(), At::Here));
+    // The hub names a member by its device's key, a link by its machine's.
+    let there = remote.listed().ok().into_iter().flat_map(|(members, own)| {
+        let told = remote
+            .control
+            .get()
+            .map(|control| control.presence_at_clients())
+            .unwrap_or_default();
+        told.into_iter().filter_map(move |told| {
+            let member = members.get(&told.key)?;
+            let counts = member.name != own
+                && member.role != Role::Viewer
+                && (1..=latest).contains(&told.last_input);
+            let machine = member.machine.filter(|_| counts)?;
+            Some((told.last_input, told.active, At::There(machine)))
+        })
+    });
+    // The last of equals wins: this machine, whose word is the freshest.
+    there
+        .chain(here)
+        .max_by_key(|(at, focused, _)| (*at, *focused))
+        .map_or(At::Unknown, |(_, _, at)| at)
 }
 
 /// The sessions and the bots of this machine whose page is in front on another, each with that

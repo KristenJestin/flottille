@@ -4,6 +4,10 @@
 //! session whose page is open in the focused window, on this machine or another of the user's: it
 //! is in sight.
 //!
+//! It rings on the machine the user is at, whichever machine it comes from (#2332): this decides
+//! what rings of this machine's and what it says ([`RingSays`]), `rings_across.rs` where, and
+//! [`ring_here`] rings it on this one, for this machine or for another alike.
+//!
 //! The daemon does it, so that it works with the window closed. The window tells its presence
 //! (`presence.set`, `presence.rs`): focused or not, and the session it shows. A notification that
 //! is answered or read elsewhere (`notifications.changed`) is withdrawn from the desktop.
@@ -20,6 +24,7 @@ use flottille_core::notification_settings::{
     DEFAULT_SOUND, DESKTOP_SOUND, Level, NO_SOUND, sound_for,
 };
 use flottille_core::secrets;
+use flottille_link::{PublicKey, RingAction, RingSays};
 use flottille_protocol::Event;
 use flottille_window::instance::{self, Taken};
 use serde_json::{Value, json};
@@ -33,22 +38,28 @@ use crate::system_notifications::{Desktop, Heard, Hears, Outgoing, Shown};
 
 /// Whether the user's settings say a notification of this kind in this project rings, quiet hours
 /// and Do not disturb aside: the one place #1003's choices plug in.
-fn rings(settings: &Settings, notification: &Notification) -> bool {
-    settings.level(&notification.kind, notification.project.as_deref()) == Level::Ring
+fn rings(settings: &Settings, kind: &str, project: Option<&str>) -> bool {
+    settings.level(kind, project) == Level::Ring
 }
 
-/// A notification of the centre the desktop shows.
-struct Showing {
-    notification: u64,
-    /// The request's number, for a request: what Deny answers, and Allow when it was offered.
-    request: Option<u64>,
+/// The machine a notification comes from: `None` for this one.
+pub(crate) type Origin = Option<PublicKey>;
+
+/// A notification the desktop shows.
+pub(crate) struct Showing {
+    pub from: Origin,
+    pub says: RingSays,
     /// Whether Allow was offered: the notification said the whole call.
     allows: bool,
-    /// The words of the request it said: what its Allow is to.
-    words: Option<String>,
-    session: Option<String>,
-    /// An incident's page, which the default action opens.
-    link: Option<String>,
+}
+
+/// A notification of another machine the desktop does not show, but may have to.
+pub(crate) struct Kept {
+    pub from: PublicKey,
+    pub says: RingSays,
+    /// Taken off the desktop when its machine went off, to be shown again once it is back; else it
+    /// was rung in the window, which may say it could not draw it.
+    pub taken_off: bool,
 }
 
 /// What rings, and what it rang.
@@ -56,7 +67,15 @@ pub struct Rings {
     desktop: Desktop,
     sounds: Sounds,
     /// By the server that shows each and its number there.
-    shown: Mutex<HashMap<Shown, Showing>>,
+    pub(crate) shown: Mutex<HashMap<Shown, Showing>>,
+    /// The notifications of other machines this one was told of and does not show.
+    pub(crate) kept: Mutex<Vec<Kept>>,
+    /// The notifications of this machine told to others, by their number: once one is over, each
+    /// is told.
+    pub(crate) told: Mutex<HashMap<u64, Vec<PublicKey>>>,
+    /// One word of another machine about its notifications at a time: that one is over never
+    /// overtakes that it rings.
+    pub(crate) across: tokio::sync::Mutex<()>,
     /// One change of the settings at a time (`notification_settings.rs`).
     settings: Mutex<()>,
 }
@@ -67,6 +86,9 @@ impl Rings {
             desktop: Desktop::new(),
             sounds: Sounds::open(paths),
             shown: Mutex::new(HashMap::new()),
+            kept: Mutex::new(Vec::new()),
+            told: Mutex::new(HashMap::new()),
+            across: tokio::sync::Mutex::new(()),
             settings: Mutex::new(()),
         }
     }
@@ -86,17 +108,32 @@ impl Rings {
         self.desktop.sounds()
     }
 
-    fn shown_as(&self, notification: u64) -> Option<Shown> {
+    fn shown_as(&self, from: Origin, notification: u64) -> Option<Shown> {
         let shown = self.shown.lock().unwrap();
         shown
             .iter()
-            .find(|(_, one)| one.notification == notification)
+            .find(|(_, one)| one.from == from && one.says.notification == notification)
             .map(|(shown, _)| shown.clone())
+    }
+
+    /// Whether this machine was told of this notification of another's and nothing ended it.
+    fn knows(&self, from: Origin, notification: u64) -> bool {
+        self.shown_as(from, notification).is_some()
+            || (self.kept.lock().unwrap().iter())
+                .any(|one| Some(one.from) == from && one.says.notification == notification)
+    }
+
+    /// Whether another machine's notification of the page `link` (an outside service's incident,
+    /// which each machine reads by itself) is on this one's screen.
+    fn tells_of(&self, link: &str) -> bool {
+        let of = |says: &RingSays| says.link.as_deref() == Some(link);
+        self.shown.lock().unwrap().values().any(|one| of(&one.says))
+            || self.kept.lock().unwrap().iter().any(|one| of(&one.says))
     }
 }
 
 /// What is done with what the desktop tells back.
-fn hears_of(daemon: &Arc<Daemon>) -> Hears {
+pub(crate) fn hears_of(daemon: &Arc<Daemon>) -> Hears {
     let daemon = daemon.clone();
     Arc::new(move |heard| on_heard(&daemon, heard))
 }
@@ -119,7 +156,11 @@ pub async fn run(
                 Err(broadcast::error::RecvError::Lagged(_)) => true,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {
+                // Those of other machines, which show them again once this one is back.
+                crate::rings_across::take_off(&daemon, |_| true).await;
+                return;
+            }
         };
         if wakes {
             follow(&daemon, &hears, &mut from).await;
@@ -127,12 +168,18 @@ pub async fn run(
     }
 }
 
-/// Rings the rows that came after `from`, and withdraws those shown that were answered or read.
+/// Rings the rows that came after `from`, and withdraws those shown, here or on another machine,
+/// that were answered or read.
 async fn follow(daemon: &Arc<Daemon>, hears: &Hears, from: &mut u64) {
-    let open: Vec<u64> = {
+    let told: Vec<u64> = daemon.rings.told.lock().unwrap().keys().copied().collect();
+    let mut open = told.clone();
+    {
         let shown = daemon.rings.shown.lock().unwrap();
-        shown.values().map(|one| one.notification).collect()
-    };
+        let here = shown.values().filter(|one| one.from.is_none());
+        open.extend(here.map(|one| one.says.notification));
+    }
+    open.sort_unstable();
+    open.dedup();
     let read = daemon.read(|store| {
         Ok((
             store.notifications_since(*from, 100)?,
@@ -145,22 +192,35 @@ async fn follow(daemon: &Arc<Daemon>, hears: &Hears, from: &mut u64) {
     for (notification, source) in new {
         *from = (*from).max(notification.id);
         // Answered before it rang: nothing to tell.
-        if notification.resolved || notification.read_at.is_some() {
+        if !waits(&notification) {
             continue;
         }
         ring(daemon, hears, &notification, &source).await;
     }
-    for (notification, _) in kept {
-        if notification.resolved || notification.read_at.is_some() {
-            withdraw(daemon, notification.id).await;
+    for (notification, _) in &kept {
+        if !waits(notification) {
+            withdraw(daemon, None, notification.id).await;
         }
     }
+    // One the centre forgot is over too.
+    let mut over = told;
+    over.retain(|id| !kept.iter().any(|(row, _)| row.id == *id && waits(row)));
+    crate::rings_across::over(daemon, over).await;
 }
 
-/// A notification that is new: its sound, and then the window's or the desktop's.
+/// Whether a notification is neither answered nor read.
+pub(crate) fn waits(notification: &Notification) -> bool {
+    !notification.resolved && notification.read_at.is_none()
+}
+
+/// A notification that is new: rung where the user is.
 async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, source: &str) {
     let settings = crate::notification_settings::load(&daemon.paths);
-    if !rings(&settings, notification) {
+    if !rings(
+        &settings,
+        &notification.kind,
+        notification.project.as_deref(),
+    ) {
         return;
     }
     // The session whose page is open in a focused window is in sight: it rings nothing.
@@ -171,18 +231,57 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     {
         return;
     }
+    let says = says_of(daemon, notification, source);
+    crate::rings_across::ring(daemon, hears, says).await;
+}
+
+/// Rings here a notification of this machine (`from` none) or of another: its sound, and then the
+/// window's or the desktop's, as this machine's settings say. Whether it is taken: false only when
+/// nothing here could show it.
+pub(crate) async fn ring_here(
+    daemon: &Arc<Daemon>,
+    hears: &Hears,
+    from: Origin,
+    says: &RingSays,
+) -> bool {
+    let settings = crate::notification_settings::load(&daemon.paths);
+    if from.is_some() {
+        if !rings(&settings, &says.kind, says.project.as_deref())
+            || daemon.rings.knows(from, says.notification)
+        {
+            return true;
+        }
+        // An incident this machine reads of itself rings as its own.
+        if let Some(link) = &says.link
+            && daemon
+                .read(|store| store.unresolved_notifications(&says.kind))
+                .is_ok_and(|open| {
+                    let source = format!("{}{link}", crate::incidents::SOURCE);
+                    open.contains(&source)
+                })
+        {
+            return true;
+        }
+    }
+    if says
+        .link
+        .as_deref()
+        .is_some_and(|link| daemon.rings.tells_of(link))
+    {
+        return true;
+    }
     let focused = daemon.presence.focused();
     // Inside the quiet hours, or with Do not disturb on, it waits in the centre and is counted:
     // the first ring after them says how many.
     if crate::notification_settings::muted(&settings) {
         // Kept in the store: the next ring says it, whether the daemon restarted meanwhile.
         let _ = daemon.read(|store| store.hold_notification());
-        return;
+        return true;
     }
     let waited = daemon
         .read(|store| store.take_held_notifications())
         .unwrap_or(0);
-    let sound = settings.sound_of(&notification.kind);
+    let sound = settings.sound_of(&says.kind);
     // The desktop's own sound comes with its notification: with a window focused there is none,
     // and Flottille's default stands in for its kind, as where the desktop plays no sound.
     let desktop_s =
@@ -190,38 +289,88 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     if let Some(sound) = sound
         && !desktop_s
     {
-        play(daemon, sound, &notification.kind, settings.volume());
+        play(daemon, sound, &says.kind, settings.volume());
     }
     // One at a time, as Flottille's: one that rings while a sound plays has none.
     let hinted = desktop_s && daemon.rings.sounds.desktop_plays();
-    let request = request_of(source);
-    let whole = request.and_then(|number| whole_of(daemon, number));
     if !focused.is_empty() {
+        let machine = from.map(|from| crate::rings_across::name_of(daemon, &from));
+        // Kept first: the window may answer that it could not draw it at once.
+        if let Some(from) = from {
+            daemon.rings.kept.lock().unwrap().push(Kept {
+                from,
+                says: says.clone(),
+                taken_off: false,
+            });
+        }
         let _ = daemon.emit(
             "notification.rang",
             json!({
-                "id": notification.id,
+                "id": says.notification,
                 "in": "window",
-                "kind": notification.kind,
-                "session": notification.session,
-                "project": notification.project,
-                "workspace": notification.workspace,
-                "title": title_of(daemon, notification),
-                "excerpt": notification.excerpt,
-                "needs_you": notification.needs_you,
-                "request": request,
-                "whole": whole.as_ref().map(|whole| &whole.text),
-                "words": whole.as_ref().map(|whole| &whole.words),
+                "machine": machine,
+                "kind": says.kind,
+                "session": says.session.as_ref().map(|id| row_of(id, machine.as_deref())),
+                "project": says.project,
+                "workspace": says.workspace,
+                "title": says.title,
+                "excerpt": says.excerpt,
+                "needs_you": says.needs_you,
+                "request": says.request,
+                "whole": says.whole,
+                "words": says.words,
                 "waited": waited,
             }),
         );
-        return;
+        return true;
     }
-    let shown = to_the_desktop(daemon, hears, notification, request, whole, waited, hinted).await;
+    let shown = to_the_desktop(daemon, hears, from, says, waited, hinted).await;
     // The desktop left meanwhile: the sound still tells the user.
     if hinted && !shown {
         daemon.rings.sounds.desktop_did_not();
-        play(daemon, DESKTOP_SOUND, &notification.kind, settings.volume());
+        play(daemon, DESKTOP_SOUND, &says.kind, settings.volume());
+    }
+    shown
+}
+
+/// A session as this machine's windows name it: its id, `<id>@<machine>` for another machine's.
+fn row_of(id: &str, machine: Option<&str>) -> String {
+    match machine {
+        Some(machine) => format!("{id}@{machine}"),
+        None => id.to_owned(),
+    }
+}
+
+/// What a notification of this machine says wherever it rings, masked with the daemon's secrets.
+fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source: &str) -> RingSays {
+    let request = request_of(source);
+    let whole = request.and_then(|number| whole_of(daemon, number));
+    let bot = notification
+        .session
+        .as_deref()
+        .and_then(|id| daemon.read(|store| store.bot(id)).ok().flatten());
+    // A bot's message: its name, the start of what it said, its face.
+    let told = bot.as_ref().filter(|_| notification.kind == "told");
+    let preview = told.and_then(|_| preview_of(daemon, notification));
+    RingSays {
+        notification: notification.id,
+        kind: notification.kind.clone(),
+        session: notification.session.clone(),
+        bot: bot.is_some(),
+        project: notification.project.clone(),
+        workspace: notification.workspace.clone(),
+        title: masked(told.map_or(&notification.title, |bot| &bot.name)),
+        excerpt: notification.excerpt.clone(),
+        body: preview.unwrap_or_else(|| {
+            let whole = whole.as_ref().map(|whole| whole.text.as_str());
+            body_of(daemon, notification, whole)
+        }),
+        needs_you: notification.needs_you,
+        request,
+        link: notification.link.clone(),
+        image: told.and_then(|bot| face_of(daemon, bot)),
+        words: whole.as_ref().map(|whole| whole.words.clone()),
+        whole: whole.map(|whole| whole.text),
     }
 }
 
@@ -277,45 +426,24 @@ pub fn preview(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
 /// gives it no private mount namespace, or the bus found at the start was replaced, a run could
 /// own the server's name and click Allow on its own request (`docs/vault.md`, "The gaps").
 /// `sounds` asks for the desktop's own sound. Answers whether the desktop shows it.
-async fn to_the_desktop(
+pub(crate) async fn to_the_desktop(
     daemon: &Arc<Daemon>,
     hears: &Hears,
-    notification: &Notification,
-    request: Option<u64>,
-    whole: Option<Whole>,
+    from: Origin,
+    says: &RingSays,
     waited: usize,
     sounds: bool,
 ) -> bool {
-    let allows = whole.is_some() && !bus_reachable_by_runs();
-    let outgoing = match told_of(daemon, notification) {
-        // A bot's message: its name, the start of what it said, its face.
-        Some(told) => Outgoing {
-            summary: told.name,
-            body: waited_line(told.preview, waited),
-            image: told.image,
-            allows: false,
-            denies: false,
-            stays: false,
-            sounds,
-            passes: false,
-        },
-        None => Outgoing {
-            summary: masked(&notification.title),
-            body: waited_line(
-                body_of(
-                    daemon,
-                    notification,
-                    whole.as_ref().map(|whole| whole.text.as_str()),
-                ),
-                waited,
-            ),
-            image: None,
-            allows,
-            denies: request.is_some(),
-            stays: notification.needs_you,
-            sounds,
-            passes: false,
-        },
+    let allows = says.whole.is_some() && !bus_reachable_by_runs();
+    let outgoing = Outgoing {
+        summary: says.title.clone(),
+        body: waited_line(says.body.clone(), waited),
+        image: picture_of(daemon, says),
+        allows,
+        denies: says.request.is_some(),
+        stays: says.needs_you,
+        sounds,
+        passes: false,
     };
     let Some(shown) = daemon.rings.desktop.notify(hears, &outgoing).await else {
         return false;
@@ -323,68 +451,34 @@ async fn to_the_desktop(
     daemon.rings.shown.lock().unwrap().insert(
         shown,
         Showing {
-            notification: notification.id,
-            request,
+            from,
+            says: says.clone(),
             allows,
-            words: whole.map(|whole| whole.words),
-            session: notification.session.clone(),
-            link: notification.link.clone(),
         },
     );
     true
 }
 
-/// What a notification is titled by where it rings: a bot's message by the bot's name, as the
-/// desktop's and the window's toast both say it; any other by its own title.
-fn title_of(daemon: &Arc<Daemon>, notification: &Notification) -> String {
-    let bot = match (notification.kind.as_str(), notification.session.as_deref()) {
-        ("told", Some(bot)) => daemon.read(|store| store.bot(bot)).ok().flatten(),
-        _ => None,
-    };
-    bot.map_or_else(|| notification.title.clone(), |bot| bot.name)
-}
-
-/// What the desktop says of a bot's message: the bot's name, the start of its message, its face.
-struct Told {
-    name: String,
-    preview: String,
-    image: Option<std::path::PathBuf>,
-}
-
-/// A bot's message (`told`), as the desktop says it: `None` for any other notification, or one
-/// whose bot or event is gone.
-fn told_of(daemon: &Arc<Daemon>, notification: &Notification) -> Option<Told> {
-    if notification.kind != "told" {
-        return None;
-    }
-    let bot = notification.session.as_deref()?;
+/// The start of a bot's message (`told`), as the desktop says it: `None` when its event is gone.
+fn preview_of(daemon: &Arc<Daemon>, notification: &Notification) -> Option<String> {
     let seq = notification.event?;
-    let (bot, event) = daemon
-        .read(|store| {
-            Ok((
-                store.bot(bot)?,
-                store
-                    .events_after(seq.saturating_sub(1), 1)?
-                    .into_iter()
-                    .find(|event| event.seq == seq),
-            ))
-        })
-        .ok()?;
-    let (bot, event) = (bot?, event?);
+    let event = daemon
+        .read(|store| store.events_after(seq.saturating_sub(1), 1))
+        .ok()?
+        .into_iter()
+        .find(|event| event.seq == seq)?;
     let text = masked(event.data["text"].as_str().unwrap_or_default());
-    Some(Told {
-        image: face_of(daemon, &bot),
-        name: bot.name,
-        preview: notification::cut(&notification::preview(&text), notification::BODY),
-    })
+    let preview = notification::preview(&text);
+    Some(notification::cut(&preview, notification::BODY))
 }
 
 /// The side, in pixels, of the bot's face a notification shows.
 const FACE_SIDE: u32 = 96;
 
-/// The bot's face at rest, or its picture, as a file of the daemon's runtime folder the desktop
-/// reads: `None` for a colour or an icon, which the desktop has no file of.
-fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<std::path::PathBuf> {
+/// The bot's face at rest, or its picture, as a PNG in base64: `None` for a colour or an icon,
+/// which there is no picture of.
+fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
+    use base64::Engine as _;
     use flottille_core::bot::Look;
     let bytes = match &bot.look {
         Look::Face {
@@ -398,9 +492,19 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<std::path:
         Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
         _ => return None,
     };
+    Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// The picture of a notification as a file of the daemon's runtime folder, which the desktop
+/// reads.
+fn picture_of(daemon: &Daemon, says: &RingSays) -> Option<std::path::PathBuf> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(says.image.as_ref()?)
+        .ok()?;
     let folder = daemon.paths.runtime.join("faces");
     std::fs::create_dir_all(&folder).ok()?;
-    let file = folder.join(format!("{}.png", bot.id));
+    let file = folder.join(format!("{}.png", says.session.as_ref()?));
     std::fs::write(&file, bytes).ok()?;
     Some(file)
 }
@@ -413,7 +517,7 @@ fn bus_reachable_by_runs() -> bool {
 }
 
 /// A request a notification says whole.
-struct Whole {
+pub(crate) struct Whole {
     text: String,
     /// What names the words it says (`Request::words`).
     words: String,
@@ -421,7 +525,7 @@ struct Whole {
 
 /// The call of request `number` and its reasons, when they can be said whole
 /// (`notification::whole`), masked with the daemon's secrets too.
-fn whole_of(daemon: &Arc<Daemon>, number: u64) -> Option<Whole> {
+pub(crate) fn whole_of(daemon: &Arc<Daemon>, number: u64) -> Option<Whole> {
     let request = daemon.read(|store| store.request(number)).ok().flatten()?;
     let text = flottille_core::notification::whole(&request)?;
     (masked(&text) == text).then(|| Whole {
@@ -434,9 +538,12 @@ fn whole_of(daemon: &Arc<Daemon>, number: u64) -> Option<Whole> {
 #[serde(deny_unknown_fields)]
 struct Unshown {
     id: u64,
+    /// The machine it comes from, as `notification.rang` said it: this one when left out.
+    #[serde(default)]
+    machine: Option<String>,
 }
 
-/// `notifications.unshown {"id"}`: answered at once, the desktop told after.
+/// `notifications.unshown {"id", "machine"?}`: answered at once, the desktop told after.
 pub fn unshown_asked(
     daemon: &Arc<Daemon>,
     params: Value,
@@ -445,7 +552,14 @@ pub fn unshown_asked(
         .map_err(|error| crate::projects::Failure::new("invalid-params", error.to_string()))?;
     let daemon = daemon.clone();
     tokio::spawn(async move {
-        if let Err(error) = unshown(&daemon, asked.id).await {
+        let done = match &asked.machine {
+            None => unshown(&daemon, asked.id).await,
+            Some(machine) => {
+                crate::rings_across::unshown(&daemon, machine, asked.id).await;
+                Ok(())
+            }
+        };
+        if let Err(error) = done {
             eprintln!(
                 "flottille daemon: notification {} not shown: {error}",
                 asked.id
@@ -462,25 +576,26 @@ pub async fn unshown(daemon: &Arc<Daemon>, notification: u64) -> flottille_core:
     let Some((notification, source)) = found.into_iter().next() else {
         return Ok(());
     };
-    let settings = crate::notification_settings::load(&daemon.paths);
-    // The settings may have changed since the window was told: what they hold now is not shown.
-    if notification.resolved
-        || notification.read_at.is_some()
-        || !rings(&settings, &notification)
-        || crate::notification_settings::muted(&settings)
-        || daemon.rings.shown_as(notification.id).is_some()
-    {
-        return Ok(());
+    if waits(&notification) && daemon.rings.shown_as(None, notification.id).is_none() {
+        let says = says_of(daemon, &notification, &source);
+        show_undrawn(daemon, None, &says).await;
     }
-    let hears = hears_of(daemon);
-    let request = request_of(&source);
-    let whole = request.and_then(|number| whole_of(daemon, number));
-    to_the_desktop(daemon, &hears, &notification, request, whole, 0, false).await;
     Ok(())
 }
 
+/// The desktop shows what the window could not draw, unless the settings, which may have changed
+/// since the window was told, hold it now.
+pub(crate) async fn show_undrawn(daemon: &Arc<Daemon>, from: Origin, says: &RingSays) {
+    let settings = crate::notification_settings::load(&daemon.paths);
+    if rings(&settings, &says.kind, says.project.as_deref())
+        && !crate::notification_settings::muted(&settings)
+    {
+        to_the_desktop(daemon, &hears_of(daemon), from, says, 0, false).await;
+    }
+}
+
 /// The request a notification's `source` names (`request:3`).
-fn request_of(source: &str) -> Option<u64> {
+pub(crate) fn request_of(source: &str) -> Option<u64> {
     source.strip_prefix("request:")?.parse().ok()
 }
 
@@ -535,12 +650,18 @@ fn body_of(daemon: &Arc<Daemon>, notification: &Notification, whole: Option<&str
 }
 
 /// Takes a notification off the desktop: it was answered or read elsewhere.
-async fn withdraw(daemon: &Arc<Daemon>, notification: u64) {
-    let Some(shown) = daemon.rings.shown_as(notification) else {
+pub(crate) async fn withdraw(daemon: &Arc<Daemon>, from: Origin, notification: u64) {
+    let Some(shown) = daemon.rings.shown_as(from, notification) else {
         return;
     };
-    daemon.rings.shown.lock().unwrap().remove(&shown);
-    daemon.rings.desktop.close(&shown).await;
+    take_from_the_desktop(daemon, &shown).await;
+}
+
+/// Closes what the desktop shows as `shown`: what it was, unless it left meanwhile.
+pub(crate) async fn take_from_the_desktop(daemon: &Arc<Daemon>, shown: &Shown) -> Option<Showing> {
+    let showing = daemon.rings.shown.lock().unwrap().remove(shown);
+    daemon.rings.desktop.close(shown).await;
+    showing
 }
 
 /// What the user does with a notification of the desktop. Only what the notification offered,
@@ -555,57 +676,84 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
             number,
             key,
         } => {
-            let (request, allows, words, session, link) = {
+            let (from, says, allows) = {
                 let shown = daemon.rings.shown.lock().unwrap();
                 match shown.get(&(server, number)) {
-                    Some(one) => (
-                        one.request,
-                        one.allows,
-                        one.words.clone(),
-                        one.session.clone(),
-                        one.link.clone(),
-                    ),
+                    Some(one) => (one.from, one.says.clone(), one.allows),
                     None => return,
                 }
             };
             let daemon = daemon.clone();
             tokio::spawn(async move {
-                let (method, number, asked) = match (key.as_str(), request, session) {
-                    ("allow", Some(number), _) if allows => (
-                        "approval.approve",
-                        number,
-                        json!({"number": number, "words": words}),
-                    ),
-                    ("deny", Some(number), _) => {
-                        ("approval.deny", number, json!({"number": number}))
-                    }
-                    ("default", _, Some(session)) => {
-                        // A bot's conversation is its page, never a session's.
-                        let bot = crate::bots::is_bot(&daemon, &session);
-                        // Off the runtime: a bot's page waits for the window's answer.
-                        let opened = crate::timings::spawn_blocking(move || {
-                            open_page(&daemon.paths, &session, bot)
-                        });
-                        if let Ok(Err(error)) = opened.await {
-                            eprintln!("flottille daemon: the window cannot be started: {error}");
-                        }
-                        return;
-                    }
-                    // An incident opens its page with the system's handler.
-                    ("default", _, None) => {
-                        if let Some(link) = link {
-                            flottille_window::open::system()(std::path::Path::new(&link));
-                        }
-                        return;
-                    }
+                let (action, number) = match (key.as_str(), says.request) {
+                    ("allow", Some(number)) if allows => (RingAction::Allow, number),
+                    ("deny", Some(number)) => (RingAction::Deny, number),
+                    ("default", _) => return opened(&daemon, from, says).await,
                     _ => return,
                 };
-                let answered = crate::approvals::call(daemon.clone(), method, asked).await;
-                if let Err(failure) = answered {
-                    refused(&daemon, number, &failure.message).await;
+                // Answered on the machine it comes from.
+                let answered = match from {
+                    None => answer(&daemon, number, action, says.words).await,
+                    Some(from) => {
+                        crate::rings_across::act(
+                            &daemon,
+                            from,
+                            says.notification,
+                            action,
+                            says.words,
+                        )
+                        .await
+                    }
+                };
+                if let Err(why) = answered {
+                    refused(&daemon, number, &why).await;
                 }
             });
         }
+    }
+}
+
+/// The user's answer to request `number` of this machine from a notification, on this machine or
+/// another: through the gate's methods, as the window answers.
+pub(crate) async fn answer(
+    daemon: &Arc<Daemon>,
+    number: u64,
+    action: RingAction,
+    words: Option<String>,
+) -> Result<(), String> {
+    let (method, asked) = match action {
+        RingAction::Allow => (
+            "approval.approve",
+            json!({"number": number, "words": words}),
+        ),
+        RingAction::Deny => ("approval.deny", json!({"number": number})),
+    };
+    crate::approvals::call(daemon.clone(), method, asked)
+        .await
+        .map(drop)
+        .map_err(|failure| failure.message)
+}
+
+/// The default action: the page of what the notification is of, in this machine's window. An
+/// incident opens its page with the system's handler.
+async fn opened(daemon: &Arc<Daemon>, from: Origin, says: RingSays) {
+    let Some(session) = says.session else {
+        if let Some(link) = says.link {
+            flottille_window::open::system()(std::path::Path::new(&link));
+        }
+        return;
+    };
+    // A bot's conversation is its page, never a session's, and is named the same on every machine.
+    let machine = from
+        .filter(|_| !says.bot)
+        .map(|from| crate::rings_across::name_of(daemon, &from));
+    let page = row_of(&session, machine.as_deref());
+    let daemon = daemon.clone();
+    // Off the runtime: a bot's page waits for the window's answer.
+    let opened =
+        crate::timings::spawn_blocking(move || open_page(&daemon.paths, &page, says.bot)).await;
+    if let Ok(Err(error)) = opened {
+        eprintln!("flottille daemon: the window cannot be started: {error}");
     }
 }
 
@@ -668,30 +816,11 @@ pub fn open_page(
 mod tests {
     use super::*;
 
-    fn notification(kind: &str, needs_you: bool) -> Notification {
-        Notification {
-            id: 1,
-            at: 0,
-            kind: kind.to_owned(),
-            session: Some("s".into()),
-            project: Some("app".into()),
-            workspace: None,
-            title: "t".into(),
-            excerpt: "e".into(),
-            read_at: None,
-            resolved: false,
-            needs_you,
-            request: None,
-            link: None,
-            event: None,
-        }
-    }
-
     #[test]
     fn the_defaults_ring_the_requests_questions_failures_and_reports_and_the_rest_does_not() {
         let settings = Settings::default();
         for kind in ["request", "question", "failure", "report"] {
-            assert!(rings(&settings, &notification(kind, false)), "{kind}");
+            assert!(rings(&settings, kind, Some("app")), "{kind}");
         }
         for kind in [
             "vault",
@@ -701,7 +830,7 @@ mod tests {
             "unchecked",
             "dropped",
         ] {
-            assert!(!rings(&settings, &notification(kind, false)), "{kind}");
+            assert!(!rings(&settings, kind, Some("app")), "{kind}");
         }
     }
 

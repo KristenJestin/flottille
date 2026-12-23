@@ -112,6 +112,8 @@ struct Seen {
     /// This machine's sessions and bots whose page is in front there, as it last said over its
     /// link: none once the link ended.
     in_front: Vec<String>,
+    /// It runs a Flottille of before, which refused to ring for another machine on this link.
+    rings_not: bool,
     dialling: bool,
     next_try: Instant,
     wait: Duration,
@@ -127,6 +129,7 @@ impl Seen {
             client: None,
             offers: None,
             in_front: Vec::new(),
+            rings_not: false,
             dialling: false,
             next_try: Instant::now(),
             wait: ROUND,
@@ -752,6 +755,7 @@ impl Remote {
             seen.set(PeerState::Online, None);
             seen.link = Some((generation, link.clone(), dialled));
             seen.in_front.clear();
+            seen.rings_not = false;
             seen.wait = ROUND;
         }
         self.relinked.notify_waiters();
@@ -870,6 +874,8 @@ impl Remote {
             // What its led sessions asked the user while it was off, told once.
             crate::across::relinked(&daemon, &machine);
         }
+        // What it rang here before the link ended: what still waits is shown again.
+        tokio::spawn(crate::rings_across::linked(self.clone(), link.peer()));
         // The ghosts of its sessions, kept current while this link is the machine's.
         tokio::spawn(crate::ghost::follow(
             self.clone(),
@@ -2634,6 +2640,14 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            // In a task of its own: a desktop may take seconds to answer.
+            Message::Machine(MachineMessage::Ring(ring)) => {
+                let (remote, ring, peer) = (remote.clone(), ring.clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = crate::rings_across::serve(&remote, peer, ring).await;
+                    received.answer(answered);
+                });
+            }
             // In a task of its own: the session's stop may take a moment.
             Message::Machine(MachineMessage::Close(request)) => {
                 let (remote, request, peer) = (remote.clone(), (**request).clone(), link.peer());
@@ -2739,6 +2753,8 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         crate::across::unlinked(&daemon, &machine, &name);
+        // What it rang here can be answered no more: it leaves this screen.
+        tokio::spawn(crate::rings_across::unlinked(remote.clone(), link.peer()));
         // A session a bot of this machine leads there says nothing any more: their faces.
         crate::bots::say_states(&daemon);
     }
@@ -3053,6 +3069,62 @@ impl Remote {
                     .map(move |session| (peer.name.clone(), session))
             })
             .collect()
+    }
+
+    /// The machines linked now that ring for this one, each with its link: not a viewer, on which
+    /// nothing is answered nor read, nor one of before (`rings_not_there`). It checks the member
+    /// list: called on a blocking thread.
+    pub(crate) fn ringing(&self) -> Vec<(PublicKey, Link)> {
+        let peers = self.peers().machines;
+        let linked: Vec<(PublicKey, Link)> = {
+            let seen = self.seen.lock().unwrap();
+            peers
+                .into_iter()
+                .filter_map(|peer| {
+                    let seen = seen
+                        .get(peer.key.as_bytes())
+                        .filter(|seen| !seen.rings_not)?;
+                    Some((peer.key, seen.link.as_ref()?.1.clone()))
+                })
+                .collect()
+        };
+        // The member list is checked only when another machine is linked.
+        if linked.is_empty() {
+            return Vec::new();
+        }
+        let Ok((members, _)) = self.listed() else {
+            return Vec::new();
+        };
+        linked
+            .into_iter()
+            .filter(|(key, _)| {
+                members
+                    .by_machine(key)
+                    .is_some_and(|member| member.role != Role::Viewer)
+            })
+            .collect()
+    }
+
+    /// The machine of `key` refused to ring for this one, as a machine of before does: it is not
+    /// asked again on this link, and the log says it once.
+    pub(crate) fn rings_not_there(&self, key: &PublicKey) {
+        let name = self.name_of(key).unwrap_or_default();
+        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
+            && !std::mem::replace(&mut seen.rings_not, true)
+        {
+            eprintln!(
+                "flottille daemon: {name} runs an older Flottille, which shows no \
+                 notification of this machine until it is updated (flottille update)"
+            );
+        }
+    }
+
+    /// The machine link to the machine of `key`; why there is none, otherwise.
+    pub(crate) fn link_of(&self, key: &PublicKey) -> Result<Link, String> {
+        let peer = self
+            .trusted(key)
+            .ok_or_else(|| "its machine is no longer one of yours".to_owned())?;
+        self.machine_link(&peer)
     }
 
     /// The user's close of a session of this machine, kept by the machine of `from` while this one

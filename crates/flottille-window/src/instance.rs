@@ -1,7 +1,8 @@
 //! One window (`docs/cli.md`, `flottille window`): the first window holds a lock beside the
 //! daemon's, in the runtime folder, and listens on a socket there. A later `flottille window`
 //! finds the lock held, says "raise" on that socket and leaves; the first window brings itself
-//! to the front. `open <session>` on the same socket brings it forward on that session, and
+//! to the front. `open <session>` on the same socket brings it forward on that session (one of
+//! another machine is `<id>@<machine>`, as the window names its row), and
 //! `open bot:<id>` on that bot's page (`flottille open`, the default action of a desktop
 //! notification). The kernel lets the lock go when the window's process ends, however it ends, so
 //! a window that died blocks nobody, and its socket file is replaced by the next.
@@ -30,7 +31,8 @@ const OK: &str = "ok";
 pub enum Ask {
     /// Come to the front.
     Raise,
-    /// Come to the front on this session (its root agent's id).
+    /// Come to the front on this session (its root agent's id, `<id>@<machine>` for one of another
+    /// machine).
     Open(String),
     /// Come to the front on the page of this bot, whichever machine it runs on.
     Bot(String),
@@ -47,8 +49,8 @@ pub enum Taken {
     NoWindow,
 }
 
-/// What is read of a peer: a line, and a little more.
-const LONGEST: usize = 96;
+/// What is read of a peer: a line, the longest naming a session and a machine, and a little more.
+const LONGEST: usize = 384;
 /// How long a peer has, from its connection to its end of line.
 const DEADLINE: Duration = Duration::from_secs(1);
 
@@ -211,6 +213,14 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
         Some(id) => (true, id),
         None => (false, page),
     };
+    // A machine is named by the user: any words of one line.
+    let (id, machine) = match id.split_once('@') {
+        Some((id, machine)) if !bot => (id, Some(machine)),
+        _ => (id, None),
+    };
+    if machine.is_some_and(|name| flottille_link::check_name(name).is_err()) {
+        return None;
+    }
     // An agent's id: letters, digits and dashes, nothing a page's name could be bent with.
     let plain = !id.is_empty()
         && id.len() <= 64
@@ -221,9 +231,36 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
         return None;
     }
     if !bot {
-        return Some(Ask::Open(id.to_owned()));
+        return Some(Ask::Open(page.to_owned()));
     }
     // A peer that left is no reason not to show the page.
     let _ = writeln!(stream, "{OK}");
     Some(Ask::Bot(id.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asks(line: &str) -> Option<Ask> {
+        let (mut peer, window) = UnixStream::pair().unwrap();
+        writeln!(peer, "{line}").unwrap();
+        asked(window)
+    }
+
+    #[test]
+    fn a_session_of_another_machine_is_opened_by_its_row() {
+        assert_eq!(asks("open a1"), Some(Ask::Open("a1".into())));
+        assert_eq!(asks("open a1@server"), Some(Ask::Open("a1@server".into())));
+        let long = format!("open {}@{}", "a".repeat(64), "é".repeat(64));
+        assert!(matches!(asks(&long), Some(Ask::Open(_))));
+        for odd in [
+            "open @server",
+            "open a1@",
+            "open ../x@server",
+            "open bot:b1@server",
+        ] {
+            assert_eq!(asks(odd), None, "{odd}");
+        }
+    }
 }

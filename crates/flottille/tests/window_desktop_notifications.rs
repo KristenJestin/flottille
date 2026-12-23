@@ -225,6 +225,74 @@ fn the_toast_of_a_request_answered_elsewhere_is_withdrawn(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(common::User::new()), user());
+    project(&server.user);
+    let (lead, mcp) = session(&server.user, "hello");
+    let (other, other_mcp) = session(&server.user, "hello again");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the window lists the server's sessions", |cx| {
+        shell.read_with(cx, |s, _| {
+            [&lead, &other].iter().all(|id| {
+                let row = format!("{id}@server");
+                s.snapshot().elsewhere(&row).is_some()
+            })
+        })
+    });
+    // Any input says the user is at it.
+    let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: middle,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-20.))),
+        ..Default::default()
+    });
+    until(&shell, cx, "the server knows where the user is", |_| {
+        let status = server.user.call("notifications.status", json!({}));
+        status.unwrap()["at"] == "pc" && presence(&pc.user)["focused"] == true
+    });
+
+    // The toast a request of this machine would be, answered on the server.
+    let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
+    until(&shell, cx, "the toast", |cx| has("toast-1", cx));
+    let said = label("toast-1", cx).unwrap_or_default();
+    assert!(
+        said.starts_with(&format!("Request #{number} waits for you Read .env")),
+        "{said}"
+    );
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Allow"));
+    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Deny"));
+    settle(cx);
+    cx.update(|window, cx| window.click("toast-1-action-2", cx));
+    until(&shell, cx, "the request was denied", |_| {
+        state_of(&server.user, &lead, number) == "denied"
+    });
+
+    // One of the other session, answered on the server, folds its toast away.
+    let number = held_number(other_mcp.call("fs_read", json!({"path": "other/.env"})));
+    until(&shell, cx, "the second toast", |cx| has("toast-2", cx));
+    server
+        .user
+        .call("approval.deny", json!({"number": number}))
+        .unwrap();
+    until_folded(&shell, cx, "the second toast left", |cx| {
+        !has("toast-2", cx)
+    });
+
+    // And a click opens the server's session here.
+    held_number(other_mcp.call("fs_read", json!({"path": "third/.env"})));
+    until(&shell, cx, "the third toast", |cx| has("toast-3-open", cx));
+    cx.update(|window, cx| window.click("toast-3-open", cx));
+    until(&shell, cx, "the server's session opens", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).session_page().cloned();
+            page.is_some_and(|page| page.read(cx).id() == other)
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn nothing_is_toasted_for_the_session_the_window_shows(cx: &mut TestAppContext) {
     let user = user();
     let Some(_bus) = Bus::start(&user) else {

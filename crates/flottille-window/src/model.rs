@@ -1360,9 +1360,12 @@ impl LinkShown {
 /// the window draws a toast of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rang {
-    /// The notification's number in the centre.
+    /// The notification's number in the centre of the machine it comes from.
     pub id: u64,
+    /// The machine it comes from, `None` for this one: it rang here because the user is here.
+    pub machine: Option<String>,
     pub kind: String,
+    /// The session it is of, as this window names it: `<id>@<machine>` for another machine's.
     pub session: Option<String>,
     pub title: String,
     pub excerpt: String,
@@ -1397,6 +1400,7 @@ impl Rang {
         let data = &event.data;
         Some(Rang {
             id: data["id"].as_u64()?,
+            machine: data["machine"].as_str().map(str::to_owned),
             kind: data["kind"].as_str().unwrap_or_default().to_owned(),
             session: data["session"].as_str().map(str::to_owned),
             title: data["title"].as_str()?.to_owned(),
