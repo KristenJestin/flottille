@@ -2248,8 +2248,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
   branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
   answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
-  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
-  first card in sight; an agent's request for a vault entry is a card
+  Show all when its machine cut the list; a bot's rail has the section at the same place (#2327),
+  and the click on a bot whose dot says it waits brings its first card in sight, opening the rail
+  for it; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and
