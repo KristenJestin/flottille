@@ -1791,8 +1791,10 @@ and their glints, and its mouth when its look has one, in the expression it show
 draws with reduced motion, by the window's own code, tuned for its size as the window's (one
 glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
-not a face is refused, and so is an expression it does not know, with the list. For scripts: the
-window draws the face live where the bot is.
+not a face is refused, and so is an expression it does not know, with the list. `<bot>` is any
+bot of `flottille bot list`, another machine's too, on or off (`offline` then); of several of one
+name, this machine's own is drawn, else its id is asked for. For scripts: the window draws the face
+live where the bot is.
 
 ## Routines
 

@@ -4069,6 +4069,8 @@ result:
   default: `{"kind": "face", "head", "colour", "mouth"}` (`mouth` `true` or `false`),
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
+  Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
+  has and this one does not know.
 - `expression`: what the window's face of the bot shows now, by the window's own mapping
   (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
   it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
