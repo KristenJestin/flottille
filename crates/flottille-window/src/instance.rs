@@ -7,8 +7,9 @@
 //! notification). The kernel lets the lock go when the window's process ends, however it ends, so
 //! a window that died blocks nobody, and its socket file is replaced by the next.
 //!
-//! A window of before does not know a bot's page and says nothing of what it is asked: this one
-//! answers `ok` to `open bot:<id>`, and one that does not is asked to come to the front only.
+//! A window of before does not know a bot's page, nor a session of another machine, and says
+//! nothing of what it is asked: this one answers `ok` to both, and one that does not is asked to
+//! come to the front only.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -24,7 +25,7 @@ const RAISE: &str = "raise";
 const OPEN: &str = "open";
 /// What stands before a bot's id after [`OPEN`], as the window names its page.
 const BOT: &str = "bot:";
-/// What the window answers once it took a bot's page.
+/// What the window answers once it took a page that one of before does not know.
 const OK: &str = "ok";
 /// What a peer says to the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,23 +141,27 @@ impl Instance {
     }
 }
 
-/// Asks the open window to come to the front on `session`: whether a window took the request.
-/// Nothing is started: the caller does when none is open.
-pub fn open_session(paths: &Paths, session: &str) -> io::Result<bool> {
-    let Some(mut stream) = connect(paths)? else {
-        return Ok(false);
-    };
-    writeln!(stream, "{OPEN} {session}")?;
-    Ok(true)
+/// Asks the open window to come to the front on `session`, `<id>@<machine>` for one of another
+/// machine. Nothing is started: the caller does when none is open.
+pub fn open_session(paths: &Paths, session: &str) -> io::Result<Taken> {
+    open(paths, session, session.contains('@'))
 }
 
-/// Asks the open window to come to the front on the page of `bot`. A window of before drops the
-/// request with no answer: it is brought to the front, as it always was.
+/// Asks the open window to come to the front on the page of `bot`.
 pub fn open_bot(paths: &Paths, bot: &str) -> io::Result<Taken> {
+    open(paths, &format!("{BOT}{bot}"), true)
+}
+
+/// Asks the open window for `page`. One that is `answered` is not known to a window of before,
+/// which drops the request with no answer: it is brought to the front, as it always was.
+fn open(paths: &Paths, page: &str, answered: bool) -> io::Result<Taken> {
     let Some(mut stream) = connect(paths)? else {
         return Ok(Taken::NoWindow);
     };
-    writeln!(stream, "{OPEN} {BOT}{bot}")?;
+    writeln!(stream, "{OPEN} {page}")?;
+    if !answered {
+        return Ok(Taken::Shown);
+    }
     // Peers are read one at a time: another may hold the window for a deadline first.
     stream.set_read_timeout(Some(3 * DEADLINE))?;
     let mut answer = [0u8; OK.len()];
@@ -188,9 +193,9 @@ fn connect(paths: &Paths) -> io::Result<Option<UnixStream>> {
 }
 
 /// What the peer says, if it is "raise", or "open" and a session or a bot, ending its line; a bot
-/// is answered, so that the peer knows this window shows it. It is read for
-/// a short while and a few bytes only: a local peer that says nothing, trickles bytes or never
-/// ends its line cannot hold the others back, nor make the window keep what it sends.
+/// and a session of another machine are answered, so that the peer knows this window shows them. It
+/// is read for a short while and a few bytes only: a local peer that says nothing, trickles bytes or
+/// never ends its line cannot hold the others back, nor make the window keep what it sends.
 fn asked(mut stream: UnixStream) -> Option<Ask> {
     let deadline = Instant::now() + DEADLINE;
     let mut said = [0u8; LONGEST];
@@ -230,12 +235,14 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
     if !plain {
         return None;
     }
-    if !bot {
-        return Some(Ask::Open(page.to_owned()));
+    if bot || machine.is_some() {
+        // A peer that left is no reason not to show the page.
+        let _ = writeln!(stream, "{OK}");
     }
-    // A peer that left is no reason not to show the page.
-    let _ = writeln!(stream, "{OK}");
-    Some(Ask::Bot(id.to_owned()))
+    Some(match bot {
+        true => Ask::Bot(id.to_owned()),
+        false => Ask::Open(page.to_owned()),
+    })
 }
 
 #[cfg(test)]

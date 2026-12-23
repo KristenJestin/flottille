@@ -211,8 +211,9 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
 /// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
 /// `bot.*`.
-const A_BOTS: [&str; 12] = [
+const A_BOTS: [&str; 13] = [
     "agent.show",
+    "agent.page",
     // Its page reads its tree: the bot's record alone, parent of nothing.
     "agent.tree",
     "agent.image",
@@ -710,6 +711,12 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.messages" => {
             let daemon = daemon.clone();
             crate::timings::spawn_blocking(move || crate::messages::page(&daemon, params))
+                .await
+                .map_err(|error| Failure::new("unavailable", error.to_string()))?
+        }
+        "agent.page" => {
+            let daemon = daemon.clone();
+            crate::timings::spawn_blocking(move || crate::session_name::page(&daemon, params))
                 .await
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?
         }

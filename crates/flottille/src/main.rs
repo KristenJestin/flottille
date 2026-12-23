@@ -450,7 +450,7 @@ enum Command {
     },
     /// Bring the window forward on a bot's page or an agent's session, or start it there
     Open {
-        /// A bot of any of your machines, by its name or its id, or an agent, by its id
+        /// A bot, by its name or its id, or an agent, by its id, of any of your machines
         id: String,
     },
     /// Replace Flottille with the latest build of a channel, its sum checked first

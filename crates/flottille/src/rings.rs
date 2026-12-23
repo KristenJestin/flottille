@@ -1133,9 +1133,10 @@ async fn refused(daemon: &Arc<Daemon>, from: Origin, number: u64, why: &str) {
         .await;
 }
 
-/// Brings the window forward on the page of the session `id`, or of the bot `id` when it is one's,
-/// or starts it there: what `flottille open` does, and the default action of a desktop
-/// notification. [`Taken::NoWindow`]: none was open, and one was started.
+/// Brings the window forward on the page of the session `id` (`<id>@<machine>` for one of another
+/// machine), or of the bot `id` when it is one's, or starts it there: what `flottille open` does,
+/// and the default action of a desktop notification. [`Taken::NoWindow`]: none was open, and one
+/// was started.
 pub fn open_page(
     paths: &flottille_core::paths::Paths,
     id: &str,
@@ -1143,10 +1144,7 @@ pub fn open_page(
 ) -> std::io::Result<Taken> {
     let taken = match bot {
         true => instance::open_bot(paths, id),
-        false => instance::open_session(paths, id).map(|taken| match taken {
-            true => Taken::Shown,
-            false => Taken::NoWindow,
-        }),
+        false => instance::open_session(paths, id),
     };
     if let Ok(taken @ (Taken::Shown | Taken::Raised)) = taken {
         return Ok(taken);

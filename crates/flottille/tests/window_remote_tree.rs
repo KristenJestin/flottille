@@ -71,7 +71,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 
 /// A hub, `pc` its first member with the project `app` on `feat/export`, and `server` a runner
 /// paired with it, `app` registered there, its judge allowing; the two linked, `server` offering.
-fn pc_and_server() -> (TestHub, Machine, Machine) {
+pub(crate) fn pc_and_server() -> (TestHub, Machine, Machine) {
     pc_and_server_as(runner())
 }
 

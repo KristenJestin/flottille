@@ -2403,12 +2403,15 @@ it did, and fails when there is no such bot nor session.
 - **A bot** is named by its name or its id, whichever of your machines it runs on: the same
   command, with no `--machine`. Several bots of one name are refused with their ids. While its
   machine is off, the window says so, as it does on a click on the bot's row.
-- **An agent** of this machine is named by its id: the session is its root's, and an agent of a
-  bot's is on that bot's page.
+- **An agent** is named by its id, whichever of your machines it runs on, with no `--machine`
+  either: the session is its root's, and an agent of a bot's is on that bot's page. A session of a
+  machine that is off opens on what this machine keeps of it, as from the sidebar. An id that
+  several of your machines have is refused, naming them: open that session from the window.
 
-It says `open <session>` or `open bot:<id>` on the open window's socket (`window.sock`, as
-`flottille window` does to raise it), and the window comes to the front there; with no window open
-it starts `flottille window` on it. The window answers `ok` to a bot's: one of an earlier version,
+It says `open <session>` (`<id>@<machine>` for one of another machine) or `open bot:<id>` on the
+open window's socket (`window.sock`, as `flottille window` does to raise it), and the window comes to
+the front there; with no window open it starts `flottille window` on it. The window answers `ok` to a
+bot's and to a session of another machine: one of an earlier version,
 still open after an update, does not, and is only brought to the front, which the command says. It
 is also the default action of a desktop notification (`docs/design.md`, §11): a click on it does
 the same.
