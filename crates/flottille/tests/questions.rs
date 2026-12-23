@@ -1141,6 +1141,8 @@ fn an_answer_given_back_by_a_failed_turn_then_taken_back_leaves_its_question_wai
     assert_waits_again(&user, &id, seq);
 
     answer("Blue", &id, seq);
+    // Its login was gone: what waits goes once the user writes to it.
+    send(&user, &id, "Signed in, go on.");
     eventually("the agent took the second", || {
         prompts(&user).iter().any(|p| p.contains("Blue"))
     });
