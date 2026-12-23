@@ -2109,7 +2109,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
-  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. While its question waits it stays as the user left it: when the
+  page is left and opened again (a folded card then takes no focus), when another question comes beside it, and after the window starts
+  again (#2329, kept by this machine's window for a session or a bot of any machine); an answered one forgets it. Before it, a cross ("Close without an
   answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
   went; on a narrow window the header leaves the time out for them. Answered, the card leaves the dock
   at once, whether the agent works or not, for the place of a message of the user: the card folded to the answers (each question on one line, what was
@@ -2118,7 +2120,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
   message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
-  gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
+  gives the card, when it is not folded, the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the
   next one takes it. The dock unfolds and fades in, folds away once answered; a question, and
   the steps above it, slide in from the side of the move over `PANEL`; the dots' changes fade;
@@ -2248,8 +2250,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
   branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
   answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
-  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
-  first card in sight; an agent's request for a vault entry is a card
+  Show all when its machine cut the list; a bot's rail has the section at the same place (#2327),
+  and the click on a bot whose dot says it waits brings its first card in sight, opening the rail
+  for it; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and

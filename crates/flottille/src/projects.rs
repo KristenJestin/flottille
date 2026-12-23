@@ -2060,23 +2060,25 @@ fn lay_travelled(
     Ok(())
 }
 
-/// How the name of a folder starts that was a project's `unmake_travelled` removed, until it is
-/// deleted.
-pub const LEFT: &str = ".flottille-removed-";
-
-/// Removes the project `name` Flottille made in `folder` for a launch of `from` that did not
-/// start: its file and its folder, which hold nothing but what that launch sent. Only while it is
-/// still that machine's, and nothing else of this machine uses it: no agent, no workspace. The
-/// folder is renamed beside itself ([`LEFT`]), for `travelled::remove_left` to delete: git may
-/// still write in it, and its name is free at once, whatever its deletion takes.
-pub fn unmake_travelled(
+/// Whether the project `name` Flottille made in `folder` for a launch of `from` may be removed: it
+/// is still that machine's, and nothing else of this machine uses it: no agent, no workspace.
+pub fn travelled_unused(
     daemon: &Daemon,
     name: &str,
     folder: &Path,
     from: &str,
 ) -> std::result::Result<(), Failure> {
-    let mut projects = daemon.projects.lock().unwrap();
-    let projects = &mut *projects;
+    let projects = daemon.projects.lock().unwrap().clone();
+    unused(daemon, &projects, name, folder, from)
+}
+
+fn unused(
+    daemon: &Daemon,
+    projects: &Projects,
+    name: &str,
+    folder: &Path,
+    from: &str,
+) -> std::result::Result<(), Failure> {
     let project = load(projects, name)?;
     if project.from_machine.as_deref() != Some(from) || project.folder != folder {
         return Err(Failure::refused(format!(
@@ -2086,20 +2088,21 @@ pub fn unmake_travelled(
     if !live_agents(daemon, name)?.is_empty() || !workspaces_of(daemon, name)?.is_empty() {
         return Err(Failure::refused(format!("{name} is in use")));
     }
-    let unavailable = |error: std::io::Error| {
-        Failure::new("unavailable", format!("{}: {error}", folder.display()))
-    };
-    let id = flottille_core::agent::new_id().map_err(unavailable)?;
-    let left = folder.with_file_name(format!("{LEFT}{id}"));
-    if let Err(error) = std::fs::rename(folder, &left)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(unavailable(error));
-    }
-    if let Err(error) = projects.registry.remove(name) {
-        let _ = std::fs::rename(&left, folder);
-        return Err(error.into());
-    }
+    Ok(())
+}
+
+/// Removes the file of the project `name` Flottille made in `folder` for a launch of `from` that
+/// did not start, while it is unused ([`travelled_unused`]). Its folder is `travelled::unmake`'s.
+pub fn unmake_travelled(
+    daemon: &Daemon,
+    name: &str,
+    folder: &Path,
+    from: &str,
+) -> std::result::Result<(), Failure> {
+    let mut projects = daemon.projects.lock().unwrap();
+    let projects = &mut *projects;
+    unused(daemon, projects, name, folder, from)?;
+    projects.registry.remove(name)?;
     announce_edits(daemon, projects)?;
     eprintln!(
         "flottille daemon: project {name}, made for a launch of {from} that did not start, removed"

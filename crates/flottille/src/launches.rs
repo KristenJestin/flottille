@@ -1053,9 +1053,23 @@ pub(crate) fn sweep(daemon: &Arc<Daemon>) {
     });
 }
 
+/// Forgets the launches of `machine` it was told never came, once something of it was taken:
+/// until then none of them could be ([`forget_unplaced`]), and each held a slot here.
+pub(crate) async fn forget_never_come(daemon: &Arc<Daemon>, machine: &str) {
+    let any = LaunchFilter::Unplaced(i64::MAX as u64);
+    let unplaced = daemon
+        .read(|store| store.launches("in", Some(machine), any))
+        .unwrap_or_default();
+    for launch in &unplaced {
+        if crate::across::told_never(daemon, launch) {
+            forget_unplaced(daemon, launch).await;
+        }
+    }
+}
+
 /// Forgets `launch`, sent here with its code and with no agent, with what came of it. Not while
 /// something of its machine is being taken: its code, once taken, would be kept for a launch that
-/// is no more. What takes it forgets it then (`travel::serve`), or the sweep.
+/// is no more. What takes it forgets it then (`forget_never_come`), or the sweep.
 pub(crate) async fn forget_unplaced(daemon: &Arc<Daemon>, launch: &Launch) {
     let machine = &launch.machine;
     let remote = crate::link::remote_of(daemon).ok();
@@ -1521,8 +1535,9 @@ pub(crate) fn decided(daemon: &Arc<Daemon>, mut launch: Launch, request: &Reques
     if allowed && !needs.is_empty() {
         let (daemon, request) = (daemon.clone(), request.clone());
         tokio::spawn(async move {
+            let mut launch = launch;
             let from = launch.asked["from"].as_str().unwrap_or_default().to_owned();
-            let laid = crate::travelled::lay(&daemon, &launch.project, &needs, &from).await;
+            let laid = crate::travelled::lay(&daemon, &mut launch, &needs, &from).await;
             finish(&daemon, launch, &request, agent, laid.map_err(Some), false);
         });
         return;

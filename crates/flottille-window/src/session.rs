@@ -687,6 +687,8 @@ pub struct SessionPage {
     /// The pasted text of a message opened.
     text_viewer: Entity<TextViewer>,
     needs_you: bool,
+    /// Whether something waits for the user in the rail's "Waiting for you".
+    rail_waits: bool,
     /// The confirmation of ending the session is open.
     ending: bool,
     /// The command of a message the user asked to run, and its dialog (#2140).
@@ -919,6 +921,16 @@ impl SessionPage {
             }
         });
         let needs_you = status.read(cx).state() == AgentState::NeedsYou;
+        // The toggle of a bot's closed rail says that something waits in it.
+        let waiting = rail.read(cx).waiting.clone();
+        cx.observe(&waiting, |this, waiting, cx| {
+            let waits = waiting.read(cx).waits();
+            if this.rail_waits != waits {
+                this.rail_waits = waits;
+                cx.notify();
+            }
+        })
+        .detach();
         // A message sent, answered or recorded shows in the conversation, or under it.
         let _reply = cx.observe(&reply, |this, _, cx| this.sync_pending(cx));
         let says = crate::ask_dock::Says {
@@ -983,6 +995,7 @@ impl SessionPage {
             text_wanted: None,
             text_viewer: cx.new(|_| TextViewer::new()),
             needs_you,
+            rail_waits: false,
             ending: false,
             run_line: None,
             lines_asked: 0,
@@ -1076,8 +1089,10 @@ impl SessionPage {
             .collect();
         self.queued
             .update(cx, |queued, cx| queued.set_pending(waiting, cx));
-        // A bot's face listens while what was sent waits to be read.
+        // A bot's face listens while what was sent waits to be read: busy, as in a turn, wherever it
+        // is drawn. Only the face moves, its state stays the one the daemon gives.
         if self.bot.is_some() {
+            crate::bots::say_listening(self.id(), self.bot_listening(cx), cx);
             cx.notify();
         }
     }
@@ -1205,6 +1220,11 @@ impl SessionPage {
             });
         }
         let at_once = head.is_some();
+        // Its page left, nothing says when what it sent is read: its face is its daemon's alone.
+        if at_once && self.bot.is_none() {
+            cx.on_release(|page, cx| crate::bots::say_listening(&page.opened.id, false, cx))
+                .detach();
+        }
         self.queued
             .update(cx, |queued, cx| queued.set_at_once(at_once, cx));
         self.bot = head;
@@ -3143,6 +3163,7 @@ impl SessionPage {
                     return;
                 }
                 SessionUpdate::Tree(tree) => {
+                    self.forget_answered_folds(&tree, cx);
                     let Some(aside) = &mut self.aside else {
                         return;
                     };
@@ -3168,12 +3189,19 @@ impl SessionPage {
         match update {
             SessionUpdate::Ghost(updates) => {
                 for update in updates {
-                    self.apply(token, update, cx);
+                    match update {
+                        // What it last held may be of before a question: it forgets no fold.
+                        SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+                        update => self.apply(token, update, cx),
+                    }
                 }
             }
             // Taken above.
             SessionUpdate::BrowserLive(_) => {}
-            SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
+            SessionUpdate::Tree(tree) => {
+                self.forget_answered_folds(&tree, cx);
+                self.set_tree(tree, cx)
+            }
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
                 self.read = true;
@@ -3260,13 +3288,15 @@ impl SessionPage {
                 self.requests = requests.into_iter().map(|r| (r.number, r)).collect();
                 // The rail's cards do not wait for the conversation to be read.
                 self.refresh_conversation(cx);
-                // None waits any more: a later one is not what the user came for.
-                self.seeking.set(false);
                 self.follow_removal(cx);
             }
+            // Read after the requests.
             SessionUpdate::VaultAsks(asks) => {
                 self.vault_asks = asks;
                 self.refresh_conversation(cx);
+                self.sight_asks(cx);
+                // None waits any more: a later one is not what the user came for.
+                self.seeking.set(false);
             }
             SessionUpdate::Decided { number, decision } => {
                 self.decisions.insert(number, decision);
@@ -3744,18 +3774,51 @@ impl SessionPage {
 
     /// The conversation's line about a request was clicked: the rail shows its card, at its top.
     pub fn reveal_waiting(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide && self.bot.is_none() {
-            crate::timings::opened("panel", cx);
-            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
-        }
+        self.open_rail(cx);
         let key = self.shown_key(number);
         self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
     }
 
-    /// Brings the first card that waits in sight, now or once it is read.
+    /// Opens the rail for what waits in it: the drawer of a narrower window, or a bot's column,
+    /// which the user may have closed (a session's never is).
+    fn open_rail(&self, cx: &mut Context<Self>) {
+        if self.layout != Layout::Wide {
+            crate::timings::opened("panel", cx);
+            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
+            return;
+        }
+        let Some(bot) = self.bot_id().map(str::to_owned) else {
+            return;
+        };
+        // The shell keeps the choice for the bot, and may be what asks for this: once it is free.
+        let (shell, page) = (self.shell.clone(), cx.entity().downgrade());
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, cx| shell.set_bot_rail(&bot, true, cx))
+                .ok();
+            page.update(cx, |_, cx| cx.notify()).ok();
+        });
+    }
+
+    /// Brings the first card that waits in sight, now or once it is read. A question docked above
+    /// the composer is in sight already: with no card yet, it is what the user came for.
     pub fn seek_waiting(&self, cx: &mut Context<Self>) {
         self.seeking.set(true);
         self.sight_waiting(cx);
+        self.sight_asks(cx);
+        if self.ask_dock.read(cx).shown().is_some() {
+            self.seeking.set(false);
+        }
+    }
+
+    /// With no request held, a vault entry asked is what the user came for: the rail opens on it.
+    fn sight_asks(&self, cx: &mut Context<Self>) {
+        let waiting = self.waiting(cx);
+        if self.seeking.get() && waiting.read(cx).asks().next().is_some() {
+            self.seeking.set(false);
+            self.open_rail(cx);
+            waiting.update(cx, |waiting, cx| waiting.unfold(cx));
+        }
     }
 
     fn sight_waiting(&self, cx: &mut Context<Self>) {
@@ -3765,6 +3828,7 @@ impl SessionPage {
         let first = self.waiting(cx).read(cx).cards().first().cloned();
         if let Some(card) = first {
             self.seeking.set(false);
+            self.open_rail(cx);
             self.rail.update(cx, |rail, cx| rail.reveal(card.key, cx));
         }
     }
@@ -4301,9 +4365,13 @@ impl SessionPage {
                 .map(|root| root.questions.as_slice()),
         }
         .map(|questions| questions.iter().map(|q| q.seq).collect());
+        let (_, asker) = self.shown_there();
+        let folded = self.shell.upgrade();
         crate::ask_dock::Asks {
             waiting,
             asking,
+            folded: folded.map_or_else(Vec::new, |shell| shell.read(cx).folded_asks_of(&asker)),
+            asker,
             session: self.opened.id.clone(),
             title: self.opened.title.clone(),
             read: self.read,
@@ -4405,6 +4473,28 @@ impl SessionPage {
             .iter()
             .find(|a| a.parent.is_none())
             .is_some_and(|root| root.waiting_on.as_deref() == Some("pilot"))
+    }
+
+    /// The questions `tree` says no longer wait: the window forgets the folds of their cards. Asked
+    /// once this update is over, the shell may be the one updating.
+    fn forget_answered_folds(&self, tree: &[TreeAgent], cx: &mut Context<Self>) {
+        let waiting: Vec<(String, Vec<u64>)> = tree
+            .iter()
+            .map(|agent| {
+                let asked = agent.questions.iter().chain(&agent.launcher_questions);
+                (agent.id.clone(), asked.map(|q| q.seq).collect())
+            })
+            .collect();
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, _| {
+                    for (agent, waiting) in &waiting {
+                        shell.forget_answered_folds(agent, waiting);
+                    }
+                })
+                .ok();
+        });
     }
 
     /// Whether the question of `seq` waits for the user's answer, as the daemon says it.
@@ -4996,41 +5086,30 @@ impl Render for SessionPage {
             .map(|head| self.rail_toggle(&head.bot.id, rail_open, rail_shown, window, cx));
         // A bot's page says its name and its avatar, its rail's toggle, Settings and its ⋯:
         // nothing more.
-        let listening = self.bot.is_some() && self.bot_listening(cx);
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
-            Some(mut head) => {
-                // Its face reads the message with the expression of a turn, busy: only the face
-                // moves, its state stays the one the daemon gives.
-                if listening
-                    && crate::bots::face_of(&head.bot, head.waiting)
-                        == crate::face::Expression::Awake
-                {
-                    head.bot.expression = Some("busy".into());
-                }
-                div()
-                    .id("session-header")
-                    .flex_none()
-                    .py(space::SM)
-                    .pl(if narrow { space::MD } else { space::XL })
-                    .pr(space::MD)
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(crate::bots::header(
-                        self.shell.clone(),
-                        &head.bot,
-                        head.picture,
-                        head.waiting,
-                        head.home.as_ref(),
-                        Some(head.menu),
-                        rail_toggle,
-                        window,
-                        cx,
-                    ))
-                    .test_support()
-            }
+            Some(head) => div()
+                .id("session-header")
+                .flex_none()
+                .py(space::SM)
+                .pl(if narrow { space::MD } else { space::XL })
+                .pr(space::MD)
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(p.line)
+                .child(crate::bots::header(
+                    self.shell.clone(),
+                    &head.bot,
+                    head.picture,
+                    head.waiting,
+                    head.home.as_ref(),
+                    Some(head.menu),
+                    rail_toggle,
+                    window,
+                    cx,
+                ))
+                .test_support(),
             None => header,
         };
         let root = self.shown == self.opened.id;
@@ -5174,21 +5253,6 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.section(0, header))
             .child(div().flex_1().min_h_0().child(self.talk.clone()))
-            // A bot's rail holds its tasks and its agents (#2124): the requests it holds for the
-            // user wait here, the same cards with Deny and Allow, above its composer.
-            .when(self.bot.is_some(), |d| {
-                d.child(
-                    div()
-                        .id("bot-waiting")
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .child(self.waiting(cx))
-                        .test_support(),
-                )
-            })
             .child(self.section(1, dock))
             .test_support();
         div()
@@ -5294,6 +5358,8 @@ impl SessionPage {
             true => 1. - shown,
             false => fade("bot-rail-drawer-closed", !drawer_open, PANEL, window, cx),
         };
+        // While it is closed, the mark of a session's button says that something waits in it.
+        let waits = closed * fade("bot-rail-waits", self.rail_waits, PANEL, window, cx);
         // The prototype's toggle: filled while the rail is open, its counts inside it.
         let toggle = div()
             .id(crate::bots::rail_toggle_id())
@@ -5306,7 +5372,26 @@ impl SessionPage {
             .cursor_pointer()
             .aria_label(tip)
             .aria_expanded(open)
-            .child(icon(Icon::PanelRight).size(px(15.)).text_color(p.mute))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(icon(Icon::PanelRight).size(px(15.)).text_color(p.mute))
+                    // Where the kit's icon button has its badge, from its icon.
+                    .when(waits > 0., |d| {
+                        d.child(
+                            div()
+                                .id(crate::bots::rail_toggle_waiting_id())
+                                .absolute()
+                                .top(px(-5.5))
+                                .right(px(-6.5))
+                                .opacity(waits)
+                                .reads("Waiting for you")
+                                .child(Badge::alert())
+                                .test_support(),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .id(crate::bots::rail_toggle_counts_id())
@@ -11451,11 +11536,6 @@ impl Row {
             None => format!("Request #{number}"),
         };
         let page = self.page.clone();
-        // A bot's rail holds its tasks and agents: its requests' cards stand above its composer.
-        let points = match page.upgrade().is_some_and(|page| page.read(cx).is_bot()) {
-            true => "below ↓",
-            false => "in the rail →",
-        };
         let tones = crate::waiting::held_tones(p);
         let ink = tones.ink;
         let line = div()
@@ -11491,7 +11571,7 @@ impl Row {
                     .flex_none()
                     .mono(11.)
                     .text_color(p.faint)
-                    .child(points),
+                    .child("in the rail →"),
             )
             .presses(move |_, _, cx| {
                 page.update(cx, |page, cx| page.reveal_waiting(number, cx))
@@ -14130,7 +14210,8 @@ impl Render for SessionRail {
             ));
         }
         // A bot's rail: its open tasks, then its agents, each counted by its heading, all in sight
-        // at once (#2124, #2251); nothing else of a session's.
+        // at once (#2124, #2251), and what waits for the user, pinned under them as in a session's
+        // (#2327); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
             // A task shown from its card: its section scrolls it into sight once it is drawn, its
             // line a little under the top.
@@ -14229,14 +14310,28 @@ impl Render for SessionRail {
             return div()
                 .id("rail")
                 .size_full()
-                .px(space::MD)
-                .pt(space::SM)
-                .pb(space::LG)
+                .flex()
+                .flex_col()
                 .opacity(shown)
-                .child(crate::rail_layout::Sections {
-                    sections: sections.into(),
-                    gap: space::MD,
-                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px(space::MD)
+                        .pt(space::SM)
+                        .pb(space::XS)
+                        .child(crate::rail_layout::Sections {
+                            sections: sections.into(),
+                            gap: space::MD,
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(space::MD)
+                        .pb(space::MD)
+                        .child(self.waiting.clone()),
+                )
                 .test_support();
         }
         // The list scrolls within about half the window's height: it never pushes the sections

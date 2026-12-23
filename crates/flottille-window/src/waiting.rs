@@ -333,6 +333,17 @@ impl Waiting {
         self.asks.iter().map(|(_, ask, _)| ask)
     }
 
+    /// Whether anything waits for the user.
+    pub fn waits(&self) -> bool {
+        !self.cards.is_empty() || !self.asks.is_empty()
+    }
+
+    /// Unfolds the section under its heading.
+    pub fn unfold(&mut self, cx: &mut Context<Self>) {
+        self.section_open = true;
+        cx.notify();
+    }
+
     pub fn renders(&self) -> usize {
         self.renders
     }
@@ -1261,12 +1272,18 @@ impl Waiting {
             return;
         }
         self.reveal = None;
-        let key = key.to_string();
-        let card = listed
-            .iter()
-            .position(|(listed, _, _)| *listed == key)
-            .and_then(|at| self.scroll.bounds_for_item(at));
-        let Some(card) = card else { return };
+        let said = key.to_string();
+        let Some(at) = listed.iter().position(|(listed, _, _)| *listed == said) else {
+            return;
+        };
+        let Some(card) = self.scroll.bounds_for_item(at) else {
+            // Its rail opens for it: it is measured once it is drawn, unfolded.
+            if self.section_open {
+                self.reveal = Some((key, what, now + UNFOLDED));
+                window.request_animation_frame();
+            }
+            return;
+        };
         let frame = self.scroll.bounds();
         let offset = self.scroll.offset();
         let move_by = match what {
@@ -1347,6 +1364,15 @@ impl Render for Waiting {
             })
             .collect();
         let count = self.cards.len() + self.asks.len();
+        // In a low window, a bot's cards leave the headings of its rail's sections in sight.
+        let bot = self
+            .page
+            .upgrade()
+            .is_some_and(|page| page.read(cx).is_bot());
+        let most = match bot {
+            true => px(WAITING_HEIGHT).min(window.viewport_size().height / 2.),
+            false => px(WAITING_HEIGHT),
+        };
         let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
             list.section_open = open
         });
@@ -1375,7 +1401,7 @@ impl Render for Waiting {
                 .child(
                     div()
                         .id("rail-waiting-cards")
-                        .max_h(px(WAITING_HEIGHT))
+                        .max_h(most)
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .flex()

@@ -22,7 +22,7 @@ use flottille_window::machines::{Machine as Seen, how_it_failed};
 use flottille_window::machines::{News, Remote};
 use flottille_window::machines_page::{MachinesSection, Removal, RemovalDialog};
 use flottille_window::modals::Modals;
-use gpui_design_system::motion::PANEL;
+use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -33,6 +33,8 @@ use serde_json::{Value, json};
 
 /// How long a link, or the hub's news, may take: the daemons try again every second.
 const WAIT: Duration = Duration::from_secs(40);
+/// The time between two frames.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// The hub, served from a temporary state folder in a runtime of the test's own.
 struct TestHub {
@@ -1259,40 +1261,69 @@ fn the_notice_leaves_when_the_hub_is_back(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_link_change_of_a_row_fades(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server(User::new());
+    let (_hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
     machines_tab(&shell, cx);
     let line = link_line("server");
     until(&shell, cx, "the server's link is said", |cx| {
         label(cx, &line).is_some_and(|said| said.contains("the hub"))
     });
+    settle(&shell, cx);
+
+    // The daemon tries again on real time, at once or a second later: the test says each read of
+    // the machines itself, and polls no more, so that the change comes when the page is at rest.
+    let section = shell.read_with(cx, |s, _| s.machines().clone());
+    let read = section.read_with(cx, |s, _| s.machines().unwrap().clone());
+    let off = |reason: &str, cx: &mut VisualTestContext| {
+        let mut read = read.clone();
+        let server = read.machines.iter_mut().find(|m| m.name == "server");
+        let server = server.unwrap();
+        server.state = "offline".to_owned();
+        server.since = Some(1_700_000_000_000);
+        server.linked = false;
+        server.reason = Some(reason.to_owned());
+        section.update_in(cx, |s, window, cx| {
+            s.news(News::Read(Box::new(read)), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    // How many frames move until the page is at rest.
+    let moving = |cx: &mut VisualTestContext| {
+        (0..200).find(|_| {
+            cx.executor().advance_clock(FRAME);
+            cx.run_until_parked();
+            let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            asked == 0
+        })
+    };
 
     // The link ends: the row's tag says it is off, and the line says why.
-    assert!(server.user.run(&["daemon", "stop"]).status.success());
-    until(&shell, cx, "the row is off", |cx| {
-        label(cx, &member_tag("server")).is_some_and(|tag| tag.starts_with("offline since "))
-    });
-    settle(&shell, cx);
-    let before = label(cx, &line).unwrap();
-    assert!(!before.contains("not connected to the hub"), "{before}");
-    let rest = (0..200).find(|_| step(&shell, Duration::from_millis(16), cx) == 0);
-    assert!(rest.is_some(), "the page came to rest before the change");
+    off("it closed the connection", cx);
+    assert!(
+        moving(cx).is_some(),
+        "the page came to rest before the change"
+    );
+    assert_eq!(
+        label(cx, &line).as_deref(),
+        Some("it closed the connection")
+    );
+    let tag = label(cx, &member_tag("server")).unwrap();
+    assert!(tag.starts_with("offline since "), "{tag}");
 
     // The next try fails: only the line changes, the tag stays as it was, so what moves is the
     // line, over HOVER from the last frame's text.
-    let tag = label(cx, &member_tag("server")).unwrap();
-    until(&shell, cx, "the address line changes", |cx| {
-        label(cx, &line).is_some_and(|said| said.contains("not connected to the hub"))
-    });
-    assert_eq!(label(cx, &member_tag("server")), Some(tag), "the tag stays");
-    assert!(present(cx, &line), "the line fades, it is not swapped");
-    assert!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
-        "fading"
+    off("server is offline: it is not connected to the hub", cx);
+    assert_eq!(
+        label(cx, &line).as_deref(),
+        Some("server is offline: it is not connected to the hub")
     );
-    cx.executor().advance_clock(Duration::from_millis(500));
-    let rest = (0..200).find(|_| step(&shell, Duration::from_millis(16), cx) == 0);
-    assert!(rest.is_some(), "the page came to rest after the change");
+    assert_eq!(label(cx, &member_tag("server")), Some(tag), "the tag stays");
+    let faded = moving(cx).expect("the page came to rest after the change") as u32 * FRAME;
+    assert!(
+        faded >= HOVER && faded <= HOVER + 2 * FRAME,
+        "the line fades over HOVER, it is not swapped: {faded:?}"
+    );
 }
 
 #[test]

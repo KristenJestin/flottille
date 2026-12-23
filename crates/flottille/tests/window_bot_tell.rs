@@ -1000,3 +1000,39 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
         })
     });
 }
+
+#[gpui_kit::test]
+fn the_requests_of_a_bot_of_another_machine_wait_in_its_rail(cx: &mut TestAppContext) {
+    use flottille_window::bots::{rail_toggle_id, rail_toggle_waiting_id};
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    holds(
+        &server,
+        &id,
+        "fs_read",
+        &json!({"path": ".env"}),
+        &json!([]),
+    );
+    let (shell, cx, _page) = its_page_on_the_pc(&pc, &id, cx);
+    until(&shell, cx, "its card", |cx| present(cx, "allow-1"));
+    settle(&shell, cx);
+    let bounds = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.find(id).bounds())
+    };
+    let (rail, section) = (bounds(cx, "session-rail"), bounds(cx, "rail-waiting"));
+    assert!(section.left() >= rail.left() && section.bottom() <= rail.bottom());
+    assert!(!present(cx, "bot-waiting"), "none above the composer");
+    assert!(!present(cx, rail_toggle_waiting_id()));
+
+    // Closed, its toggle says it; open again, the request is answered on its machine.
+    click(&shell, cx, rail_toggle_id());
+    assert!(present(cx, rail_toggle_waiting_id()) && !present(cx, "allow-1"));
+    click(&shell, cx, rail_toggle_id());
+    click(&shell, cx, "deny-1");
+    eventually("the answer there", || {
+        server.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+}

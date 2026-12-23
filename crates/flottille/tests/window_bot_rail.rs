@@ -1769,3 +1769,263 @@ fn a_task_shown_from_its_card_is_scrolled_into_sight_once_its_fold_ended(cx: &mu
         tops.iter().map(|t| (*t * 10.) as i64).collect();
     assert!(distinct.len() > 2, "{tops:?}");
 }
+
+/// Holds for the user the request `number` of the bot `id` (to read `path`), as its gate does, with
+/// the notification that lights the dot of the bot's row.
+fn holds(user: &User, id: &str, number: u64, path: &str) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    store
+        .execute(
+            "INSERT INTO approval_requests (number, agent, call_key, tool, arguments, shown, \
+             reasons, sensitive, identity, held_by, forwards, state, created_at, kind, says) \
+             VALUES (?1, ?2, ?3, 'fs_read', ?4, ?4, '[]', 1, ?3, 'user', '[]', 'pending', \
+             1790000000000, 'call', '[]')",
+            rusqlite::params![
+                number,
+                id,
+                format!("held-{number}"),
+                json!({"path": path}).to_string()
+            ],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO notifications (source, at, kind, session, title, excerpt) \
+             VALUES (?1, 1797940000000, 'request', ?2, ?3, ?4)",
+            rusqlite::params![
+                format!("request:{number}"),
+                id,
+                format!("Request #{number} waits for you"),
+                format!("Read {path}")
+            ],
+        )
+        .unwrap();
+}
+
+/// `id` is drawn whole inside the bot's rail.
+fn in_the_rail(cx: &mut VisualTestContext, id: &str) {
+    let (rail, at) = (bounds_of(cx, "session-rail"), bounds_of(cx, id.to_owned()));
+    assert!(
+        at.left() >= rail.left() && at.right() <= rail.right(),
+        "{id} {at:?} beside {rail:?}"
+    );
+    assert!(
+        at.top() >= rail.top() && at.bottom() <= rail.bottom(),
+        "{id} {at:?} out of {rail:?}"
+    );
+}
+
+/// Another page than the bot's, once its row says that it needs the user.
+fn away_once_it_waits(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
+    until(shell, cx, "the bell says it", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            let said_there = shell.bell_list().read(cx).said();
+            said_there.iter().any(|(label, _, _)| label.contains(said))
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Project("app".into()),
+            window,
+            cx,
+        )
+    });
+    settle(shell, cx);
+    assert!(!present(cx, "bot-header"));
+}
+
+#[gpui_kit::test]
+fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    counted(&shell, cx, "1", "");
+    assert!(!present(cx, "rail-waiting"), "nothing waits");
+
+    // It unfolds over frames as the first comes.
+    holds(&user, &id, 1, ".env");
+    page.update(cx, |page, cx| page.read_again(cx));
+    until(&shell, cx, "the section", |cx| {
+        height(cx, "rail-waiting-presence") > 0.
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, "rail-waiting-presence"));
+        step(&shell, cx);
+    }
+    let full = height(cx, "rail-waiting-presence");
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it unfolds: {heights:?}"
+    );
+    // The session's section, its card and its buttons, under Tasks and Agents, at the rail's bottom.
+    assert_eq!(
+        label(cx, "rail-waiting-heading-title").as_deref(),
+        Some("Waiting for you")
+    );
+    for part in ["rail-waiting", "deny-1", "allow-1"] {
+        in_the_rail(cx, part);
+    }
+    assert!(top(cx, "rail-waiting") > top(cx, AGENTS_HEADING));
+    let rail = bounds_of(cx, "session-rail");
+    let under = f32::from(rail.bottom() - bounds_of(cx, "rail-waiting").bottom());
+    assert!((0. ..=16.).contains(&under), "{under} under it");
+    // None above the composer.
+    assert!(!present(cx, "bot-waiting"));
+    assert!(bounds_of(cx, "session-column").right() <= bounds_of(cx, "rail-waiting").left());
+
+    // A second one, in a low window: every heading stays in sight, what waits scrolls.
+    holds(&user, &id, 2, "secrets.toml");
+    page.update(cx, |page, cx| page.read_again(cx));
+    until(&shell, cx, "the second card", |cx| present(cx, "allow-2"));
+    settle(&shell, cx);
+    for tall in [480., 720.] {
+        cx.simulate_resize(size(px(1280.), px(tall)));
+        settle(&shell, cx);
+        for part in [
+            TASKS_HEADING,
+            AGENTS_HEADING,
+            "rail-waiting-heading",
+            "rail-waiting",
+        ] {
+            in_the_rail(cx, part);
+        }
+        assert!(
+            bounds_of(cx, AGENTS_HEADING).bottom() <= bounds_of(cx, "rail-waiting").top(),
+            "{tall}"
+        );
+    }
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    settle(&shell, cx);
+
+    // Answered there, each folds away, and the section with the last.
+    for number in [1, 2] {
+        click(&shell, cx, format!("deny-{number}"));
+        until(&shell, cx, "the card gone", |cx| {
+            !present(cx, format!("deny-{number}"))
+        });
+    }
+    until(&shell, cx, "the section folded away", |cx| {
+        !present(cx, "rail-waiting")
+    });
+    let listed = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(listed["requests"], json!([]), "{listed}");
+}
+
+#[gpui_kit::test]
+fn a_closed_rail_says_that_something_waits(cx: &mut TestAppContext) {
+    use flottille_window::bots::rail_toggle_waiting_id as mark;
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    click(&shell, cx, rail_toggle_id());
+    assert!(!present(cx, mark()), "nothing waits");
+
+    holds(&user, &id, 1, ".env");
+    page.update(cx, |page, cx| page.read_again(cx));
+    until(&shell, cx, "the mark of the closed rail", |cx| {
+        present(cx, mark())
+    });
+    settle(&shell, cx);
+    assert_eq!(label(cx, mark()).as_deref(), Some("Waiting for you"));
+    assert_eq!(width(cx, "session-rail"), 0., "it stays closed");
+
+    // Open, the section says it, once.
+    click(&shell, cx, rail_toggle_id());
+    assert!(!present(cx, mark()));
+    in_the_rail(cx, "allow-1");
+
+    // As a drawer in a narrower window: the same.
+    cx.simulate_resize(size(px(1000.), px(1200.)));
+    settle(&shell, cx);
+    assert!(present(cx, mark()));
+    assert!(!present(cx, "allow-1"));
+    click(&shell, cx, rail_toggle_id());
+    assert!(page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
+    assert!(!present(cx, mark()));
+    assert!(present(cx, "allow-1"));
+    click(&shell, cx, "deny-1");
+    until(&shell, cx, "nothing waits", |cx| {
+        !present(cx, "rail-waiting")
+    });
+    page.update(cx, |page, cx| {
+        page.drawer().clone().update(cx, |d, cx| d.close(cx))
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, mark()));
+}
+
+#[gpui_kit::test]
+fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    // Kept before the window reads its bell: written beside the daemon, it tells no one.
+    holds(&user, &id, 1, ".env");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    // Its rail closed by the user, another page in front.
+    click(&shell, cx, rail_toggle_id());
+    assert_eq!(width(cx, "session-rail"), 0.);
+    away_once_it_waits(&shell, cx, "Request #1");
+
+    let row = flottille_window::bots::bot_row_id(&id);
+    let lit = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| {
+            let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+            waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
+        })
+    };
+    cx.update(|window, cx| window.click(row.clone(), cx));
+    until(&shell, cx, "its card, lit", |cx| lit(&shell, cx));
+    settle(&shell, cx);
+    in_the_rail(cx, "allow-1");
+    // The rail is open for the bot, as if the user had opened it.
+    eventually("the rail kept open", || {
+        user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == true
+    });
+
+    // In a narrower window, its drawer opens.
+    cx.simulate_resize(size(px(1000.), px(1200.)));
+    settle(&shell, cx);
+    assert!(!present(cx, "allow-1"));
+    cx.update(|window, cx| window.click(row.clone(), cx));
+    until(&shell, cx, "the drawer", |cx| present(cx, "allow-1"));
+}
+
+#[gpui_kit::test]
+fn the_row_s_click_opens_the_rail_on_a_vault_entry_asked(cx: &mut TestAppContext) {
+    let user = user();
+    // An entry its project sees gives it the `vault` tool.
+    user.call(
+        "vault.set",
+        json!({"name": "zone-login", "secret": "an-invented-secret", "project": "app"}),
+    )
+    .unwrap();
+    let (id, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    click(&shell, cx, rail_toggle_id());
+    assert_eq!(width(cx, "session-rail"), 0.);
+    let asked = mcp.call(
+        "vault",
+        json!({"action": "ask", "in_project": "app", "name": "staging-login",
+            "why": "to sign in to staging"}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    away_once_it_waits(&shell, cx, "vault entry");
+
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(&id), cx));
+    until(&shell, cx, "the entry asked, in the rail", |cx| {
+        width(cx, "session-rail") > 200. && present(cx, "rail-waiting")
+    });
+    settle(&shell, cx);
+    in_the_rail(cx, "rail-waiting");
+    assert_eq!(expanded(cx, "rail-waiting-heading"), Some(true));
+}

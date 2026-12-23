@@ -1314,9 +1314,15 @@ local child's work; nothing moves your branch.*
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
-  may still start in it. Its folder is renamed beside itself first (`.flottille-removed-…`), so that
-  its name is free at once, then deleted; one that cannot be yet (git still writing in it) is tried
-  again by the sweep, after a restart too. Two launches of a new project at once make it once: the second takes the
+  may still start in it. The folder goes only when it holds nothing but what the launch sent: with a
+  file beside the repositories or checked out in one, a branch, a commit, a stash, a hook or a
+  setting of the user's (or in doubt), it is left where it is, only the project is forgotten, and the
+  user is told once, by a notification, where it is and what was found. A file the vault laid there
+  for the launch goes with it, unless it was changed since (its inode tells, which the store keeps,
+  never what it holds). Else it is renamed beside itself first (`.flottille-removed-…`), so that
+  its name is free at once, then deleted; one that cannot be yet is tried again by the sweep, after a
+  restart too, wherever projects are made by then: the store keeps the very folders renamed, and no
+  other is taken by its name. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
   (#1214): Settings, General, "Projects from other machines" (`travelled_folder.set`), on that
@@ -3657,7 +3663,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   and a snapshot git no longer has makes every change of it a loss. A launch
   whose code never came whole (the sender gone mid-way) is forgotten an hour after it was asked, or
   after the last of its code came, with its incoming refs, and never while something of its machine
-  is being taken: one said never come meanwhile is forgotten once that is taken; and a machine may leave 4 launches
+  is being taken: one said never come meanwhile is forgotten once that is taken, whichever launch it was for; and a machine may leave 4 launches
   at most waiting for their code, its next refused until they are placed or forgotten.
 - The snapshot is laid with `read-tree -m -u HEAD <snapshot>`, then `reset`, on a workspace with
   no change of its own (refused otherwise): every change is unstaged, and a file `HEAD` does not

@@ -90,8 +90,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   middle of a turn is taken at once: the step under way is cut, as a session's Send now cuts it,
   and the message enters now, ahead of what else waits (#2118). It is never queued: no Send now,
   Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
-  the bot read it, and the bot's face listens (the expression of a turn) from the moment it is
-  sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
+  the bot read it, and the bot's face listens (the expression of a turn), on its
+  row as on its page, from the moment it is sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
@@ -1011,8 +1011,9 @@ what waits for it waits there; it comes back by itself with its machine.
   header's toggle (`Hide the rail`, `Show the rail`), filled while the rail is open, closes and
   opens it, its column easing to nothing and back, what it holds sliding and fading with it; while
   it is closed (and in a narrower window while its drawer is), what it holds is said inside the
-  toggle (`2 tasks · 1 agent`, the words unfolding), and a click on them opens it. Closed, nothing
-  of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
+  toggle (`2 tasks · 1 agent`, the words unfolding), and a click on them opens it. While something
+  waits for the user in it, the toggle has the mark of a session's button too, the amber "!", which
+  fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
   the toggle opens the drawer. Two sections, **open at first, what they
@@ -1026,7 +1027,14 @@ what waits for it waits there; it comes back by itself with its machine.
   (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
   another machine too, and another bot has its own. What is unfolded inside a section is kept while
   the page lives. The drawer and the phone's sheet follow the same rule, the phone keeping its own
-  folds:
+  folds. Under them, pinned at the rail's bottom, **"Waiting for you"** is a session's own section
+  (`docs/design.md` §10, #2327): each request held for the user and each vault entry asked is a card
+  there, with its buttons, unfolding as it comes and folding away with the last; nothing of it is
+  above the composer, where the bot's questions alone stand. In a low window its cards scroll within
+  half the window's height, so that the headings above stay in sight. A click on the row of a bot
+  that needs the user, or on the line of a request in the conversation, brings the card in sight: a
+  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The two
+  sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
     spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
