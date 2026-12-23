@@ -21,6 +21,7 @@ use flottille_core::notification_settings::{
 };
 use flottille_core::secrets;
 use flottille_protocol::Event;
+use flottille_window::instance::{self, Taken};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
@@ -579,7 +580,15 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
                         ("approval.deny", number, json!({"number": number}))
                     }
                     ("default", _, Some(session)) => {
-                        open_session(&daemon.paths, &session);
+                        // A bot's conversation is its page, never a session's.
+                        let bot = crate::bots::is_bot(&daemon, &session);
+                        // Off the runtime: a bot's page waits for the window's answer.
+                        let opened = crate::timings::spawn_blocking(move || {
+                            open_page(&daemon.paths, &session, bot)
+                        });
+                        if let Ok(Err(error)) = opened.await {
+                            eprintln!("flottille daemon: the window cannot be started: {error}");
+                        }
                         return;
                     }
                     // An incident opens its page with the system's handler.
@@ -622,29 +631,37 @@ async fn refused(daemon: &Arc<Daemon>, number: u64, why: &str) {
         .await;
 }
 
-/// Brings the window forward on a session, or starts it there: what `flottille open` does, and
-/// the default action of a desktop notification.
-pub fn open_session(paths: &flottille_core::paths::Paths, session: &str) {
-    if flottille_window::instance::open_session(paths, session).is_ok_and(|taken| taken) {
-        return;
+/// Brings the window forward on the page of the session `id`, or of the bot `id` when it is one's,
+/// or starts it there: what `flottille open` does, and the default action of a desktop
+/// notification. [`Taken::NoWindow`]: none was open, and one was started.
+pub fn open_page(
+    paths: &flottille_core::paths::Paths,
+    id: &str,
+    bot: bool,
+) -> std::io::Result<Taken> {
+    let taken = match bot {
+        true => instance::open_bot(paths, id),
+        false => instance::open_session(paths, id).map(|taken| match taken {
+            true => Taken::Shown,
+            false => Taken::NoWindow,
+        }),
+    };
+    if let Ok(taken @ (Taken::Shown | Taken::Raised)) = taken {
+        return Ok(taken);
     }
     // The daemon's own build, even when an update replaced its file: the window talks to it.
-    let Ok(program) = crate::program::own(crate::program::Started::Here) else {
-        return;
-    };
+    let program = crate::program::own(crate::program::Started::Here)?;
+    let kind = if bot { "bot" } else { "session" };
     let mut command = std::process::Command::new(&program);
     command
-        .args(["window", "--open", &format!("session:{session}")])
+        .args(["window", "--open", &format!("{kind}:{id}")])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    match crate::children::spawn_std(&mut command) {
-        // Waited for on a thread of its own, so that the window leaves no zombie behind it.
-        Ok(mut window) => {
-            std::thread::spawn(move || window.wait());
-        }
-        Err(error) => eprintln!("flottille daemon: the window cannot be started: {error}"),
-    }
+    let mut window = crate::children::spawn_std(&mut command)?;
+    // Waited for on a thread of its own, so that the window leaves no zombie behind it.
+    std::thread::spawn(move || window.wait());
+    Ok(Taken::NoWindow)
 }
 
 #[cfg(test)]

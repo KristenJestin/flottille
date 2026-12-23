@@ -7274,7 +7274,15 @@ impl Shell {
     /// Shows a session's page, as a command that asks for it does (`flottille open`): at once
     /// when the window knows the session, as soon as the daemon's next read says so otherwise.
     pub fn show_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = Selection::Session(id.to_owned());
+        self.show_or_wait(Selection::Session(id.to_owned()), window, cx);
+    }
+
+    /// [`Shell::show_session`] for a bot's page, whichever machine the bot runs on.
+    pub fn show_bot_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_or_wait(Selection::Bot(id.to_owned()), window, cx);
+    }
+
+    fn show_or_wait(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_of(&selection, cx) != Page::Empty {
             self.open(selection, window, cx);
         } else {
