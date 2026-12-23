@@ -1112,6 +1112,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   branch would delete the user's branch at a merge Flottille does not make. The card says what
   the forge does: on GitHub that Flottille deletes the branch when it merges the pull request and
   that a merge by anyone else leaves it, on Bitbucket that the merge deletes it.
+  On Bitbucket a `merge` the server goes on with in the background is answered `The pull request
+  #12 of app/login is merging into main in acme/api, not merged yet: …`, and a delivery says how it
+  ended, 5 minutes later at most (`docs/forges.md`, `merge`).
   **`merge`** takes `delete_branch`: the source branch is deleted on the forge once merged
   (GitHub `gh pr merge --delete-branch`, run with `-R` so that no local branch of a checkout is
   touched; Bitbucket `bkt pr merge --close-source=true`, else `=false` as before). Left out, it
@@ -3536,9 +3539,10 @@ says who answers a call to judge (`docs/design.md` §7.1).
      where an agent a judge allowed may have written it. `PATH` is the run's own, filled for
      the repository it runs in. `./ls`, `/path/to/git` or an `ls` the agent put in a folder of
      `PATH` is the agent's own file, to judge, and the judge is told so;
-   - an option of those programs that writes a file, inside a workspace only (`git diff`,
-     `log`, `show` `--output`, `git format-patch`, `tree -o`, `find -fprint`, `file -C`): in
-     `main`, it is to judge;
+   - an option of those programs that writes a file, inside a workspace only (`--output` of any
+     git command that reads, `git format-patch`, `tree -o`, `find -fprint`, `file -C`): in
+     `main`, it is to judge. The file `--output` names is checked as one the line writes, from
+     the folder git works in and from the top of its worktree;
    - a task in a workspace, not marked `ask_before_running` and whose program is not a shell. A
      line is the task it is when the project has a task of the same words where it runs.
 4. **To judge**: everything else, a card in Ask and the judge in Auto. Among them: writing in the
@@ -3546,7 +3550,8 @@ says who answers a call to judge (`docs/design.md` §7.1).
    `main`, marked `ask_before_running`, or whose program is a shell; a line the rules
    do not know to only read, or whose program is the agent's own file; an option of a reading
    program that runs one (`find -exec`, `-execdir`, `-ok`; `fd -x`, `-X`; `rg --pre`,
-   `--hostname-bin`; `git grep -O`; `--ext-diff`, `--textconv`, `cat-file --filters`; `git help`
+   `--hostname-bin`; `git grep -O`; `--ext-diff`, `--textconv`, `cat-file --filters`, a signature
+   check (`--show-signature`, `%G` in a format) of any git command that reads; `git help`
    with an option; `date -s`); a recursive read that reaches hidden or ignored files (`grep -r`,
    `-R`; `rg -u`, `--hidden`, `--no-ignore`; `git grep --untracked`, `--no-index`; `fd -H`, `-I`,
    `-u`; `find -L`, `-H`) over a folder that holds a sensitive file, or more files than the gate
