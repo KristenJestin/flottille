@@ -436,15 +436,14 @@ fn line(agent: &Agent, now: u64) -> String {
     )
 }
 
-/// What a `session_send` to the bot `bot`, by its name, is told: a bot is named as one names
-/// someone and never written to. The session it leads answers it with `report` and `ask`, which
-/// wake it; any other in its turn, which the bot reads. A live session that has the bot's name as
-/// its title is given by its id.
-fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
+/// How `caller`, whose `session_send` to the bot `bot` is refused, reaches it: the session it
+/// leads answers it with `report` and `ask`, which wake it; any other in its turn, which the bot
+/// reads; another bot with `bot_send`.
+pub(crate) fn way_to_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
     let led = crate::bot_sessions::bot_of(daemon, caller)
         .and_then(|pilot| crate::bot_sessions::bot_named(daemon, &pilot))
         .is_some_and(|pilot| pilot.trim().eq_ignore_ascii_case(bot.trim()));
-    let answer = match led {
+    match led {
         _ if crate::bots::is_bot(daemon, &caller.id) => "bot_send writes to it.".to_owned(),
         true => format!(
             "{bot} leads this session: report your result with report, ask what you need with \
@@ -453,7 +452,14 @@ fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
         false => format!(
             "Answer in your turn, where the user sees it and {bot} reads it with session_read."
         ),
-    };
+    }
+}
+
+/// What a `session_send` to the bot `bot`, by its name, is told: a bot is named as one names
+/// someone and never written to (`way_to_bot`). A live session that has the bot's name as its
+/// title is given by its id.
+fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
+    let answer = way_to_bot(daemon, caller, bot);
     let wanted = bot.trim().to_lowercase();
     let titled: Vec<String> = daemon
         .read(|store| store.agents())
@@ -485,8 +491,8 @@ fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
     )
 }
 
-/// The bot `name` names, of this machine or listed by another, by its name as it is said: `None`
-/// when no bot is called so.
+/// The bot `name` names, of this machine or listed by another, by its name as it is said, or by its
+/// id for one of another machine, which is no agent here: `None` when no bot is called so.
 fn bot_named(daemon: &Daemon, name: &str) -> Option<String> {
     let wanted = name.to_lowercase();
     let here = daemon
@@ -494,7 +500,11 @@ fn bot_named(daemon: &Daemon, name: &str) -> Option<String> {
         .unwrap_or_default()
         .into_iter()
         .map(|bot| bot.name);
-    let away = crate::link::bots_elsewhere(daemon)
+    let elsewhere = crate::link::bots_elsewhere(daemon);
+    if let Some(bot) = elsewhere.iter().find(|bot| bot["id"] == name) {
+        return bot["name"].as_str().map(str::to_owned);
+    }
+    let away = elsewhere
         .into_iter()
         .filter_map(|bot| bot["name"].as_str().map(str::to_owned));
     here.chain(away)

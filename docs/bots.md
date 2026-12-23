@@ -305,8 +305,8 @@ launch names a model or a provider.
   only the user can decide still goes to the user.` (#2113). Told once: a session whose earlier
   message from that name ends with that line, whole, is not told again ("Bot" and "Release Bot"
   are each told; a bot renamed is told under its new name). The window, the phone, `session_read` and the judge
-  show the bot's words without it. A `session_send` to a bot's name is refused as a bot's, never
-  as "no session". A bot of another machine is named as that machine lists it, in the same words.
+  show the bot's words without it. A `session_send` to a bot's name or id is refused as a bot's, never
+  as "no session", and says the way there is: `report` and `ask` for the session the bot leads. A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
