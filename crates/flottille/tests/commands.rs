@@ -1897,7 +1897,9 @@ fn checks_reads_and_rerun_starts_the_failed_pipeline_again_on_bitbucket() {
         "pulls": {"acme/app": [cloud_pull(12, "acme/app", "acme/app", "main")]},
         "checks": {"acme/app": {"12": [{"state": "FAILED", "name": "build"}]}},
         "pipelines": {"acme/app": [pull_request_pipeline(8, "app/login", "FAILED")]},
-        "api": {"/repositories/acme/app/pullrequests/12": cloud_page(&[])}}));
+        "api": {"/repositories/acme/app/pullrequests/12": cloud_page(&[]),
+            "/repositories/acme/app/pullrequests/12/comments": {"values": []},
+            "/repositories/acme/app/pullrequests/12/diffstat": {"values": []}}}));
 
     checks_only_read(&mcp);
     assert_eq!(bkt_calls_starting(&user, "pipeline run"), 0);
