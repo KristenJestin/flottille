@@ -146,6 +146,12 @@ fn lost(copy: &Path, held: &Held) -> String {
     )
 }
 
+/// Whether the copy at `copy` is one of those the repository at `checkout` made; the copy is not
+/// read when there is no repository there.
+pub fn made_by(copy: &Path, checkout: &Path) -> bool {
+    shared(checkout).is_some_and(|common| registered(copy, &common).is_some())
+}
+
 /// The git folder the copies of the repository at `checkout` share.
 fn shared(checkout: &Path) -> Option<PathBuf> {
     let git = checkout.join(".git");

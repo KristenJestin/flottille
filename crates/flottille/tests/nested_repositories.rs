@@ -75,18 +75,30 @@ impl Fixture {
                 json!({"project": "app", "name": name, "offline": true}),
             )
             .unwrap();
+        self.until(name, "ready");
+        PathBuf::from(made["folder"].as_str().unwrap())
+    }
+
+    /// Waits for the workspace's preparation to end `state`.
+    fn until(&self, name: &str, state: &str) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let shown = self.show(name);
             match shown["state"].as_str() {
-                Some("ready") => break,
+                Some(now) if now == state => break,
                 Some("preparing") => {}
                 _ => panic!("{shown}"),
             }
             assert!(Instant::now() < deadline, "still preparing: {shown}");
             std::thread::sleep(Duration::from_millis(50));
         }
-        PathBuf::from(made["folder"].as_str().unwrap())
+    }
+
+    /// Adds `setup` at the end of the project's file.
+    fn set_up(&self, setup: &str) {
+        let file = self.user.project_file("app");
+        let text = std::fs::read_to_string(&file).unwrap() + setup;
+        std::fs::write(file, text).unwrap();
     }
 
     fn show(&self, name: &str) -> Value {
@@ -273,6 +285,110 @@ fn a_workspace_of_a_project_that_was_moved_is_read_once_its_copies_are_repaired(
 
     let shown = fixture.show("login");
     assert_eq!(shown["repositories"][0]["uncommitted"], 1, "{shown}");
+}
+
+/// The project's folder renamed to `work/moved` and its file edited, its copies not repaired yet;
+/// `setup` is what its file says after its repositories.
+fn moved(fixture: Fixture, setup: &str) -> Fixture {
+    let moved = fixture.user.path("work/moved");
+    std::fs::rename(&fixture.app, &moved).unwrap();
+    let fixture = Fixture::over(fixture.user, moved, &["."]);
+    fixture.set_up(setup);
+    fixture
+}
+
+#[test]
+fn a_workspace_of_a_moved_project_is_removed_once_its_copies_are_repaired() {
+    let fixture = Fixture::new(User::new());
+    // A link the setup made leads where the project was: it is no loss.
+    let setup = "[[setup]]\nlink = \"shared.txt\"\n";
+    fixture.set_up(setup);
+    std::fs::write(fixture.app.join("shared.txt"), "shared\n").unwrap();
+    let folder = fixture.create("login");
+    let fixture = moved(fixture, setup);
+    let (user, app) = (&fixture.user, &fixture.app);
+    user.git(app, &["worktree", "repair"]);
+    let shown = fixture.show("login");
+    assert_eq!(shown["repositories"][0]["uncommitted"], 0, "{shown}");
+
+    let removed = fixture.remove("login").unwrap();
+
+    assert_eq!(removed["branches"][0]["deleted"], true, "{removed}");
+    assert!(!folder.exists());
+    assert_eq!(worktrees(&fixture), 1);
+    let gone = user.call("workspace.show", json!({"project": "app", "name": "login"}));
+    assert_eq!(gone.unwrap_err().0, "not-found");
+}
+
+#[test]
+fn a_workspace_of_a_moved_project_not_repaired_is_kept_and_says_what_repairs_it() {
+    let fixture = Fixture::new(User::new());
+    let folder = fixture.create("login");
+    let fixture = moved(fixture, "");
+
+    let (code, why) = fixture.remove("login").unwrap_err();
+
+    assert_eq!(code, "refused");
+    let said = format!(
+        "no longer leads to its project's repository, so git was not run there; `git worktree \
+         repair`, run in {}, puts it back",
+        fixture.app.display()
+    );
+    assert!(why.contains(&said), "{why}");
+    assert!(folder.join("notes.txt").exists());
+    assert_eq!(fixture.show("login")["name"], "login");
+}
+
+#[test]
+fn a_workspace_of_a_moved_project_is_prepared_and_renamed_from_its_folder_of_now() {
+    let fixture = Fixture::new(User::new());
+    let setup = "[[setup]]\nlink = \"shared.txt\"\n";
+    fixture.set_up(setup);
+    let named = json!({"project": "app", "name": "login", "offline": true});
+    let made = fixture.user.call("workspace.create", named).unwrap();
+    fixture.until("login", "failed");
+    let fixture = moved(fixture, setup);
+    let (user, app) = (&fixture.user, &fixture.app);
+    user.git(app, &["worktree", "repair"]);
+    std::fs::write(app.join("shared.txt"), "shared\n").unwrap();
+
+    let named = json!({"project": "app", "name": "login"});
+    user.call("workspace.prepare", named).unwrap();
+    fixture.until("login", "ready");
+    let link = Path::new(made["folder"].as_str().unwrap()).join("shared.txt");
+    assert_eq!(std::fs::read_link(link).unwrap(), app.join("shared.txt"));
+    let renamed = json!({"project": "app", "name": "login", "branch": "fix/login"});
+    let renamed = user.call("workspace.rename_branch", renamed).unwrap();
+    assert_eq!(renamed["branch"], "fix/login", "{renamed}");
+
+    // The link leads where the project is now: no loss either.
+    fixture.remove("login").unwrap();
+}
+
+#[test]
+fn a_workspace_of_a_project_given_another_checkout_is_removed_from_its_own() {
+    let fixture = Fixture::new(User::new());
+    let folder = fixture.create("login");
+    let Fixture { user, app } = fixture;
+    let other = user.path("work/other");
+    repository(&user, &other);
+    let fixture = Fixture::over(user, other, &["."]);
+
+    fixture.remove("login").unwrap();
+
+    assert!(!folder.exists());
+    assert_eq!(worktrees(&Fixture { app, ..fixture }), 1);
+}
+
+/// How many worktrees git lists for the project, its own checkout included.
+fn worktrees(fixture: &Fixture) -> usize {
+    let listed = fixture
+        .user
+        .git_output(&fixture.app, &["worktree", "list", "--porcelain"]);
+    listed
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count()
 }
 
 #[test]

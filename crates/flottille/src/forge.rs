@@ -1173,16 +1173,18 @@ fn state_of(workspace: &Workspace, read: &Read) -> Value {
     })
 }
 
-/// The repositories of a workspace, as `read` takes them, with the forges `project` declares
-/// (none when its file cannot be read, which the rest of Flottille says in its own words).
+/// The repositories of a workspace, in the project's folder its copies are of, as `read` takes
+/// them, with the forges `project` declares (none when its file cannot be read, which the rest of
+/// Flottille says in its own words).
 pub fn repositories_of(workspace: &Workspace, project: Option<&Project>) -> Vec<Checkout> {
+    let home = workspaces::project_folder(workspace, project);
     workspace
         .repositories
         .iter()
         .map(|r| {
             let folder = match r.path.as_str() {
-                "." => workspace.project_folder.clone(),
-                path => workspace.project_folder.join(path),
+                "." => home.clone(),
+                path => home.join(path),
             };
             let declared = project
                 .and_then(|p| p.repositories.iter().find(|d| d.path == r.path))

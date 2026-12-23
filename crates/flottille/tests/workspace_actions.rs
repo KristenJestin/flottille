@@ -519,6 +519,28 @@ fn an_agent_removes_its_own_workspace_once_the_user_allows_it() {
 }
 
 #[test]
+fn an_agent_removing_its_workspace_of_a_moved_project_goes_on_in_the_folder_of_now() {
+    let user = user();
+    let app = project(&user);
+    let folder = login(&user);
+    let (id, mcp) = root_in_login(&user);
+    let moved = user.path("work/moved");
+    std::fs::rename(&app, &moved).unwrap();
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    let edited = text.replace(app.to_str().unwrap(), moved.to_str().unwrap());
+    user.write_project_file("app", &edited);
+    user.git(&moved, &["worktree", "repair"]);
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(&user, "approve", number).body;
+
+    let said = format!("the project's folder (main), {}:", moved.display());
+    assert!(body.contains(&said), "{body}");
+    assert!(!folder.exists());
+    assert_eq!(agent(&user, &id)["folder"], json!(moved));
+}
+
+#[test]
 fn its_running_commands_are_stopped_first_and_the_card_names_them() {
     let user = user();
     project(&user);

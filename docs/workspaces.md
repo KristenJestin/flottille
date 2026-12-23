@@ -31,6 +31,11 @@ is why the root repository's worktree is made first, and the others inside it (t
 ignores them, as it does in the main checkout). A workspace that does not take the root
 repository has a plain folder there.
 
+A project's folder may be moved: once `folder` is edited in its file and `git worktree repair` is run
+in its repositories, its workspaces go on, prepared, read and removed from the folder the project
+has now. A copy not repaired yet is refused, and kept, the message saying where to run it. A project
+given another checkout instead keeps its older workspaces on the one they were made from.
+
 The name is 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or a
 digit, and is not `main`: `main` names the project folder where a session for the user is
 started (`agent_launch` with `root`, `"workspace": "main"`, `docs/tools.md`, "Sessions for the
