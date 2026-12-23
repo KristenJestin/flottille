@@ -499,6 +499,7 @@ fn add_while(
     {
         return Ok(Vec::new());
     }
+    let excerpt: String = excerpt.into();
     let new = New {
         at: event.at,
         kind: kind.to_owned(),
@@ -507,7 +508,8 @@ fn add_while(
         project,
         workspace,
         title: title.into(),
-        excerpt: excerpt.into(),
+        // Reduced to its words, it may hold in one part a secret that marks cut in several.
+        excerpt: crate::rings::masked(&excerpt),
     };
     Ok(daemon
         .read(|store| {

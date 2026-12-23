@@ -656,6 +656,14 @@ async fn shown(daemon: &Arc<Daemon>, from: PublicKey, says: &RingSays) -> bool {
 /// The user answered a notification of this machine on another's desktop: done as from this one's,
 /// and only what it offered, of one that machine was told of and that is not over.
 async fn acted(daemon: &Arc<Daemon>, peer: PublicKey, act: RingAct) -> Result<(), String> {
+    // Words said again, no answer having come of the first time, which were taken then: the
+    // notification they answered is over since.
+    if let (RingAction::Write(_), Some(delivery)) = (&act.action, &act.delivery)
+        && delivery.starts_with("user-")
+        && matches!(daemon.read(|store| store.delivery(delivery)), Ok(Some(_)))
+    {
+        return Ok(());
+    }
     let sent = |(id, stage): &(u64, Stage)| {
         *id == act.notification && matches!(stage, Stage::Sent | Stage::Taken)
     };

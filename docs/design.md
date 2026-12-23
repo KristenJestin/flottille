@@ -2580,8 +2580,9 @@ window is closed.
   (below). **A question** asked alone, with one choice to make, at most four and none longer than
   24 characters: a button for each, and a written answer; one without choices, a written answer.
   **Only when the notification says it whole**, by the rule of Allow: the question, then a line
-  `label: description` for each choice that has one, 720 characters at most, nothing masked. One
-  that does not fit, several at once, or one with a choice named as a button of Flottille's
+  `label: description` for each choice that has one, 720 characters at most, nothing masked and
+  nothing lost with its Markdown (a link's address, words struck through, a ticked box). One that
+  does not fit, several at once, or one with a choice named as a button of Flottille's
   (`Open`) is only opened. What is cut ends with "…", whatever it is of. **A bot's message**: a reply, which is
   a message sent to it as from its composer, and reads it. An answer goes through `agent.answer`,
   a reply through `bot.send`, as the window's, and is never in a log.

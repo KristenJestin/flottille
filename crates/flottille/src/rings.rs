@@ -776,7 +776,8 @@ pub(crate) fn offered(
         return (Offers::default(), None);
     };
     let asked = notification::Asked::of(&questions);
-    if !asked.whole {
+    // A secret its marks cut in parts is whole again without them.
+    if !asked.whole || masked(&asked.plain) != asked.plain {
         return (Offers::default(), None);
     }
     let whole = Whole {

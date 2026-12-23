@@ -138,8 +138,9 @@ pub struct Words {
     styled: Vec<(std::ops::Range<usize>, Style)>,
     /// Each block on a line of its own, rather than all on one.
     lines: bool,
-    /// A block of raw HTML was left out of `plain`.
-    aside: bool,
+    /// Something the message says is not in `plain`: a block of raw HTML, a link's address, that
+    /// words are struck through, a secret masked.
+    lost: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -163,6 +164,13 @@ impl Words {
             words.walk(&root, Style::default(), false);
         }
         words.plain.truncate(words.plain.trim_end().len());
+        // A secret the marks cut in parts is whole again without them.
+        let masked = secrets::mask(&words.plain, &BTreeMap::new());
+        if masked != words.plain {
+            words.plain = masked;
+            words.styled.clear();
+            words.lost = true;
+        }
         words
     }
 
@@ -205,13 +213,27 @@ impl Words {
                 self.push(&code.value, style);
                 self.end();
             }
-            Node::Image(image) => self.push(&image.alt, style),
+            Node::Image(image) => {
+                self.lost = true;
+                self.push(&image.alt, style);
+            }
             Node::Break(_) => self.gap(),
             // Within a line, a tag is what the agent wrote there: `Deploy <staging>?`.
             Node::Html(html) if within => self.push(&html.value, style),
-            Node::Html(_) => self.aside = true,
-            // A definition's address, a rule: nothing the user reads.
-            Node::Definition(_) | Node::ThematicBreak(_) => {}
+            Node::ThematicBreak(_) => {}
+            Node::Html(_)
+            | Node::Definition(_)
+            | Node::ImageReference(_)
+            | Node::FootnoteReference(_) => self.lost = true,
+            Node::List(list) => {
+                for (at, item) in list.children.iter().enumerate() {
+                    if list.ordered {
+                        let number = u64::from(list.start.unwrap_or(1)) + at as u64;
+                        self.push(&format!("{number}. "), style);
+                    }
+                    self.walk(item, style, false);
+                }
+            }
             node => {
                 let style = Style {
                     bold: style.bold || matches!(node, Node::Strong(_)),
@@ -230,9 +252,23 @@ impl Words {
                         node,
                         Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_)
                     );
+                let start = self.plain.len();
                 for child in node.children().into_iter().flatten() {
                     self.walk(child, style, within);
                 }
+                self.lost |= match node {
+                    Node::Delete(_) | Node::LinkReference(_) => true,
+                    Node::ListItem(item) => item.checked.is_some(),
+                    // An address typed as it is, `www.` and a mail's included, is its words.
+                    Node::Link(link) => {
+                        let words = self.plain[start..].trim();
+                        let typed = ["", "http://", "mailto:"]
+                            .iter()
+                            .any(|scheme| link.url.strip_prefix(scheme) == Some(words));
+                        !typed || link.title.is_some()
+                    }
+                    _ => false,
+                };
                 if !phrase {
                     self.end();
                 }
@@ -303,7 +339,7 @@ impl Asked {
         };
         let marked = words.marked(usize::MAX);
         let plain = under(words.plain, described.clone());
-        if questions.len() == 1 && !words.aside && plain.chars().count() <= WHOLE {
+        if questions.len() == 1 && !words.lost && plain.chars().count() <= WHOLE {
             let described = described.iter().map(|line| escaped(line)).collect();
             return Asked {
                 plain,
@@ -813,6 +849,44 @@ mod tests {
         assert!(!Asked::of(&two).whole);
         assert_eq!(asks(&two), "Which?…");
         assert_eq!(asks(&two[..1]), "Which?");
+    }
+
+    #[test]
+    fn a_question_that_loses_something_without_its_markdown_is_not_said_whole() {
+        for lost in [
+            "Follow [the plan](https://example.com/other)?",
+            "Follow [the plan][1]?\n\n[1]: https://example.com/other",
+            "Merge ~~never~~ now?",
+            "Go on?\n\n- [x] tested\n- [ ] reviewed",
+            "Is it ![this one](https://example.com/a.png)?",
+        ] {
+            assert!(!question(json!({"question": lost})).whole, "{lost}");
+        }
+        let said = question(json!({"question":
+            "Read https://example.com/plan and www.example.com first?\n\n3. Merge now\n4. Wait"}));
+        assert!(said.whole);
+        assert_eq!(
+            said.plain,
+            "Read https://example.com/plan and www.example.com first?\n3. Merge now\n4. Wait"
+        );
+        // Read once more, as a client does with an excerpt, the number stays.
+        assert_eq!(preview("1. Merge now"), "1. Merge now");
+    }
+
+    #[test]
+    fn a_secret_cut_by_marks_is_masked_once_they_are_gone() {
+        let cut = "Use ghp_0123**456789abcdefghijklmnopqrstuvwxyz01** now?";
+        let words = Words::of(cut);
+        for said in [
+            words.plain.clone(),
+            words.marked(90),
+            message(cut),
+            asks(&crate::question::of(&json!({"question": cut}))),
+        ] {
+            assert!(said.contains("[masked]"), "{said}");
+            assert!(!said.contains("456789"), "{said}");
+        }
+        assert!(!question(json!({"question": cut})).whole);
     }
 
     #[test]

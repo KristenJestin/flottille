@@ -50,6 +50,9 @@ fn script() -> Value {
         {"when": "ask at length", "do": asks(json!([
             {"question": format!("Release 0.8 now?\n{}", "It fails. ".repeat(100)),
                 "options": options(&["Yes", "No"])}]))},
+        {"when": "leak", "do": asks(json!([
+            {"question": "Use ghp_0123**456789abcdefghijklmnopqrstuvwxyz01** now?"}]))},
+        {"when": "spill", "do": asks(json!([{"question": "Use plain**value42** now?"}]))},
         {"when": "ask to open", "do": asks(json!([
             {"question": "What now?", "options": options(&["Open", "Close"])}]))},
         {"when": "report", "do": [
@@ -182,6 +185,56 @@ fn a_question_is_answered_from_a_notification_that_says_it_whole_and_only_opened
     assert!(asked.buttons().is_empty(), "{asked:?}");
     let row = desk.rows().pop().unwrap();
     assert_eq!((&row["whole"], &row["offers"]), (&Value::Null, &json!({})));
+}
+
+#[test]
+fn a_secret_that_marks_cut_in_parts_is_masked_for_every_client() {
+    // One known by its form, and one of the daemon's environment.
+    let user = User::with_fake_agent().with_env("SHOP_API_TOKEN", "plainvalue42");
+    let Some(bus) = Bus::start(&user) else {
+        return;
+    };
+    let capabilities = ["actions", "body", "body-markup", "inline-reply"];
+    let server = Notifications::start(&bus, &capabilities);
+    desktop::with_fake_audio(&user);
+    user.fake_script(script());
+    project(&user);
+    let secret = |said: &str| said.contains("456789") || said.contains("value42");
+    let last = || {
+        let listed = user.call("notifications.list", json!({})).unwrap();
+        listed["notifications"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let safe = |said: &Value| {
+        assert!(!secret(&said.to_string()), "{said}");
+        assert_eq!(
+            (&said["whole"], &said["offers"]),
+            (&Value::Null, &json!({}))
+        );
+        let excerpt = said["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("[masked]"), "{said}");
+    };
+    for (at, asked) in ["leak", "spill"].into_iter().enumerate() {
+        root(&user, asked);
+        let told = server.wait_for(at + 1)[at].clone();
+        assert!(!secret(&told.body), "{told:?}");
+        assert!(told.body.contains("[masked]"), "{told:?}");
+        assert!(told.buttons().is_empty(), "{told:?}");
+        // What the phone reads, and any program.
+        safe(&last());
+    }
+    // What the window's toast says.
+    let watch = user.watch(&[]);
+    let _window = Window::open(&user, true, None);
+    for asked in ["leak", "spill"] {
+        root(&user, asked);
+        let events = watch.until(|event| event["name"] == "notification.rang");
+        safe(&events.last().unwrap()["data"]);
+    }
 }
 
 #[test]
