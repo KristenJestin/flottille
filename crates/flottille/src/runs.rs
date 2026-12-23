@@ -961,7 +961,6 @@ pub async fn run(
         },
         false => None,
     };
-    let opened = crate::git::held::opened(&run.folder).await;
     if let Err(why) = start(
         daemon,
         run,
@@ -980,7 +979,6 @@ pub async fn run(
         guarded,
         &needs,
         full,
-        opened,
     ) {
         return Outcome::Failed(why);
     }
@@ -1107,7 +1105,6 @@ pub async fn run_for_user(
         workspace: place.workspace.clone(),
         by_user: false,
     };
-    let opened = crate::git::held::opened(&run.folder).await;
     start(
         daemon,
         run,
@@ -1126,7 +1123,6 @@ pub async fn run_for_user(
         None,
         &task.needs,
         false,
-        opened,
     )?;
     keep_params(daemon, &id, params);
     Ok(id)
@@ -1351,7 +1347,6 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         None,
         &[],
         true,
-        Default::default(),
     )?;
     view(daemon, &id)
         .map(|view| view.run)
@@ -1807,8 +1802,7 @@ fn configure(env: &mut BTreeMap<OsString, OsString>, key: &str, value: &str) {
 /// Spawns the run, records it, and leaves a task of its own to follow it to its end. `phase` is
 /// what it is in from the start: a run that ends at once must find it already detached to have
 /// its end delivered. It runs in the sandbox with `env`, or outside it with `lifted`, the
-/// environment of a push the gate let through (`fn lifted`), the folders of its repository
-/// `opened` to it (`held::opened`); its probes run in the sandbox with
+/// environment of a push the gate let through (`fn lifted`); its probes run in the sandbox with
 /// `env` either way. A run of a session in `full` is the user's own, as in their terminal: no
 /// namespace, no Landlock, its `env` the daemon's (`own_environment`).
 #[allow(clippy::too_many_arguments)]
@@ -1825,7 +1819,6 @@ fn start(
     guarded: Option<Guard>,
     needs: &[String],
     full: bool,
-    opened: crate::pushed::Opened,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
     // A lifted push, and a run in Full, have the daemon's own display already, and need none.
@@ -1858,7 +1851,7 @@ fn start(
     crate::children::in_own_session(&mut command);
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
-        crate::landlock::confined_but(&mut command, display.as_ref(), &opened);
+        crate::landlock::confined_but(&mut command, display.as_ref());
     }
     let spawned = crate::children::spawn(&mut command);
     // The command holds the pipe's writing end: dropped, only the processes hold it.
@@ -3047,7 +3040,6 @@ async fn restart(
         Some(_) if !old.by_user => guard(daemon, &place, &run).await.map(Some),
         _ => Ok(None),
     };
-    let opened = crate::git::held::opened(&run.folder).await;
     if let Err(why) = guarded.and_then(|guarded| {
         start(
             daemon,
@@ -3062,7 +3054,6 @@ async fn restart(
             guarded,
             &needs,
             old.by_user,
-            opened,
         )
     }) {
         // The stop was the user's and its end was not told: the agent hears of both.
@@ -4061,8 +4052,6 @@ pub(crate) fn start_service(
         None,
         &[],
         false,
-        // It is of no project, so of no repository of one.
-        Default::default(),
     )?;
     Ok(id)
 }

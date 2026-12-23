@@ -1,7 +1,8 @@
 //! What Flottille's own git, and an agent's confined run, may write in a repository wherever it
-//! is (#2234): below a folder kept read-only since the daemon's start for the user's git settings
-//! (`docs/vault.md`, "The runtime folder"), as a dotfiles manager's is. The remotes are throwaway
-//! repositories, the agents and the judge fake ACP agents.
+//! is (#2234), where folders are kept read-only for the user's git settings (`docs/vault.md`, "The
+//! runtime folder"), as a dotfiles manager's is: which ones is worked out again when the user adds
+//! or removes a project. The remotes are throwaway repositories, the agents and the judge fake
+//! ACP agents.
 
 use crate::common;
 
@@ -162,40 +163,7 @@ fn a_project_under_the_folder_of_the_git_settings_has_its_workspaces() {
 }
 
 #[test]
-fn a_repository_whose_git_folder_is_elsewhere_has_its_workspaces() {
-    if skipped() {
-        return;
-    }
-    let user = user();
-    let folder = user.path("work/app");
-    repository(&user, &folder, Some(&user.path("home/dots/gits/app")));
-    added(&user, &folder);
-
-    makes_renames_and_removes(&user);
-}
-
-#[test]
-fn the_workspaces_of_a_project_may_be_in_a_kept_folder() {
-    if skipped() {
-        return;
-    }
-    let user = user();
-    let folder = user.path("home/dots/app");
-    repository(&user, &folder, None);
-    user.write_project_file(
-        "app",
-        &format!(
-            "folder = \"{}\"\nworkspaces_root = \"{}\"\n[[repositories]]\npath = \".\"\n",
-            folder.display(),
-            user.path("home/dots/app-work").display()
-        ),
-    );
-
-    makes_renames_and_removes(&user);
-}
-
-#[test]
-fn a_run_writes_in_its_project_and_nowhere_else_in_the_kept_folder() {
+fn a_run_commits_at_once_in_a_project_added_below_a_kept_folder() {
     if skipped() {
         return;
     }
@@ -205,55 +173,69 @@ fn a_run_writes_in_its_project_and_nowhere_else_in_the_kept_folder() {
     added(&user, &folder);
     let mcp = agent(&user);
 
-    let (own, git) = (folder.join("own"), folder.join(".git/own"));
-    let (beside, version) = (
-        user.path("home/dots/beside"),
+    let line = "git commit --quiet --allow-empty -m \"docs(app): say more\"";
+    let answer = mcp.call("run", json!({"line": line}));
+
+    assert!(
+        answer.text.contains("exited with code 0"),
+        "{}",
+        answer.text
+    );
+    let last = user.git_output(&folder, &["log", "-1", "--format=%s"]);
+    assert_eq!(last.trim(), "docs(app): say more");
+}
+
+#[test]
+fn the_folders_that_hold_no_project_stay_read_only() {
+    if skipped() {
+        return;
+    }
+    let user = user();
+    let folder = user.path("home/dots/app");
+    repository(&user, &folder, None);
+    added(&user, &folder);
+    let mcp = agent(&user);
+
+    let own = folder.join("own");
+    let kept = [
+        user.path("home/dots/versions/planted"),
         user.path("home/dots/versions/a/git-config"),
-    );
-    let link = user.path("home/gitlink/planted");
-    let said = writes(&user, &mcp, &[&own, &git, &beside, &version, &link]);
-
-    for file in [&own, &git] {
-        assert!(
-            said.contains(&format!("{}=written", file.display())),
-            "{said}"
-        );
-    }
-    for file in [&beside, &version, &link] {
-        assert!(
-            said.contains(&format!("{}=EROFS", file.display())),
-            "{said}"
-        );
-    }
-}
-
-#[test]
-fn the_git_settings_a_project_holds_stay_read_only() {
-    if skipped() {
-        return;
-    }
-    let user = user();
-    // The version in use is itself in a repository added as a project.
-    let folder = user.path("home/dots/versions");
-    repository(&user, &folder, None);
-    added(&user, &folder);
-    let mcp = agent(&user);
-
-    let (own, settings) = (folder.join("own"), folder.join("a/git-config"));
-    let said = writes(&user, &mcp, &[&own, &settings]);
+        user.path("home/gitlink/planted"),
+        user.path("home/.ssh/planted"),
+    ];
+    let files: Vec<&Path> = std::iter::once(&own).chain(&kept).map(|f| &**f).collect();
+    let said = writes(&user, &mcp, &files);
 
     assert!(
         said.contains(&format!("{}=written", own.display())),
         "{said}"
     );
-    assert!(
-        said.contains(&format!("{}=EROFS", settings.display())),
-        "{said}"
-    );
+    for file in &kept {
+        refused(&said, file);
+    }
 }
 
 #[test]
-fn a_git_file_a_run_wrote_opens_no_folder_that_is_not_a_repository() {
+fn a_folder_is_kept_again_once_its_project_is_removed() {
+    if skipped() {
+        return;
+    }
+    let user = user();
+    let folder = user.path("home/dots/app");
+    repository(&user, &folder, None);
+    added(&user, &folder);
+    user.call("project.remove", json!({"name": "app"})).unwrap();
+    let other = user.path("work/app");
+    user.git_init(&other);
+    added(&user, &other);
+    let mcp = agent(&user);
+
+    let planted = folder.join("planted");
+    refused(&writes(&user, &mcp, &[&planted]), &planted);
+}
+
+#[test]
+fn the_workspaces_folder_of_a_project_may_be_in_a_kept_folder() {
     if skipped() {
         return;
     }
@@ -261,46 +243,131 @@ fn a_git_file_a_run_wrote_opens_no_folder_that_is_not_a_repository() {
     let folder = user.path("work/app");
     repository(&user, &folder, None);
     added(&user, &folder);
-    let mcp = agent(&user);
-    // What a run may write in its project: a `.git` that leads to the versions of the settings.
-    std::fs::rename(folder.join(".git"), user.path("work/moved")).unwrap();
-    let versions = user.path("home/dots/versions");
-    std::fs::write(
-        folder.join(".git"),
-        format!("gitdir: {}\n", versions.display()),
+    let own = user.path("home/dots/app-work");
+    user.call(
+        "workspaces_folder.set",
+        json!({"project": "app", "own": own}),
     )
     .unwrap();
 
-    let planted = versions.join("planted");
-    let said = writes(&user, &mcp, &[&planted]);
-
-    assert!(
-        said.contains(&format!("{}=EROFS", planted.display())),
-        "{said}"
-    );
+    makes_renames_and_removes(&user);
 }
 
-#[test]
-fn a_folder_that_stays_read_only_is_named_with_what_to_do() {
+/// `file` was refused as read-only to the run that said `said`.
+fn refused(said: &str, file: &Path) {
+    let line = format!("{}=EROFS", file.display());
+    assert!(said.contains(&line), "{line}: {said}");
+}
+
+/// The dotfiles are a repository of the user's, a project is elsewhere, and what a run made of
+/// that project's `.git` (`turned`, given both git folders) opens nothing of theirs.
+fn opens_nothing_of_the_dotfiles(turned: impl FnOnce(&Path, &Path)) {
     if skipped() {
         return;
     }
     let user = user();
-    // `ssh` reads `~/.ssh`, which no project opens.
+    let dots = user.path("home/dots");
+    user.git_init(&dots);
+    let folder = user.path("work/app");
+    repository(&user, &folder, None);
+    added(&user, &folder);
+    let mcp = agent(&user);
+    let (git, theirs) = (folder.join(".git"), dots.join(".git"));
+    std::fs::rename(&git, user.path("work/moved")).unwrap();
+    turned(&git, &theirs);
+
+    std::fs::create_dir_all(theirs.join("hooks")).unwrap();
+    let files = [theirs.join("hooks/x"), theirs.join("config")];
+    let said = writes(&user, &mcp, &[&files[0], &files[1]]);
+
+    for file in &files {
+        refused(&said, file);
+    }
+    assert!(!files[0].exists());
+}
+
+#[test]
+fn a_git_file_that_leads_to_the_dotfiles_opens_nothing_there() {
+    opens_nothing_of_the_dotfiles(|git, theirs| {
+        std::fs::write(git, format!("gitdir: {}\n", theirs.display())).unwrap();
+    });
+}
+
+#[test]
+fn a_git_link_that_leads_to_the_dotfiles_opens_nothing_there() {
+    opens_nothing_of_the_dotfiles(|git, theirs| {
+        std::os::unix::fs::symlink(theirs, git).unwrap();
+    });
+}
+
+/// What the fetch and the step of the workspace `login`, which could not be made, say.
+fn said_of_failure(user: &User) -> [String; 2] {
+    let shown = made(user);
+    assert_eq!(shown["state"], "failed", "{shown}");
+    let text = |said: &Value| said.as_str().unwrap_or_default().to_owned();
+    [
+        text(&shown["repositories"][0]["base"]["note"]),
+        text(&shown["steps"][0]["failure"]["output"]),
+    ]
+}
+
+#[test]
+fn a_git_folder_elsewhere_in_a_kept_folder_is_said_to_be_moved() {
+    if skipped() {
+        return;
+    }
+    let user = user();
+    let (folder, git) = (user.path("work/app"), user.path("home/dots/gits/app"));
+    repository(&user, &folder, Some(&git));
+    added(&user, &folder);
+
+    for said in said_of_failure(&user) {
+        let kept = format!("{} is kept read-only", user.path("home/dots").display());
+        assert!(said.contains(&kept), "{said}");
+        let moved = format!("move {} out of it", git.display());
+        assert!(said.contains(&moved), "{said}");
+        // A restart keeps that folder too.
+        assert!(!said.contains("restart"), "{said}");
+    }
+}
+
+#[test]
+fn a_project_put_in_the_files_by_hand_is_said_to_need_a_restart() {
+    if skipped() {
+        return;
+    }
+    let user = user();
+    let folder = user.path("home/dots/app");
+    repository(&user, &folder, None);
+    // A run could write that file: it changes nothing of what is kept.
+    user.write_project_file(
+        "app",
+        &format!(
+            "folder = \"{}\"\n[[repositories]]\npath = \".\"\n",
+            folder.display()
+        ),
+    );
+
+    for said in said_of_failure(&user) {
+        assert!(said.contains("restart the daemon"), "{said}");
+        assert!(said.contains("a push over SSH is refused"), "{said}");
+    }
+}
+
+#[test]
+fn a_project_below_ssh_is_said_to_be_moved() {
+    if skipped() {
+        return;
+    }
+    let user = user();
     let folder = user.path("home/.ssh/app");
     repository(&user, &folder, None);
     added(&user, &folder);
 
-    let shown = made(&user);
-
-    assert_eq!(shown["state"], "failed", "{shown}");
-    let ssh = user.path("home/.ssh");
-    let named = format!("{} is kept read-only", ssh.display());
-    let fetch = &shown["repositories"][0]["base"]["note"];
-    let step = &shown["steps"][0]["failure"]["output"];
-    for said in [fetch, step] {
-        let said = said.as_str().unwrap();
-        assert!(said.contains(&named), "{said}");
-        assert!(said.contains("move the repository out of it"), "{said}");
+    for said in said_of_failure(&user) {
+        let kept = format!("{} is kept read-only", user.path("home/.ssh").display());
+        assert!(said.contains(&kept), "{said}");
+        assert!(said.contains("out of it"), "{said}");
+        assert!(!said.contains("restart"), "{said}");
     }
 }

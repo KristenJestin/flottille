@@ -33,7 +33,7 @@ use tokio::sync::oneshot;
 
 use crate::daemon::Daemon;
 use crate::forge;
-use crate::git::held::{Held, Main, Of};
+use crate::git::held::{Held, Of};
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, workspace_named};
 use crate::place::Place;
@@ -258,39 +258,6 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
             .collect(),
         review: false,
     }))
-}
-
-/// The project's repository the folder `dir` is in, for the folders its git writes
-/// (`git::held`): where a project is now, or where it was when one of its workspaces was made.
-pub fn main_of(daemon: &Daemon, dir: &Path) -> Option<Main> {
-    let workspaces = daemon.read(|store| store.workspaces(None)).ok()?;
-    let mut mains: Vec<(PathBuf, String)> = Vec::new();
-    let mut roots: Vec<(String, PathBuf)> = Vec::new();
-    for project in projects::all(daemon) {
-        for repository in &project.repositories {
-            let checkout = main_checkout(&project.folder, &repository.path);
-            mains.push((checkout, project.name.clone()));
-        }
-        roots.push((project.name, project.workspaces_root));
-    }
-    for workspace in &workspaces {
-        for repository in &workspace.repositories {
-            let checkout = main_checkout(&workspace.project_folder, &repository.path);
-            mains.push((checkout, workspace.project.clone()));
-        }
-        // Made before the project's workspaces moved, perhaps.
-        if let Some(root) = workspace.folder.parent() {
-            roots.push((workspace.project.clone(), root.to_owned()));
-        }
-    }
-    let checkouts: Vec<&Path> = mains.iter().map(|(checkout, _)| &**checkout).collect();
-    let (at, _) = folder_holding(&checkouts, dir)?;
-    let (checkout, name) = mains.swap_remove(at);
-    let places = roots.into_iter().filter(|(project, _)| *project == name);
-    Some(Main {
-        checkout,
-        places: places.map(|(_, root)| root).collect(),
-    })
 }
 
 /// Where the project was when the workspace was made, then where it is now if it was moved since.
@@ -2668,11 +2635,8 @@ async fn run_line(
         )
         .stderr(writer)
         .kill_on_drop(true);
-    let opened = git::held::opened(dir).await;
-    let spawned = crate::children::spawn(crate::landlock::confined_but(
+    let spawned = crate::children::spawn(crate::landlock::confined(
         crate::children::in_own_session(&mut command),
-        None,
-        &opened,
     ));
     // The command holds the pipe's writing end: dropped, only the processes hold it.
     drop(command);

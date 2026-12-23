@@ -287,21 +287,10 @@ pub struct Plan {
     cwd: Option<CString>,
     pinned: Vec<CString>,
     read_only: Vec<(CString, libc::c_ulong)>,
-    /// The outermost first.
-    opened: Vec<Opened>,
     /// Whether the read-only paths must be made read-only with every mount below them, or the
     /// command not start: where Landlock keeps the rest (`landlock::abi`, its second ABI).
     whole: bool,
     copies: Copies,
-}
-
-/// A folder left writable in a read-only one: cloned at its path before that one is made
-/// read-only, moved onto the same path after.
-struct Opened {
-    path: CString,
-    /// The read-only paths in it, made read-only again once it is back.
-    protected: Vec<(CString, libc::c_ulong)>,
-    tree: libc::c_int,
 }
 
 /// The files given to the command as its own (`ssh_owned.rs`): each written into a file system
@@ -509,7 +498,6 @@ pub fn plan(
         cwd: cwd.filter(|cwd| cwd.is_absolute()).and_then(c),
         pinned: Vec::new(),
         read_only: Vec::new(),
-        opened: Vec::new(),
         whole: false,
         copies: Copies::default(),
     })
@@ -527,25 +515,6 @@ impl Plan {
             .map(|p| Some((c(p)?, locked(p))))
             .collect::<Option<_>>()?;
         self.whole = crate::landlock::abi() >= 2;
-        Some(self)
-    }
-
-    /// The plan, which also leaves the `opened` folders writable in the read-only ones that hold
-    /// them, but for the read-only paths at or below each. After [`Plan::protecting`]. None where
-    /// a path cannot be a C string.
-    pub fn opening(mut self, opened: &[PathBuf]) -> Option<Plan> {
-        let mut opened: Vec<&PathBuf> = opened.iter().collect();
-        opened.sort_by_key(|folder| folder.components().count());
-        for folder in opened {
-            let protected = self.read_only.iter().filter(|(path, _)| {
-                Path::new(std::ffi::OsStr::from_bytes(path.as_bytes())).starts_with(folder)
-            });
-            self.opened.push(Opened {
-                path: CString::new(folder.as_os_str().as_bytes()).ok()?,
-                protected: protected.cloned().collect(),
-                tree: -1,
-            });
-        }
         Some(self)
     }
 
@@ -806,48 +775,6 @@ unsafe fn read_only_at(fd: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// `path` made read-only with what is below it, every mount there included when `whole`. One that
-/// is gone is not there to protect.
-///
-/// # Safety
-/// As [`read_only_at`].
-unsafe fn protect(path: &CStr, flags: libc::c_ulong, whole: bool) -> io::Result<()> {
-    // SAFETY: as the function says.
-    unsafe {
-        // Opened once, following no link on its way, and made read-only through that descriptor
-        // alone: a link put on its way since the daemon's start leads nowhere else between two
-        // steps.
-        let fd = open_unfollowed(path, libc::O_PATH);
-        let made = match fd {
-            0.. => {
-                let made = read_only_at(fd as libc::c_int);
-                libc::close(fd as libc::c_int);
-                made
-            }
-            _ => Err(io::Error::last_os_error()),
-        };
-        match made {
-            Ok(()) => Ok(()),
-            // Gone, or a link on its way now: not the path found at the daemon's start, nothing
-            // to protect there; the push judges it (`pushed::unlent`).
-            Err(error)
-                if fd < 0 && matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) =>
-            {
-                Ok(())
-            }
-            // A kernel without the calls: before Linux 5.12, with no Landlock of the second ABI
-            // either, so no push is lent anything or run outside the sandbox
-            // (`pushed::ssh_unlent`, `pushed::unlifted`). With Landlock, a filter of the system's
-            // refuses them: the command is refused its start, never left with a mount below a
-            // read-only one writable.
-            Err(error) if error.raw_os_error() == Some(libc::ENOSYS) && !whole => {
-                read_only_by_path(path, flags)
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
-
 /// `path` bound onto itself and made read-only by its path, on a kernel without the calls of
 /// [`read_only_at`]: before Linux 5.12, the top mount alone.
 ///
@@ -920,49 +847,36 @@ impl Plan {
                     return Err(io::Error::last_os_error());
                 }
             }
-            // The repository's own folders as they are now, writable, before what holds them is
-            // made read-only. One that cannot be had stays read-only with the rest.
-            for opened in &mut self.opened {
-                let fd = open_unfollowed(&opened.path, libc::O_PATH);
-                if fd < 0 {
-                    continue;
-                }
-                let tree = libc::syscall(
-                    libc::SYS_open_tree,
-                    fd as libc::c_int,
-                    c"".as_ptr(),
-                    OPEN_TREE_CLONE
-                        | AT_RECURSIVE
-                        | libc::AT_EMPTY_PATH as libc::c_uint
-                        | libc::O_CLOEXEC as libc::c_uint,
-                );
-                opened.tree = tree as libc::c_int;
-                libc::close(fd as libc::c_int);
-            }
             for (path, flags) in &self.read_only {
-                protect(path, *flags, self.whole)?;
-            }
-            // Then put back over themselves, the outermost first, and what is protected in each
-            // made read-only again.
-            for opened in &self.opened {
-                if opened.tree < 0 {
-                    continue;
-                }
-                let fd = open_unfollowed(&opened.path, libc::O_PATH);
-                if fd >= 0 {
-                    libc::syscall(
-                        libc::SYS_move_mount,
-                        opened.tree,
-                        c"".as_ptr(),
-                        fd as libc::c_int,
-                        c"".as_ptr(),
-                        MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH,
-                    );
-                    libc::close(fd as libc::c_int);
-                }
-                libc::close(opened.tree);
-                for (path, flags) in &opened.protected {
-                    protect(path, *flags, self.whole)?;
+                // Opened once, following no link on its way, and made read-only through that
+                // descriptor alone: a link put on its way since the daemon's start leads nowhere
+                // else between two steps.
+                let fd = open_unfollowed(path, libc::O_PATH);
+                let made = match fd {
+                    0.. => {
+                        let made = read_only_at(fd as libc::c_int);
+                        libc::close(fd as libc::c_int);
+                        made
+                    }
+                    _ => Err(io::Error::last_os_error()),
+                };
+                match made {
+                    Ok(()) => {}
+                    // Gone, or a link on its way now: not the path found at the daemon's start,
+                    // nothing to protect there; the push judges it (`pushed::unlent`).
+                    Err(error)
+                        if fd < 0
+                            && matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) => {
+                    }
+                    // A kernel without the calls: before Linux 5.12, with no Landlock of the
+                    // second ABI either, so no push is lent anything or run outside the sandbox
+                    // (`pushed::ssh_unlent`, `pushed::unlifted`). With Landlock, a filter of the
+                    // system's refuses them: the command is refused its start, never left with a
+                    // mount below a read-only one writable.
+                    Err(error) if error.raw_os_error() == Some(libc::ENOSYS) && !self.whole => {
+                        read_only_by_path(path, *flags)?
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             // At best: a command started without them meets the refusal of `ssh` alone, where

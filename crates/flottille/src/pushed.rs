@@ -23,7 +23,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 /// The variable that plays the account's home (what `ssh` reads `~` as), read by a test build
 /// only: the tests' daemon is given its own, never the machine's `~/.ssh`.
@@ -103,7 +103,9 @@ const INCLUDES_MAX: usize = 16;
 /// The bytes of a configuration file read, at most.
 const CONFIG_MAX: u64 = 1024 * 1024;
 
-/// What the daemon found at its start.
+/// What the daemon found at its start. Which folders are kept is worked out again when the user
+/// adds or removes a project ([`work_changed`]), and nothing else.
+#[derive(Clone)]
 struct Found {
     /// The account's home, which `ssh` reads `~` as (not `HOME`).
     account: PathBuf,
@@ -116,14 +118,16 @@ struct Found {
     /// The folders that hold a link on the way to those files, kept read-only to every confined
     /// command (and so in `read_only`): no run re-points a link there.
     kept: Vec<PathBuf>,
+    /// Those of `kept` that were not, for a while, since the start: a command may have written in
+    /// them, and one that runs may still.
+    written: Vec<PathBuf>,
+    /// The folders no link is kept in, and those runs work in.
+    shared: Shared,
     /// Every path made read-only, with its device and inode then.
     read_only: Vec<(PathBuf, (u64, u64))>,
     /// The files the settings were relinked to since, as [`settle`] judged them (the newest of a
     /// setting last). A restart of the daemon starts none.
-    later: Mutex<Vec<Relinked>>,
-    /// The folders of repositories left writable in those of `kept` since ([`opened`]): what they
-    /// hold is no longer what no run could write.
-    opened: Mutex<Vec<PathBuf>>,
+    later: Arc<Mutex<Vec<Relinked>>>,
     /// The folders kept where they are, outermost first.
     pinned: Vec<PathBuf>,
     /// Whether the daemon found it, and made `~/.ssh` (not `flottille doctor`, which probes
@@ -134,12 +138,13 @@ struct Found {
 }
 
 /// A file of the user's git settings found at the daemon's start.
+#[derive(Clone)]
 struct Setting {
     /// Where git looks for it: `~/.config/git/config`, `~/.gitconfig`, `GIT_CONFIG_GLOBAL`.
     named: PathBuf,
     /// The file it led to then, its links followed.
     file: PathBuf,
-    /// Why no folder was kept for it at the start, which a relink is refused with.
+    /// Why no folder is kept for it, which a relink is refused with.
     unkept: Option<String>,
     /// What it held then, and the copy of it the daemon wrote in its runtime folder.
     taken: Option<Taken>,
@@ -147,6 +152,7 @@ struct Setting {
 
 /// What a file of the user's git settings held at the daemon's start, copied where no run
 /// reaches: what a push reads instead of a file that holds the same since (`same_bytes`).
+#[derive(Clone)]
 struct Taken {
     bytes: Vec<u8>,
     copy: PathBuf,
@@ -163,7 +169,23 @@ struct Relinked {
     id: (u64, u64),
 }
 
-static FOUND: OnceLock<Option<Found>> = OnceLock::new();
+static FOUND: RwLock<Option<Arc<Found>>> = RwLock::new(None);
+
+/// The account's home found at the daemon's start, which never changes.
+static ACCOUNT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Held while what is found is worked out, so that `FOUND` is locked for no read of a folder.
+static FINDING: Mutex<()> = Mutex::new(());
+
+/// Says the folders runs work in, as the daemon would find them if it started now.
+type Work = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
+
+static WORK: OnceLock<Work> = OnceLock::new();
+
+/// Set once, as the daemon starts to serve.
+pub fn work_is(work: Work) {
+    let _ = WORK.set(work);
+}
 
 impl Found {
     fn later(&self) -> std::sync::MutexGuard<'_, Vec<Relinked>> {
@@ -185,88 +207,206 @@ const RESTART: &str = "restart the daemon, or work in Full (`flottille daemon st
 /// folder of the daemon's runtime folder, out of every run's reach, where what the user's git
 /// settings hold is copied (`take`): the daemon's, not `flottille doctor`'s.
 pub fn find(make: bool, work: &[PathBuf], copies: Option<&Path>) {
-    FOUND.get_or_init(|| {
-        let account = account_home()?;
-        let account = account.canonicalize().unwrap_or(account);
-        let ssh = account.join(".ssh");
-        if make && std::fs::symlink_metadata(&ssh).is_err() {
-            use std::os::unix::fs::DirBuilderExt;
-            let made = std::fs::DirBuilder::new().mode(0o700).create(&ssh);
-            if let Err(error) = made {
-                eprintln!("flottille daemon: cannot make {}: {error}", ssh.display());
-            }
+    let _finding = FINDING.lock().unwrap_or_else(PoisonError::into_inner);
+    if found().is_none() {
+        let now = find_now(make, work, copies);
+        *FOUND.write().unwrap_or_else(PoisonError::into_inner) = now;
+    }
+}
+
+fn find_now(make: bool, work: &[PathBuf], copies: Option<&Path>) -> Option<Arc<Found>> {
+    let account = account_home()?;
+    let account = account.canonicalize().unwrap_or(account);
+    let _ = ACCOUNT.set(account.clone());
+    let ssh = account.join(".ssh");
+    if make && std::fs::symlink_metadata(&ssh).is_err() {
+        use std::os::unix::fs::DirBuilderExt;
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&ssh);
+        if let Err(error) = made {
+            eprintln!("flottille daemon: cannot make {}: {error}", ssh.display());
         }
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute());
-        let settings: Vec<Setting> = git_settings(home.as_deref())
-            .into_iter()
-            .filter_map(|named| {
-                let file = leads(&named)?;
-                Some(Setting {
-                    named,
-                    file,
-                    unkept: None,
-                    taken: None,
-                })
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    let settings: Vec<Setting> = git_settings(home.as_deref())
+        .into_iter()
+        .filter_map(|named| {
+            let file = leads(&named)?;
+            Some(Setting {
+                named,
+                file,
+                unkept: None,
+                taken: None,
             })
-            .collect();
-        let mut settings = settings;
-        if let Some(copies) = copies {
-            take(&mut settings, copies);
-        }
-        let shared = shared_folders(
-            &account,
-            home.as_deref(),
-            &|name| std::env::var_os(name),
-            work,
-        );
-        let mut kept: Vec<PathBuf> = Vec::new();
-        for setting in &mut settings {
-            match keep_for(setting, &shared) {
-                Ok(folders) => kept.extend(folders),
-                Err(why) => setting.unkept = Some(why),
-            }
-        }
-        kept.sort();
-        kept.dedup();
-        let mut paths: Vec<PathBuf> = kept.clone();
-        if std::fs::symlink_metadata(&ssh).is_ok_and(|m| m.is_dir()) {
-            paths.push(ssh.clone());
-        }
-        for setting in &settings {
-            paths.push(setting.file.clone());
-            let mut seen = Vec::new();
-            included_files(&setting.file, home.as_deref(), &mut seen);
-            paths.extend(seen);
-        }
-        paths.sort();
-        paths.dedup();
-        let read_only: Vec<(PathBuf, (u64, u64))> = paths
-            .into_iter()
-            .filter_map(|path| Some((identity(&path)?, path)))
-            .map(|(id, path)| (path, id))
-            .collect();
-        let mut pinned: Vec<PathBuf> = read_only
-            .iter()
-            .flat_map(|(path, _)| on_the_way(path))
-            .collect();
-        pinned.sort_by_key(|folder| folder.components().count());
-        pinned.dedup();
-        Some(Found {
-            account,
-            home,
-            ssh,
-            settings,
-            kept,
-            read_only,
-            later: Mutex::new(Vec::new()),
-            opened: Mutex::new(Vec::new()),
-            pinned,
-            made: make,
-            started: std::time::SystemTime::now(),
         })
-    });
+        .collect();
+    let mut settings = settings;
+    if let Some(copies) = copies {
+        take(&mut settings, copies);
+    }
+    let shared = shared_folders(
+        &account,
+        home.as_deref(),
+        &|name| std::env::var_os(name),
+        work,
+    );
+    let kept = kept_for(&mut settings, &shared);
+    let mut paths: Vec<PathBuf> = kept.clone();
+    if std::fs::symlink_metadata(&ssh).is_ok_and(|m| m.is_dir()) {
+        paths.push(ssh.clone());
+    }
+    for setting in &settings {
+        paths.push(setting.file.clone());
+        let mut seen = Vec::new();
+        included_files(&setting.file, home.as_deref(), &mut seen);
+        paths.extend(seen);
+    }
+    paths.sort();
+    paths.dedup();
+    let read_only: Vec<(PathBuf, (u64, u64))> = paths
+        .into_iter()
+        .filter_map(|path| Some((identity(&path)?, path)))
+        .map(|(id, path)| (path, id))
+        .collect();
+    let pinned = pinned_for(&read_only);
+    Some(Arc::new(Found {
+        account,
+        home,
+        ssh,
+        settings,
+        kept,
+        written: Vec::new(),
+        shared,
+        read_only,
+        later: Arc::default(),
+        pinned,
+        made: make,
+        started: std::time::SystemTime::now(),
+    }))
+}
+
+/// The folders kept for `settings`, each told why where none can be.
+fn kept_for(settings: &mut [Setting], shared: &Shared) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for setting in settings {
+        setting.unkept = None;
+        match keep_for(setting, shared) {
+            Ok(folders) => kept.extend(folders),
+            Err(why) => setting.unkept = Some(why),
+        }
+    }
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+/// The folders kept where they are for the paths of `read_only`, outermost first.
+fn pinned_for(read_only: &[(PathBuf, (u64, u64))]) -> Vec<PathBuf> {
+    let mut pinned: Vec<PathBuf> = read_only
+        .iter()
+        .flat_map(|(path, _)| on_the_way(path))
+        .collect();
+    pinned.sort_by_key(|folder| (folder.components().count(), folder.clone()));
+    pinned.dedup();
+    pinned
+}
+
+/// The user gave runs the folders `added` to work in, or took `removed` away (a project, or where
+/// its workspaces go): which folders are kept is worked out again as at the daemon's start, for
+/// the commands started from now on. Only for what the user asked of the daemon, with the folders
+/// they named: never for a file that changed by itself, which a run may have written.
+pub fn work_changed(added: &[PathBuf], removed: &[PathBuf]) {
+    let _finding = FINDING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Not what another project still has: two may have their workspaces in one folder.
+    let still = match (removed.is_empty(), WORK.get()) {
+        (false, Some(work)) => work(),
+        _ => Vec::new(),
+    };
+    let gone: Vec<PathBuf> = removed
+        .iter()
+        .filter(|folder| !still.contains(folder))
+        .cloned()
+        .collect();
+    if let Some(now) = found() {
+        let again = Arc::new(found_again(&now, added, &gone));
+        *FOUND.write().unwrap_or_else(PoisonError::into_inner) = Some(again);
+    }
+}
+
+/// `found` with its kept folders worked out again. The settings, their copies and what they were
+/// at the start stay: a restart ends every command that could write them, this does not.
+fn found_again(found: &Found, added: &[PathBuf], removed: &[PathBuf]) -> Found {
+    let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    let mut again = found.clone();
+    let work = &mut again.shared.work;
+    work.extend(added.iter().map(real));
+    let removed: Vec<PathBuf> = removed.iter().map(real).collect();
+    work.retain(|work| !removed.contains(work));
+    // Kept for the file each leads to now, whose folder may not be the start's.
+    let mut settings = found.settings.clone();
+    for setting in &mut settings {
+        setting.file = leads(&setting.named).unwrap_or_else(|| setting.file.clone());
+    }
+    again.kept = kept_for(&mut settings, &again.shared);
+    for (setting, now) in again.settings.iter_mut().zip(settings) {
+        setting.unkept = now.unkept;
+    }
+    again.written = again
+        .kept
+        .iter()
+        .filter(|folder| !under_kept(found, folder))
+        .cloned()
+        .collect();
+    again
+        .read_only
+        .retain(|(path, _)| !found.kept.contains(path));
+    for folder in &again.kept {
+        if let Some(id) = recorded(found, folder).or_else(|| identity(folder)) {
+            again.read_only.push((folder.clone(), id));
+        }
+    }
+    again.read_only.sort();
+    again.read_only.dedup_by(|a, b| a.0 == b.0);
+    again.pinned = pinned_for(&again.read_only);
+    again
+}
+
+/// Why git could not write in `folders`, those of a repository: the read-only path that holds one
+/// of them, and what to do. None where none is.
+pub fn unwritable(folders: &[PathBuf]) -> Option<String> {
+    let work = WORK.get().map(|work| work()).unwrap_or_default();
+    found().and_then(|found| unwritable_of(&found, folders, &work))
+}
+
+/// [`unwritable`], a restart advised only where it would leave the folder writable, `work` being
+/// the folders runs work in as the daemon would then find them.
+fn unwritable_of(found: &Found, folders: &[PathBuf], work: &[PathBuf]) -> Option<String> {
+    let holds = |found: &Found, folder: &Path| {
+        let mut paths = found.read_only.iter().map(|(path, _)| path);
+        paths.find(|path| folder.starts_with(path)).cloned()
+    };
+    let (folder, path) = folders
+        .iter()
+        .find_map(|folder| Some((folder, holds(found, folder)?)))?;
+    let shown = path.display();
+    if path.starts_with(&found.ssh) {
+        return Some(format!(
+            "{shown} is kept read-only, since ssh reads it: move {} out of it",
+            folder.display()
+        ));
+    }
+    let kept =
+        format!("{shown} is kept read-only, since the user's git settings are read through it");
+    Some(match holds(&found_again(found, work, &[]), folder) {
+        Some(_) => format!("{kept}: move {} out of it", folder.display()),
+        None => format!(
+            "{kept}: restart the daemon (`flottille daemon stop` stops it, and the next command \
+             starts another), which then finds the project there and no longer keeps that folder. \
+             The git settings in it may then be changed by a command: once they move to another \
+             file, a push over SSH is refused until the daemon restarts"
+        ),
+    })
 }
 
 /// Copies what each of the user's git settings holds into `copies`, made anew (`0700`, its files
@@ -392,98 +532,13 @@ pub fn pinned() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The folders of the repository at hand a confined command writes in a folder kept read-only.
-/// Only [`opened`] makes one that holds any: never a path a variable or a request names.
-#[derive(Default)]
-pub struct Opened(Vec<PathBuf>);
-
-impl Opened {
-    pub fn folders(&self) -> &[PathBuf] {
-        &self.0
-    }
-}
-
-/// Whether a folder is kept read-only for the user's git settings, which may hold a repository.
-pub fn keeps_folders() -> bool {
-    found().is_some_and(|found| !found.kept.is_empty())
-}
-
-/// Those of `folders`, a repository's own ([`crate::git::held::folders`]), a confined command that
-/// runs for it is left to write: each below a folder kept for the git settings, chosen at the
-/// daemon's start, when the repository may not have been there. The settings and the links in them
-/// stay read-only (`mounts::Plan::opening`), and so does `~/.ssh`. One reached through a link is
-/// not: a run may have put it on the way.
-pub fn opened(folders: &[PathBuf]) -> Opened {
-    found().map_or_else(Opened::default, |found| opened_of(found, folders))
-}
-
-fn opened_of(found: &Found, folders: &[PathBuf]) -> Opened {
-    let below = |folder: &Path| {
-        let kept = |kept: &PathBuf| folder != kept && folder.starts_with(kept);
-        found.kept.iter().any(kept) && !folder.starts_with(&found.ssh)
-    };
-    let mut open: Vec<PathBuf> = folders
-        .iter()
-        .filter(|folder| below(folder))
-        .filter(|folder| folder.canonicalize().is_ok_and(|real| real == **folder))
-        .cloned()
-        .collect();
-    open.sort();
-    open.dedup();
-    let mut all = found
-        .opened
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for folder in &open {
-        if !all.contains(folder) {
-            all.push(folder.clone());
-        }
-    }
-    Opened(open)
-}
-
-/// Why git could not write in a repository whose own folders are `folders`: the read-only path
-/// that holds one of them, or that is in one, and what to do. None where none is.
-pub fn unwritable(folders: &[PathBuf]) -> Option<String> {
-    unwritable_of(found()?, folders)
-}
-
-fn unwritable_of(found: &Found, folders: &[PathBuf]) -> Option<String> {
-    let open = opened_of(found, folders).0;
-    let paths = || found.read_only.iter().map(|(path, _)| path);
-    let closed = folders
-        .iter()
-        .filter(|folder| !open.contains(folder))
-        .find_map(|folder| paths().find(|path| folder.starts_with(path)));
-    if let Some(path) = closed {
-        let shown = path.display();
-        return Some(match path.starts_with(&found.ssh) {
-            true => format!(
-                "{shown} is kept read-only, since ssh reads it: move the repository out of it"
-            ),
-            false => format!(
-                "{shown} is kept read-only, since the user's git settings are read through it: \
-                 move the repository out of it, or, for a project added since the daemon started, \
-                 restart the daemon (`flottille daemon stop` stops it, and the next command starts \
-                 another)"
-            ),
-        });
-    }
-    let inside = paths().find(|path| open.iter().any(|folder| path.starts_with(folder)))?;
-    Some(format!(
-        "{} is kept read-only, since the user's git settings are read from it: change it from a \
-         terminal of your own",
-        inside.display()
-    ))
-}
-
 /// The account's home found at the daemon's start: what `ssh` reads `~` as.
 pub fn account() -> Option<&'static Path> {
-    found().map(|found| found.account.as_path())
+    ACCOUNT.get().map(PathBuf::as_path)
 }
 
-fn found() -> Option<&'static Found> {
-    FOUND.get()?.as_ref()
+fn found() -> Option<Arc<Found>> {
+    FOUND.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// The account's home, from the user database: what `ssh` reads `~` as.
@@ -586,7 +641,7 @@ fn changeable(folder: &Path) -> bool {
 /// from the files as they are now. Not the user's own `ssh` command, judged with the push
 /// (`ssh_command`).
 pub fn unlent() -> Option<String> {
-    ssh_unlent().or_else(|| git_unlent(found()?))
+    ssh_unlent().or_else(|| found().and_then(|found| git_unlent(&found)))
 }
 
 /// [`unlent`], of what `ssh` itself reads alone: what the daemon's own fetch, which runs the `ssh`
@@ -608,7 +663,7 @@ pub fn ssh_unlent() -> Option<String> {
         );
     }
     match found() {
-        Some(found) => folder_unlent(found),
+        Some(found) => folder_unlent(&found),
         None => Some("the account's home could not be read at the daemon's start".into()),
     }
 }
@@ -876,6 +931,7 @@ fn worked_in(folder: &Path, shared: &Shared) -> bool {
 }
 
 /// The folders no link is kept in: **the one place that lists them.** Listed as real paths.
+#[derive(Clone)]
 struct Shared {
     account: PathBuf,
     /// Each one, and so each folder above it, is never kept: the home, the XDG base folders
@@ -1012,18 +1068,11 @@ fn root_only(path: &Path) -> bool {
 }
 
 /// Whether `folder` is in one kept read-only to every confined command since the daemon's start
-/// (`find`), and that one is still the folder it was then. Not in one a repository was left to
-/// write since ([`opened`]).
+/// (`find`) without a break, and that one is still the folder it was then.
 fn under_kept(found: &Found, folder: &Path) -> bool {
-    let opened = found
-        .opened
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     found.kept.iter().any(|kept| {
         folder.starts_with(kept)
-            && !opened
-                .iter()
-                .any(|open| open != kept && open.starts_with(kept) && folder.starts_with(open))
+            && !found.written.contains(kept)
             && recorded(found, kept).is_some_and(|start| identity(kept) == Some(start))
     })
 }
@@ -1603,7 +1652,7 @@ pub async fn ssh_command(folder: &Path) -> Result<OsString, String> {
         Some(own) => Some(own.to_string_lossy().into_owned()),
         None => {
             let mut own = None;
-            for file in &git_files(found()) {
+            for file in &git_files(found().as_deref()) {
                 let read = crate::git::run_there(
                     folder,
                     &[
@@ -1627,9 +1676,8 @@ pub async fn ssh_command(folder: &Path) -> Result<OsString, String> {
     };
     match own {
         None => Ok(crate::git::ssh_command()),
-        Some(own) => {
-            checked(&own, found()).map_err(|why| format!("the user's ssh command ({own}) {why}"))
-        }
+        Some(own) => checked(&own, found().as_deref())
+            .map_err(|why| format!("the user's ssh command ({own}) {why}")),
     }
 }
 
@@ -1644,7 +1692,7 @@ pub async fn ssh_command(folder: &Path) -> Result<OsString, String> {
 /// settings is the user's own to change, as `~/.gitconfig` is for a dotfiles update.
 pub async fn user_settings(folder: &Path) -> Result<Vec<(String, String)>, String> {
     let mut settings = Vec::new();
-    let files = git_files(found());
+    let files = git_files(found().as_deref());
     for file in &files {
         if std::fs::metadata(file).is_err() {
             continue;
@@ -1671,6 +1719,7 @@ pub async fn user_settings(folder: &Path) -> Result<Vec<(String, String)>, Strin
             ));
         }
         let start = found();
+        let start = start.as_deref();
         let protected = |path: &Path| {
             start.is_some_and(|found| {
                 path.canonicalize().is_ok_and(|real| {
@@ -1993,9 +2042,10 @@ mod tests {
             ssh: home.join(".ssh"),
             settings: Vec::new(),
             kept: Vec::new(),
+            written: Vec::new(),
+            shared: shared_folders(home, Some(home), &no_vars, &[]),
             read_only: Vec::new(),
-            later: Mutex::new(Vec::new()),
-            opened: Mutex::new(Vec::new()),
+            later: Arc::default(),
             pinned: Vec::new(),
             made: false,
             started: std::time::SystemTime::now(),
@@ -2618,62 +2668,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_repository_is_opened_only_below_a_folder_kept_for_the_git_settings() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let (dots, app) = (home.join("dots"), home.join("dots/app"));
-        std::fs::create_dir_all(app.join(".git")).unwrap();
-        std::fs::create_dir_all(home.join("work/web")).unwrap();
-        std::fs::create_dir_all(dots.join("versions/a")).unwrap();
-        // A link a run put in its project leads to the versions.
-        let link = home.join("work/link");
-        std::os::unix::fs::symlink(dots.join("versions"), &link).unwrap();
-        let found = found_settings(&home, &[], &[&dots]);
+    /// What the daemon finds with its settings a link in `home/gitlink` to a version of
+    /// `home/dots`, and no project.
+    fn found_dotfiles(home: &Path) -> Found {
+        let setting = linked(home, &home.join("dots/versions/a/git-config"));
+        let mut found = found_now(home);
+        found.settings.push(setting);
+        found_again(&found, &[], &[]).trusted()
+    }
 
-        let asked = [
-            app.clone(),
-            app.join(".git"),
-            dots.clone(),
-            home.join("work/web"),
-            link,
-        ];
-        let opened = opened_of(&found, &asked);
-
-        assert_eq!(opened.folders(), [app.clone(), app.join(".git")]);
-        // What a run may have written there since is no version of the settings to trust.
-        assert!(!under_kept(&found, &app));
-        assert!(under_kept(&found, &dots.join("versions/a")));
+    impl Found {
+        /// As at a start, which ends what may have written before.
+        fn trusted(mut self) -> Found {
+            self.written.clear();
+            self
+        }
     }
 
     #[test]
-    fn a_read_only_folder_is_named_with_what_to_do() {
+    fn a_project_added_below_a_kept_folder_leaves_the_versions_kept() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
-        let (dots, app) = (home.join("dots"), home.join("dots/app"));
+        let found = found_dotfiles(&home);
+        assert_eq!(found.kept, [home.join("dots"), home.join("gitlink")]);
+        let app = home.join("dots/app");
+        std::fs::create_dir_all(&app).unwrap();
+
+        let added = found_again(&found, std::slice::from_ref(&app), &[]);
+
+        let versions = home.join("dots/versions");
+        assert_eq!(added.kept, [versions.clone(), home.join("gitlink")]);
+        let mut read_only: Vec<&PathBuf> = added.read_only.iter().map(|(path, _)| path).collect();
+        read_only.sort();
+        assert_eq!(read_only, [&versions, &home.join("gitlink")]);
+        // The versions were read-only all along: one made since is still trusted.
+        assert!(under_kept(&added, &versions.join("b")));
+        assert!(!under_kept(&added, &app));
+    }
+
+    #[test]
+    fn a_folder_kept_again_once_its_project_is_removed_is_not_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let found = found_dotfiles(&home);
+        let versions = home.join("dots/versions");
+
+        let added = found_again(&found, std::slice::from_ref(&versions), &[]);
+        assert!(added.kept.iter().all(|kept| !versions.starts_with(kept)));
+        assert!(added.settings[0].unkept.is_some());
+        let removed = found_again(&added, &[], std::slice::from_ref(&versions));
+
+        assert_eq!(removed.kept, [home.join("dots"), home.join("gitlink")]);
+        assert!(removed.settings[0].unkept.is_none());
+        // A command may have written there meanwhile, and one may still run.
+        assert!(!under_kept(&removed, &versions.join("b")));
+        let again = found_again(&removed, &[], &[]);
+        assert!(!under_kept(&again, &versions.join("b")));
+    }
+
+    #[test]
+    fn a_restart_is_advised_only_where_it_helps() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let mut found = found_dotfiles(&home);
         let ssh = home.join(".ssh");
-        for folder in [&app, &ssh.join("app"), &home.join("work")] {
+        let (app, git) = (home.join("dots/app"), home.join("dots/gits/web"));
+        for folder in [&app, &git, &ssh.join("web"), &home.join("web")] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let settings = app.join("git-config");
-        std::fs::write(&settings, "").unwrap();
-        let mut found = found_settings(&home, &[], &[&dots]);
-        for path in [&ssh, &settings] {
-            found
-                .read_only
-                .push((path.clone(), identity(path).unwrap()));
-        }
-        let said = |folder: PathBuf| unwritable_of(&found, &[folder]);
+        found.read_only.push((ssh.clone(), identity(&ssh).unwrap()));
+        let said = |folder: &Path, work: &[PathBuf]| {
+            unwritable_of(&found, &[folder.to_owned()], work).unwrap_or_default()
+        };
 
-        let why = said(ssh.join("app")).unwrap();
-        assert!(why.starts_with(&ssh.display().to_string()), "{why}");
-        assert!(why.contains("move the repository out of it"), "{why}");
-        let why = said(dots.clone()).unwrap();
-        assert!(why.starts_with(&dots.display().to_string()), "{why}");
+        // A project put in the projects' files by hand: a restart finds it.
+        let why = said(&app, std::slice::from_ref(&app));
         assert!(why.contains("restart the daemon"), "{why}");
-        let why = said(app).unwrap();
-        assert!(why.starts_with(&settings.display().to_string()), "{why}");
-        assert_eq!(said(home.join("work")), None);
+        assert!(why.contains("a push over SSH is refused"), "{why}");
+        // A git folder there of a project elsewhere, and what `ssh` reads: it changes nothing.
+        let web = [home.join("web"), ssh.join("web")];
+        for folder in [git, ssh.join("web")] {
+            let why = said(&folder, &web);
+            let moved = format!("move {} out of it", folder.display());
+            assert!(why.contains(&moved), "{why}");
+            assert!(!why.contains("restart"), "{why}");
+        }
+        assert_eq!(said(&home.join("web"), &web), "");
     }
 
     #[test]

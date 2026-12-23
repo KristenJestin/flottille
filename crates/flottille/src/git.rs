@@ -56,35 +56,34 @@ pub async fn run_with<S: AsRef<OsStr>>(
     env: &[(&str, &OsStr)],
 ) -> Result<Output, String> {
     let pins = held::pins(dir).await?;
-    let folders = writes(dir, &pins).await;
-    let env: Vec<(&str, &OsStr)> = pins
-        .iter()
-        .map(|(name, value)| (*name, value.as_os_str()))
-        .chain(env.iter().copied())
-        .collect();
-    let output = run_writing(dir, args, class, &env, folders).await?;
-    Ok(explained(output, dir, &pins).await)
+    let pins = pins.iter().map(|(name, value)| (*name, value.as_os_str()));
+    let env: Vec<(&str, &OsStr)> = pins.chain(env.iter().copied()).collect();
+    let output = run_there(dir, args, class, &env).await?;
+    Ok(explained(output, dir, args).await)
 }
 
-/// The folders of the repository at `dir` git writes, read only where a folder it may be in is
-/// kept read-only.
-async fn writes(dir: &Path, pins: &[held::Pin]) -> Vec<PathBuf> {
-    match crate::pushed::keeps_folders() {
-        true => held::folders(dir, pins, true).await,
-        false => Vec::new(),
-    }
-}
-
-/// `output`, saying which folder is read-only and what to do where git could not write one.
-async fn explained(mut output: Output, dir: &Path, pins: &[held::Pin]) -> Output {
+/// `output` of `git <args>` in `dir`, saying which folder is read-only and what to do where git
+/// could not write one.
+async fn explained<S: AsRef<OsStr>>(mut output: Output, dir: &Path, args: &[S]) -> Output {
     // The second is what git says of a ref's folder it cannot make, without the system's reason.
     let refused = ["Read-only file system", "unable to create directory for"];
-    if !output.success && refused.iter().any(|said| output.stderr.contains(said)) {
-        let folders = held::folders(dir, pins, true).await;
-        let why = crate::timings::spawn_blocking(move || crate::pushed::unwritable(&folders));
-        if let Ok(Some(why)) = why.await {
-            output.stderr = format!("{}\n{why}", output.stderr.trim_end());
-        }
+    if output.success || !refused.iter().any(|said| output.stderr.contains(said)) {
+        return output;
+    }
+    // Where it may have written: its folder, its git folder, a folder its line names.
+    let dir = dir.to_owned();
+    let named: Vec<PathBuf> = args
+        .iter()
+        .map(|arg| PathBuf::from(arg.as_ref()))
+        .filter(|path| path.is_absolute())
+        .collect();
+    let why = crate::timings::spawn_blocking(move || {
+        let git = held::git_folder(&dir);
+        let folders: Vec<PathBuf> = [dir, git].into_iter().chain(named).collect();
+        crate::pushed::unwritable(&folders)
+    });
+    if let Ok(Some(why)) = why.await {
+        output.stderr = format!("{}\n{why}", output.stderr.trim_end());
     }
     output
 }
@@ -98,32 +97,22 @@ pub async fn run_there<S: AsRef<OsStr>>(
     class: Class,
     env: &[(&str, &OsStr)],
 ) -> Result<Output, String> {
-    run_writing(dir, args, class, env, Vec::new()).await
-}
-
-/// [`run_there`], which writes in `folders`, the repository's own.
-async fn run_writing<S: AsRef<OsStr>>(
-    dir: &Path,
-    args: &[S],
-    class: Class,
-    env: &[(&str, &OsStr)],
-    folders: Vec<PathBuf>,
-) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    let command = confined_aside(command, false, folders).await?;
+    let command = confined_aside(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
 }
 
-/// `command` confined, the user's SSH agent `lent` to it or not, writing in `folders`, the
-/// repository's own (`pushed::opened`).
+/// `command` confined, the user's SSH agent `lent` to it or not.
 async fn confined_aside(
     mut command: tokio::process::Command,
     lent: bool,
-    folders: Vec<PathBuf>,
 ) -> Result<tokio::process::Command, String> {
     of_ssh(&CONFINING, Class::Read.limit(), move || {
-        crate::landlock::confined_git(&mut command, lent, &crate::pushed::opened(&folders));
+        match lent {
+            true => crate::landlock::confined_lent(&mut command),
+            false => crate::landlock::confined(&mut command),
+        };
         command
     })
     .await
@@ -211,8 +200,7 @@ pub async fn output_remote(
         Some((_, program)) => command_of(program.as_os_str(), dir, &args),
         None => command(dir, &args),
     };
-    let pins = held::pins(dir).await?;
-    git.envs(pins.iter().map(|(name, value)| (name, value)));
+    git.envs(held::pins(dir).await?);
     git.envs(inherited(reaches));
     if protocol.starts_with("http") {
         git.envs(inherited(signs_in));
@@ -222,10 +210,9 @@ pub async fn output_remote(
     if let Some(socket) = lent {
         git.env(crate::ssh_agent::VARIABLE, socket);
     }
-    let folders = writes(dir, &pins).await;
-    let git = confined_aside(git, lent.is_some(), folders).await?;
+    let git = confined_aside(git, lent.is_some()).await?;
     let output = bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?;
-    said(explained(output, dir, &pins).await)
+    said(explained(output, dir, &args).await)
 }
 
 /// The credential helpers of the user's own settings (the system's, then the user's), each as

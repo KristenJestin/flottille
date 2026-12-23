@@ -148,11 +148,20 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
         }
     };
     crate::turn::still_asked()?;
+    // As the daemon's start reads it (`daemon::work_folders`).
+    let typed = match &place {
+        Place::Own(path) => place::typed(path, "", place::home().as_deref(), "path").ok(),
+        _ => None,
+    };
     let paths = &daemon.paths;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
     providers::write_in_place(&paths.workspaces_place(), &place::to_toml(&place))
-        .map_err(|e| Failure::new("unavailable", format!("workspaces.toml: {e}")))
+        .map_err(|e| Failure::new("unavailable", format!("workspaces.toml: {e}")))?;
+    if let Some(folder) = typed {
+        crate::pushed::work_changed(&[folder], &[]);
+    }
+    Ok(())
 }
 
 /// Writes the project's own folder in its file, where the key stands, or removes it (`None`): the
@@ -160,7 +169,7 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
 /// a folder that is not absolute is refused with its key.
 fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), Failure> {
     let follows_default = own.is_none();
-    projects::rewrite_checked(
+    let edited = projects::rewrite_checked(
         daemon,
         name,
         |_, document| {
@@ -177,8 +186,11 @@ fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), F
             true => Ok(()),
             false => usable(&edited.workspaces_root).map_err(Failure::refused),
         },
-    )
-    .map(|_| ())
+    )?;
+    if !follows_default {
+        crate::pushed::work_changed(&[edited.workspaces_root], &[]);
+    }
+    Ok(())
 }
 
 /// Whether the daemon, as its own user, can make `folder` and write in it, found by making a

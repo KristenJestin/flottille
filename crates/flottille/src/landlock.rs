@@ -21,8 +21,6 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::pushed::Opened;
-
 const CREATE_RULESET_VERSION: libc::c_uint = 1;
 const RULE_PATH_BENEATH: libc::c_uint = 1;
 
@@ -150,20 +148,18 @@ fn allowed(dir: &Path, denied: &[PathBuf], out: &mut Vec<CString>) {
 /// The command runs kept out of the user's runtime folders where the kernel has Landlock (its
 /// second ABI or later); elsewhere it runs as before (`docs/vault.md` says the gap).
 pub fn confined(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    confine(command, &[], false, None, &Opened::default())
+    confine(command, &[], false, None)
 }
 
 /// [`confined`], `open` (the display folder the daemon made for this command alone) left within
 /// its reach, but for the right to link or move a file out of it: the socket in it is not
 /// linked elsewhere. A [`crate::display::Folder`] and no path: only the daemon's own folder is
-/// ever an exception, never one an environment variable or a request names. The folders of the
-/// repository it runs in are `opened`.
+/// ever an exception, never one an environment variable or a request names.
 pub fn confined_but<'a>(
     command: &'a mut tokio::process::Command,
     open: Option<&crate::display::Folder>,
-    opened: &Opened,
 ) -> &'a mut tokio::process::Command {
-    confine(command, open.as_slice(), false, None, opened)
+    confine(command, open.as_slice(), false, None)
 }
 
 /// [`confined_but`], each folder of `open` left within its reach: a connection's browser gets its
@@ -172,7 +168,7 @@ pub fn confined_given<'a>(
     command: &'a mut tokio::process::Command,
     open: &[&crate::display::Folder],
 ) -> &'a mut tokio::process::Command {
-    confine(command, open, false, None, &Opened::default())
+    confine(command, open, false, None)
 }
 
 /// [`confined_given`], given back the folder of one connection's browser too, its profile in it,
@@ -183,25 +179,14 @@ pub fn confined_browser<'a>(
     open: &[&crate::display::Folder],
     browser: &crate::browsers::Folder,
 ) -> &'a mut tokio::process::Command {
-    confine(
-        command,
-        open,
-        false,
-        Some(browser.path()),
-        &Opened::default(),
-    )
+    confine(command, open, false, Some(browser.path()))
 }
 
-/// [`confined`], the folders of the repository it writes `opened`, and `lent` the user's SSH agent
-/// or not: the right to connect to the socket found at the daemon's start, and nothing else of the
-/// folder it is in. Never a path a variable or a request names. For the daemon's own git, lent the
-/// agent for its fetch of an SSH remote (`git::output_remote`).
-pub fn confined_git<'a>(
-    command: &'a mut tokio::process::Command,
-    lent: bool,
-    opened: &Opened,
-) -> &'a mut tokio::process::Command {
-    confine(command, &[], lent, None, opened)
+/// [`confined`], lent the user's SSH agent: the right to connect to the socket found at the
+/// daemon's start, and nothing else of the folder it is in. Never a path a variable or a
+/// request names. For the daemon's own fetch of an SSH remote (`git::remote`).
+pub fn confined_lent(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    confine(command, &[], true, None)
 }
 
 fn confine<'a>(
@@ -209,7 +194,6 @@ fn confine<'a>(
     open: &[&crate::display::Folder],
     lent: bool,
     browser: Option<&Path>,
-    opened: &Opened,
 ) -> &'a mut tokio::process::Command {
     let abi = abi();
     let mut denied = runtime_folders();
@@ -267,7 +251,6 @@ fn confine<'a>(
             read_only.extend(copies.clone());
             crate::mounts::plan(&emptied, &kept, &masked, cwd.as_deref())?
                 .protecting(&pinned, &read_only)?
-                .opening(opened.folders())?
                 .giving(crate::ssh_owned::copies())
         })
         .flatten();
