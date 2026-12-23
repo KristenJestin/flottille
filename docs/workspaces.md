@@ -304,7 +304,10 @@ each named (`the workspace login of project app is not removed, nothing was touc
 before anything is touched. From its start to its end the removal holds the workspace: no agent
 starts in it (`workspace login of project app is being removed: wait until it is done`), nor a
 preparation. A folder still being deleted after 30 min is said (`the removal of the workspace login of
-project app has begun and goes on: …`), and the workspace is held until that ends. Then nothing is touched unless:
+project app has begun and goes on: …`), and the workspace is held until that ends: the removal is then
+finished with nothing more to ask, the workspace forgotten and its agent in `main`. A command run that
+was allowed before the removal and starts during it is refused, looked at just before it starts.
+Then nothing is touched unless:
 
 - in each worktree made, `git status` shows no changed nor untracked file (`<file> holds work that
   is not committed`); the links Flottille made and the worktrees standing inside the root one are

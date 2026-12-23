@@ -454,6 +454,53 @@ fn a_refused_launch_leaves_no_project() {
     });
 }
 
+/// What git still writes in it, or a folder that cannot be removed yet, keeps no project's name nor
+/// its folder for ever (#2292).
+#[test]
+fn a_project_s_folder_not_deleted_at_first_is_deleted_by_the_sweep() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let request = held_there(&pc, &server, "ask", "Refused");
+    let locked = there_folder(&server, "app").join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("kept.txt"), "kept\n").unwrap();
+    let mode = |folder: &Path, mode: u32| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(&locked, 0o555);
+
+    server
+        .user
+        .call(
+            "approval.deny",
+            json!({"number": request["number"].as_u64().unwrap()}),
+        )
+        .unwrap();
+
+    eventually("the project made for it removed", || {
+        names(&server).is_empty()
+    });
+    // Its name is free at once.
+    eventually("its folder out of the way", || {
+        !there_folder(&server, "app").exists()
+    });
+    let left = || -> Vec<PathBuf> {
+        std::fs::read_dir(server.user.path("data/flottille/projects"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    };
+    eventually("the deletion refused", || {
+        server.log().contains("is not deleted yet")
+    });
+    let kept = left();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    mode(&kept[0].join("locked"), 0o755);
+
+    eventually("what was left deleted", || left().is_empty());
+}
+
 /// A third machine, `laptop`, paired as a runner with `pc`'s hub and linked to `server`, with
 /// `pc`'s repository cloned where its project `app` is to be.
 fn laptop(hub: &crate::remote_launch::TestHub, pc: &Machine, server: &Machine) -> Machine {

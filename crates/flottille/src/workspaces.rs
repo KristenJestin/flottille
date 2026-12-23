@@ -2963,8 +2963,9 @@ async fn remove(daemon: Arc<Daemon>, asked: WorkspaceRemove) -> Answer {
 }
 
 /// The agent removing the workspace it works in: it then works in `main`.
-struct Moving<'a> {
-    agent: &'a str,
+#[derive(Clone)]
+struct Moving {
+    agent: String,
     main: Place,
 }
 
@@ -2978,7 +2979,7 @@ async fn removed(
     asked: WorkspaceName,
     approved: Option<&[String]>,
     digest: Option<&str>,
-    moving: Option<&Moving<'_>>,
+    moving: Option<&Moving>,
     by: Option<By<'_>>,
     steps: Option<&[String]>,
 ) -> Answer {
@@ -2995,7 +2996,7 @@ async fn removed(
         .insert(workspace.id);
     let hold = Arc::new(Hold {
         workspace: workspace.id,
-        _agent: moving.map(|moving| Removing::new(&daemon, moving.agent, &workspace.name)),
+        _agent: moving.map(|moving| Removing::new(&daemon, &moving.agent, &workspace.name)),
         daemon,
     });
     let removal = remove_held(&hold, &workspace, approved, digest, moving, by, &chosen);
@@ -3006,7 +3007,7 @@ async fn removed(
 
 /// What keeps a workspace being removed from everything else: no preparation and no agent starts in
 /// it, and the agent whose own it is starts and writes nothing. Let go with the last that holds it:
-/// the removal, or the thread that deletes the folder when that one outlasts its limit.
+/// the removal, or its end when the folder's deletion outlasts its limit (`taken_apart`).
 struct Hold {
     daemon: Arc<Daemon>,
     workspace: i64,
@@ -4017,7 +4018,7 @@ async fn remove_held(
     workspace: &Workspace,
     approved: Option<&[String]>,
     shown: Option<&str>,
-    moving: Option<&Moving<'_>>,
+    moving: Option<&Moving>,
     by: Option<By<'_>>,
     chosen: &[&Teardown],
 ) -> Answer {
@@ -4098,7 +4099,7 @@ async fn taken_apart(
     hold: &Arc<Hold>,
     workspace: &Workspace,
     approved: Option<&[String]>,
-    moving: Option<&Moving<'_>>,
+    moving: Option<&Moving>,
     by: Option<By<'_>>,
     teardown: Vec<Value>,
     made: Vec<&Worktree>,
@@ -4204,13 +4205,14 @@ async fn taken_apart(
     // Links are removed as links, never followed.
     let deleting = Arc::new(AtomicBool::new(false));
     let (begun, held) = (deleting.clone(), hold.clone());
+    let (told, ended) = tokio::sync::oneshot::channel();
     let remove = move || {
         // Past its limit it goes on, and would take what is written there meanwhile.
         let _held = held;
         begun.store(true, Ordering::SeqCst);
         // A folder of its own, which a test makes hang while the looks before it answer.
         crate::test_time::may_hang(&folder.with_extension("deleted"));
-        match std::fs::remove_dir_all(&folder) {
+        let removed = match std::fs::remove_dir_all(&folder) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err(format!("cannot remove {}: {error}", folder.display()))
             }
@@ -4219,23 +4221,59 @@ async fn taken_apart(
                 folder.display()
             )),
             _ => Ok(()),
-        }
+        };
+        let _ = told.send(removed.clone());
+        removed
     };
-    git::held::read_in(&workspace.folder, Class::Work, remove)
-        .await
-        .map_err(|silent| match deleting.load(Ordering::SeqCst) {
-            true => format!(
+    match git::held::read_in(&workspace.folder, Class::Work, remove).await {
+        Ok(removed) => removed.map_err(Failure::refused)?,
+        Err(_) if deleting.load(Ordering::SeqCst) => {
+            let then = match moving {
+                Some(_) => ", and this session goes on in the project's folder (main)",
+                None => "",
+            };
+            let said = format!(
                 "the removal of the workspace {} of project {} has begun and goes on: {} is still \
-                 being deleted. Nothing starts in the workspace until that ends; ask for its \
-                 removal again then",
+                 being deleted. Nothing starts in the workspace until that ends; the workspace is \
+                 then removed{then}, with nothing more to ask",
                 workspace.name,
                 workspace.project,
                 workspace.folder.display()
-            ),
-            false => silent,
-        })
-        .and_then(|removed| removed)
-        .map_err(Failure::refused)?;
+            );
+            let (hold, workspace, moving) = (hold.clone(), workspace.clone(), moving.cloned());
+            tokio::spawn(async move {
+                let end = async {
+                    ended
+                        .await
+                        .unwrap_or_else(|_| Err("its deletion stopped".to_owned()))
+                        .map_err(Failure::refused)?;
+                    let daemon = &hold.daemon;
+                    gone_for_good(daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
+                };
+                if let Err(failure) = end.await {
+                    eprintln!(
+                        "flottille daemon: the removal of the workspace {} of project {} is not \
+                         finished: {}",
+                        workspace.name, workspace.project, failure.message
+                    );
+                }
+            });
+            return Err(Failure::refused(said));
+        }
+        Err(silent) => return Err(Failure::refused(silent)),
+    }
+    gone_for_good(daemon, workspace, moving, teardown, &checkouts).await
+}
+
+/// The end of a removal, once the workspace's folder is deleted: the workspace is forgotten, the
+/// agent `moving` works in `main`, and the branches whose work has landed go.
+async fn gone_for_good(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    moving: Option<&Moving>,
+    teardown: Vec<Value>,
+    checkouts: &Checkouts,
+) -> Answer {
     // What was laid in it is gone with it: the snapshots it was told from may go too.
     crate::travel::forget_laid(daemon, workspace).await;
     for worktree in &workspace.repositories {
@@ -4268,7 +4306,7 @@ async fn taken_apart(
         })?,
         // One write: the workspace is never gone while the agent still works in it.
         Some(moving) => {
-            let agent = moving.agent;
+            let agent = moving.agent.as_str();
             let instructions = daemon
                 .read(|store| store.agent(agent))?
                 .map(|agent| {
@@ -4312,7 +4350,7 @@ async fn taken_apart(
             }
         }
     }
-    let branches = landed(daemon, workspace, &checkouts).await;
+    let branches = landed(daemon, workspace, checkouts).await;
     Ok(json!({
         "removed": workspace.name,
         "project": workspace.project,
@@ -4859,6 +4897,21 @@ pub fn being_removed(daemon: &Daemon, agent: &str, tool: &str) -> Option<String>
     ))
 }
 
+/// Why a run of `agent`'s, or of no agent's, about to start in `folder` does not: the workspace
+/// that holds it is being removed, or its agent removes its own.
+pub fn no_run_in(daemon: &Daemon, agent: Option<&str>, folder: &Path) -> Option<String> {
+    if let Some(why) = agent.and_then(|agent| being_removed(daemon, agent, "run")) {
+        return Some(why);
+    }
+    let removing = daemon.removing_workspaces.lock().unwrap().clone();
+    removing.into_iter().find_map(|id| {
+        let workspace = daemon.read(|store| store.workspace_by_id(id)).ok()?;
+        folder
+            .starts_with(&workspace.folder)
+            .then(|| held(daemon, &workspace).message)
+    })
+}
+
 /// `workspace` `remove`, once the user allowed it: the workspace named removed as
 /// `workspace.remove` removes it, even what would be lost when the user's answer said to discard
 /// it and `approved` is exactly what would be lost (the losses the answer covered), its landed
@@ -4903,7 +4956,7 @@ pub async fn workspace_remove(
     let moving = match own {
         true => match projects::load_project(daemon, &place.project) {
             Ok(project) => Some(Moving {
-                agent,
+                agent: agent.to_owned(),
                 main: Place::main(&project, project.folder.clone()),
             }),
             Err(failure) => return Outcome::Failed(failure.message),

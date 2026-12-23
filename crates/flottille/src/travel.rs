@@ -695,6 +695,7 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Some(launch) => localised(git, &launch.project),
         None => git,
     };
+    let sent = launch.clone();
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
@@ -702,6 +703,17 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
             Err(refused) => Err(refused),
             Ok(_held) if offer.back => {
                 came_back(&daemon, &remote, &link, &from, &name, offer).await
+            }
+            // Forgotten since it was found, nothing being taken of its machine then.
+            Ok(_held)
+                if launch.as_ref().is_some_and(|launch| {
+                    crate::launches::open(&daemon, &launch.machine, &launch.launch).is_none()
+                }) =>
+            {
+                Err(format!(
+                    "launch {} is not waited for here any more: no code is taken for it",
+                    offer.launch
+                ))
             }
             Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
@@ -726,6 +738,12 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         },
     };
     received.answer(answer);
+    // Its machine was told meanwhile that it never came: nothing of it stays.
+    if let Some(sent) = sent
+        && crate::across::told_never(&daemon, &sent)
+    {
+        crate::launches::forget_unplaced(&daemon, &sent).await;
+    }
 }
 
 /// `git` about the project of this machine named `project`.

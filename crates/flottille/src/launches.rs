@@ -1025,14 +1025,10 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
 /// too long, nothing of it having come meanwhile.
 fn waited(daemon: &Daemon, machine: Option<&str>) -> Vec<Launch> {
     let old = now_ms().saturating_sub(WAITING_FOR_CODE.as_millis() as u64);
-    let remote = crate::link::remote_of(daemon).ok();
     let comes = |launch: &Launch| {
-        remote
-            .as_ref()
-            .is_some_and(|remote| remote.receiving.takes(&launch.machine))
-            || daemon
-                .read(|store| store.travels("in", Some(&launch.machine), &launch.launch))
-                .is_ok_and(|travels| travels.iter().any(|travel| travel.at >= old))
+        daemon
+            .read(|store| store.travels("in", Some(&launch.machine), &launch.launch))
+            .is_ok_and(|travels| travels.iter().any(|travel| travel.at >= old))
     };
     daemon
         .read(|store| store.launches("in", machine, LaunchFilter::Unplaced(old)))
@@ -1057,15 +1053,25 @@ pub(crate) fn sweep(daemon: &Arc<Daemon>) {
     });
 }
 
-/// Forgets `launch`, sent here with its code and with no agent, with what came of it.
+/// Forgets `launch`, sent here with its code and with no agent, with what came of it. Not while
+/// something of its machine is being taken: its code, once taken, would be kept for a launch that
+/// is no more. What takes it forgets it then (`travel::serve`), or the sweep.
 pub(crate) async fn forget_unplaced(daemon: &Arc<Daemon>, launch: &Launch) {
     let machine = &launch.machine;
+    let remote = crate::link::remote_of(daemon).ok();
     let forgotten = daemon.write(|store| {
+        // Asked in this write: code that comes after it finds the launch gone.
+        if remote
+            .as_ref()
+            .is_some_and(|remote| remote.receiving.takes(machine))
+        {
+            return Ok((false, None));
+        }
         store
             .forget_unplaced(machine, &launch.launch)
             .map(|forgotten| (forgotten, None))
     });
-    // It has an agent since, or was forgotten already.
+    // It has an agent since, was forgotten already, or its code comes.
     if !forgotten.unwrap_or(false) {
         return;
     }
@@ -1083,6 +1089,11 @@ pub(crate) async fn forget_unplaced(daemon: &Arc<Daemon>, launch: &Launch) {
             );
         }
     }
+    let _ = daemon.write(|store| {
+        store
+            .forget_travels("in", machine, &launch.launch)
+            .map(|()| ((), None))
+    });
     // Nothing of it is set up: what was made of its code goes with it, and the project made for
     // it.
     if let Some(workspace) = launch.workspace_id {

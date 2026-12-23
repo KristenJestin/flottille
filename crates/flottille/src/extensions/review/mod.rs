@@ -1783,6 +1783,8 @@ fn give_found(
             "Do not start it again unless the user asks.",
             " Do not start it again unless the user asks.",
         ),
+        // `/review` is for the session's own change.
+        _ if review.pull.is_some() => ("Ask for it again with the review tool.", ""),
         _ => ("Ask for it again with /review, or the review tool.", ""),
     };
     if asker != Some(review.session.as_str()) {
