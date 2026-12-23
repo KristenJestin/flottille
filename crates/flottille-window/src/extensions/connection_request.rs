@@ -1176,6 +1176,7 @@ impl Render for ConnectionRequest {
                     ))
                     .test_support(),
             );
+        let body = crate::dialogs::following("connection-request-body", body, window, cx);
         // A request whose declaration changed since it was asked would not be done: it is said,
         // and Accept is not offered.
         let stale = ready.filter(|p| !p.current).map(|p| {

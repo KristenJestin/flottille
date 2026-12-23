@@ -1141,7 +1141,9 @@ fn two_machines() -> (
     (hub, pc, server)
 }
 
-/// The label of the element `id` drawn inside the element `scope`.
+/// The label of the element `id` drawn inside the element `scope`, none while `scope` itself is
+/// not drawn: a group of the bell comes with its notification, which the daemon tells apart from
+/// the bot's state.
 fn label_in(
     cx: &mut VisualTestContext,
     scope: &str,
@@ -1149,6 +1151,7 @@ fn label_in(
 ) -> Option<String> {
     let (scope, id) = (scope.to_owned(), id.into());
     cx.update(|window, _| {
+        window.try_find(scope.clone())?;
         window
             .within(scope)
             .try_find(id)

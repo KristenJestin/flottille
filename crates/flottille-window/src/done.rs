@@ -1254,7 +1254,7 @@ impl BotDone {
 }
 
 impl Render for BotDone {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
             .shown
             .as_ref()
@@ -1269,14 +1269,17 @@ impl Render for BotDone {
                     closes.update(cx, |this, cx| this.close(cx)).ok();
                 });
         match &self.shown {
-            Some((_, tab)) => modal.child(
+            Some((_, tab)) => modal.child(crate::dialogs::following(
+                "bot-done-list",
                 div()
                     .id("bot-done-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(tab.clone()),
-            ),
+                window,
+                cx,
+            )),
             None => modal,
         }
     }

@@ -3577,6 +3577,8 @@ impl Render for ProjectSettingsPage {
             }));
         // Held after its blocks: what it adds comes after them, and a block's place stays its own.
         let page = crate::machines::hold(page, window, cx).test_support();
+        let page =
+            gpui_design_system::FollowFocus::new("project-settings-page", &self.scroll, page);
         div()
             .size_full()
             .flex()

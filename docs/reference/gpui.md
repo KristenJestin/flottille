@@ -200,6 +200,12 @@ the wrong code first).
    **An open dialog holds the keyboard** (#2243): Tab and Shift+Tab go round its stops, and no key
    presses what is behind it. The kit's `Modal`, `Confirm` and `Popover` do it. **[test]** the kit's
    `tests/dialog_focus.rs`, `space_behind_an_open_dialog_answers_nothing`.
+   **Its buttons are stops too** (#2346): Cancel and the actions, after the fields, Enter and Space
+   pressing the one that has the focus; a confirmation opens with the focus on itself, never on the
+   danger button. The dialog scrolls to the stop that has the focus when it is out of sight. The
+   kit's `Modal` and `Confirm` do it with nothing to say; a part of a dialog that scrolls by itself
+   is wrapped in `dialogs::following` (the kit's `FollowFocus`). **[test]** the kit's
+   `tests/dialog_buttons.rs`, `window_dialog_focus.rs`.
 3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
    second; it rises and fades in, folds away with its gap; a success leaves after 4 s (held while
    hovered), a failure stays until dismissed; several stack, the newest on top. Never a line
