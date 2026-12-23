@@ -2146,18 +2146,22 @@ pub struct Masks {
 }
 
 impl Masks {
-    pub fn of(place: &Place) -> Masks {
+    fn with(values: Vec<String>) -> Masks {
         Masks {
             env: std::env::vars_os().collect(),
-            values: place.secret_values(),
+            values,
         }
+    }
+
+    pub fn of(place: &Place) -> Masks {
+        Masks::with(place.secret_values())
     }
 
     /// Read off the runtime's thread: an error when the place's folder does not answer, and
     /// nothing is said unmasked then. Read before what it masks is decided: nothing waits between
     /// a decision and what it lets through.
     pub async fn read(place: &Place) -> Result<Masks, String> {
-        place.aside(Masks::of).await
+        place.secrets().await.map(Masks::with)
     }
 
     pub fn text(&self, text: &str) -> String {

@@ -1522,7 +1522,7 @@ fn alias(path: &Path, mountinfo: &str) -> Option<PathBuf> {
 }
 
 /// A path of `mountinfo`, its octal escapes (`\040` for a space) undone.
-fn unescape(field: &str) -> PathBuf {
+pub(crate) fn unescape(field: &str) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

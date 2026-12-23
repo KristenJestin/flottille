@@ -287,7 +287,7 @@ pub async fn push(
         true => "the project's branch format reads each branch a push makes",
         false => "the project's message checks read each commit a push sends",
     };
-    let values = at.place.aside(Place::secret_values).await;
+    let values = at.place.secrets().await;
     let values =
         values.map_err(|why| format!("refused: {reader} before it goes, and {why}; {nothing}"))?;
     let unknown = |why: String| {
@@ -883,7 +883,7 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
     };
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));
-    let values = at.place.aside(Place::secret_values).await;
+    let values = at.place.secrets().await;
     let values = values.map_err(|why| {
         format!(
             "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. {why}"

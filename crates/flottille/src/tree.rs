@@ -667,7 +667,14 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let ready = agents::ready(daemon, &project.name, workspace.as_deref(), preparing)
         .await
         .map_err(|f| stays(f.message))?;
-    // Decided and written from here with no wait: the caller's mode is the one it has now.
+    // Decided and written from here with no wait: the caller's mode is the one it has now, and a
+    // bot, of this machine or another, still has the project in its scope.
+    if by_bot && !crate::bots::covers(daemon, &caller.id, &project.name) {
+        return Err(stays(format!(
+            "the project {} left your scope meanwhile",
+            project.name
+        )));
+    }
     let child = agents::create(
         daemon,
         ready,

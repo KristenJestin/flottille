@@ -1347,6 +1347,7 @@ pub async fn ready(
         let read = move || roles::project_files(&folder, &repositories);
         let files = crate::git::held::read_in(&starts.folder, crate::git::Class::Read, read)
             .await
+            .and_then(|files| files)
             .map_err(unread)?;
         let now = look()?;
         if now == seen {
@@ -1364,7 +1365,8 @@ pub async fn ready(
 pub fn create(daemon: &Arc<Daemon>, ready: Ready, new: New) -> Result<Agent, Failure> {
     let starter = new.parent.as_ref().map(|(parent, _)| parent);
     if let Some(starter) = starter.or(new.launched_by.as_ref())
-        // A caller of another machine ends there: its launch is looked at again by its own code.
+        // A caller of another machine ends there: what lets it launch here is looked at again by
+        // its launch (`launches::with_agent`) or its call (`tree::launch`).
         && !crate::across::is_stand_in(starter)
         && has_ended(daemon, starter)
     {
@@ -1391,7 +1393,8 @@ pub fn files_here(
         new.preparing,
         None,
     )?;
-    Ok(roles::project_files(&project.folder, &starts.repositories))
+    roles::project_files(&project.folder, &starts.repositories)
+        .map_err(|why| Failure::new("unavailable", why))
 }
 
 /// Where a new agent starts.
@@ -2103,21 +2106,31 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
         running: false,
         waits_for: None,
     };
+    // Rung since its folder did not answer: what waits is tried again.
+    let mut rung = false;
     loop {
         if turns.queued.is_empty() {
             crate::compaction::before_turn(&daemon, &id);
             let dead = turns.waits_for.take();
-            let pumped = match dead.is_some() || waits_for_the_user(&daemon, &id) {
+            let holds = dead.is_some() && !std::mem::take(&mut rung);
+            let pumped = match holds || waits_for_the_user(&daemon, &id) {
                 true => None,
                 false => deliveries::pump(&daemon, &id),
             };
+            let mut answers = false;
             let order = async {
                 match &dead {
                     None => orders.recv().await,
-                    // Its folder answering again is a ring.
+                    // Its folder answering again is a ring, with nothing left to say of it.
                     Some(folder) => tokio::select! {
                         order = orders.recv() => order,
-                        () = crate::git::held::again(folder) => Some(Order::Ring),
+                        () = crate::git::held::again(folder) => {
+                            if !has_ended(&daemon, &id) {
+                                change(&daemon, &id, AgentState::Idle, None, None);
+                            }
+                            answers = true;
+                            Some(Order::Ring)
+                        }
                     },
                 }
             };
@@ -2130,7 +2143,11 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
                         turns.waits_for = dead;
                         continue;
                     }
-                    Some(Order::Ring) => continue,
+                    Some(Order::Ring) => {
+                        turns.waits_for = dead.filter(|_| !answers);
+                        rung = turns.waits_for.is_some();
+                        continue;
+                    }
                     Some(Order::Replace(reason)) => {
                         if !fresh(&daemon, &id, &reason, true, false, &mut orders).await {
                             return;
@@ -2273,10 +2290,17 @@ fn wait_for_its_folder(daemon: &Arc<Daemon>, agent: &Agent, turns: &mut Turns, w
         Some(why.to_owned()),
         Some(("agent.released", json!({"reason": "failed"}))),
     );
-    // As it was before this start: rung again while its folder is gone, it says nothing more.
+    // As it was before this start: rung again while its folder is gone, nothing more is said.
     if agent.state_reason.as_deref() == Some(why) {
         return;
     }
+    // A session an agent leads is no child: its leader is woken, as by a turn that failed.
+    crate::subscriptions::wake_pilots(
+        daemon,
+        agent,
+        "cannot work: its folder does not answer.",
+        &format!("{why} What you send it waits, and it goes on by itself once the folder answers."),
+    );
     tree::tell_parent(
         daemon,
         agent,

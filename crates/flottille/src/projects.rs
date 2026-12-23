@@ -394,7 +394,8 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
             "project {name} is being removed already"
         )));
     }
-    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
+    let mut gone = None;
+    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed, &mut gone).await;
     // Its tracker's key goes with it (`docs/vault.md`, "Feature keys"), while it is marked: never
     // the key of one added again under its name, nor of one whose file came back.
     if removed
@@ -404,6 +405,13 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
         crate::feature_keys::forget_project(&daemon, &name).await;
     }
     daemon.removing_projects.lock().unwrap().remove(&name);
+    // All of it is forgotten, and its name is free: what is left waits for its folders, off the
+    // runtime's thread and no longer than a folder is, so that a project whose disk is gone is
+    // removed all the same. What another project has by then is kept.
+    if let Some((folder, gone)) = gone {
+        let changed = move || crate::pushed::work_changed(&[], &gone);
+        let _ = git::held::read_in(&folder, Class::Read, changed).await;
+    }
     removed
 }
 
@@ -457,6 +465,7 @@ async fn remove_marked(
     name: &str,
     discard: Option<&[ShownWorkspace]>,
     filed: bool,
+    gone: &mut Option<(PathBuf, Vec<PathBuf>)>,
 ) -> std::result::Result<Value, Failure> {
     let mut done = Done::default();
     // Read before the agents stop, whose runs end with them: all are said stopped. None starts
@@ -611,15 +620,8 @@ async fn remove_marked(
     emit(daemon, "project.removed", json!({"name": name}))?;
     // Not where a workspace of it stays: runs' work is still there.
     if let Some(known) = known.filter(|_| done.kept.is_empty()) {
-        let gone: Vec<PathBuf> = [known.folder.clone(), known.workspaces_root]
-            .into_iter()
-            .chain(gone_workspaces)
-            .collect();
-        // Last, once all of it is forgotten: off the runtime's thread, and
-        // waited for no longer than a folder is: a project whose disk is gone is removed all the
-        // same. What another project has by then is kept.
-        let changed = move || crate::pushed::work_changed(&[], &gone);
-        let _ = git::held::read_in(&known.folder, Class::Read, changed).await;
+        let folders = [known.folder.clone(), known.workspaces_root].into_iter();
+        *gone = Some((known.folder, folders.chain(gone_workspaces).collect()));
     }
     Ok(json!({
         "removed": name,
@@ -1828,6 +1830,8 @@ pub fn make_travelled(
     from: &str,
 ) -> std::result::Result<Project, Failure> {
     let mut projects = daemon.projects.lock().unwrap();
+    // Until the removal of one of its name is over, what that one had is being forgotten.
+    refuse_removing(daemon, name)?;
     let projects = &mut *projects;
     let mut project = Project::new(name, folder.to_owned(), paths.to_vec(), &projects.data);
     project.from_machine = Some(from.to_owned());

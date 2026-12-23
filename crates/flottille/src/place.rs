@@ -324,24 +324,25 @@ impl Place {
     /// The values of the files holding secrets (`.env`, `.env.*`) at the top of the place and of
     /// each of its repositories: masked out of what Flottille keeps or shows of a call.
     pub fn secret_values(&self) -> Vec<String> {
+        secrets_in(&self.tops(), |file| Ok(std::fs::read_to_string(file).ok())).unwrap_or_default()
+    }
+
+    /// [`Place::secret_values`], for a thread aside: an error when one of the files is a pipe that
+    /// nobody writes, which is not waited for as long as its folder.
+    pub fn read_secrets(&self) -> Result<Vec<String>, String> {
+        read_secrets_of(&self.tops())
+    }
+
+    /// [`Place::read_secrets`], off the runtime's thread.
+    pub async fn secrets(&self) -> Result<Vec<String>, String> {
+        self.aside(Place::read_secrets).await?
+    }
+
+    fn tops(&self) -> Vec<&Path> {
         let mut folders: Vec<&Path> = vec![&self.root];
         folders.extend(self.repositories.iter().map(|(_, folder)| folder.as_path()));
         folders.dedup();
-        let mut values = Vec::new();
-        for folder in folders {
-            let Ok(entries) = std::fs::read_dir(folder) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                if name.to_str().is_some_and(secrets::secret_file)
-                    && let Ok(text) = std::fs::read_to_string(entry.path())
-                {
-                    values.extend(secrets::file_values(&text));
-                }
-            }
-        }
-        values
+        folders
     }
 
     /// `read`, which asks the place's folder, off the runtime's thread: an error when it does not
@@ -362,6 +363,30 @@ impl Place {
             Err(_) => self.shown_outside(path),
         }
     }
+}
+
+/// The values of the secret files at the top of `folders`, read on a thread aside
+/// ([`Place::read_secrets`]).
+pub fn read_secrets_of(folders: &[&Path]) -> Result<Vec<String>, String> {
+    use crate::git::held::{pipe_wait, text_of};
+    secrets_in(folders, |file| text_of(file, pipe_wait()))
+}
+
+fn secrets_in(
+    folders: &[&Path],
+    text: impl Fn(&Path) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    for folder in folders {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_some_and(secrets::secret_file)
+                && let Some(text) = text(&entry.path())?
+            {
+                values.extend(secrets::file_values(&text));
+            }
+        }
+    }
+    Ok(values)
 }
 
 fn shown_inside(relative: &Path) -> String {
@@ -573,7 +598,6 @@ mod tests {
             "runs.rs",
             include_str!("runs.rs"),
             &[
-                "folder_secrets",
                 "not_runnable",
                 "request_of",
                 "restart",
@@ -602,8 +626,9 @@ mod tests {
 
     #[test]
     fn the_families_off_the_thread_read_no_folder_on_it() {
-        const READS: [&str; 14] = [
+        const READS: [&str; 15] = [
             ".secret_values()",
+            "read_secrets",
             "masked_whole(",
             "masked_cut(",
             "record_of(",

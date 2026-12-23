@@ -2,13 +2,13 @@
 //! pull request's review. Its `.git` is a file like any other there, so the daemon's own git never
 //! takes it at its word (`docs/vault.md`, "The daemon's own git is walled like a run's").
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A folder agents write in, as Flottille made it, never as what it holds says.
 #[derive(Debug, PartialEq)]
@@ -35,7 +35,76 @@ pub fn find(holder: Holder) {
 /// The folders whose read has not come back: a mount that no longer answers. Git is refused there
 /// at once, so that one holds a thread for the calls of its first moments and no more. Each is what
 /// was asked, a copy or a project's folder, so that a project moved off a dead disk is asked afresh.
-static SILENT: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+static SILENT: Mutex<Option<HashMap<PathBuf, Silence>>> = Mutex::new(None);
+
+/// A folder that did not answer. Its thread comes back by itself when the same mount answers again;
+/// one detached and mounted again answers while that thread never does: it is tried again.
+struct Silence {
+    /// Refused at once; else kept for its `stuck` threads alone.
+    silent: bool,
+    /// When it was last asked.
+    asked: Instant,
+    /// Its mount then: another one there now is asked at once.
+    mount: Option<u64>,
+    /// The threads that asked this mount and have not come back.
+    stuck: usize,
+}
+
+/// The most threads one mount of a folder holds: past it, only a thread that comes back or another
+/// mount says that it answers.
+const MOST_STUCK: usize = 4;
+
+/// How long a silent folder is refused before a call asks it again.
+fn before_again() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_AGAIN_MS", Duration::from_secs(60))
+}
+
+fn silences<T>(with: impl FnOnce(&mut HashMap<PathBuf, Silence>) -> T) -> T {
+    let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+    with(silent.get_or_insert_default())
+}
+
+/// Whether `dir` is refused now. The call let through is the only one until it is answered, or
+/// until the wait is over again. A read of its `files` is refused too while as many threads as a
+/// folder may hold are stuck there, though the folder itself answers.
+fn refused(dir: &Path, files: bool) -> bool {
+    let full = |silence: &Silence| files && silence.stuck >= MOST_STUCK;
+    let looks = |silence: &Silence| silence.silent || full(silence);
+    if !silences(|silences| silences.get(dir).is_some_and(looks)) {
+        return false;
+    }
+    let mount = mount_of(dir);
+    silences(|silences| {
+        let Some(silence) = silences.get_mut(dir).filter(|silence| looks(silence)) else {
+            return false;
+        };
+        if mount != silence.mount {
+            (silence.mount, silence.stuck) = (mount, 0);
+        } else if silence.asked.elapsed() < before_again() || silence.stuck >= MOST_STUCK {
+            return true;
+        }
+        silence.asked = Instant::now();
+        false
+    })
+}
+
+/// The mount `dir` is in, by its number, which another mount in its place does not have. Read from
+/// the kernel's list, never from the folder; none where there is no such list.
+fn mount_of(dir: &Path) -> Option<u64> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    mounts
+        .lines()
+        .enumerate()
+        .filter_map(|(at, line)| {
+            let mut fields = line.split(' ');
+            let id = fields.next()?.parse().ok()?;
+            let point = crate::pushed::unescape(fields.nth(3)?);
+            dir.starts_with(&point)
+                .then(|| (point.components().count(), at, id))
+        })
+        .max()
+        .map(|(_, _, id)| id)
+}
 
 /// Told each time a folder of [`SILENT`] answers.
 static AGAIN: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -79,7 +148,16 @@ async fn answered<T: Send + 'static>(
     limit: Duration,
     read: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
-    let silent = || SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+    asked(dir, limit, false, read).await
+}
+
+/// [`answered`], `files` of the folder being read or not ([`refused`]).
+async fn asked<T: Send + 'static>(
+    dir: &Path,
+    limit: Duration,
+    files: bool,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     let unanswered = || {
         format!(
             "{} does not answer, so nothing was done there: is it on a disk or a network folder \
@@ -87,25 +165,51 @@ async fn answered<T: Send + 'static>(
             dir.display()
         )
     };
-    if silent().as_ref().is_some_and(|silent| silent.contains(dir)) {
+    if refused(dir, files) {
         return Err(unanswered());
     }
     let mut reading = crate::timings::spawn_blocking(read);
     if let Ok(read) = tokio::time::timeout(limit, &mut reading).await {
+        answers_again(dir, false);
         return read.map_err(|error| error.to_string());
     }
-    silent().get_or_insert_default().insert(dir.to_owned());
+    let mount = mount_of(dir);
+    silences(|silences| {
+        let silence = silences.entry(dir.to_owned()).or_insert(Silence {
+            silent: true,
+            asked: Instant::now(),
+            mount,
+            stuck: 0,
+        });
+        silence.silent = true;
+        silence.asked = Instant::now();
+        silence.stuck += 1;
+    });
     let why = unanswered();
     let dir = dir.to_owned();
     tokio::spawn(async move {
         let _ = reading.await;
-        {
-            let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
-            silent.get_or_insert_default().remove(&dir);
-        }
-        AGAIN.notify_waiters();
+        answers_again(&dir, true);
     });
     Err(why)
+}
+
+/// `dir` answered: a call, or a thread that was `stuck` there.
+fn answers_again(dir: &Path, stuck: bool) {
+    let was_silent = silences(|silences| {
+        let Some(silence) = silences.get_mut(dir) else {
+            return false;
+        };
+        silence.stuck = silence.stuck.saturating_sub(usize::from(stuck));
+        let was_silent = std::mem::take(&mut silence.silent);
+        if silence.stuck == 0 {
+            silences.remove(dir);
+        }
+        was_silent
+    });
+    if was_silent {
+        AGAIN.notify_waiters();
+    }
 }
 
 /// `read`, which asks the folder `dir` of the user's or of a workspace, off the runtime's thread.
@@ -124,7 +228,7 @@ pub async fn read_in<T: Send + 'static>(
         }
     };
     let of = dir.to_owned();
-    answered(dir, limit, move || {
+    asked(dir, limit, true, move || {
         crate::test_time::may_hang(&of);
         read()
     })
@@ -141,21 +245,20 @@ pub async fn answers(dir: &Path) -> Result<(), String> {
     .await
 }
 
-/// Comes back once `dir`, which did not answer, does.
+/// Comes back once `dir`, which did not answer, does: it is asked again now and then, as a call
+/// would ([`refused`]).
 pub async fn again(dir: &Path) {
     loop {
         let told = AGAIN.notified();
         tokio::pin!(told);
         // Heard from here: one that answers between the look and the wait is not missed.
         told.as_mut().enable();
-        let is_silent = {
-            let silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
-            silent.as_ref().is_some_and(|silent| silent.contains(dir))
-        };
-        if !is_silent {
+        if !silences(|silences| silences.get(dir).is_some_and(|silence| silence.silent)) {
             return;
         }
-        told.await;
+        if tokio::time::timeout(before_again(), told).await.is_err() {
+            let _ = answers(dir).await;
+        }
     }
 }
 
@@ -415,6 +518,51 @@ fn line(text: &str) -> &str {
     text.trim_end_matches(['\n', '\r'])
 }
 
+/// What the file at `path` holds; none when it cannot be read. A pipe is waited for with no thread
+/// left behind: an error when nobody wrote it in `wait`.
+pub fn text_of(path: &Path, wait: Duration) -> Result<Option<String>, String> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::os::unix::fs::FileTypeExt as _;
+    let is_pipe = std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo());
+    if !is_pipe {
+        return Ok(std::fs::read_to_string(path).ok());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    let Ok(mut pipe) = options.read(true).custom_flags(libc::O_NONBLOCK).open(path) else {
+        return Ok(None);
+    };
+    let silent = || {
+        format!(
+            "{} is a pipe that does not answer: nobody writes it",
+            path.display()
+        )
+    };
+    let until = Instant::now() + wait;
+    let (mut held, mut part) = (Vec::new(), [0; 8 * 1024]);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).map_err(|error| error.to_string())?;
+        match poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&left)) {
+            Ok(0) => return Err(silent()),
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        // Its writers gone, a pipe ends as a file does.
+        match pipe.read(&mut part) {
+            Ok(0) => return Ok(String::from_utf8(held).ok()),
+            Ok(read) => held.extend_from_slice(&part[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+}
+
+/// How long a pipe in a folder is waited for: less than the folder, which is not said silent for it.
+pub fn pipe_wait() -> Duration {
+    limit() / 2
+}
+
 /// A small file's text; none for anything else: a pipe put in its place is not waited for.
 pub(super) fn small(path: &Path) -> Option<String> {
     const MOST: u64 = 64 * 1024;
@@ -434,6 +582,39 @@ pub(super) fn small(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_folder_is_asked_again_once_a_minute_while_few_threads_are_stuck_there() {
+        let dir = Path::new("/nonexistent/flottille-asked-again");
+        let here = mount_of(dir);
+        assert_eq!(here.is_some(), cfg!(target_os = "linux"));
+        let long_ago = Instant::now().checked_sub(before_again() * 2).unwrap();
+        let is = |silent, asked, mount, stuck| {
+            let silence = Silence {
+                silent,
+                asked,
+                mount,
+                stuck,
+            };
+            silences(|silences| silences.insert(dir.to_owned(), silence));
+        };
+
+        is(true, Instant::now(), here, 1);
+        assert!(refused(dir, false), "asked a moment ago");
+        is(true, long_ago, here, 1);
+        assert!(!refused(dir, false), "one call asks it again");
+        assert!(refused(dir, false), "the others are refused meanwhile");
+        is(true, long_ago, here, MOST_STUCK);
+        assert!(refused(dir, false), "it holds all the threads it may");
+        // The folder answers, and not one of its files: no more threads for its files.
+        is(false, long_ago, here, MOST_STUCK);
+        assert!(!refused(dir, false));
+        assert!(refused(dir, true));
+        // Another mount is in its place.
+        is(true, Instant::now(), Some(u64::MAX), MOST_STUCK);
+        assert_eq!(refused(dir, true), here.is_none());
+        silences(|silences| silences.remove(dir));
+    }
 
     fn pin(held: &Held) -> Result<Pins, String> {
         let said = said(held.copy.as_deref().unwrap());

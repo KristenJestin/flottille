@@ -577,24 +577,27 @@ fn a_run_made_ready_while_its_session_leaves_full_is_not_run_as_the_user_s_own()
 }
 
 #[test]
-fn a_project_is_not_added_under_a_name_whose_removal_goes_on() {
+fn a_project_added_again_while_a_removal_waits_for_the_old_folder_is_kept_whole() {
     let user = user_waiting(LONG);
     app(&user);
     let other = user.path("work/other");
     user.git_init(&other);
-    let again = json!({"folder": other, "name": "app"});
     let hangs = goes_away(&user);
 
+    // All of the old one is forgotten by then: its name is free.
     let removing = json!({"name": "app"});
     let removed = answered_after(&user, &hangs, "project.remove", removing, || {
-        let refused = user.call("project.add", again.clone()).unwrap_err();
-        assert!(refused.1.contains("is being removed"), "{refused:?}");
+        let again = json!({"folder": other, "name": "app"});
+        user.call("project.add", again).unwrap();
+        let task = json!({"project": "app", "name": "hello", "line": "echo hello"});
+        user.call("task.add", task).unwrap();
     });
 
     assert_eq!(removed["result"]["removed"], "app", "{removed}");
-    user.call("project.add", again).unwrap();
     let shown = user.call("project.show", json!({"name": "app"})).unwrap();
     assert_eq!(Path::new(shown["folder"].as_str().unwrap()), other);
+    user.call("task.run", json!({"project": "app", "name": "hello"}))
+        .unwrap();
 }
 
 #[test]
@@ -708,4 +711,127 @@ fn a_launch_refused_at_the_limit_says_that_its_workspace_stays() {
     user.call("workspace.show", json!({"project": "app", "name": "fresh"}))
         .unwrap();
     answers_again(&rules);
+}
+
+#[test]
+fn a_project_s_file_with_a_typo_stops_no_command_of_a_session_in_full() {
+    let user = user();
+    let folder = app(&user);
+    let (_, mcp) = session_in(&user, "full");
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\nmax_children = \n")).unwrap();
+
+    let ran = mcp.call("run", json!({"line": "touch made"}));
+
+    assert!(!ran.error, "{}", ran.text);
+    assert!(folder.join("made").exists(), "{}", ran.text);
+}
+
+/// A user whose silent folders are asked again after a second.
+fn user_asking_again() -> User {
+    user_waiting("1000").with_env("FLOTTILLE_TEST_AGAIN_MS", "1000")
+}
+
+/// The agent, let go, is sent `message` while its folder does not answer, and waits for it: the
+/// message's id.
+fn made_to_wait(user: &User, agent: &str, message: &str) -> String {
+    let sent = user
+        .call("agent.send", json!({"agent": agent, "message": message}))
+        .unwrap();
+    eventually("its wait", || {
+        let now = state(user, agent);
+        now["state"] == "idle" && now["state_reason"].to_string().contains("does not answer")
+    });
+    sent["delivery"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn an_agent_goes_on_once_its_folder_is_mounted_again_though_the_first_read_never_ends() {
+    let user = user_asking_again();
+    app(&user);
+    let (agent, _mcp) = session(&user);
+    let_go(&user, &agent);
+    let hangs = goes_away(&user);
+    made_to_wait(&user, &agent, "again");
+
+    // Another mount in its place: what waits for the pipe waits for ever.
+    std::fs::remove_file(&hangs).unwrap();
+
+    eventually("the message kept", || prompted(&user, "again"));
+}
+
+#[test]
+fn an_agent_with_nothing_left_to_read_says_no_more_of_its_folder_once_it_answers() {
+    let user = user_asking_again();
+    app(&user);
+    let (agent, _mcp) = session(&user);
+    let_go(&user, &agent);
+    let hangs = goes_away(&user);
+    let delivery = made_to_wait(&user, &agent, "again");
+    let withdrawn = json!({"agent": agent, "delivery": delivery});
+    user.call("agent.unqueue", withdrawn).unwrap();
+
+    answers_again(&hangs);
+
+    eventually("its line cleared", || {
+        state(&user, &agent)["state_reason"].is_null()
+    });
+    assert!(!prompted(&user, "again"));
+}
+
+#[test]
+fn the_leader_of_a_session_whose_folder_does_not_answer_is_told_once() {
+    let user = user_asking_again();
+    app(&user);
+    let (leader, mcp) = session_in(&user, "full");
+    let launch = json!({"kind": "led", "title": "Another", "brief": "Do it."});
+    let launched = mcp.call("agent_launch", launch);
+    assert!(!launched.error, "{}", launched.text);
+    let agents = store(&user).agents().unwrap();
+    let led = agents.iter().find(|led| led.id != leader).unwrap();
+    let led = led.id.clone();
+    idle(&user, &led);
+    idle(&user, &leader);
+    let_go(&user, &led);
+    let hangs = goes_away(&user);
+
+    made_to_wait(&user, &led, "again");
+
+    let told = || {
+        user.received_requests("session/prompt")
+            .iter()
+            .filter(|request| {
+                let said = request["params"]["prompt"].to_string();
+                said.contains("cannot work: its folder does not answer")
+            })
+            .count()
+    };
+    eventually("its leader told", || told() == 1);
+    made_to_wait(&user, &led, "and more");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(told(), 1);
+    answers_again(&hangs);
+}
+
+#[test]
+fn a_pipe_nobody_writes_is_said_by_its_name_and_its_folder_goes_on() {
+    let user = user();
+    let folder = app(&user);
+    let secrets = folder.join(".env");
+    let task = json!({"project": "app", "name": "hello", "line": "echo hello"});
+    user.call("task.add", task).unwrap();
+    never_answers(&secrets);
+    let run = json!({"project": "app", "name": "hello"});
+
+    let why = refused(&user, "task.run", run.clone());
+
+    assert!(why.contains(".env is a pipe"), "{why}");
+    // The folder answers: a session starts there at once.
+    let start = json!({"project": "app", "message": "hello"});
+    user.call("agent.start", start).unwrap();
+    // A file in its place is read at once too, whatever waited for the pipe.
+    std::fs::remove_file(&secrets).unwrap();
+    std::fs::write(&secrets, "TOKEN=hunter2-hunter2\n").unwrap();
+    user.call("task.run", run).unwrap();
 }

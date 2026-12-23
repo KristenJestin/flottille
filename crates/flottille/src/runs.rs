@@ -945,7 +945,7 @@ pub async fn run(
         true => unrecursed(&pushed_words),
         false => pushed_words,
     };
-    let secret_values = match place.aside(Place::secret_values).await {
+    let secret_values = match place.secrets().await {
         Ok(values) => values,
         Err(why) => return Outcome::Failed(why),
     };
@@ -1122,7 +1122,7 @@ pub async fn run_for_user(
     let read = place.aside(move |place| {
         let (repository, base) = place.base_for(asked.as_deref(), Folder::Task)?;
         let folder = place.resolve(base, ".");
-        Ok::<_, String>((repository.to_owned(), folder, place.secret_values()))
+        Ok::<_, String>((repository.to_owned(), folder, place.read_secrets()?))
     });
     let (repository, folder, secret_values) = read.await??;
     let env = environment(daemon, &place, &repository)?;
@@ -1168,8 +1168,8 @@ pub async fn run_for_user(
     };
     crate::git::held::answers(&run.folder).await?;
     // The task is run as the user sees it.
-    let now = projects::load_project(daemon, &project.name).map_err(|failure| failure.message)?;
-    if now.tasks.get(name) != Some(task) || now.folder != project.folder {
+    let now = projects::load_project(daemon, &project.name);
+    if now.is_ok_and(|now| now.tasks.get(name) != Some(task) || now.folder != project.folder) {
         return Err(format!(
             "task {name} changed while its folder was read: run it again"
         ));
@@ -1393,9 +1393,9 @@ pub async fn run_line_for_user(
 async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> Result<Run, String> {
     let place = read.place;
     let (at, of) = (read.folder.clone(), place.clone());
-    let looked = move || (of.at(&at), of.secret_values());
+    let looked = move || of.read_secrets().map(|values| (of.at(&at), values));
     let looked = crate::git::held::read_in(&read.folder, crate::git::Class::Read, looked);
-    let (folder, secret_values) = looked.await?;
+    let (folder, secret_values) = looked.await??;
     let mut env = own_environment(&place, ".")?;
     copy_settings(&daemon.paths.data, &folder, &mut env).await;
     let id = new_id().map_err(|error| error.to_string())?;
@@ -1927,9 +1927,13 @@ fn start(
     full: bool,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
-    // Removed while its folder was read. A service, and a bot's own place, are of no project.
-    if !run.project.is_empty() {
-        projects::load_project(daemon, &run.project).map_err(|gone| gone.message)?;
+    // Removed while its folder was read: a file that cannot be used for now is a project still. A
+    // service, and a bot's own place, are of no project.
+    if !run.project.is_empty()
+        && let Err(gone) = projects::load_project(daemon, &run.project)
+        && gone.code == "not-found"
+    {
+        return Err(gone.message);
     }
     // What came before took its time (the judge, the checks, the services): its agent may have
     // been stopped meanwhile, its runs with it, or the removal of its workspace have begun. A line
@@ -3120,7 +3124,7 @@ async fn restart(
         true => own_environment(&place, &repository)?,
         false => environment(daemon, &place, &repository)?,
     };
-    let secret_values = place.aside(Place::secret_values).await?;
+    let secret_values = place.secrets().await?;
     let Readied {
         url,
         url_error,
@@ -4091,19 +4095,6 @@ pub(crate) fn service_address(service: &flottille_core::service::Service) -> Opt
     }
 }
 
-/// The values of the secret files at the top of `folder`.
-fn folder_secrets(folder: &Path) -> Vec<String> {
-    let mut values = Vec::new();
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.file_name().to_str().is_some_and(secrets::secret_file)
-            && let Ok(text) = std::fs::read_to_string(entry.path())
-        {
-            values.extend(secrets::file_values(&text));
-        }
-    }
-    values
-}
-
 pub(crate) async fn service_start(
     daemon: &Daemon,
     service: &flottille_core::service::Service,
@@ -4112,9 +4103,10 @@ pub(crate) async fn service_start(
     let words = split_line(&service.line)?;
     let of = folder.clone();
     let read = crate::git::held::read_in(&folder, crate::git::Class::Read, move || {
-        of.is_dir().then(|| folder_secrets(&of))
+        let secrets = || crate::place::read_secrets_of(&[of.as_path()]);
+        of.is_dir().then(secrets).transpose()
     });
-    let Some(secret_values) = read.await? else {
+    let Some(secret_values) = read.await?? else {
         return Err(format!("its folder {} is not a folder", folder.display()));
     };
     let mut env = variables::environment(std::env::vars_os(), &[]);

@@ -43,7 +43,11 @@ tasks, and must not overlap with them; between their awaits these still read Flo
 A handler of these is never moved off whole: the read is taken out of its step and played aside, and
 what it found is checked again before it is used. `workspace.*` read the folders of a workspace and
 of its project that way (`git::held::read_in`): one that does not answer within 30 s is refused, as
-git is there, the folder said, until it answers again. A walk of a folder is given as long as git's
+git is there, the folder said, until it answers again. It is asked again by one call a minute, while
+no more than 4 threads are stuck there, and at once when another mount is in its place (a network
+folder detached and mounted again answers, though the threads of the old mount never come back). A
+`.env` or an instruction file that is a pipe is waited for 15 s with no thread left behind, and is
+said by its name: its folder goes on. A walk of a folder is given as long as git's
 own (30 min), once the folder was seen to answer. A removal whose deletion outlasts that is
 answered so, and the workspace stays held until the thread that deletes it ends (`workspaces::Hold`).
 `agent.*`, `bot.*`, `approval.*`, `run.*`, `service.*`, `task.run` and `project.remove` do the same
@@ -55,7 +59,7 @@ One rule orders them: **what is read aside is read first; then everything is dec
 no wait left.** What was decided before a wait that cannot be avoided is decided again after it. A
 session is made of `agents::ready`, which reads and gives the project and the place as they are once
 it is read, then `agents::create`, which waits for nothing (its caller's end and mode are those of
-then). An allowed call is masked, then judged, then compared with what the user read, then played,
+then; for a caller of another machine, its launch or its bot's scope is looked at again). An allowed call is masked, then judged, then compared with what the user read, then played,
 and a `run` takes its task's line before it waits for its folder (`runs::request_of`). `runs::start`
 checks, spawns and records in one step. A restart asked to stop meanwhile does not start again.
 
