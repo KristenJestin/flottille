@@ -4805,7 +4805,7 @@ mod tests {
                     true
                 ),
                 ("delivery", "Read the guide.", true),
-                ("delivery", "What you remember:\n- the export is CSV", false),
+                ("delivery", "What you remember:\n- the export is CSV", true),
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),

@@ -81,8 +81,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   (`docs/design.md`, §10 and §11). Nothing else of the bot notifies: a turn that ends with text and
   no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
-  with, what woke it (a session's report, one of its agents', a task that does not move) and the messages
-  it sends to sessions. They are kept in its conversation's record, and its page hides them unless
+  with, what woke it (a session's report, one of its agents', a task that does not move), the memory it
+  was given and the messages it sends to sessions. They are kept in its conversation's record, and its page hides them unless
   **Show its work** is on (its "⋯", remembered per bot: `show_work`, `bot.set`). The user's own
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
 - **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
@@ -599,8 +599,9 @@ batch failed, and File now, which files every note waiting. It recalls from the 
 scope, the global memory and its own; its notes are not counted (#2123); its digest is
 built when it is made and again at each new session, and holds durable facts only: the user's preferences, its own memory
 whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
-memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
-and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
+memory's, never the records of events (`docs/memory.md`, "A bot's memory"). It is the bot's
+work: its page shows it, folded under `Its memory, as it was given`, with Show its work or in the
+stretch See its work unfolds, never between its messages. Its notebook is not memory. Removing the bot removes its own
 memory.
 
 ## Its compaction
@@ -963,16 +964,18 @@ what waits for it waits there; it comes back by itself with its machine.
   work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
   `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
   unfolds and folds away at once.
-- **Its work in one line** (#2124), with Show its work off: between two of its messages, a stretch
-  of its work is one quiet line, `Worked 2 min · woken by «Fix the login», which failed ›` (how
-  long since what woke it, to what it told next, else to its last row of work, never the user's
-  message that comes later; `Worked a moment` under a second; what woke it: one of its agents or
-  a session it leads, a watch's event, its timer, another session's message, a routine, a task
-  that does not move), and a
-  click unfolds that stretch alone in place, its chevron turning, and folds it again. A line
-  stands where something woke it: its work answering the user's own message, cards between, has
-  none. With Show its work on, the lines fold away and
-  every stretch is there.
+- **No line of its work stands between its messages** (#2325), with Show its work off: they follow
+  each other as in any chat, whatever woke it.
+- **Time separates its messages**, as people do: where at least 30 minutes passed since the message
+  before (its or the user's), or the day changed, a small quiet time stands between the two,
+  centred, alone: `09:12` today, `Yesterday 18:40`, `Monday 14:05` within the week,
+  `12 December 14:05` before, in the machine's own hour format (its locale's, `9:12 AM`). Two
+  messages close in time have the usual gap alone. The times stay with Show its work on.
+- **Its work is one gesture away**: a message it told has, beside its time and Copy (under the
+  pointer, or once the Tab key reaches it), **See its work**, which unfolds above it all it did
+  since the message before (its or the user's), what woke it read as with Show its work on, and
+  **Hide its work**, which folds it again. A message that nothing but its own `tell` led to offers
+  none. Work that led to no message is seen with Show its work only.
 - **Its page never opens empty** (#2334): while what is read and shown does not fill the height of
   the conversation and a little more, the page before is read by itself, one at a time, up to the
   start of the conversation. Pages that are all hidden work are passed over, away from the
