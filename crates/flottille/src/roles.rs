@@ -294,9 +294,8 @@ pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: 
     }
     let mut text = format!(
         "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\nYou work for no project: your own folder is \
-         {}. You act on the projects of your scope through the sessions you launch; a call of \
-         forge, tickets, workspace, routine or agent_launch names its project, unless \
-         your scope has only one.",
+         {}. You act on the projects of your scope through the sessions you launch; a call \
+         that acts in a project names it, unless your scope has only one.",
         BOT.template.trim_end(),
         folder.display()
     );
@@ -352,9 +351,36 @@ pub fn project_files(
     project_folder: &Path,
     repositories: &[(String, PathBuf, PathBuf)],
 ) -> Vec<File> {
-    let mut files = Vec::new();
     // Frozen in the agent's instructions, which its clients show: masked like anything else.
     let env = std::env::vars_os().collect();
+    files_found(project_folder, repositories)
+        .into_iter()
+        .map(|(heading, text)| File {
+            heading,
+            text: secrets::mask(&text, &env),
+        })
+        .collect()
+}
+
+/// The names of the instruction files a session of the project is given ([`project_files`]), by
+/// their path in the project, `repositories` being each `(path in the project, folder)`.
+pub fn rule_files(project_folder: &Path, repositories: &[(String, PathBuf)]) -> Vec<String> {
+    let repositories: Vec<_> = repositories
+        .iter()
+        .map(|(path, folder)| (path.clone(), folder.clone(), folder.clone()))
+        .collect();
+    files_found(project_folder, &repositories)
+        .into_iter()
+        .map(|(heading, _)| heading)
+        .collect()
+}
+
+/// The files of [`project_files`], by their path in the project, their text as it is.
+fn files_found(
+    project_folder: &Path,
+    repositories: &[(String, PathBuf, PathBuf)],
+) -> Vec<(String, String)> {
+    let mut files = Vec::new();
     let mut add = |prefix: &str, folders: &[&Path]| {
         for names in [
             ["CLAUDE.md", "AGENTS.md"],
@@ -369,10 +395,7 @@ pub fn project_files(
             if let Some((name, text)) = found
                 && !text.trim().is_empty()
             {
-                files.push(File {
-                    heading: format!("{prefix}{name}"),
-                    text: secrets::mask(&text, &env),
-                });
+                files.push((format!("{prefix}{name}"), text));
             }
         }
     };

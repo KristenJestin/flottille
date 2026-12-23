@@ -132,7 +132,8 @@ struct ProjectCall {
     by_ticket: Option<bool>,
     /// done: read again what is kept of the period.
     fresh: Option<bool>,
-    /// done, a bot's: one project of its scope.
+    /// done, a bot's: one project of its scope. That of `rules` is taken off before
+    /// (`bots::placed`).
     project: Option<String>,
 }
 
@@ -2292,6 +2293,9 @@ async fn performed(
                     let saved = projects::load_project(daemon, &name).map_err(refusal)?;
                     Ok(format!("Saved.\n{}", settings_text(&saved, &settings)))
                 }
+                "rules" if crate::project_rules::of_another(daemon, grant) => {
+                    Ok(crate::project_rules::said(daemon, grant, &project).text)
+                }
                 "rules" => Ok(rules_text(&project, &daemon.paths)),
                 "about" => {
                     let shown = crate::about::show(daemon).map_err(refusal)?;
@@ -3167,6 +3171,11 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
     }
     let done = ["project", "from", "to", "by", "by_ticket", "fresh"];
     match done.into_iter().find(|name| args.get(name).is_some()) {
+        Some("project") => Err(Outcome::Invalid(
+            "refused: the arguments do not fit project: only rules and done take `project`; see \
+             its input schema"
+                .into(),
+        )),
         Some(name) => Err(Outcome::Invalid(format!(
             "refused: the arguments do not fit project: only done takes `{name}`; see its input \
              schema"
