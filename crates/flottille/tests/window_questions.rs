@@ -3297,6 +3297,31 @@ fn an_answered_card_leaves_the_dock_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn answers_the_agent_never_read_say_so_once_its_session_ended(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, _, ask, cx) = two_answered(&user, cx);
+    until(&shell, cx, "the answers wait", |cx| {
+        settle(cx);
+        label(waits_of(ask), cx).as_deref() == Some(WAITS)
+    });
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    until(&shell, cx, "the answers at the end of it", |cx| {
+        settle(cx);
+        !has(format!("queued-ask-{ask}"), cx) && has(format!("ask-{ask}-answered-0-answer"), cx)
+    });
+    assert_eq!(
+        label(format!("ask-{ask}-answered-tag"), cx).as_deref(),
+        Some("not read")
+    );
+    assert_eq!(
+        label(format!("ask-{ask}-answered-0-answer"), cx).as_deref(),
+        Some("Postgres\nThe big one."),
+        "they stay as they were given"
+    );
+    at_rest(cx);
+}
+
+#[gpui_kit::test]
 fn its_state_is_said_once(cx: &mut TestAppContext) {
     let user = user();
     let (_, shell, _, ask, cx) = two_answered(&user, cx);
