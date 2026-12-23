@@ -773,6 +773,26 @@ fn an_agent_never_passes_a_grant_sets_what_runs_on_its_own_nor_reaches_another_p
             "project",
             json!({"action": "set_settings", "project": "other", "tracker": null}),
         ),
+        (
+            "project",
+            json!({"action": "set_settings", "from": "2026-12-14", "tracker": null}),
+        ),
+        (
+            "project",
+            json!({"action": "set_settings", "to": "2026-12-20", "tracker": null}),
+        ),
+        (
+            "project",
+            json!({"action": "set_settings", "by": "me", "tracker": null}),
+        ),
+        (
+            "project",
+            json!({"action": "set_settings", "by_ticket": true, "tracker": null}),
+        ),
+        (
+            "project",
+            json!({"action": "set_settings", "fresh": true, "tracker": null}),
+        ),
     ] {
         let said = refused(mcp.call(tool, args.clone()));
         assert!(said.contains("the arguments do not fit"), "{args}: {said}");
