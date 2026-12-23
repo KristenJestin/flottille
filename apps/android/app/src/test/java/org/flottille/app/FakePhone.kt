@@ -253,6 +253,10 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         askAnswers += AskAnswered(machine, agent, asked, replies)
     }
 
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) = refuse("reply")
+
+    override suspend fun readNotice(machine: String, notification: Long) = refuse("readNotice")
+
     override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) {
         refuse("answer")
         allowed += Triple(machine, number, allow)

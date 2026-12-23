@@ -134,15 +134,32 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             store.unread_notifications()?,
         ))
     })?;
+    // The bots' names, masked once for all their messages.
+    let bots: std::collections::HashMap<String, String> =
+        match rows.iter().any(|row| row.kind == "told") {
+            true => (daemon.read(|store| store.bots())?.into_iter())
+                .map(|bot| (bot.id, crate::rings::masked(&bot.name)))
+                .collect(),
+            false => Default::default(),
+        };
     let mut rows: Vec<Value> = rows
         .iter()
         .map(|row| {
             let mut said = json!(row);
+            if row.resolved {
+                return said;
+            }
             // What an Allow given from the row is to, while its request waits.
-            if let Some(number) = row.request.filter(|_| !row.resolved)
+            if let Some(number) = row.request
                 && let Ok(Some(request)) = daemon.read(|store| store.request(number))
             {
                 said["words"] = request.words().into();
+            }
+            let bot = row.session.as_ref().and_then(|id| bots.get(id));
+            let (offers, whole) = crate::rings::offered(daemon, row, bot.map(String::as_str));
+            said["offers"] = json!(offers);
+            if let Some(whole) = whole {
+                said["whole"] = whole.text.into();
             }
             said
         })
@@ -482,6 +499,7 @@ fn add_while(
     {
         return Ok(Vec::new());
     }
+    let excerpt: String = excerpt.into();
     let new = New {
         at: event.at,
         kind: kind.to_owned(),
@@ -490,7 +508,8 @@ fn add_while(
         project,
         workspace,
         title: title.into(),
-        excerpt: excerpt.into(),
+        // Reduced to its words, it may hold in one part a secret that marks cut in several.
+        excerpt: crate::rings::masked(&excerpt),
     };
     Ok(daemon
         .read(|store| {
@@ -614,10 +633,6 @@ fn note(
                 return Ok(Vec::new());
             };
             let questions = flottille_core::question::of(data);
-            let asked = questions
-                .first()
-                .map(|q| q.question.as_str())
-                .unwrap_or_default();
             add(
                 daemon,
                 event,
@@ -625,13 +640,8 @@ fn note(
                 format!("question:{id}:{}", event.seq),
                 Some(id.as_str()),
                 "Asks you a question",
-                // Its first line, as words: the options under it are the card's.
-                notification::message(
-                    asked
-                        .lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or_default(),
-                ),
+                // Its first line, as words: the rest and the options under it are the card's.
+                notification::asks(&questions),
             )?
         }
         // An answer taken back before it was read: its question waits again.

@@ -428,6 +428,15 @@ data class Notice(
     val request: Long = 0,
     /** The words of the request as it was told: what Allow is to; empty when they are not known. */
     val words: String = "",
+    /** What the runner says may be answered from it: [choices] are a question's, a button each. */
+    val allows: Boolean = false,
+    val denies: Boolean = false,
+    val choices: List<String> = emptyList(),
+    /** The button of the field the user writes in, none when empty, and what the field says while it is. */
+    val written: String = "",
+    val placeholder: String = "",
+    /** The question of [session] they answer; 0 for a bot's message, which they are sent back to. */
+    val question: Long = 0,
 )
 
 /** A notice the runner dismissed: answered or seen elsewhere. */
@@ -471,8 +480,9 @@ data class PhoneView(
 /**
  * Why the core could not do what it was asked: a sentence for the user. [gone] says that what was
  * answered is no longer waiting (decided already, or not on the machine): its card folds.
+ * [unanswered] says that no answer came: it may have been done.
  */
-class PhoneException(val why: String, val gone: Boolean = false) : Exception(why)
+class PhoneException(val why: String, val gone: Boolean = false, val unanswered: Boolean = false) : Exception(why)
 
 /**
  * The core as the screens see it (`docs/remote.md`, "The Android app"): the module's own types, never
@@ -539,6 +549,12 @@ interface Phone {
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
+
+    /** A message to the bot [bot] written in a notification, sent again under the same [delivery] when no answer comes. */
+    suspend fun reply(machine: String, bot: String, text: String, delivery: String)
+
+    /** The notification of [machine] is read: the user answered it from the phone's. */
+    suspend fun readNotice(machine: String, notification: Long)
 
     /** Allow ([allow]) or Deny for the request [number] of [machine]; an Allow from a card is to its [words]. */
     suspend fun answer(machine: String, number: Long, allow: Boolean, words: String? = null)

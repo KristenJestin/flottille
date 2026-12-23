@@ -8462,6 +8462,9 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
                 .and_then(|seq| seq.parse().ok()),
             false => None,
         },
+        question: source
+            .strip_prefix("question:")
+            .and_then(|of| of.rsplit(':').next()?.parse().ok()),
     })
 }
 

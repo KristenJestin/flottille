@@ -177,6 +177,44 @@ fn the_toast_of_a_request_too_long_to_read_whole_offers_deny_and_open_only(
 }
 
 #[gpui_kit::test]
+fn the_toast_of_a_question_has_a_button_for_each_choice_which_answers_it(cx: &mut TestAppContext) {
+    let user = user();
+    let Some(_bus) = Bus::start(&user) else {
+        return;
+    };
+    user.fake_script(json!({"turns": [
+        {"when": "choose", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [{"question": "Which branch?",
+                "options": [{"label": "main"}, {"label": "dev"}]}]}}},
+            {"say": "Asked."}]}
+    ]}));
+    project(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the window says it is focused", |_| {
+        presence(&user)["focused"] == true
+    });
+    settle(cx);
+
+    let (lead, _) = session(&user, "choose");
+    until(&shell, cx, "the toast", |cx| has("toast-1-action-2", cx));
+    settle(cx);
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("main"));
+    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("dev"));
+    cx.update(|window, cx| window.click("toast-1-action-2", cx));
+
+    until(&shell, cx, "the question was answered", |_| {
+        let shown = user.call("agent.show", json!({"agent": lead})).unwrap();
+        let events = shown["events"].as_array().unwrap();
+        events.iter().any(|event| {
+            event["name"] == "agent.answered"
+                && event["data"]["answers"] == json!([{"choices": ["dev"]}])
+        })
+    });
+    until_folded(&shell, cx, "the toast left", |cx| !has("toast-1", cx));
+}
+
+#[gpui_kit::test]
 fn a_toast_opens_its_session_on_a_click(cx: &mut TestAppContext) {
     let user = user();
     let Some(_bus) = Bus::start(&user) else {

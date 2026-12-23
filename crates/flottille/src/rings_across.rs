@@ -29,7 +29,7 @@ use tokio::time::Instant;
 use crate::daemon::Daemon;
 use crate::link::Remote;
 use crate::presence::{self, At};
-use crate::rings::{self, Stage, Toasted};
+use crate::rings::{self, NotDone, Stage, Toasted};
 use crate::system_notifications::{ANSWER_WITHIN, Hears};
 
 /// How long another machine has to take a word of a notification: its desktop's two calls.
@@ -656,6 +656,14 @@ async fn shown(daemon: &Arc<Daemon>, from: PublicKey, says: &RingSays) -> bool {
 /// The user answered a notification of this machine on another's desktop: done as from this one's,
 /// and only what it offered, of one that machine was told of and that is not over.
 async fn acted(daemon: &Arc<Daemon>, peer: PublicKey, act: RingAct) -> Result<(), String> {
+    // Words said again, no answer having come of the first time, which were taken then: the
+    // notification they answered is over since.
+    if let (RingAction::Write(_), Some(delivery)) = (&act.action, &act.delivery)
+        && delivery.starts_with("user-")
+        && matches!(daemon.read(|store| store.delivery(delivery)), Ok(Some(_)))
+    {
+        return Ok(());
+    }
     let sent = |(id, stage): &(u64, Stage)| {
         *id == act.notification && matches!(stage, Stage::Sent | Stage::Taken)
     };
@@ -665,38 +673,53 @@ async fn acted(daemon: &Arc<Daemon>, peer: PublicKey, act: RingAct) -> Result<()
     let rows = daemon
         .read(|store| store.notifications_of(&[act.notification]))
         .map_err(|error| error.to_string())?;
-    let number = rows
-        .first()
-        .and_then(|(_, source)| rings::request_of(source))
-        .ok_or_else(|| "the notification is of no request".to_owned())?;
-    if act.action == RingAction::Allow
-        && (act.words.is_none() || rings::whole_of(daemon, number).is_none())
-    {
-        return Err("it is allowed from its card only, which says it whole".to_owned());
+    let (row, source) = rows.first().ok_or("the notification is gone")?;
+    let offers = rings::says_of(daemon, row, source).offers;
+    match &act.action {
+        RingAction::Allow if act.words.is_none() || !offers.allow => {
+            return Err("it is allowed from its card only, which says it whole".to_owned());
+        }
+        RingAction::Choose(choice) if !offers.choices.contains(choice) => {
+            return Err("it is no choice the notification offers".to_owned());
+        }
+        RingAction::Write(_) if offers.written.is_none() => {
+            return Err("the notification takes no written answer".to_owned());
+        }
+        _ => {}
     }
-    rings::answer(daemon, number, act.action, act.words).await
+    rings::answer(daemon, act).await
 }
 
 /// The user's answer, given on this machine's desktop, to a notification of the machine of `from`.
+/// Words to a bot no answer came of are sent once more, and taken once (`RingAct::delivery`).
 pub(crate) async fn act(
     daemon: &Arc<Daemon>,
     from: PublicKey,
-    notification: u64,
-    action: RingAction,
-    words: Option<String>,
-) -> Result<(), String> {
-    let remote = remote_of(daemon).ok_or_else(|| "remote is off".to_owned())?;
-    let link = remote.link_of(&from)?;
-    let act = Ring::Act(RingAct {
-        notification,
-        action,
-        words,
-    });
-    match send_within(&remote, &link, act).await {
+    act: RingAct,
+) -> Result<(), NotDone> {
+    let not = act_once(daemon, from, act.clone()).await;
+    match not {
+        Err(NotDone { unsure: true, .. }) if matches!(act.action, RingAction::Write(_)) => {
+            // Refused now, the first may have been taken all the same.
+            act_once(daemon, from, act).await.or(not)
+        }
+        not => not,
+    }
+}
+
+async fn act_once(daemon: &Arc<Daemon>, from: PublicKey, act: RingAct) -> Result<(), NotDone> {
+    let not = |why: String, unsure: bool| NotDone { why, unsure };
+    let remote = remote_of(daemon).ok_or_else(|| not("remote is off".to_owned(), false))?;
+    let link = remote.link_of(&from).map_err(|why| not(why, false))?;
+    match send_within(&remote, &link, Ring::Act(act)).await {
         Some(Ok(_)) => Ok(()),
-        Some(Err(LinkError::Declined { reason, .. })) => Err(reason),
-        Some(Err(error)) => Err(error.to_string()),
-        None => Err(format!("{} does not answer", name_of(daemon, &from))),
+        Some(Err(LinkError::Declined { reason, .. })) => Err(not(reason, false)),
+        Some(Err(error @ LinkError::Closed(_))) => Err(not(error.to_string(), true)),
+        Some(Err(error)) => Err(not(error.to_string(), false)),
+        None => {
+            let why = format!("{} does not answer", name_of(daemon, &from));
+            Err(not(why, true))
+        }
     }
 }
 

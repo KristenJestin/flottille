@@ -3682,6 +3682,8 @@ async fn a_request_notice_is_in_the_view_with_the_request_to_answer() {
     // The request of the session's tree that waits: what Allow and Deny answer, and the words
     // Allow is to.
     assert_eq!((notice.request, notice.words.as_str()), (7, "a1b2"));
+    // A runner of before does not say what it offers: both, as it was.
+    assert!(notice.allows && notice.denies && notice.choices.is_empty());
     // The row was read from the runner, after the one before it.
     let listed = place.runner.taken("notifications.list");
     assert_eq!(
@@ -5582,6 +5584,82 @@ async fn a_notice_for_a_bot_s_question_carries_its_kind_and_ids_only() {
     // Its words are read from the bot's machine, and its session is the bot whose page it opens.
     assert_eq!(notice.title, "Ada asks you");
     assert!(view.bots.iter().any(|bot| bot.bot == notice.session));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_offers_what_the_runner_says_and_nothing_more() {
+    let place = Place::new().await;
+    let row = |id: u64, kind: &str, more: Value| {
+        let mut row = json!({"id": id, "at": 1, "kind": kind, "session": "b1", "project": null,
+            "workspace": null, "title": "Title", "excerpt": "Run make", "read_at": null,
+            "resolved": false});
+        for (key, value) in more.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    place.runner.answer(
+        "notifications.list",
+        json!({"notifications": [
+            row(4, "question", json!({"question": 31, "offers": {"choices": ["main", "dev"],
+                "written": {"label": "Answer", "placeholder": "Your answer"}}})),
+            row(5, "told", json!({"offers": {"written": {"label": "Reply",
+                "placeholder": "Message Ada"}}})),
+            row(6, "request", json!({"request": 7, "offers": {"deny": true}})),
+            row(7, "request", json!({"request": 8, "whole": "Run make\nit runs a command",
+                "offers": {"allow": true, "deny": true}})),
+        ]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    for (kind, id) in [
+        ("question", 4),
+        ("report", 5),
+        ("request", 6),
+        ("request", 7),
+    ] {
+        place
+            .runner
+            .notify(json!({"kind": kind, "notification": id, "session": "b1"}))
+            .await;
+    }
+    let view = until(&phone, "the notices", |view| view.notices.len() == 4).await;
+    let notice = |id: u64| {
+        let found = view.notices.iter().find(|one| one.notification == id);
+        found.unwrap().clone()
+    };
+    let asked = notice(4);
+    assert_eq!((asked.question, asked.choices.len()), (31, 2));
+    let field = (asked.written.as_str(), asked.placeholder.as_str());
+    assert_eq!(field, ("Answer", "Your answer"));
+    let told = notice(5);
+    let field = (told.written.as_str(), told.placeholder.as_str());
+    assert_eq!((told.question, field), (0, ("Reply", "Message Ada")));
+    // Not said whole: no Allow.
+    assert!(!notice(6).allows && notice(6).denies);
+    // Said whole: what Allow is to is what the phone shows.
+    assert!(notice(7).allows);
+    assert_eq!(notice(7).excerpt, "Run make\nit runs a command");
+
+    // What is written back to a bot names its delivery, so that it is taken once.
+    place.runner.answer("bot.send", json!({}));
+    let (bot, text) = ("b1".to_owned(), "Now the export".to_owned());
+    phone
+        .reply("server".to_owned(), bot, text, "user-0a".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.send")[0]),
+        json!({"bot": "b1", "message": "Now the export", "delivery": "user-0a"})
+    );
+
+    // The one answered from the phone is read everywhere.
+    place
+        .runner
+        .answer("notifications.read", json!({"read": [5]}));
+    phone.read_notice("server".to_owned(), 5).await.unwrap();
+    let read = place.runner.taken("notifications.read");
+    assert_eq!(params_of(&read[0]), json!({"ids": [5]}));
     place.served.stop().await;
 }
 

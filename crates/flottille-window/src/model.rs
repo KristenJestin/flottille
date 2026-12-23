@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
+use flottille_protocol::offers::Offers;
 use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
@@ -1369,10 +1370,13 @@ pub struct Rang {
     pub session: Option<String>,
     pub title: String,
     pub excerpt: String,
-    /// The request's number, for a request: what Deny answers, and Allow when `whole` says it.
+    /// What the daemon says may be answered from it.
+    pub offers: Offers,
+    /// The request's number, for a request: what Deny and Allow answer.
     pub request: Option<u64>,
-    /// The call and why it was held, uncut, when the daemon can say them whole: Allow is offered
-    /// on it alone, what the user allows being what they read.
+    /// The question's number, for a question: what a choice answers.
+    pub question: Option<u64>,
+    /// The call and why it was held, uncut, when the daemon can say them whole.
     pub whole: Option<String>,
     /// What names the words of the request it says whole: what its Allow is to.
     pub words: Option<String>,
@@ -1416,7 +1420,9 @@ impl Rang {
                 data["kind"].as_str().unwrap_or_default(),
                 data["excerpt"].as_str().unwrap_or_default(),
             ),
+            offers: serde_json::from_value(data["offers"].clone()).unwrap_or_default(),
             request: data["request"].as_u64(),
+            question: data["question"].as_u64(),
             whole: data["whole"].as_str().map(str::to_owned),
             words: data["words"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,

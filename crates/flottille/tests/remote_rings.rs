@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::desktop::{self, Bus, Notifications, Notified, Window};
 use common::mcp::{Mcp, server_of};
+use flottille_link::RingAction;
 use serde_json::{Value, json};
 
 /// A machine with a desktop: its notification server, and the sounds it played.
@@ -26,7 +27,7 @@ struct Screen {
 impl Screen {
     fn of(user: &User) -> Option<Screen> {
         let bus = Bus::start(user)?;
-        let desktop = Notifications::start(&bus, &["actions", "body"]);
+        let desktop = Notifications::start(&bus, &["actions", "body", "inline-reply"]);
         let played = desktop::with_fake_audio(user);
         Some(Screen {
             _bus: bus,
@@ -62,6 +63,14 @@ fn desk_on(pc: User) -> Option<Desk> {
     server.fake_script(json!({"turns": [
         {"when": "status", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which branch?"}}},
+            {"say": "Asked."}]},
+        {"when": "choose", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [{"question": "Which one?",
+                "options": [{"label": "main"}, {"label": "dev"}]}]}}},
+            {"say": "Asked."}]},
+        {"when": "leak", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question":
+                "Use ghp_0123**456789abcdefghijklmnopqrstuvwxyz01** now?"}}},
             {"say": "Asked."}]},
         {"when": "again", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Merged."}}},
@@ -236,6 +245,45 @@ fn an_answer_from_that_notification_reaches_the_bot() {
         state_of(&desk, &bot, number) == "denied"
     });
     desk.at_pc.desktop.wait_closed(asked.id);
+}
+
+/// What the user answered the questions of the agent `id` of the server.
+fn answers(desk: &Desk, id: &str) -> Vec<Value> {
+    let shown = desk.server.user.call("agent.show", json!({"agent": id}));
+    (shown.unwrap()["events"].as_array().unwrap().iter())
+        .filter(|event| event["name"] == "agent.answered" && event["data"]["answers"].is_array())
+        .map(|event| event["data"]["answers"].clone())
+        .collect()
+}
+
+#[test]
+fn a_choice_and_a_reply_from_that_notification_reach_the_bot() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let _window = at_the_pc(&desk);
+
+    send(&desk, &bot, "choose");
+    let asked = desk.at_pc.desktop.wait_for(1)[0].clone();
+    assert_eq!(asked.buttons(), ["main", "dev", "Answer"], "{asked:?}");
+    assert_eq!(asked.hint("x-flottille-machine"), Some("server"));
+    assert_eq!(asked.hint("x-flottille-bot"), Some(bot.as_str()));
+    assert_eq!(asked.hint("x-flottille-expression"), Some("asking"));
+    desk.at_pc.desktop.invoke(asked.id, asked.key_of("dev"));
+    eventually("the choice", || {
+        answers(&desk, &bot) == [json!([{"choices": ["dev"]}])]
+    });
+    desk.at_pc.desktop.wait_closed(asked.id);
+
+    send(&desk, &bot, "again");
+    let told = desk.at_pc.desktop.wait_for(2)[1].clone();
+    assert_eq!(told.buttons(), ["Reply"], "{told:?}");
+    desk.at_pc.desktop.reply(told.id, "Now the export");
+    eventually("the message", || {
+        let prompts = desk.server.user.received_requests("session/prompt");
+        (prompts.iter()).any(|prompt| prompt.to_string().contains("Now the export"))
+    });
 }
 
 #[test]
@@ -701,9 +749,8 @@ fn a_window_that_says_its_focus_again_and_again_is_no_sign_of_the_user() {
     let mut left = Window::open(&desk.server.user, false, None);
     left.tell(true, None);
     desk.server.wait_for("pc", "online");
-    a_moment();
-    let status = desk.server.user.call("notifications.status", json!({}));
-    assert_eq!(status.unwrap()["at"], "pc");
+    // The pc says where the user is once it is linked again, maybe at its second word.
+    known(&desk, "pc");
 }
 
 /// The desk with no notification server on the server, as a machine with no screen.
@@ -959,8 +1006,8 @@ fn a_clock_an_hour_ahead_says_nothing_of_where_the_user_is() {
 struct Speaking {
     runtime: tokio::runtime::Runtime,
     link: flottille_link::Link,
-    /// The numbers of the notifications the server told it.
-    told: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    /// The notifications the server told it.
+    told: std::sync::Arc<std::sync::Mutex<Vec<flottille_link::RingSays>>>,
 }
 
 impl Speaking {
@@ -983,7 +1030,7 @@ impl Speaking {
             while let Some(received) = hears.next().await {
                 if let Message::Machine(MachineMessage::Ring(Ring::Show(says))) = received.message()
                 {
-                    kept.lock().unwrap().push(says.notification);
+                    kept.lock().unwrap().push((**says).clone());
                 }
                 received.answer(Ok(json!({"taken": true})));
             }
@@ -996,25 +1043,120 @@ impl Speaking {
     }
 
     fn act(&self, notification: u64, allow: bool, words: Option<&str>) -> Result<Value, String> {
-        use flottille_link::{MachineMessage, Message, Ring, RingAct, RingAction};
-        let act = Ring::Act(RingAct {
+        let action = match allow {
+            true => RingAction::Allow,
+            false => RingAction::Deny,
+        };
+        self.does(notification, action, words)
+    }
+
+    fn does(
+        &self,
+        notification: u64,
+        action: RingAction,
+        words: Option<&str>,
+    ) -> Result<Value, String> {
+        self.sends(flottille_link::RingAct {
             notification,
-            action: match allow {
-                true => RingAction::Allow,
-                false => RingAction::Deny,
-            },
+            action,
             words: words.map(str::to_owned),
-        });
+            delivery: None,
+        })
+    }
+
+    fn sends(&self, act: flottille_link::RingAct) -> Result<Value, String> {
+        use flottille_link::{MachineMessage, Message, Ring};
+        let act = Ring::Act(act);
         let message = Message::Machine(MachineMessage::Ring(act));
         let answered = self.runtime.block_on(self.link.send(&message));
         answered.map_err(|error| error.to_string())
     }
 
-    fn wait_told(&self, id: u64) {
-        eventually("the server told it", || {
-            self.told.lock().unwrap().contains(&id)
+    /// The user is at the pc from now on.
+    fn is_there(&self, desk: &Desk) {
+        use flottille_link::{MachineMessage, Message, Ring, RingHere};
+        let here = Ring::Here(RingHere {
+            age_ms: 0,
+            focused: false,
         });
+        let here = Message::Machine(MachineMessage::Ring(here));
+        self.runtime.block_on(self.link.send(&here)).unwrap();
+        known(desk, "pc");
     }
+
+    fn wait_told(&self, id: u64) -> flottille_link::RingSays {
+        let told = || {
+            let told = self.told.lock().unwrap();
+            told.iter().find(|one| one.notification == id).cloned()
+        };
+        eventually("the server told it", || told().is_some());
+        told().unwrap()
+    }
+}
+
+/// The first row of the server's centre whose `field` is `value`.
+fn row_of(desk: &Desk, field: &str, value: Value) -> Value {
+    let rows = desk.server.user.call("notifications.list", json!({}));
+    let rows = rows.unwrap()["notifications"].as_array().unwrap().clone();
+    let found = rows.iter().find(|row| row[field] == value).cloned();
+    found.unwrap_or_else(|| panic!("no {field} {value}: {rows:?}"))
+}
+
+#[test]
+fn words_said_again_that_were_taken_are_answered_as_done_and_taken_once() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let speaking = Speaking::as_the_pc(&desk);
+    speaking.is_there(&desk);
+    send(&desk, &bot, "again");
+    let id = row_of(&desk, "kind", json!("told"))["id"].as_u64().unwrap();
+    speaking.wait_told(id);
+
+    let reply = flottille_link::RingAct {
+        notification: id,
+        action: RingAction::Write("Now the export".to_owned()),
+        words: None,
+        delivery: Some("user-0a1b2c".to_owned()),
+    };
+    speaking.sends(reply.clone()).unwrap();
+    // Taken, it read the message it answers, which leaves this screen.
+    let row = row_of(&desk, "id", json!(id));
+    assert!(row["read_at"].is_number(), "{row}");
+    a_moment();
+    speaking.sends(reply.clone()).unwrap();
+    let other = flottille_link::RingAct {
+        delivery: Some("user-0d".to_owned()),
+        ..reply
+    };
+    assert!(speaking.sends(other).is_err(), "it is over");
+
+    eventually("its turn", || state(&desk.server.user, &bot) == "idle");
+    let prompts = desk.server.user.received_requests("session/prompt");
+    let taken = prompts
+        .iter()
+        .filter(|prompt| prompt.to_string().contains("Now the export"));
+    assert_eq!(taken.count(), 1);
+}
+
+#[test]
+fn a_secret_that_marks_cut_in_parts_is_told_to_no_other_machine() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let speaking = Speaking::as_the_pc(&desk);
+    speaking.is_there(&desk);
+    send(&desk, &bot, "leak");
+    let id = row_of(&desk, "kind", json!("question"))["id"]
+        .as_u64()
+        .unwrap();
+    let says = speaking.wait_told(id);
+    let said = serde_json::to_string(&says).unwrap();
+    assert!(!said.contains("456789"), "{said}");
+    assert!(says.body.contains("[masked]"), "{said}");
+    assert_eq!((says.whole, says.offers), (None, Default::default()));
 }
 
 #[test]
@@ -1056,6 +1198,27 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
     speaking.wait_told(3);
     assert!(speaking.act(3, true, Some("0000")).is_err(), "not whole");
     assert_eq!(state_of(&desk, &root, 3), "pending");
+    // What it did not offer: a choice, words on a request.
+    for action in [
+        RingAction::Choose("Yes".to_owned()),
+        RingAction::Write("Yes".to_owned()),
+    ] {
+        assert!(speaking.does(3, action, None).is_err(), "not offered");
+    }
+    // Nor a choice a question has not, whose own is taken.
+    let bot = bot(&desk);
+    send(&desk, &bot, "choose");
+    let rows = desk.server.user.call("notifications.list", json!({}));
+    let rows = rows.unwrap()["notifications"].as_array().unwrap().clone();
+    let asked = rows.iter().find(|row| row["kind"] == "question").unwrap();
+    let asked = asked["id"].as_u64().unwrap();
+    speaking.wait_told(asked);
+    let choose = |label: &str| speaking.does(asked, RingAction::Choose(label.to_owned()), None);
+    let refused = choose("next").unwrap_err();
+    assert!(refused.contains("no choice"), "{refused}");
+    assert!(answers(&desk, &bot).is_empty());
+    choose("dev").unwrap();
+    assert_eq!(answers(&desk, &bot), [json!([{"choices": ["dev"]}])]);
 
     // A viewer answers nothing, a controller does.
     let role = |role| {

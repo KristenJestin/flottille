@@ -2504,9 +2504,9 @@ window is closed.
   and the session its page shows), on a connection it keeps open, so that a window that closes or
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
   "Notifications"), seen from this machine. **Window focused**: no system notification; the window
-  draws a toast of the kit at the corner, with the same title and text and, for a request,
-  **Deny** (quiet) and **Allow** (primary) when Allow is offered (below); a click opens the
-  session; it folds away after a few seconds unless hovered, and at once when the notification is
+  draws a toast of the kit at the corner, with the same title and text and the same buttons
+  (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
+  is written, is in the page: a click opens the session; it folds away after a few seconds unless hovered, and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
   for the session whose page is open: it is in sight, on whichever of the user's machines the
@@ -2548,34 +2548,65 @@ window is closed.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their
-  own. A bot's message is titled by the bot, its face (or its picture) as the notification's
-  picture where the server shows one, and says the start of the message in a line or two, cut at
+  own. What is of a bot has its face, with its expression at that moment (or its picture), as the
+  notification's picture where the server shows one. A bot's message is titled by the bot, and says the start of the message in a line or two, cut at
   a word with "…": its Markdown reduced to its words (no list marker, no code fence, the
   whitespace folded); no line of a place it does not have. Any other text an agent wrote (a
   question, a report, a routine's summary) is reduced to its words the same way, as the window
-  does (`notification::shown`); a request's call is said as it is. **Every body is plain words, to
-  every server**: no `<b>`, no `<i>`, since some servers say `body-markup` and draw the body as
-  plain text, and nothing in the protocol tells them apart. For the same reason, a server that
-  says `body-markup` is given escaped only what it would read as markup, a `<` that starts a tag
-  (`<b`, `</`, `<!`, `<?`) and an `&` that starts an entity (`&lt;`, `&#38;`); `R&D`, `a & b` and
-  `1 < 2` are sent as they are. To any other server nothing is escaped. The app name is Flottille,
+  does (`notification::shown`); a request's call is said as it is. **Bold and italics go to a
+  server that says `body-markup`**, as the standard has it: `<b>` and `<i>` for those of a bot's
+  message, a question and a report, and the rest escaped (`&amp;`, `&lt;`, `&gt;`). Any other
+  server is given plain words, nothing escaped, and never a mark of Markdown (`**`). A server that
+  says it and draws the tags as text is that server's to correct (#2323). The app name is Flottille,
   its icon and its launcher entry those of `docs/releases.md`, "The launcher entry".
-- **Actions**, where the server supports them (the `actions` capability): a request has Deny,
-  answered as the window would, through the gate's methods; every notification's default action
-  opens its session or its bot's page (`flottille open <id>`: the open window comes forward on
+- **What it is, in hints**, for a program that reads them (a server ignores those it does not
+  know). Words and numbers only, nothing the body does not say; the rest is read from
+  `flottille … --json`:
+
+  | Hint | Type | Says |
+  |---|---|---|
+  | `x-flottille-kind` | text | `message` (a bot's), else the kind of the notification centre: `request`, `question`, `report`, `failure`… (`notifications.list`) |
+  | `x-flottille-session` | text | the id of the session, or of the bot |
+  | `x-flottille-bot` | text | the bot's id, when it is a bot's |
+  | `x-flottille-machine` | text | the machine it comes from, when it is another; the numbers below are that machine's |
+  | `x-flottille-request` | number (`t`) | the request (`approvals --json`, `number`) |
+  | `x-flottille-question` | number (`t`) | the question (`agent tree --json`, `questions[].seq`) |
+  | `x-flottille-message` | number (`t`) | the event a bot's message is |
+  | `x-flottille-expression` | text | the expression of the bot's face then (`bot list --json`, `expression`) |
+  | `category` | text | the standard's: `im.received` for a bot's message |
+- **What is offered beside Open is decided once**, by the daemon of the machine it comes from
+  (`offers`, `docs/protocol.md`, `notifications.list`), and every client draws it as it is: the
+  desktop's server, the window's toast, the phone, any other program. A request: Deny, and Allow
+  (below). **A question** asked alone, with one choice to make, at most four and none longer than
+  24 characters: a button for each, and a written answer; one without choices, a written answer.
+  **Only when the notification says it whole**, by the rule of Allow: the question, then a line
+  `label: description` for each choice that has one, 720 characters at most, nothing masked and
+  nothing lost with its Markdown (a link's address, words struck through, a ticked box). One that
+  does not fit, several at once, or one with a choice named as a button of Flottille's
+  (`Open`) is only opened. What is cut ends with "…", whatever it is of. **A bot's message**: a reply, which is
+  a message sent to it as from its composer, and reads it. An answer goes through `agent.answer`,
+  a reply through `bot.send`, as the window's, and is never in a log.
+- **Actions**, where the server supports them (the `actions` capability): a button for each
+  answer offered, done as the window would, through the same methods, on the machine it comes from.
+  The user's own words are taken where the server says `inline-reply` (the action `inline-reply`,
+  the signal `NotificationReplied`, the hint `x-kde-reply-placeholder-text`). Every notification's
+  default action opens its session or its bot's page (`flottille open <id>`: the open window comes forward on
   it, or the window starts there), in the window of the machine it is clicked on. **Allow only on what is read whole**: what the user allows is what they
   read, so Allow is offered, on the desktop and in the toast, only when the notification says the
   whole call and every reason the gate held it for, uncut: a run line, a read of a path or of a
   URL, with no other argument, one line of at most 120 characters, at most three reasons (the
   judge's sentence among them) of at most 200 characters each, nothing masked or cut in what is
   shown. A write (whose content is not shown), a connection's call, an action said in words, a
-  base or forwarded request get Deny and Open only; the window's card says the rest. Nor is Allow
-  offered on the desktop where a confined command may reach the session bus (no private mount
+  base or forwarded request get Deny and Open only; the window's card says the rest. Nor is Allow,
+  a choice or a written answer offered on the desktop where a confined command may reach the session bus (no private mount
   namespace, or the bus found at the start replaced: `docs/vault.md`, "The gaps"). Only what a
   notification offered is done, and only when the server that showed it says it: a server that
   takes the name later numbers its own from 1 again, and a program that only says the signal is
-  not heard. An answer the daemon refuses (decided meanwhile) is said in its log and in a
-  notification of its own. Every call on the bus is given 5 seconds: a bus or a server that hangs
+  not heard. An answer the daemon refuses (decided or answered meanwhile, its machine off) is said in its log and in a
+  notification of its own, with what the user had written (500 characters at most, never in the
+  log), whose click opens the page. When another machine answered nothing, it says that the answer
+  may not have been taken; words to a bot are first sent once more, under the same delivery, which
+  is taken once. Every call on the bus is given 5 seconds: a bus or a server that hangs
   holds nothing up.
 - **Withdrawn when resolved.** A notification answered or read elsewhere (`notifications.changed`)
   has its desktop notification closed (`CloseNotification`), on whichever machines show it; one desktop notification stands for

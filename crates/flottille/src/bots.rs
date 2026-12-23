@@ -282,6 +282,11 @@ fn shown_as(bot: &Bot, state: BotState, expression: &'static str) -> Value {
     shown
 }
 
+/// What the face of the bot `id` of this machine shows now (`expression` of a bot).
+pub fn expression(daemon: &Daemon, id: &str) -> &'static str {
+    expressions(daemon, &[id.to_owned()])[0].1
+}
+
 /// Each bot of this machine with what its face shows now (`expression` of a bot).
 pub fn faces(daemon: &Daemon) -> Vec<(String, &'static str)> {
     let ids: Vec<String> = daemon

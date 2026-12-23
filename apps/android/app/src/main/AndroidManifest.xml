@@ -74,7 +74,7 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="The connection to the user's own hub, which tells the phone when their agents need them" />
         </service>
-        <!-- Allow and Deny from a notification: only the app's own PendingIntents reach it. -->
+        <!-- An answer from a notification: only the app's own PendingIntents reach it. -->
         <receiver
             android:name=".AnswerReceiver"
             android:exported="false" />

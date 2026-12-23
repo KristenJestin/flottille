@@ -842,7 +842,7 @@ fn a_refused_answer_from_the_notification_is_told() {
     );
     assert!(said.body.contains("already"), "{said:?}");
     assert!(
-        desktop::daemon_log(&desk.user).contains(&format!("request #{number}")),
+        desktop::daemon_log(&desk.user).contains(&format!("Request #{number}")),
         "{}",
         desktop::daemon_log(&desk.user)
     );
