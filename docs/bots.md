@@ -213,7 +213,8 @@ launch names a model or a provider.
   leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
   something that will end and wake it**.
   - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
-    another machine for it; the answer to its question, to a request held or to a vault ask; a task
+    another machine for it; the answer to its question, to a request held (here or on another
+    machine: `waiting for approval #12 on server`) or to a vault ask; a task
     of its running, for six hours at most; its agents and the sessions it leads that go on by this same rule.
   - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
     free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
@@ -226,7 +227,8 @@ launch names a model or a provider.
     once it is read. When what it followed ends without a word to it (the user cancels the
     subscription), it is reminded as any that waits for nothing. Nor is anything of a machine that
     left the user's, or that no longer runs agents; one that is off is still waited for.
-  - A notice queued for its next turn (its mode, its tools) wakes nobody, and is no wait.
+  - A notice queued for its next turn (its mode, its tools, that the user resumed it) wakes
+    nobody, and is no wait.
   - The bot reads it on the session's line of `sessions` (`waiting for #12: checks`), whatever
     machine runs it. The waits of a quiet session are looked at once a minute.
 - **It may be done and wait for the bot's own act** (a merge): it says so with its report,

@@ -130,7 +130,16 @@ fn agent(user: &User) -> (String, Mcp) {
 }
 
 fn setup() -> (User, String, Mcp) {
-    let user = User::with_fake_agent().with_fake_gh().with_fake_bkt();
+    setup_of(User::with_fake_agent())
+}
+
+/// [`setup`] on the test clock, which `test.advance` moves.
+fn clocked() -> (User, String, Mcp) {
+    setup_of(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"))
+}
+
+fn setup_of(user: User) -> (User, String, Mcp) {
+    let user = user.with_fake_gh().with_fake_bkt();
     fixture(&user);
     let (id, mcp) = agent(&user);
     (user, id, mcp)
@@ -209,6 +218,11 @@ fn completed(result: &str) -> Value {
 /// runs followed is stored as deliveries by the time it answers.
 fn a_round(user: &User) {
     user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+fn half_an_hour(user: &User) {
+    user.call("test.advance", json!({"ms": 30 * 60 * 1000}))
         .unwrap();
 }
 
@@ -411,7 +425,7 @@ fn unsubscribe_ends_the_following_of_a_run() {
 
 #[test]
 fn a_run_that_cannot_be_read_is_said_once() {
-    let (user, id, mcp) = setup();
+    let (user, id, mcp) = clocked();
     bkt_with_run(&user, running(), json!([]));
     started_run(&user, &id, &mcp, json!({}));
 
@@ -422,6 +436,9 @@ fn a_run_that_cannot_be_read_is_said_once() {
         .unwrap()
         .remove("43");
     user.bkt_script(script);
+    a_round(&user);
+    assert!(delivered(&user, &id).is_empty(), "a blip is no news");
+    half_an_hour(&user);
     a_round(&user);
     assert!(!delivered(&user, &id).is_empty(), "the failure said");
     a_round(&user);
@@ -634,7 +651,7 @@ fn unsubscribing_a_run_names_its_repository_when_the_project_has_several() {
 
 #[test]
 fn a_run_bkt_cannot_read_says_what_bkt_needs() {
-    let (user, id, mcp) = setup();
+    let (user, id, mcp) = clocked();
     bkt_with_run(&user, running(), json!([]));
     started_run(&user, &id, &mcp, json!({}));
 
@@ -642,6 +659,9 @@ fn a_run_bkt_cannot_read_says_what_bkt_needs() {
     let mut script = bkt_script();
     script["contexts"] = json!([{"name": "work", "host": "bitbucket.example.com", "active": true}]);
     user.bkt_script(script);
+    a_round(&user);
+    assert!(delivered(&user, &id).is_empty(), "a blip is no news");
+    half_an_hour(&user);
     a_round(&user);
 
     let all = delivered(&user, &id);

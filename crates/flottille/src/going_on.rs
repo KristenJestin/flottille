@@ -24,7 +24,8 @@ pub struct Wait {
     pub until: u64,
 }
 
-/// What `agent` asked and nobody answered yet: its requests held, its vault asks, its question.
+/// What `agent` asked and nobody answered yet: its requests held, here or on another machine, its
+/// vault asks, its question.
 /// The answer is delivered to it, whoever gives it. Not what it asked of its launcher unless
 /// `of_launcher`: seen from the launcher, that is the launcher's to do, and waits for nothing.
 pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool, asks: &Asks) -> Vec<String> {
@@ -35,6 +36,7 @@ pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool, asks: &Asks) -> 
         .filter(|request| of_launcher || request.held_by == approval::USER)
         .map(|request| format!("approval #{}", request.number))
         .collect();
+    waits.extend(crate::across::held_elsewhere(daemon, &agent.id));
     waits.extend(
         asks.get_or_init(|| daemon.read(crate::vault::open_asks).unwrap_or_default())
             .iter()

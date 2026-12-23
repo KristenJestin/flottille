@@ -992,6 +992,32 @@ fn a_followed_pull_request_that_can_no_longer_be_read_is_told_once_and_is_no_wai
 }
 
 #[test]
+fn a_followed_run_that_can_no_longer_be_read_is_told_after_the_same_thirty_minutes() {
+    let (user, _, mcp, session) = following(json!({"action": "follow_run", "run": 78}));
+
+    let told = || delivered(&user, &session, "subscription");
+    unreadable(&user, true);
+    user.call("test.advance", json!({"ms": 29 * 60 * 1000}))
+        .unwrap();
+    unreadable(&user, true);
+    settle();
+    assert!(told().is_empty(), "a blip is no news: {:?}", told());
+    assert!(row(&mcp, &session).contains("waiting for run 78"));
+    user.call("test.advance", json!({"ms": 60 * 1000})).unwrap();
+    unreadable(&user, true);
+    unreadable(&user, true);
+
+    eventually("the session told", || !told().is_empty());
+    assert_eq!(told().len(), 1, "{:?}", told());
+    assert!(told()[0].contains("It cannot be read now"), "{:?}", told());
+    assert!(!row(&mcp, &session).contains("waiting for"));
+
+    unreadable(&user, false);
+    assert!(row(&mcp, &session).contains("waiting for run 78"));
+    assert_eq!(told().len(), 1, "{:?}", told());
+}
+
+#[test]
 fn a_followed_pull_request_of_a_repository_no_longer_declared_is_told_once() {
     let user = User::with_fake_agent()
         .with_fake_gh()
