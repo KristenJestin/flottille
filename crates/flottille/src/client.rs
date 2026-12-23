@@ -383,6 +383,8 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
         // The daemon is this machine's own and drives no other: a shell that exported the
         // variable must not stop it from starting.
         .env_remove("FLOTTILLE_MACHINE")
+        // Started from a run, it is no server of that run's, to be ended when the run is stopped.
+        .env_remove(crate::children::MARKER)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
