@@ -405,7 +405,8 @@ answer names the words it answers: one given to the old card discards nothing.
 **A repository of its own** (a submodule, a library a build cloned: untracked, ignored by the project,
 linked by it, or beside the copies) is looked for in the folders, and read before it is called a loss
 (#2328). With nothing of its own, it goes with the rest and nothing is asked: every commit of its
-`HEAD`, its branches, its tags and its stash is on one of its remote-tracking refs, no file is changed
+`HEAD`, its branches, its tags and its stash, and each one `HEAD` or a branch was on (their logs: a
+commit left behind by `git submodule update` is there alone), is on one of its remote-tracking refs, no file is changed
 or staged, and none is there that it neither tracks nor ignores. Else what it holds is said as the
 project's own is, in the same list: `vendor/kit/ has commits on no remote (2 commits): …` (a card says
 `vendor/kit/ · 2 commits on no remote`, among what is lost for good: its branches go with it), and
@@ -415,15 +416,18 @@ said as one. A repository in such a repository is looked at the same way.
 
 Its settings may name a program, so no git runs under them. Git is given a git folder of Flottille's
 own, temporary, with its own settings and none of the user's, the repository's objects and its files;
-its refs, its index, its `shallow` and its `info/exclude` are read as data and laid there. No filter
+its refs, their logs, its index, its `shallow` and its `info/exclude` are read as data and laid there,
+and the addresses of its remotes are parsed from a copy of its settings. No filter
 runs either: a file that Git LFS or another filter converts reads as changed.
 
 What cannot be known stays a loss, whole (`vendor/kit/ is a repository of its own, which goes whole,
-its commits with it`): a repository with no remote-tracking ref, a bare one, a broken one, one whose
+its commits with it`): a repository with no remote-tracking ref, one with a remote that is in the
+workspace too or at a path that is not there, one in the middle of an operation (a rebase, a merge, a
+cherry-pick, a bisect: what it set aside is on no ref), a bare one, a broken one, one whose
 objects or git folder are elsewhere (`objects/info/alternates`), one other worktrees are made of, one
 whose refs are not files (`reftable`), one around the copies, at the workspace's own folder too
 (`./`), a submodule taken out of the files whose commits stay in the copy's git folder, and those not
-read within a minute, all together. A folder that cannot be read stops the removal, which names it.
+read within a minute, all together (2 seconds for the confirmation that ends a session). A folder that cannot be read stops the removal, which names it.
 Git refuses to remove a copy such a repository stands in: Flottille reads the copy and the
 repository again right before, then removes it with `--force`.
 

@@ -980,6 +980,124 @@ fn a_commit_made_in_a_nested_repository_is_named() {
 }
 
 #[test]
+fn a_commit_left_in_the_log_of_a_nested_repository_is_named() {
+    let (fixture, folder) = with_a_submodule();
+    let user = &fixture.user;
+    let kit = folder.join("vendor/kit");
+    user.git(&kit, &["commit", "--quiet", "--allow-empty", "-m", "mine"]);
+    let mine = short(user, &kit, "HEAD");
+    let update = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "update",
+    ];
+    user.git(&folder, &[&update[..], &["vendor/kit"]].concat());
+    assert_ne!(short(user, &kit, "HEAD"), mine);
+
+    let said = format!("vendor/kit/ has commits on no remote (1 commit): {mine} mine");
+    assert_eq!(lost(&fixture), [said]);
+
+    // One a branch alone was on.
+    user.git(&kit, &["reflog", "expire", "--expire=now", "HEAD"]);
+    user.git(&kit, &["branch", "side", &mine]);
+    user.git(&kit, &["branch", "--force", "side", "origin/main"]);
+    let said = format!("vendor/kit/ has commits on no remote (1 commit): {mine} mine");
+    assert_eq!(lost(&fixture), [said]);
+
+    // Deleted by git since, it is lost already.
+    let whole = user.git_output(&kit, &["rev-parse", &mine]);
+    let (folder, file) = whole.trim().split_at(2);
+    std::fs::remove_file(kit_objects(user, &kit).join(folder).join(file)).unwrap();
+    fixture.remove("login").unwrap();
+}
+
+/// Where the objects of the repository at `at` are.
+fn kit_objects(user: &User, at: &Path) -> PathBuf {
+    let git = user.git_output(at, &["rev-parse", "--absolute-git-dir"]);
+    Path::new(git.trim()).join("objects")
+}
+
+#[test]
+fn a_nested_repository_in_the_middle_of_an_operation_still_asks() {
+    let whole = [format!("cache/kit/ {NESTED}")];
+    let (fixture, _, kit) = with_an_ignored_clone(User::new());
+    let user = &fixture.user;
+    let head = user.git_output(&kit, &["rev-parse", "HEAD"]);
+    for operation in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        let file = kit.join(".git").join(operation);
+        std::fs::write(&file, &head).unwrap();
+        assert_eq!(lost(&fixture), whole, "{operation}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    // Stopped at an edit, with the work it set aside.
+    std::fs::write(kit.join("a.txt"), "mine\n").unwrap();
+    let editor = "sequence.editor=sed -i s/^pick/edit/";
+    let rebase = [
+        "-c",
+        editor,
+        "rebase",
+        "--quiet",
+        "-i",
+        "--autostash",
+        "HEAD~1",
+    ];
+    user.git(&kit, &rebase);
+    assert!(kit.join(".git/rebase-merge/autostash").exists());
+    assert_eq!(std::fs::read_to_string(kit.join("a.txt")).unwrap(), "a\n");
+
+    assert_eq!(lost(&fixture), whole);
+}
+
+#[test]
+fn a_nested_repository_whose_remote_goes_too_still_asks() {
+    let whole = [format!("cache/copy/ {NESTED}")];
+    let (fixture, folder, kit) = with_an_ignored_clone(User::new());
+    let user = &fixture.user;
+    user.git(
+        &folder,
+        &["clone", "--quiet", kit.to_str().unwrap(), "cache/copy"],
+    );
+    let copy = folder.join("cache/copy");
+    let gone = user.path("elsewhere/gone");
+    let at = |address: &str| {
+        user.git(&copy, &["remote", "set-url", "origin", address]);
+    };
+
+    // In the workspace, as each address says it, then nowhere.
+    assert_eq!(lost(&fixture), whole);
+    for address in [
+        "../kit",
+        &format!("file://{}", kit.display()),
+        gone.to_str().unwrap(),
+    ] {
+        at(address);
+        assert_eq!(lost(&fixture), whole, "{address}");
+    }
+    // Rewritten to it.
+    at("away:kit");
+    let rewritten = format!("url.{}/.insteadOf", folder.join("cache").display());
+    user.git(&copy, &["config", &rewritten, "away:"]);
+    assert_eq!(lost(&fixture), whole);
+    user.git(&copy, &["config", "--unset", &rewritten]);
+
+    // On another machine, or elsewhere on this one, it stays.
+    at("git@example.invalid:acme/kit.git");
+    let push = user.path("remotes/kit");
+    let push = [
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        push.to_str().unwrap(),
+    ];
+    user.git(&copy, &push);
+    fixture.remove("login").unwrap();
+}
+
+#[test]
 fn a_changed_file_of_a_nested_repository_is_named() {
     let (fixture, folder, kit) = with_an_ignored_clone(User::new());
     let user = &fixture.user;

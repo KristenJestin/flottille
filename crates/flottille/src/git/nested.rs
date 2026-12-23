@@ -81,10 +81,34 @@ pub fn left_in(modules: &Path, known: &HashSet<PathBuf>) -> Vec<String> {
 
 /// What the repository at `at`, whose git folder is `git`, holds that is nowhere else. `linked` is
 /// the commit the project linked there before the workspace was made, which is not its work. An
-/// error for anything that cannot be known, which says nothing of what it holds.
-pub async fn read(at: &Path, git: &Path, linked: Option<&str>) -> Result<Found, String> {
+/// error for anything that cannot be known, which says nothing of what it holds, and for a remote
+/// that goes too, being in one of `going`.
+pub async fn read(
+    at: &Path,
+    git: &Path,
+    linked: Option<&str>,
+    going: &[PathBuf],
+) -> Result<Found, String> {
     let of = (at.to_owned(), git.to_owned());
     let apart = read_in(at, Class::Work, move || lay(&of.0, &of.1)).await??;
+    let settings = apart.dir.path().join(SETTINGS);
+    let settings = settings.to_string_lossy();
+    // Its settings as text: a file named so is parsed, and applies to nothing.
+    let addresses = [
+        "config",
+        "--file",
+        settings.as_ref(),
+        "--no-includes",
+        "--null",
+        "--get-regexp",
+        r"^(remote\..*\.(url|pushurl)|url\..*\.(insteadof|pushinsteadof))$",
+    ];
+    let addresses = super::entries(&apart.run(MADE, &addresses, None).await?);
+    let (of, going) = (at.to_owned(), going.to_vec());
+    let safe = move || remotes_stay(&of, &addresses, &going);
+    if !read_in(at, Class::Read, safe).await? {
+        return Err(format!("{}: a remote of its own is not kept", at.display()));
+    }
 
     // An index made here from `HEAD`: every file is read, whatever the repository's own index says
     // is unchanged, and compared with what is committed.
@@ -142,19 +166,29 @@ pub async fn read(at: &Path, git: &Path, linked: Option<&str>) -> Result<Found, 
         );
     }
     // The commit a stash was made on may be on no branch any more.
-    let mut asked = lines(&refs.tips, "", "")
-        + &lines(&refs.stashes, "", "^1")
-        + &lines(&refs.remotes, "^", "");
+    let mut asked = lines(&refs.tips, "", "") + &lines(&refs.stashes, "", "^1");
+    let mut kept = lines(&refs.remotes, "^", "");
     if let Some(linked) = linked
         && apart
             .run(MADE, &["cat-file", "-e", linked], None)
             .await
             .is_ok()
     {
-        asked.push_str(&format!("^{linked}\n"));
+        kept.push_str(&format!("^{linked}\n"));
     }
+    asked.push_str(&kept);
     if !(refs.tips.is_empty() && refs.stashes.is_empty()) {
         let args = ["log", "--format=%h %s", "--stdin"];
+        commits.push(apart.run(MADE, &args, Some(asked)).await?);
+    }
+    // Those left behind, which only a log still names. Git may have deleted some since: the refs,
+    // of which none may be missing, were read above.
+    if !refs.logged.is_empty() {
+        let asked = lines(&refs.logged, "", "")
+            + &lines(&refs.tips, "^", "")
+            + &lines(&refs.stashes, "^", "")
+            + &kept;
+        let args = ["log", "--format=%h %s", "--ignore-missing", "--stdin"];
         commits.push(apart.run(MADE, &args, Some(asked)).await?);
     }
     Ok(Found {
@@ -173,6 +207,40 @@ pub async fn read(at: &Path, git: &Path, linked: Option<&str>) -> Result<Found, 
 /// The indexes of [`Apart`]: the one made from `HEAD`, and the copy of the repository's own.
 const MADE: &str = "made";
 const OWN: &str = "own";
+/// The copy of the repository's settings there, which git is given to parse and never to follow.
+const SETTINGS: &str = "settings";
+
+/// Whether the remotes of the repository at `at`, by its settings `addresses` (each a key and its
+/// value), outlive it: each on another machine, or at a path that is there and in none of `going`.
+fn remotes_stay(at: &Path, addresses: &[(String, String)], going: &[PathBuf]) -> bool {
+    let going: Vec<PathBuf> = going
+        .iter()
+        .map(|folder| folder.canonicalize().unwrap_or_else(|_| folder.clone()))
+        .collect();
+    let stays = |address: &str| match super::protocol(address) {
+        "ssh" | "https" | "http" | "git" => true,
+        "file" => {
+            let path = at.join(address.strip_prefix("file://").unwrap_or(address));
+            // Git finds a repository without its `.git` too.
+            let mut named = path.clone().into_os_string();
+            named.push(".git");
+            [path, named.into()]
+                .iter()
+                .find_map(|path| path.canonicalize().ok())
+                .is_some_and(|path| !going.iter().any(|folder| path.starts_with(folder)))
+        }
+        _ => false,
+    };
+    addresses.iter().any(|(key, _)| key.starts_with("remote."))
+        && addresses.iter().all(|(key, value)| {
+            // What an address is rewritten to is in the key.
+            let base = key
+                .strip_prefix("url.")
+                .and_then(|key| key.rsplit_once('.'))
+                .map(|(base, _)| base);
+            stays(base.unwrap_or(value))
+        })
+}
 
 /// The entries of a `git status --porcelain=v1 -z --no-renames`: each its code (`XY `) and its path.
 fn entries(status: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -248,6 +316,8 @@ fn lay(at: &Path, git: &Path) -> Result<Apart, String> {
         config.push_str("[extensions]\n\tobjectformat = sha256\n");
     }
     write("config", &config).map_err(cannot)?;
+    let settings = text(&git.join("config"))?.unwrap_or_default();
+    write(SETTINGS, &settings).map_err(cannot)?;
     if let Some(patterns) = text(&git.join("info/exclude"))? {
         write("info/exclude", &patterns).map_err(cannot)?;
     }
@@ -282,16 +352,35 @@ struct Refs {
     /// `HEAD`, the branches, the tags, and any other but the stash.
     tips: Vec<String>,
     stashes: Vec<String>,
+    /// Where `HEAD` and the branches were, by their logs, and no ref is.
+    logged: Vec<String>,
 }
 
+/// What git leaves in its folder while an operation is under way, which may hold work of its own (the
+/// stash of a rebase).
+const UNDER_WAY: [&str; 7] = [
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+];
+
 /// The refs of the repository whose git folder is `git`, read as files. An error for one laid out in
-/// a way this does not read, whose objects are partly elsewhere, which other copies are made of, or
-/// with no remote-tracking ref: all it holds is its own.
+/// a way this does not read, whose objects are partly elsewhere, which other copies are made of, in
+/// the middle of an operation, or with no remote-tracking ref: all it holds is its own.
 fn refs(git: &Path) -> Result<Refs, String> {
     let refused = |why: &str| Err(format!("{}: {why}", git.display()));
     for other in ["reftable", "commondir"] {
         if std::fs::symlink_metadata(git.join(other)).is_ok() {
             return refused("its refs are not files of its own");
+        }
+    }
+    for operation in UNDER_WAY {
+        if std::fs::symlink_metadata(git.join(operation)).is_ok() {
+            return refused("an operation is under way");
         }
     }
     let copies = match std::fs::read_dir(git.join("worktrees")) {
@@ -356,6 +445,7 @@ fn refs(git: &Path) -> Result<Refs, String> {
         head,
         remotes: Vec::new(),
         stashes: Vec::new(),
+        logged: Vec::new(),
     };
     // The older ones are in the log alone, which ends with the last.
     for line in text(&git.join("logs/refs/stash"))?
@@ -378,7 +468,44 @@ fn refs(git: &Path) -> Result<Refs, String> {
     if refs.remotes.is_empty() {
         return refused("it has no remote");
     }
+    let mut logged = logged(git)?;
+    for commit in refs.tips.iter().chain(&refs.remotes) {
+        logged.remove(commit);
+    }
+    refs.logged = logged.into_iter().collect();
     Ok(refs)
+}
+
+/// The commits the logs of a repository's refs name, but those of its remotes and of its stash.
+fn logged(git: &Path) -> Result<BTreeSet<String>, String> {
+    let mut commits = BTreeSet::new();
+    let mut left = vec![git.join("logs")];
+    while let Some(path) = left.pop() {
+        if ["logs/refs/remotes", "logs/refs/stash"]
+            .map(|but| git.join(but))
+            .contains(&path)
+        {
+            continue;
+        }
+        if is_folder(&path) {
+            let cannot = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
+            for entry in std::fs::read_dir(&path).map_err(cannot)? {
+                left.push(entry.map_err(cannot)?.path());
+            }
+            continue;
+        }
+        for line in text(&path)?.unwrap_or_default().lines() {
+            // Where the ref was, then where it went.
+            let mut words = line.split(' ');
+            for _ in 0..2 {
+                let commit = hash(words.next().unwrap_or_default())?;
+                if commit.bytes().any(|digit| digit != b'0') {
+                    commits.insert(commit);
+                }
+            }
+        }
+    }
+    Ok(commits)
 }
 
 /// `text` when it is a whole hash, and nothing git would take for something else.

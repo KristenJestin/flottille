@@ -3267,17 +3267,19 @@ pub async fn losses(daemon: &Daemon, project: &str, name: &str) -> Result<Vec<St
         name: name.to_owned(),
     };
     let workspace = find(daemon, &asked)?;
-    Ok(checked(daemon, &workspace).await?.problems)
+    Ok(checked(daemon, &workspace, None).await?.problems)
 }
 
 /// What removing the workspace would lose, as `losses` says it, and its state for the removal of
 /// its project: `clean`, `uncommitted` (work not committed, whatever else) or `unpushed` (only
-/// commits on no remote).
+/// commits on no remote). The repositories standing in it are read until `by`, or as long as a
+/// removal reads them: what one not read by then holds is not known, and it is said whole.
 pub async fn loss_state(
     daemon: &Daemon,
     workspace: &Workspace,
+    by: Option<tokio::time::Instant>,
 ) -> Result<(&'static str, Vec<String>), Failure> {
-    let checked = checked(daemon, workspace).await?;
+    let checked = checked(daemon, workspace, by).await?;
     let state = match (checked.problems.len(), checked.unpushed) {
         (0, _) => "clean",
         (all, unpushed) if all == unpushed => "unpushed",
@@ -3448,7 +3450,12 @@ pub async fn states(daemon: &Daemon, workspace: &Workspace) -> Result<States, Fa
     })
 }
 
-async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checked<'a>, Failure> {
+/// What a removal of the workspace finds; `by` as [`loss_state`] has it.
+async fn checked<'a>(
+    daemon: &Daemon,
+    workspace: &'a Workspace,
+    by: Option<tokio::time::Instant>,
+) -> Result<Checked<'a>, Failure> {
     let copies = made_of(workspace)
         .await
         .map_err(|error| cannot_check(&workspace.name, &error))?;
@@ -3461,7 +3468,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     // tracked files changed, then what git does not track (#2217).
     let (mut commits_alone, mut tracked, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
     let standing = standing(workspace).await?;
-    let by = tokio::time::Instant::now() + nested_limit();
+    let by = by.unwrap_or_else(|| tokio::time::Instant::now() + nested_limit());
     let mut holding = Vec::new();
     let all = copies.clone();
     let folders = project_folders(daemon, workspace);
@@ -3727,6 +3734,10 @@ async fn nested_lost(
     {
         modules = Some(Path::new(git.trim_end_matches('\n')).join("modules"));
     }
+    // A remote in one of these goes with the workspace, and keeps nothing.
+    let going: Vec<PathBuf> = std::iter::once(workspace.folder.clone())
+        .chain(modules.clone())
+        .collect();
     let top = copy.map_or(workspace.folder.as_path(), |(dir, _)| dir);
     let mut holders = VecDeque::from([(top.to_owned(), modules, nested.to_vec())]);
     while let Some((holder, modules, nested)) = holders.pop_front() {
@@ -3746,7 +3757,7 @@ async fn nested_lost(
                 || copies.iter().any(|copy| copy.starts_with(&path));
             let read = match &git {
                 Some(git) if !apart => {
-                    let read = nested_read(&path, git, linking);
+                    let read = nested_read(&path, git, linking, &going);
                     tokio::time::timeout_at(by, read).await.ok()
                 }
                 _ => None,
@@ -3802,11 +3813,13 @@ fn is_there(path: &Path) -> bool {
 }
 
 /// What the repository at `path` holds that is nowhere else, and the repositories in it. `linking`
-/// is the copy it is in, and the commit the workspace started from there.
+/// is the copy it is in, and the commit the workspace started from there; `going`, what goes with
+/// the workspace.
 async fn nested_read(
     path: &Path,
     git: &Path,
     linking: Option<(&Path, &str)>,
+    going: &[PathBuf],
 ) -> Result<(git::nested::Found, Vec<PathBuf>), String> {
     let mut linked = None;
     if let Some((dir, base)) = linking
@@ -3819,7 +3832,7 @@ async fn nested_read(
             Some(commit.to_owned())
         });
     }
-    let found = git::nested::read(path, git, linked.as_deref()).await?;
+    let found = git::nested::read(path, git, linked.as_deref(), going).await?;
     let of = path.to_owned();
     let look = move || standing_in(&of, &[]);
     let mut inner = git::held::read_in(path, Class::Work, look).await??;
@@ -4367,7 +4380,7 @@ async fn remove_held(
         laid,
         holding,
         ..
-    } = checked(daemon, workspace).await?;
+    } = checked(daemon, workspace, None).await?;
     // The user discards what they were shown, not what appeared since.
     let (allowed, changed) = match approved {
         None => (problems.is_empty(), ""),
@@ -4462,7 +4475,7 @@ async fn taken_apart(
         // The steps may have made one: looked for again.
         look_again();
         since = file_time();
-        let checked = checked(daemon, workspace).await?;
+        let checked = checked(daemon, workspace, None).await?;
         let left = checked.problems;
         holding = checked.holding;
         if !left.is_empty() {
