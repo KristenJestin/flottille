@@ -150,18 +150,16 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
                 return said;
             }
             // What an Allow given from the row is to, while its request waits.
-            let mut whole = None;
             if let Some(number) = row.request
                 && let Ok(Some(request)) = daemon.read(|store| store.request(number))
             {
                 said["words"] = request.words().into();
-                whole = crate::rings::whole_of(daemon, number).map(|whole| whole.text);
             }
             let bot = row.session.as_ref().and_then(|id| bots.get(id));
-            let bot = bot.map(String::as_str);
-            said["offers"] = json!(crate::rings::offers_of(daemon, row, whole.is_some(), bot));
+            let (offers, whole) = crate::rings::offered(daemon, row, bot.map(String::as_str));
+            said["offers"] = json!(offers);
             if let Some(whole) = whole {
-                said["whole"] = whole.into();
+                said["whole"] = whole.text.into();
             }
             said
         })
@@ -633,10 +631,6 @@ fn note(
                 return Ok(Vec::new());
             };
             let questions = flottille_core::question::of(data);
-            let asked = questions
-                .first()
-                .map(|q| q.question.as_str())
-                .unwrap_or_default();
             add(
                 daemon,
                 event,
@@ -644,13 +638,8 @@ fn note(
                 format!("question:{id}:{}", event.seq),
                 Some(id.as_str()),
                 "Asks you a question",
-                // Its first line, as words: the options under it are the card's.
-                notification::message(
-                    asked
-                        .lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or_default(),
-                ),
+                // Its first line, as words: the rest and the options under it are the card's.
+                notification::asks(&questions),
             )?
         }
         // An answer taken back before it was read: its question waits again.

@@ -270,7 +270,37 @@ class NotificationsOnThePhoneTest {
             drawn(choices)?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT).toString() ==
                 "Not answered: question 3 does not wait for an answer"
         }
-        assertTrue(drawn(choices)!!.notification.titles().isEmpty())
+        val said = drawn(choices)!!.notification
+        assertTrue(said.titles().isEmpty())
+        // What was written is not lost, even once the question is dismissed, answered elsewhere.
+        val whole = said.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(whole, whole.endsWith("\nYou wrote: Neither"))
+        phone.state.value = phone.state.value.copy(dismissed = listOf(Dismissed("server", 13)))
+        Thread.sleep(1_000)
+        assertNotNull(drawn(choices))
+    }
+
+    @Test
+    fun a_reply_no_answer_came_of_may_not_have_been_sent() {
+        phone.refusal = "the link to server ended before it answered"
+        phone.unanswered = true
+        val message = Notice("server", 14, "report", "b1", "Ada", "Merged.", written = "Reply", placeholder = "Message Ada")
+        write(told(message), "Reply", "Now the export")
+        until("it is said") {
+            drawn(message)?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT).toString() ==
+                "It may not have been sent: the link to server ended before it answered"
+        }
+    }
+
+    @Test
+    fun a_written_answer_dismissed_first_leaves_nothing_on_the_screen() {
+        told(choices)
+        val notices = application.notices
+        notices.handled("server", 13)
+        notices.written(choices, phone.view)
+        until("the notification gone") { drawn(choices) == null }
+        Thread.sleep(1_000)
+        assertEquals(null, drawn(choices))
     }
 
     @Test

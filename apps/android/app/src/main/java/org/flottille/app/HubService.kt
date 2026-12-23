@@ -177,6 +177,7 @@ class Notices(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val drawn = mutableMapOf<String, Notice>()
     private val done = mutableSetOf<String>()
+    private val failures = mutableSetOf<String>()
     private val pictures = mutableMapOf<String, Bitmap>()
 
     /** Draws what is new in [view]; [picture] is asked for that of a bot whose look is one. */
@@ -199,7 +200,7 @@ class Notices(private val context: Context) {
     fun pictured(notice: Notice, picture: Bitmap, view: PhoneView) {
         val key = key(notice.machine, notice.notification)
         val shown = manager.activeNotifications.any { it.tag == notice.machine && it.id == notice.notification.toInt() }
-        if (key in done || !shown) return
+        if (key in done || key in failures || !shown) return
         pictures[key] = picture
         manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = null))
     }
@@ -222,16 +223,27 @@ class Notices(private val context: Context) {
     fun written(notice: Notice, view: PhoneView) {
         manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = "Sent"))
         handled(notice.machine, notice.notification)
+        // Dismissed before this drew it again: it was handled then, and is removed now.
+        manager.cancel(notice.machine, notice.notification.toInt())
     }
 
-    /** An answer did not reach the machine, or was refused: the notification says why and opens the session. */
+    /**
+     * An answer did not reach the machine, or was refused, or may have been taken when [unsure]: the
+     * notification says why, with what the user had [written], and opens the session. It is not
+     * drawn over, and one with their words stays until they are done with it.
+     */
     @Synchronized
-    fun failed(notice: Notice, why: String, view: PhoneView) {
-        val what = if (notice.request == 0L && notice.question == 0L) "Not sent" else "Not answered"
-        manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = "$what: $why"))
+    fun failed(notice: Notice, why: String, view: PhoneView, unsure: Boolean, written: String) {
+        val key = key(notice.machine, notice.notification)
+        drawn[key] = notice
+        failures += key
+        if (written.isNotEmpty()) done += key
+        val what = if (notice.request == 0L && notice.question == 0L) "sent" else "answered"
+        val said = (if (unsure) "It may not have been $what: " else "Not $what: ") + why
+        manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said, written))
     }
 
-    private fun build(notice: Notice, view: PhoneView, said: String?): Notification {
+    private fun build(notice: Notice, view: PhoneView, said: String?, written: String = ""): Notification {
         val title = notice.title.ifEmpty {
             when (notice.kind) {
                 "request" -> "A request waits for you"
@@ -240,11 +252,14 @@ class Notices(private val context: Context) {
                 else -> "Failed"
             }
         }
+        val text = said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · ")
         val channel = ChannelSounds(context).channel
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
-            .setContentText(said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · "))
+            .setContentText(text)
+            // What is said whole is read whole, on as many lines as it takes.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (written.isEmpty()) text else "$text\nYou wrote: ${written.take(SAID_AGAIN)}"))
             .setContentIntent(opening(notice))
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -257,8 +272,6 @@ class Notices(private val context: Context) {
             )
             .setOnlyAlertOnce(true)
             .setCategory(if (notice.kind == "request" || notice.kind == "question") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
-        // A call said whole is read whole: on as many lines as it takes.
-        if (said == null && notice.allows) builder.setStyle(NotificationCompat.BigTextStyle().bigText("${notice.machine} · ${notice.excerpt}"))
         faceOf(notice, view)?.let { builder.setLargeIcon(it) }
         if (said == null && view.role != "viewer") answers(notice, view).forEach { builder.addAction(it) }
         return builder.build()
@@ -324,6 +337,9 @@ class Notices(private val context: Context) {
 
         /** The side of a bot's face on its notification, in pixels: the desktop's. */
         const val FACE_SIDE = 96
+
+        /** The most a refusal says again of what the user wrote, in characters: the desktop's. */
+        const val SAID_AGAIN = 500
     }
 }
 

@@ -2579,7 +2579,10 @@ window is closed.
   desktop's server, the window's toast, the phone, any other program. A request: Deny, and Allow
   (below). **A question** asked alone, with one choice to make, at most four and none longer than
   24 characters: a button for each, and a written answer; one without choices, a written answer.
-  Any other question is only opened, where it is read whole. **A bot's message**: a reply, which is
+  **Only when the notification says it whole**, by the rule of Allow: the question, then a line
+  `label: description` for each choice that has one, 720 characters at most, nothing masked. One
+  that does not fit, several at once, or one with a choice named as a button of Flottille's
+  (`Open`) is only opened. What is cut ends with "…", whatever it is of. **A bot's message**: a reply, which is
   a message sent to it as from its composer, and reads it. An answer goes through `agent.answer`,
   a reply through `bot.send`, as the window's, and is never in a log.
 - **Actions**, where the server supports them (the `actions` capability): a button for each
@@ -2599,7 +2602,10 @@ window is closed.
   notification offered is done, and only when the server that showed it says it: a server that
   takes the name later numbers its own from 1 again, and a program that only says the signal is
   not heard. An answer the daemon refuses (decided or answered meanwhile, its machine off) is said in its log and in a
-  notification of its own. Every call on the bus is given 5 seconds: a bus or a server that hangs
+  notification of its own, with what the user had written (500 characters at most, never in the
+  log), whose click opens the page. When another machine answered nothing, it says that the answer
+  may not have been taken; words to a bot are first sent once more, under the same delivery, which
+  is taken once. Every call on the bus is given 5 seconds: a bus or a server that hangs
   holds nothing up.
 - **Withdrawn when resolved.** A notification answered or read elsewhere (`notifications.changed`)
   has its desktop notification closed (`CloseNotification`), on whichever machines show it; one desktop notification stands for

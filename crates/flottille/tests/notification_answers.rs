@@ -44,8 +44,16 @@ fn script() -> Value {
             {"question": "Who reviews?", "multiple": true, "options": options(&["Alice", "Bob"])}]))},
         {"when": "ask long", "do": asks(json!([
             {"question": "What now?", "options": options(&[long, "Wait"])}]))},
+        {"when": "ask fully", "do": asks(json!([
+            {"question": "Release **0.8** now?\nTwo tests still fail on macOS", "options": [
+                {"label": "Yes"}, {"label": "No", "description": "wait for the fix"}]}]))},
+        {"when": "ask at length", "do": asks(json!([
+            {"question": format!("Release 0.8 now?\n{}", "It fails. ".repeat(100)),
+                "options": options(&["Yes", "No"])}]))},
+        {"when": "ask to open", "do": asks(json!([
+            {"question": "What now?", "options": options(&["Open", "Close"])}]))},
         {"when": "report", "do": [
-            {"mcp": {"tool": "report", "arguments": {"text": "The *login* is **done** & `<checked>`."}}},
+            {"mcp": {"tool": "report", "arguments": {"text": "The *login* is **done** & <checked>."}}},
             {"say": "Reported."}]},
         {"when": "tell", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "**ABC-12** is *merged*: R&D, 1 < 2."}}},
@@ -148,11 +156,77 @@ fn a_question_with_many_or_long_choices_only_opens() {
     let Some(desk) = desk(WRITES) else {
         return;
     };
-    for asked in ["ask two", "ask several", "ask long"] {
+    for asked in ["ask two", "ask several", "ask long", "ask to open"] {
         let (_, told) = desk.session(asked);
         assert!(told.buttons().is_empty(), "{asked}: {told:?}");
         assert_eq!(told.label_of("default"), Some("Open"), "{asked}");
     }
+}
+
+#[test]
+fn a_question_is_answered_from_a_notification_that_says_it_whole_and_only_opened_from_another() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    let whole = "Release 0.8 now? Two tests still fail on macOS\nNo: wait for the fix";
+    let (_, asked) = desk.session("ask fully");
+    assert!(asked.body.ends_with(&format!("\n{whole}")), "{asked:?}");
+    assert_eq!(asked.buttons(), ["Yes", "No", "Answer"]);
+    // The phone and the toast say it whole too.
+    let row = desk.rows().pop().unwrap();
+    assert_eq!(row["whole"], whole, "{row}");
+    assert_eq!(row["excerpt"], "Release 0.8 now?…", "{row}");
+
+    let (_, asked) = desk.session("ask at length");
+    assert!(asked.body.ends_with("\nRelease 0.8 now?…"), "{asked:?}");
+    assert!(asked.buttons().is_empty(), "{asked:?}");
+    let row = desk.rows().pop().unwrap();
+    assert_eq!((&row["whole"], &row["offers"]), (&Value::Null, &json!({})));
+}
+
+#[test]
+fn a_reply_said_by_a_connection_that_is_not_the_server_is_ignored() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    let (id, asked) = desk.session("ask in words");
+    Notifications::forge_signal(&desk._bus, "NotificationReplied", asked.id, "Forged");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(desk.answers(&id).is_empty());
+
+    desk.server.reply(asked.id, "Export the orders");
+    eventually("the server's own", || !desk.answers(&id).is_empty());
+    assert_eq!(desk.answers(&id), [json!([{"text": "Export the orders"}])]);
+}
+
+#[test]
+fn a_reply_that_comes_too_late_is_told_with_its_words_and_opens_the_page() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    let window = desk.user.path("runtime/flottille/window.sock");
+    let window = std::os::unix::net::UnixListener::bind(window).unwrap();
+    let (id, asked) = desk.session("ask which");
+
+    // Written while a first answer is on its way.
+    desk.server.invoke(asked.id, asked.key_of("dev"));
+    desk.server.reply(asked.id, "Neither of them");
+
+    let said = desk.server.wait_for(2)[1].clone();
+    assert_eq!(said.summary, "The question was not answered", "{said:?}");
+    assert!(
+        said.body.ends_with("\nYou wrote: Neither of them"),
+        "{said:?}"
+    );
+    assert_eq!(said.expire_timeout, 0, "it stays: {said:?}");
+    let log = desktop::daemon_log(&desk.user);
+    assert!(!log.contains("Neither of them"), "{log}");
+
+    desk.server.invoke(said.id, "default");
+    let (stream, _) = window.accept().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut line).unwrap();
+    assert_eq!(line.trim(), format!("open {id}"));
 }
 
 #[test]

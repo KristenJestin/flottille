@@ -12,6 +12,8 @@ use crate::sessions::an_id;
 const TEXT_LIMIT: usize = 4000;
 /// The longest picture of a ring, in base64: a face or a 128 px picture is far smaller.
 const IMAGE_LIMIT: usize = 512 * 1024;
+/// The longest words of the user's own, in characters: they fit one frame of the link, escaped.
+const WRITTEN_LIMIT: usize = 100_000;
 /// The most notifications a message names: as many as a centre keeps.
 const MOST_NAMED: usize = 1000;
 
@@ -74,7 +76,7 @@ pub struct RingSays {
     /// The event a bot's message is (`agent.told`).
     #[serde(default)]
     pub event: Option<u64>,
-    /// The call of the request and why it was held, when they are said whole.
+    /// The call of the request and why it was held, when they are said whole; or a question, so.
     #[serde(default)]
     pub whole: Option<String>,
     /// What names the words of the request said whole: what its Allow is to.
@@ -120,6 +122,10 @@ pub struct RingAct {
     /// With Allow, the words it is to (`RingSays::words`).
     #[serde(default)]
     pub words: Option<String>,
+    /// With the user's words to a bot, the id of their delivery: sent again, no answer having come,
+    /// they are taken once.
+    #[serde(default)]
+    pub delivery: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +147,17 @@ impl Ring {
             Ring::Show(says) => says.check(),
             Ring::Over(ids) if ids.len() > MOST_NAMED => {
                 Err(format!("{MOST_NAMED} notifications at most are named"))
+            }
+            Ring::Act(act) => {
+                let (said, most) = match &act.action {
+                    RingAction::Write(text) => (text.as_str(), WRITTEN_LIMIT),
+                    RingAction::Choose(choice) => (choice.as_str(), TEXT_LIMIT),
+                    RingAction::Allow | RingAction::Deny => ("", TEXT_LIMIT),
+                };
+                match said.chars().count() > most {
+                    true => Err(format!("an answer is {most} characters at most")),
+                    false => Ok(()),
+                }
             }
             _ => Ok(()),
         }
@@ -246,5 +263,15 @@ mod tests {
         assert!(odd(|says| says.image = Some("A".repeat(IMAGE_LIMIT + 1))).is_err());
         assert!(Ring::Over(vec![1; MOST_NAMED + 1]).check().is_err());
         assert_eq!(Ring::Over(vec![1]).check(), Ok(()));
+        let writes = |count: usize| {
+            Ring::Act(RingAct {
+                notification: 7,
+                action: RingAction::Write("x".repeat(count)),
+                words: None,
+                delivery: None,
+            })
+        };
+        assert_eq!(writes(WRITTEN_LIMIT).check(), Ok(()));
+        assert!(writes(WRITTEN_LIMIT + 1).check().is_err());
     }
 }

@@ -334,6 +334,11 @@ impl Notifications {
     /// `ActionInvoked` said by another connection of the bus, one that does not own the
     /// server's name: what any program of the session could send.
     pub fn forge(bus: &Bus, id: u32, key: &str) {
+        Notifications::forge_signal(bus, "ActionInvoked", id, key);
+    }
+
+    /// Any signal of a notification, with its text, said by such a connection.
+    pub fn forge_signal(bus: &Bus, signal: &str, id: u32, text: &str) {
         let forger = zbus::blocking::connection::Builder::address(bus.address())
             .unwrap()
             .build()
@@ -343,8 +348,8 @@ impl Notifications {
                 None::<&str>,
                 "/org/freedesktop/Notifications",
                 "org.freedesktop.Notifications",
-                "ActionInvoked",
-                &(id, key),
+                signal,
+                &(id, text),
             )
             .unwrap();
     }

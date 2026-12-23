@@ -3901,7 +3901,8 @@ that tell: the daemon says it, so no client keeps a list of kinds. `request` is 
 request a `request` row is about, absent on every other row, and `words` those of that request while
 it waits, which an Allow given from the row gives back: what a client answers from the row (the
 phone's Allow), never another request of the same session; `whole` is its call and why it was held,
-when both can be said uncut. `question` is the number of the question a `question` row is about
+when both can be said uncut; on a `question` row, the question and what its choices are described
+by, so. `question` is the number of the question a `question` row is about
 (`questions[].seq` of `agent.tree`), absent on every other row: an answer from the row is
 `agent.answer` with it and the row's `session`. `link` is an `incident` row's incident page, absent
 on every other row: what a client opens with the system's handler. `event` is the number of the
@@ -3916,7 +3917,7 @@ not offered is absent, and `{}` is only opened:
   with `whole`, which the client then shows: what is allowed is what is read.
 - `choices`: a question's, each a button by its label, which answers it (`agent.answer`,
   `{"choices": [label]}`): one question alone with one choice to make, at most four of at most 24
-  characters.
+  characters, none named as a button of Flottille's, and only with `whole`, which the client shows.
 - `written`: `{"label", "placeholder"}`, the user's own words are taken, in a field of that button
   (`Answer`, `Reply`) which says that while it is empty (`Your answer`, `Message Ada`): a
   question's answer (`agent.answer`, `{"text"}`), or a message to the bot a `told` row is of
@@ -3925,7 +3926,7 @@ not offered is absent, and `{}` is only opened:
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question, as plain text | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first line of the first question, as plain text, ending with "…" when there is more | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |

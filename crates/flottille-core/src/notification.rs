@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::protocol::Event;
+use crate::question::Question;
 use crate::secrets;
 
 /// The kinds that wait for the user's answer, a request, a question or a vault entry: the rest
@@ -103,13 +104,24 @@ pub fn excerpt(text: &str) -> String {
     }
 }
 
-/// The first non-empty line of a text, as an excerpt.
+/// The first non-empty line of a text, as an excerpt: it ends with an ellipsis when more follow.
 pub fn first_line(text: &str) -> String {
-    excerpt(
-        text.lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default(),
-    )
+    let (line, more) = line_of(text);
+    ended(excerpt(line), more)
+}
+
+/// The first non-empty line of a text, and whether another follows.
+fn line_of(text: &str) -> (&str, bool) {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    (lines.next().unwrap_or_default(), lines.next().is_some())
+}
+
+/// `text`, with an ellipsis at its end when it is `cut`: what is not said whole says so.
+fn ended(text: String, cut: bool) -> String {
+    match cut && !text.ends_with('…') {
+        true => format!("{text}…"),
+        false => text,
+    }
 }
 
 /// The longest a desktop notification's body says of a message, in characters: one or two lines.
@@ -124,6 +136,10 @@ pub struct Words {
     pub plain: String,
     /// The parts of `plain` with a style, in order, none over another.
     styled: Vec<(std::ops::Range<usize>, Style)>,
+    /// Each block on a line of its own, rather than all on one.
+    lines: bool,
+    /// A block of raw HTML was left out of `plain`.
+    aside: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,10 +150,17 @@ struct Style {
 
 impl Words {
     pub fn of(text: &str) -> Words {
+        Words::read(text, false)
+    }
+
+    fn read(text: &str, lines: bool) -> Words {
         let masked = secrets::mask(text, &BTreeMap::new());
-        let mut words = Words::default();
+        let mut words = Words {
+            lines,
+            ..Words::default()
+        };
         if let Ok(root) = markdown::to_mdast(&masked, &markdown::ParseOptions::gfm()) {
-            words.walk(&root, Style::default());
+            words.walk(&root, Style::default(), false);
         }
         words.plain.truncate(words.plain.trim_end().len());
         words
@@ -157,12 +180,22 @@ impl Words {
     }
 
     fn gap(&mut self) {
-        if !self.plain.is_empty() && !self.plain.ends_with(' ') {
+        if !self.plain.is_empty() && !self.plain.ends_with([' ', '\n']) {
             self.plain.push(' ');
         }
     }
 
-    fn walk(&mut self, node: &markdown::mdast::Node, style: Style) {
+    /// The end of a block: the next one's words do not run into its own.
+    fn end(&mut self) {
+        self.gap();
+        if self.lines && self.plain.ends_with(' ') {
+            self.plain.pop();
+            self.plain.push('\n');
+        }
+    }
+
+    /// Reads `node`, `within` a line of text or not.
+    fn walk(&mut self, node: &markdown::mdast::Node, style: Style, within: bool) {
         use markdown::mdast::Node;
         match node {
             Node::Text(text) => self.push(&text.value, style),
@@ -170,30 +203,38 @@ impl Words {
             Node::InlineMath(math) => self.push(&math.value, style),
             Node::Code(code) => {
                 self.push(&code.value, style);
-                self.gap();
+                self.end();
             }
             Node::Image(image) => self.push(&image.alt, style),
             Node::Break(_) => self.gap(),
-            // Raw HTML, a definition's address, a rule: nothing the user reads.
-            Node::Html(_) | Node::Definition(_) | Node::ThematicBreak(_) => {}
+            // Within a line, a tag is what the agent wrote there: `Deploy <staging>?`.
+            Node::Html(html) if within => self.push(&html.value, style),
+            Node::Html(_) => self.aside = true,
+            // A definition's address, a rule: nothing the user reads.
+            Node::Definition(_) | Node::ThematicBreak(_) => {}
             node => {
                 let style = Style {
                     bold: style.bold || matches!(node, Node::Strong(_)),
                     italic: style.italic || matches!(node, Node::Emphasis(_)),
                 };
-                for child in node.children().into_iter().flatten() {
-                    self.walk(child, style);
-                }
-                // A block ends with a space: the next one's words do not run into its own.
-                if !matches!(
+                let phrase = matches!(
                     node,
                     Node::Strong(_)
                         | Node::Emphasis(_)
                         | Node::Link(_)
                         | Node::LinkReference(_)
                         | Node::Delete(_)
-                ) {
-                    self.gap();
+                );
+                let within = phrase
+                    || matches!(
+                        node,
+                        Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_)
+                    );
+                for child in node.children().into_iter().flatten() {
+                    self.walk(child, style, within);
+                }
+                if !phrase {
+                    self.end();
                 }
             }
         }
@@ -226,6 +267,65 @@ impl Words {
         out.push_str(end);
         out
     }
+}
+
+/// What a notification says of the questions of an ask.
+pub struct Asked {
+    pub plain: String,
+    /// The same for a server that says `body-markup` ([`Words::marked`]).
+    pub marked: String,
+    /// Whether it is all of it, one question alone: what may be answered is what is read.
+    pub whole: bool,
+}
+
+impl Asked {
+    /// The question and, a line each, what its choices are described by, when they are within the
+    /// bound of a call said [`whole`]; else the start of its first line, which ends with "…".
+    pub fn of(questions: &[Question]) -> Asked {
+        let Some(first) = questions.first() else {
+            return Asked {
+                plain: String::new(),
+                marked: String::new(),
+                whole: false,
+            };
+        };
+        let words = Words::read(&first.question, true);
+        let described: Vec<String> = (first.options.iter())
+            .filter_map(|choice| {
+                let described = choice.description.as_deref()?;
+                let line = format!("{}: {described}", choice.label);
+                Some(secrets::mask(&line, &BTreeMap::new()))
+            })
+            .collect();
+        let under = |said: String, lines: Vec<String>| {
+            let lines = std::iter::once(said).chain(lines);
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let marked = words.marked(usize::MAX);
+        let plain = under(words.plain, described.clone());
+        if questions.len() == 1 && !words.aside && plain.chars().count() <= WHOLE {
+            let described = described.iter().map(|line| escaped(line)).collect();
+            return Asked {
+                plain,
+                marked: under(marked, described),
+                whole: true,
+            };
+        }
+        let words = Words::of(line_of(&first.question).0);
+        Asked {
+            plain: ended(cut(&words.plain, EXCERPT), true),
+            marked: ended(words.marked(EXCERPT), true),
+            whole: false,
+        }
+    }
+}
+
+/// What the centre keeps of the questions of an ask: the first line of the first, as plain text,
+/// which ends with "…" when there is more of them.
+pub fn asks(questions: &[Question]) -> String {
+    let first = questions.first().map_or("", |first| &first.question);
+    let (line, more) = line_of(first);
+    ended(message(line), more || questions.len() > 1)
 }
 
 /// The start of a Markdown message as the user reads it in a preview: its [`Words`], plain.
@@ -364,6 +464,8 @@ pub fn asked(tool: &str, call: &Value) -> String {
 /// not what they read.
 const WHOLE_REASONS: usize = 3;
 const WHOLE_REASON: usize = 200;
+/// The most characters what is said whole takes: a call's line and its reasons, or a question.
+const WHOLE: usize = EXCERPT + WHOLE_REASONS * WHOLE_REASON;
 
 /// The held call and why it was held, uncut, one line each: what a notification may offer Allow
 /// on, since what the user allows is what they read. `None`, and only Deny and Open are offered,
@@ -673,7 +775,51 @@ mod tests {
     fn the_first_line_skips_the_empty_ones() {
         assert_eq!(
             first_line("\n  \nWhich database?\nand why"),
-            "Which database?"
+            "Which database?…"
+        );
+        assert_eq!(first_line("Which database?\n\n"), "Which database?");
+    }
+
+    fn question(asked: Value) -> Asked {
+        Asked::of(&crate::question::of(&json!({"questions": [asked]})))
+    }
+
+    #[test]
+    fn a_question_is_said_whole_with_what_its_choices_are_described_by_or_cut() {
+        let said = question(
+            json!({"question": "Release **0.8** now?\nTwo tests still fail.\n\n- A\n- B",
+            "options": [{"label": "Yes"}, {"label": "No", "description": "wait for the <fix>"}]}),
+        );
+        assert!(said.whole);
+        assert_eq!(
+            said.plain,
+            "Release 0.8 now? Two tests still fail.\nA\nB\nNo: wait for the <fix>"
+        );
+        assert_eq!(
+            said.marked,
+            "Release <b>0.8</b> now? Two tests still fail.\nA\nB\nNo: wait for the &lt;fix&gt;"
+        );
+
+        let long = format!("Release now?\n{}", "word ".repeat(200));
+        let block = "Release now?\n\n<details>\nTwo tests fail.\n</details>".to_owned();
+        for cut in [long, block] {
+            let said = question(json!({"question": cut}));
+            assert!(!said.whole);
+            assert_eq!(said.plain, "Release now?…");
+            assert_eq!(said.marked, "Release now?…");
+        }
+        let two = json!({"questions": [{"question": "Which?"}, {"question": "When?"}]});
+        let two = crate::question::of(&two);
+        assert!(!Asked::of(&two).whole);
+        assert_eq!(asks(&two), "Which?…");
+        assert_eq!(asks(&two[..1]), "Which?");
+    }
+
+    #[test]
+    fn a_tag_within_a_line_is_words() {
+        assert_eq!(
+            preview("Deploy <staging> or <main>?"),
+            "Deploy <staging> or <main>?"
         );
     }
 
@@ -721,7 +867,7 @@ mod tests {
     fn a_preview_drops_bold_and_italics_and_keeps_their_words() {
         assert_eq!(
             preview("**Fix** the <b> & _bug_ in `a<b`, ***now***"),
-            "Fix the & bug in a<b, now"
+            "Fix the <b> & bug in a<b, now"
         );
     }
 

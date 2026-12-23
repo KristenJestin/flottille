@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 pub const CHOICES: usize = 4;
 pub const CHOICE_CHARS: usize = 24;
 
+/// The labels of the buttons that are Flottille's own: a choice of the same name would be read as one.
+const OURS: [&str; 5] = ["open", "allow", "deny", "answer", "reply"];
+
 /// What may be answered from a notification. A field of a later version is left aside.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offers {
@@ -45,13 +48,14 @@ impl Offers {
         }
     }
 
-    /// What a question of `choices` offers, `None` when it has too many or one too long for a
-    /// button: it is answered where it is read whole.
+    /// What a question of `choices` offers, `None` when it has too many, one too long for a
+    /// button or one named as a button of ours: it is answered in its page.
     pub fn question(choices: Vec<String>) -> Option<Offers> {
-        let short = choices
-            .iter()
-            .all(|label| label.chars().count() <= CHOICE_CHARS);
-        (short && choices.len() <= CHOICES).then(|| Offers {
+        let fits = choices.iter().all(|label| {
+            let ours = OURS.contains(&label.trim().to_lowercase().as_str());
+            !ours && label.chars().count() <= CHOICE_CHARS
+        });
+        (fits && choices.len() <= CHOICES).then(|| Offers {
             choices,
             written: Some(Written {
                 label: "Answer".to_owned(),
@@ -85,6 +89,7 @@ mod tests {
         assert_eq!(Offers::question(labels(4)).unwrap().choices.len(), 4);
         assert_eq!(Offers::question(labels(5)), None);
         assert_eq!(Offers::question(vec!["x".repeat(CHOICE_CHARS + 1)]), None);
+        assert_eq!(Offers::question(vec!["Close".into(), "Open".into()]), None);
     }
 
     #[test]

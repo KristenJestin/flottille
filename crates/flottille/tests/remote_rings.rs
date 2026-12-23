@@ -1057,6 +1057,7 @@ impl Speaking {
             notification,
             action,
             words: words.map(str::to_owned),
+            delivery: None,
         });
         let message = Message::Machine(MachineMessage::Ring(act));
         let answered = self.runtime.block_on(self.link.send(&message));
@@ -1116,6 +1117,20 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
     ] {
         assert!(speaking.does(3, action, None).is_err(), "not offered");
     }
+    // Nor a choice a question has not, whose own is taken.
+    let bot = bot(&desk);
+    send(&desk, &bot, "choose");
+    let rows = desk.server.user.call("notifications.list", json!({}));
+    let rows = rows.unwrap()["notifications"].as_array().unwrap().clone();
+    let asked = rows.iter().find(|row| row["kind"] == "question").unwrap();
+    let asked = asked["id"].as_u64().unwrap();
+    speaking.wait_told(asked);
+    let choose = |label: &str| speaking.does(asked, RingAction::Choose(label.to_owned()), None);
+    let refused = choose("next").unwrap_err();
+    assert!(refused.contains("no choice"), "{refused}");
+    assert!(answers(&desk, &bot).is_empty());
+    choose("dev").unwrap();
+    assert_eq!(answers(&desk, &bot), [json!([{"choices": ["dev"]}])]);
 
     // A viewer answers nothing, a controller does.
     let role = |role| {

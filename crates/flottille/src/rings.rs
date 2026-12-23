@@ -24,8 +24,9 @@ use flottille_core::notification::{self, Notification};
 use flottille_core::notification_settings::{
     DEFAULT_SOUND, DESKTOP_SOUND, Level, NO_SOUND, sound_for,
 };
+use flottille_core::question::{Choice, Question};
 use flottille_core::secrets;
-use flottille_link::{PublicKey, RingAction, RingSays};
+use flottille_link::{PublicKey, RingAct, RingAction, RingSays};
 use flottille_protocol::Event;
 use flottille_protocol::offers::Offers;
 use flottille_window::instance::{self, Taken};
@@ -121,6 +122,8 @@ pub struct Rings {
     sounds: Sounds,
     /// By the server that shows each and its number there.
     pub(crate) shown: Mutex<HashMap<Shown, Showing>>,
+    /// The refusals of an answer the desktop shows, each with what it is of: a click opens its page.
+    refusals: Mutex<HashMap<Shown, (Origin, RingSays)>>,
     /// The notifications of other machines rung in the window here.
     pub(crate) toasted: Mutex<Vec<Toasted>>,
     /// Those of other machines taken off this desktop, their machine being off or this daemon
@@ -165,6 +168,7 @@ impl Rings {
             desktop: Desktop::new(),
             sounds: Sounds::open(paths),
             shown: Mutex::new(HashMap::new()),
+            refusals: Mutex::default(),
             toasted: Mutex::new(Vec::new()),
             off: Mutex::new(off),
             held: Mutex::default(),
@@ -683,8 +687,6 @@ fn row_of(id: &str, machine: Option<&str>) -> String {
 
 /// What a notification of this machine says wherever it rings, masked with the daemon's secrets.
 pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source: &str) -> RingSays {
-    let request = notification.request;
-    let whole = request.and_then(|number| whole_of(daemon, number));
     let bot = notification
         .session
         .as_deref()
@@ -700,7 +702,14 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
     // An agent's text is said in plain words, as the window says it; a request's call as it is.
     let mut said = notification::shown(&notification.kind, &notification.excerpt);
     let mut markup = None;
-    if let Some((text, most)) = written_of(daemon, notification, source) {
+    if let Some((questions, _)) = asked_of(daemon, notification) {
+        let asked = notification::Asked::of(&questions);
+        if masked(&asked.plain) == asked.plain {
+            let place = notification::escaped(&masked(&place));
+            markup = Some(under(&place, &asked.marked));
+        }
+        said = asked.plain;
+    } else if let Some((text, most)) = written_of(daemon, notification, source) {
         let words = notification::Words::of(&masked(&text));
         // Not from the excerpt, whose words, reduced once, would be read as Markdown again.
         said = notification::cut(&words.plain, most);
@@ -710,6 +719,7 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
             markup = Some(under(&place, &words.marked(most)));
         }
     }
+    let (offers, whole) = offered(daemon, notification, name.as_deref());
     if let Some(whole) = &whole {
         said.clone_from(&whole.text);
     } else if let Some(link) = &notification.link {
@@ -727,8 +737,8 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         body: masked(&under(&place, &said)),
         markup,
         needs_you: notification.needs_you,
-        offers: offers_of(daemon, notification, whole.is_some(), name.as_deref()),
-        request,
+        offers,
+        request: notification.request,
         question: notification.question,
         event: notification.event,
         link: notification.link.clone(),
@@ -736,7 +746,7 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
             .zip(expression)
             .and_then(|(bot, expression)| face_of(daemon, bot, expression)),
         expression: expression.map(str::to_owned),
-        words: whole.as_ref().map(|whole| whole.words.clone()),
+        words: whole.as_ref().and_then(|whole| whole.words.clone()),
         whole: whole.map(|whole| whole.text),
         again: false,
         silent: false,
@@ -745,33 +755,62 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
 }
 
 /// What a notification of this machine offers beside opening it, the one answer every client draws
-/// (`docs/protocol.md`, `notifications.list`): a request Deny, and Allow when it is said `whole`; a
-/// question its choices and a written answer, when it is one alone with one choice to make; a
-/// message of a bot, `bot` its name, one back.
-pub(crate) fn offers_of(
+/// (`docs/protocol.md`, `notifications.list`), and what it says whole, on which alone a request has
+/// Allow and a question is answered. A request has Deny too; a question its choices and a written
+/// answer, when it is one alone with one choice to make; a message of a bot, `bot` its name, one
+/// back.
+pub(crate) fn offered(
     daemon: &Daemon,
     notification: &Notification,
-    whole: bool,
     bot: Option<&str>,
-) -> Offers {
-    match (notification.kind.as_str(), bot) {
-        ("request", _) if notification.request.is_some() => Offers::request(whole),
-        ("told", Some(bot)) => Offers::message(bot),
-        ("question", _) => {
-            let asked = (notification.question).and_then(|seq| event_of(daemon, seq));
-            let asked = asked.map(|event| flottille_core::question::of(&event.data));
-            let Some([only]) = asked.as_deref().filter(|asked| !asked[0].multiple) else {
-                return Offers::default();
-            };
-            let choices: Vec<String> = only.options.iter().map(|o| o.label.clone()).collect();
-            // A choice is sent back as it was asked: one that is masked is made on its card.
-            match choices.iter().all(|label| masked(label) == *label) {
-                true => Offers::question(choices).unwrap_or_default(),
-                false => Offers::default(),
-            }
-        }
-        _ => Offers::default(),
+) -> (Offers, Option<Whole>) {
+    if let Some(number) = notification.request {
+        let whole = whole_of(daemon, number);
+        return (Offers::request(whole.is_some()), whole);
     }
+    if let ("told", Some(bot)) = (notification.kind.as_str(), bot) {
+        return (Offers::message(bot), None);
+    }
+    // One that is masked is answered on its card: a choice is sent back as it was asked.
+    let Some((questions, false)) = asked_of(daemon, notification) else {
+        return (Offers::default(), None);
+    };
+    let asked = notification::Asked::of(&questions);
+    if !asked.whole {
+        return (Offers::default(), None);
+    }
+    let whole = Whole {
+        text: asked.plain,
+        words: None,
+    };
+    let offers = match &questions[..] {
+        [only] if !only.multiple => {
+            Offers::question(only.options.iter().map(|o| o.label.clone()).collect())
+        }
+        _ => None,
+    };
+    (offers.unwrap_or_default(), Some(whole))
+}
+
+/// The questions a notification is of, masked, and whether that changed them.
+fn asked_of(daemon: &Daemon, notification: &Notification) -> Option<(Vec<Question>, bool)> {
+    let event = event_of(daemon, notification.question?)?;
+    let asked = flottille_core::question::of(&event.data);
+    let said: Vec<Question> = asked
+        .iter()
+        .map(|asked| Question {
+            question: masked(&asked.question),
+            options: (asked.options.iter())
+                .map(|choice| Choice {
+                    label: masked(&choice.label),
+                    description: choice.description.as_deref().map(masked),
+                })
+                .collect(),
+            multiple: asked.multiple,
+        })
+        .collect();
+    let changed = said != asked;
+    Some((said, changed))
 }
 
 /// Plays a sound for a notification of `kind`, which nothing waits for; the desktop's own is the
@@ -938,7 +977,7 @@ fn event_of(daemon: &Daemon, seq: u64) -> Option<Event> {
 }
 
 /// What an agent wrote that a notification says the start of, as it wrote it, and the most of it
-/// that is said: a bot's message, a report, the first line of a question.
+/// that is said: a bot's message, a report.
 fn written_of(
     daemon: &Daemon,
     notification: &Notification,
@@ -948,19 +987,10 @@ fn written_of(
     let (seq, most) = match notification.kind.as_str() {
         "told" => (notification.event?, notification::BODY),
         "report" => (of_event()?, notification::EXCERPT),
-        "question" => (notification.question?, notification::EXCERPT),
         _ => return None,
     };
     let event = event_of(daemon, seq)?;
-    let text = match notification.kind.as_str() {
-        "question" => {
-            let asked = flottille_core::question::of(&event.data).swap_remove(0);
-            let line = (asked.question.lines()).find(|line| !line.trim().is_empty());
-            line.unwrap_or_default().to_owned()
-        }
-        _ => event.data["text"].as_str()?.to_owned(),
-    };
-    Some((text, most))
+    Some((event.data["text"].as_str()?.to_owned(), most))
 }
 
 /// The side, in pixels, of the bot's face a notification shows.
@@ -1008,20 +1038,20 @@ fn bus_reachable_by_runs() -> bool {
         || crate::mounts::bus_replaced()
 }
 
-/// A request a notification says whole.
+/// A request or a question a notification says whole.
 pub(crate) struct Whole {
     pub text: String,
-    /// What names the words it says (`Request::words`).
-    words: String,
+    /// What names the words of a request it says (`Request::words`).
+    words: Option<String>,
 }
 
 /// The call of request `number` and its reasons, when they can be said whole
 /// (`notification::whole`), masked with the daemon's secrets too.
-pub(crate) fn whole_of(daemon: &Daemon, number: u64) -> Option<Whole> {
+fn whole_of(daemon: &Daemon, number: u64) -> Option<Whole> {
     let request = daemon.read(|store| store.request(number)).ok().flatten()?;
     let text = flottille_core::notification::whole(&request)?;
     (masked(&text) == text).then(|| Whole {
-        words: request.words(),
+        words: Some(request.words()),
         text,
     })
 }
@@ -1164,6 +1194,8 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
     };
     let (from, says, action) = match heard {
         Heard::Closed { server, number } => {
+            let shown = (server.clone(), number);
+            daemon.rings.refusals.lock().unwrap().remove(&shown);
             let gone = (daemon.rings.shown.lock().unwrap()).remove(&(server, number));
             if gone.is_some() {
                 daemon.rings.keep_screen();
@@ -1175,7 +1207,12 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
             number,
             key,
         } => {
-            let Some((from, says, offers)) = showing(server, number) else {
+            let refusal = {
+                let refusals = daemon.rings.refusals.lock().unwrap();
+                refusals.get(&(server.clone(), number)).cloned()
+            };
+            let refusal = refusal.map(|(from, says)| (from, says, Offers::default()));
+            let Some((from, says, offers)) = refusal.or_else(|| showing(server, number)) else {
                 return;
             };
             if key == "default" {
@@ -1203,26 +1240,47 @@ fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
     let daemon = daemon.clone();
     tokio::spawn(async move {
         // Answered on the machine it comes from.
-        let (id, words) = (says.notification, says.words.clone());
-        let answered = match from {
-            None => answer(&daemon, id, action, words).await,
-            Some(from) => crate::rings_across::act(&daemon, from, id, action, words).await,
+        let written = match &action {
+            RingAction::Write(text) => Some(text.clone()),
+            _ => None,
         };
-        if let Err(why) = answered {
-            refused(&daemon, from, &says, &why).await;
+        let act = RingAct {
+            notification: says.notification,
+            action,
+            words: says.words.clone(),
+            delivery: flottille_core::agent::new_id()
+                .ok()
+                .map(|id| format!("user-{id}")),
+        };
+        let answered = match from {
+            None => answer(&daemon, act)
+                .await
+                .map_err(|why| NotDone { why, unsure: false }),
+            Some(from) => crate::rings_across::act(&daemon, from, act).await,
+        };
+        if let Err(not) = answered {
+            refused(&daemon, from, &says, not, written).await;
         }
     });
 }
 
-/// The user's answer to the notification `id` of this machine, given on this machine or another:
+/// Why an answer from a notification was not taken; `unsure` when it may have been, its machine
+/// having answered nothing.
+pub(crate) struct NotDone {
+    pub why: String,
+    pub unsure: bool,
+}
+
+/// The user's answer to a notification of this machine, given on this machine or another:
 /// through the methods the window calls. An Allow is to `words`. A message to a bot reads the one it
 /// answers.
-pub(crate) async fn answer(
-    daemon: &Arc<Daemon>,
-    id: u64,
-    action: RingAction,
-    words: Option<String>,
-) -> Result<(), String> {
+pub(crate) async fn answer(daemon: &Arc<Daemon>, act: RingAct) -> Result<(), String> {
+    let RingAct {
+        notification: id,
+        action,
+        words,
+        delivery,
+    } = act;
     let rows = daemon
         .read(|store| store.notifications_of(&[id]))
         .map_err(|error| error.to_string())?;
@@ -1245,12 +1303,12 @@ pub(crate) async fn answer(
             return denied.await.map(drop).map_err(why);
         }
         RingAction::Write(text) if row.kind == "told" => {
-            let message = json!({"bot": row.session, "message": text});
+            let message = json!({"bot": row.session, "message": text, "delivery": delivery});
             let sent = crate::bots::call(daemon.clone(), "bot.send", message);
             sent.await.map_err(why)?;
-            let read = json!({"ids": [id]});
-            let read = crate::notifications::call(daemon, "notifications.read", read);
-            return read.map(drop).map_err(why);
+            // Sent, whatever becomes of its mark.
+            let _ = crate::notifications::call(daemon, "notifications.read", json!({"ids": [id]}));
+            return Ok(());
         }
         RingAction::Choose(choice) => json!([{"choices": [choice]}]),
         RingAction::Write(text) => json!([{"text": text}]),
@@ -1284,29 +1342,49 @@ async fn opened(daemon: &Arc<Daemon>, from: Origin, says: RingSays) {
     }
 }
 
-/// An answer from a notification that the daemon refused (decided already, elsewhere): said in
-/// the log and on the desktop, so that the click is not lost without a word. Never the user's words.
-async fn refused(daemon: &Arc<Daemon>, from: Origin, says: &RingSays, why: &str) {
-    let why = masked(why);
+/// The most a refusal says again of what the user wrote, in characters.
+const SAID_AGAIN: usize = 500;
+
+/// An answer from a notification that was not taken (decided already, elsewhere): said in the log
+/// and on the desktop, so that the click is not lost without a word, with what the user had
+/// `written`, which the log never has. A click opens the page it was of.
+async fn refused(
+    daemon: &Arc<Daemon>,
+    from: Origin,
+    says: &RingSays,
+    not: NotDone,
+    written: Option<String>,
+) {
+    let why = masked(&not.why);
     let of = from.map_or(String::new(), |from| {
         format!(" · {}", crate::rings_across::name_of(daemon, &from))
     });
+    let was = match not.unsure {
+        true => "may not have been",
+        false => "was not",
+    };
     let what = match (says.request, says.kind.as_str()) {
-        (Some(number), _) => format!("Request #{number} was not answered"),
-        (None, "told") => format!("Your message to {} was not sent", says.title),
-        _ => "The question was not answered".to_owned(),
+        (Some(number), _) => format!("Request #{number} {was} answered"),
+        (None, "told") => format!("Your message to {} {was} sent", says.title),
+        _ => format!("The question {was} answered"),
     };
     eprintln!("flottille daemon: from a notification: {what}: {why}");
+    let stays = written.is_some();
+    let again = written.map(|text| notification::cut(&masked(&text), SAID_AGAIN));
     let outgoing = Outgoing {
         summary: format!("{what}{of}"),
-        body: why,
+        body: match again {
+            Some(text) => format!("{why}\nYou wrote: {text}"),
+            None => why,
+        },
+        stays,
         ..Outgoing::default()
     };
-    daemon
-        .rings
-        .desktop
-        .notify(&hears_of(daemon), &outgoing)
-        .await;
+    let desktop = &daemon.rings.desktop;
+    if let Some(shown) = desktop.notify(&hears_of(daemon), &outgoing).await {
+        let mut refusals = daemon.rings.refusals.lock().unwrap();
+        refusals.insert(shown, (from, says.clone()));
+    }
 }
 
 /// Brings the window forward on the page of the session `id` (`<id>@<machine>` for one of another

@@ -114,12 +114,21 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     @Volatile
     var refusal: String? = null
 
+    /** Whether it answers nothing instead of refusing. */
+    @Volatile
+    var unanswered = false
+
     private fun say(what: String) {
-        refusal?.let { throw PhoneException(it) }
+        refusal?.let { throw PhoneException(it, unanswered = unanswered) }
         said += what
     }
 
-    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = say("$machine:$bot: $text")
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) {
+        check(Regex("user-[0-9a-f]{32}").matches(delivery)) { delivery }
+        say("$machine:$bot: $text")
+    }
 
     override suspend fun readNotice(machine: String, notification: Long) = say("read $machine:$notification")
 

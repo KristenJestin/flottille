@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -41,13 +42,15 @@ class AnswerReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             val hold = phone.keepConnected()
+            var asked = false
             try {
                 // The answer within the wait too: past the seconds Android gives, the process may go.
                 withTimeout(ANSWER_WAIT) {
                     phone.views().first { view -> view.machines.any { it.name == notice.machine && it.state == MachineState.Online } }
+                    asked = true
                     when {
                         decides -> phone.answer(notice.machine, notice.request, what == "allow", notice.words)
-                        toBot -> phone.sendBot(notice.machine, notice.session, written, emptyList())
+                        toBot -> phone.reply(notice.machine, notice.session, written, "user-" + UUID.randomUUID().toString().replace("-", ""))
                         else -> phone.answerAsk(notice.machine, notice.session, notice.question, listOf(Reply(listOfNotNull(choice), written)))
                     }
                 }
@@ -56,9 +59,10 @@ class AnswerReceiver : BroadcastReceiver() {
             } catch (refused: PhoneException) {
                 // Decided already, elsewhere: nothing waits any more. An answer to a question was not
                 // taken then: it is said.
-                if (decides && refused.gone) app.notices.handled(notice.machine, notice.notification) else app.notices.failed(notice, refused.why, phone.view)
+                if (decides && refused.gone) app.notices.handled(notice.machine, notice.notification) else app.notices.failed(notice, refused.why, phone.view, refused.unanswered, written)
             } catch (late: TimeoutCancellationException) {
-                app.notices.failed(notice, "${notice.machine} could not be reached", phone.view)
+                val why = if (asked) "${notice.machine} does not answer" else "${notice.machine} could not be reached"
+                app.notices.failed(notice, why, phone.view, unsure = asked, written)
             } finally {
                 hold.close()
                 pending.finish()

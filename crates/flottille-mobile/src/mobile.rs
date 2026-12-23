@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flottille_link::{
-    Action, Ask, Change, Device, DeviceKey, Endpoint, Link, MachineKey, Message, Notice,
+    Action, Ask, Change, Device, DeviceKey, Endpoint, Link, LinkError, MachineKey, Message, Notice,
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
 use flottille_protocol::attached;
@@ -820,6 +820,34 @@ impl Core {
             .await
     }
 
+    /// A message of the user to the bot `bot` of `machine`, written in a notification (`bot.send`).
+    /// When no answer comes, it is sent once more over the next link: `delivery` (`user-` and
+    /// hexadecimal digits) names it, so that it is taken once.
+    pub async fn reply(
+        &self,
+        machine: String,
+        bot: String,
+        text: String,
+        delivery: String,
+    ) -> Result<(), MobileError> {
+        let words = json!({"bot": bot, "message": text, "delivery": delivery});
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let sent = inner.call(&machine, "bot.send", words.clone()).await;
+                let sent = match sent {
+                    // Refused now, the first may have been taken all the same.
+                    Err(MobileError::Unanswered { .. }) => {
+                        let again = inner.linked_call(&machine, "bot.send", words).await;
+                        again.or(sent)
+                    }
+                    sent => sent,
+                };
+                sent.map(drop)
+            })
+            .await
+    }
+
     /// The notification `notification` of `machine` is read: the user answered it from the phone's.
     pub async fn read_notice(&self, machine: String, notification: u64) -> Result<(), MobileError> {
         let read = json!({"ids": [notification]});
@@ -1452,10 +1480,15 @@ impl Inner {
                 }
                 None => Ok(answer["result"].clone()),
             },
-            Some(Err(error)) => Err(MobileError::new(error.to_string())),
-            None => Err(MobileError::new(format!(
-                "the link to {machine} ended before it answered"
-            ))),
+            Some(Err(error @ LinkError::Declined { .. })) => {
+                Err(MobileError::new(error.to_string()))
+            }
+            Some(Err(error)) => Err(MobileError::Unanswered {
+                why: error.to_string(),
+            }),
+            None => Err(MobileError::Unanswered {
+                why: format!("the link to {machine} ended before it answered"),
+            }),
         }
     }
 

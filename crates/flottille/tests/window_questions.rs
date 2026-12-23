@@ -369,14 +369,11 @@ fn bell_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Vec<(
     })
 }
 
-/// What the centre keeps of a question: its first line.
-/// What the bell says of a question: its first line as words, never its raw Markdown (#2109).
+/// What the bell says of a question: its first line as words, never its raw Markdown (#2109), with
+/// an ellipsis when more lines follow.
 fn first_line(text: &str) -> String {
-    text.lines()
-        .next()
-        .unwrap_or_default()
-        .replace("**", "")
-        .replace('`', "")
+    let (line, more) = text.split_once('\n').map_or((text, ""), |of| (of.0, "…"));
+    format!("{}{more}", line.replace("**", "").replace('`', ""))
 }
 
 #[gpui_kit::test]

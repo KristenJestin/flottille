@@ -5641,6 +5641,18 @@ async fn a_notice_offers_what_the_runner_says_and_nothing_more() {
     assert!(notice(7).allows);
     assert_eq!(notice(7).excerpt, "Run make\nit runs a command");
 
+    // What is written back to a bot names its delivery, so that it is taken once.
+    place.runner.answer("bot.send", json!({}));
+    let (bot, text) = ("b1".to_owned(), "Now the export".to_owned());
+    phone
+        .reply("server".to_owned(), bot, text, "user-0a".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.send")[0]),
+        json!({"bot": "b1", "message": "Now the export", "delivery": "user-0a"})
+    );
+
     // The one answered from the phone is read everywhere.
     place
         .runner

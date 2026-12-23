@@ -146,6 +146,9 @@ class RealPhone(
 
     override suspend fun removeBot(machine: String, bot: String) = guarded { core.removeBot(machine, bot) }
 
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) =
+        guarded { core.reply(machine, bot, text, delivery) }
+
     override suspend fun readNotice(machine: String, notification: Long) = guarded { core.readNotice(machine, notification) }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
@@ -226,12 +229,12 @@ class RealPhone(
         try {
             work()
         } catch (refused: MobileException) {
-            throw PhoneException(refused.sentence(), gone = refused is MobileException.Gone)
+            throw PhoneException(refused.sentence(), gone = refused is MobileException.Gone, unanswered = refused is MobileException.Unanswered)
         }
 }
 
 private fun MobileException.sentence(): String =
-    (this as? MobileException.Refused)?.why ?: (this as? MobileException.Gone)?.why ?: message.orEmpty()
+    (this as? MobileException.Refused)?.why ?: (this as? MobileException.Gone)?.why ?: (this as? MobileException.Unanswered)?.why ?: message.orEmpty()
 
 /** What the core's view state says, in the module's own types. */
 internal fun ViewState.toPhoneView(): PhoneView {
