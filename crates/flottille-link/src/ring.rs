@@ -77,6 +77,13 @@ pub struct RingSays {
     /// was on its screen.
     #[serde(default)]
     pub again: bool,
+    /// It comes with others that waited while the receiver was off: the first is heard, not each.
+    #[serde(default)]
+    pub silent: bool,
+    /// How many others, which wait for no answer, came while the receiver was off: said in a line
+    /// of this one.
+    #[serde(default)]
+    pub missed: usize,
 }
 
 /// Where the user is, as a machine says it of itself: an age, since no two clocks agree.

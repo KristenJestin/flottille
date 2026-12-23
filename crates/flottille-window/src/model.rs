@@ -1378,6 +1378,8 @@ pub struct Rang {
     pub words: Option<String>,
     /// How many notifications the quiet hours or Do not disturb held since the last that rang.
     pub waited: usize,
+    /// How many others of the machine it comes from came while this one was off.
+    pub missed: usize,
 }
 
 impl Rang {
@@ -1385,7 +1387,12 @@ impl Rang {
     /// excerpt, and what waited in the quiet.
     pub fn detail(&self) -> Option<String> {
         let said = self.whole.as_ref().unwrap_or(&self.excerpt);
-        let waited = (self.waited > 0).then(|| format!("{} new while quiet", self.waited));
+        let waited = [(self.waited, "quiet"), (self.missed, "away")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, why)| format!("{count} new while {why}"))
+            .collect::<Vec<_>>();
+        let waited = (!waited.is_empty()).then(|| waited.join("\n"));
         match (said.is_empty(), waited) {
             (true, waited) => waited,
             (false, None) => Some(said.clone()),
@@ -1413,6 +1420,7 @@ impl Rang {
             whole: data["whole"].as_str().map(str::to_owned),
             words: data["words"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,
+            missed: data["missed"].as_u64().unwrap_or_default() as usize,
         })
     }
 }

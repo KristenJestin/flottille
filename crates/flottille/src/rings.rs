@@ -68,6 +68,8 @@ struct Held {
     says: RingSays,
     /// How many times it was tried.
     tries: u32,
+    /// The last input at this machine then: at another, the user logged in, and it is tried anew.
+    input: Option<u64>,
 }
 
 /// How many times this machine's own is tried again, at each sweep: two minutes, the time a session
@@ -84,6 +86,10 @@ pub(crate) enum Stage {
     Sent,
     /// It rang there, or was held there.
     Taken,
+    /// It waits for no answer and came while the machine was off: the next ring there counts it.
+    Missed,
+    /// A ring there said it in its count.
+    Counted,
 }
 
 /// The other machines each notification of this one is told to.
@@ -130,6 +136,8 @@ pub struct Rings {
     /// The notifications of this machine told to others, by their number: kept until each is told
     /// that it is over, across a restart too. What another machine answers is one it was sent.
     told: Mutex<ToldTo>,
+    /// How many times each machine said where the user is: they are at it.
+    pub(crate) inputs: Mutex<HashMap<[u8; 32], u64>>,
     /// Counts what may change what is to be said of `told`.
     pub(crate) over: watch::Sender<u64>,
     /// The words to another machine go one at a time, in order, each machine's apart.
@@ -162,6 +170,7 @@ impl Rings {
             left: Mutex::new(left),
             bus: Mutex::new(None),
             told: Mutex::new(read(&folder.join(TOLD_FILE))),
+            inputs: Mutex::default(),
             over: watch::Sender::default(),
             lanes: Mutex::new(HashMap::new()),
             folder,
@@ -211,6 +220,29 @@ impl Rings {
             .collect();
         there.sort_unstable_by_key(|(id, _)| *id);
         there
+    }
+
+    /// The notifications of this machine that are due on another.
+    fn due(&self) -> Vec<u64> {
+        let told = self.told.lock().unwrap();
+        let due =
+            (told.iter()).filter(|(_, there)| there.iter().any(|(_, stage)| *stage == Stage::Due));
+        due.map(|(id, _)| *id).collect()
+    }
+
+    /// The notifications `ids`, over, are due on no machine. What was sent meanwhile stays: its
+    /// machine is told that it is over.
+    pub(crate) fn forget_due(&self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.change_told(|told| {
+            for id in ids {
+                if let Some(there) = told.get_mut(id) {
+                    there.retain(|(_, stage)| *stage != Stage::Due);
+                }
+            }
+        });
     }
 
     /// Whether a notification of this machine is on a screen, here or on another machine.
@@ -381,12 +413,12 @@ fn hold(daemon: &Daemon, from: Origin, says: RingSays, tries: u32) {
         let one = (from, says.notification);
         daemon.rings.off.lock().unwrap().push(one);
     }
-    daemon
-        .rings
-        .held
-        .lock()
-        .unwrap()
-        .push(Held { from, says, tries });
+    daemon.rings.held.lock().unwrap().push(Held {
+        from,
+        says,
+        tries,
+        input: daemon.presence.input(),
+    });
 }
 
 /// The notifications of the other machines `of` says are held no more: their machine is off, or
@@ -398,7 +430,9 @@ pub(crate) fn let_go(daemon: &Daemon, of: impl Fn(&PublicKey, u64) -> bool) {
 
 /// Puts back on the desktop what is held, once the quiet hours are over: what still waits.
 pub fn after_quiet(daemon: &Arc<Daemon>) {
-    if daemon.rings.held.lock().unwrap().is_empty()
+    let input = daemon.presence.input();
+    let due = move |one: &Held| one.tries < HELD_TRIES || one.input != input;
+    if !daemon.rings.held.lock().unwrap().iter().any(due)
         || crate::notification_settings::muted(&crate::notification_settings::load(&daemon.paths))
     {
         return;
@@ -410,8 +444,16 @@ pub fn after_quiet(daemon: &Arc<Daemon>) {
     runtime.spawn(async move {
         let _one = daemon.rings.across.lock().await;
         let hears = hears_of(&daemon);
-        let held = std::mem::take(&mut *daemon.rings.held.lock().unwrap());
-        for Held { from, says, tries } in held {
+        let held = {
+            let mut held = daemon.rings.held.lock().unwrap();
+            let (held_now, rest) = std::mem::take(&mut *held).into_iter().partition(due);
+            *held = rest;
+            let held_now: Vec<Held> = held_now;
+            held_now
+        };
+        for one in held {
+            let tries = if one.input == input { one.tries } else { 0 };
+            let (from, says) = (one.from, one.says);
             let id = says.notification;
             if let Some(from) = from {
                 (daemon.rings.off.lock().unwrap()).retain(|one| *one != (from, id));
@@ -425,8 +467,7 @@ pub fn after_quiet(daemon: &Arc<Daemon>) {
                 match from {
                     // The machine it comes from says it again.
                     Some(from) => daemon.rings.off.lock().unwrap().push((from, id)),
-                    None if tries < HELD_TRIES => hold(&daemon, None, says, tries + 1),
-                    None => {}
+                    None => hold(&daemon, None, says, tries + 1),
                 }
             }
         }
@@ -479,6 +520,15 @@ async fn follow(daemon: &Arc<Daemon>, hears: &Hears, from: &mut u64) {
         if !waits(notification) {
             withdraw(daemon, None, notification.id).await;
         }
+    }
+    // A machine that stays off is not told of what is over before it came to it.
+    let due = daemon.rings.due();
+    if !due.is_empty()
+        && let Ok(rows) = daemon.read(|store| store.notifications_of(&due))
+    {
+        let mut over = due;
+        over.retain(|id| !rows.iter().any(|(row, _)| row.id == *id && waits(row)));
+        daemon.rings.forget_due(&over);
     }
     // Those told to other machines are looked at by each one's task (`rings_across::keep_told`).
     daemon.rings.over.send_modify(|count| *count += 1);
@@ -550,13 +600,14 @@ pub(crate) async fn ring_here(
     // the first ring after them says how many.
     if crate::notification_settings::muted(&settings) {
         // Kept in the store: the next ring says it, whether the daemon restarted meanwhile.
-        let _ = daemon.read(|store| store.hold_notification());
+        let count = says.missed + 1;
+        let _ = daemon.read(|store| (0..count).try_for_each(|_| store.hold_notification()));
         return true;
     }
     let waited = daemon
         .read(|store| store.take_held_notifications())
         .unwrap_or(0);
-    let sound = settings.sound_of(&says.kind);
+    let sound = settings.sound_of(&says.kind).filter(|_| !says.silent);
     // The desktop's own sound comes with its notification: with a window focused there is none,
     // and Flottille's default stands in for its kind, as where the desktop plays no sound.
     let desktop_s =
@@ -594,6 +645,7 @@ pub(crate) async fn ring_here(
                 "whole": says.whole,
                 "words": says.words,
                 "waited": waited,
+                "missed": says.missed,
             }),
         );
         return true;
@@ -655,6 +707,8 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         words: whole.as_ref().map(|whole| whole.words.clone()),
         whole: whole.map(|whole| whole.text),
         again: false,
+        silent: false,
+        missed: 0,
     }
 }
 
@@ -722,7 +776,11 @@ pub(crate) async fn to_the_desktop(
     let machine = from.map(|from| crate::rings_across::name_of(daemon, &from));
     let outgoing = Outgoing {
         summary: title_here(says, machine.as_deref()),
-        body: waited_line(says.body.clone(), waited),
+        body: waited_line(
+            waited_line(says.body.clone(), waited, "quiet"),
+            says.missed,
+            "away",
+        ),
         image: picture_of(daemon, says),
         allows,
         denies: says.request.is_some(),
@@ -894,12 +952,13 @@ fn masked(text: &str) -> String {
     secrets::mask(text, &env)
 }
 
-/// What the first ring after the quiet hours says of what waited: `3 new while quiet`.
-fn waited_line(body: String, waited: usize) -> String {
+/// What a ring says of the others that waited: `3 new while quiet` after the quiet hours, `3 new
+/// while away` on a machine that was off.
+fn waited_line(body: String, waited: usize, why: &str) -> String {
     match waited {
         0 => body,
-        waited if body.is_empty() => format!("{waited} new while quiet"),
-        waited => format!("{body}\n{waited} new while quiet"),
+        waited if body.is_empty() => format!("{waited} new while {why}"),
+        waited => format!("{body}\n{waited} new while {why}"),
     }
 }
 
@@ -1131,9 +1190,12 @@ mod tests {
 
     #[test]
     fn what_waited_in_the_quiet_is_said_in_one_line_of_the_body() {
-        assert_eq!(waited_line("body".into(), 0), "body");
-        assert_eq!(waited_line("body".into(), 3), "body\n3 new while quiet");
-        assert_eq!(waited_line(String::new(), 1), "1 new while quiet");
+        assert_eq!(waited_line("body".into(), 0, "quiet"), "body");
+        assert_eq!(
+            waited_line("body".into(), 3, "quiet"),
+            "body\n3 new while quiet"
+        );
+        assert_eq!(waited_line(String::new(), 1, "away"), "1 new while away");
     }
 
     #[test]

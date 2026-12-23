@@ -8,7 +8,8 @@
 //! when that machine goes off (nothing answers it then). Each time the two are linked, the one it
 //! comes from says again what it told and still waits, and what is over: what was on the other's
 //! screen is shown again there, with no sound, and the rest leaves it. What never reached a machine,
-//! cut on its way or off when it came, rings there as new.
+//! cut on its way or off when it came, rings there as new if it needs the user, one sound for
+//! all; the rest is a count in a line of the next ring there.
 //!
 //! The rings of different machines go apart: one that is slow delays only its own.
 
@@ -189,9 +190,21 @@ async fn tell(
         Some((_, Stage::Due)) => came_to(daemon, &key, id, Stage::Sent),
         Some(_) => {}
     }
-    match send_within(remote, link, Ring::Show(Box::new(says.clone()))).await {
+    // What came while that machine was off is said by the first ring there, in one line.
+    let missed = match says.again {
+        true => Vec::new(),
+        false => missed(daemon, &key),
+    };
+    let says = RingSays {
+        missed: missed.len(),
+        ..says.clone()
+    };
+    match send_within(remote, link, Ring::Show(Box::new(says))).await {
         Some(Ok(answer)) if answer["taken"] == true => {
             came_to(daemon, &key, id, Stage::Taken);
+            for id in missed {
+                came_to(daemon, &key, id, Stage::Counted);
+            }
             return Told::Taken;
         }
         Some(Err(LinkError::Declined { reason, .. })) if reason == UNKNOWN_MESSAGE => {
@@ -205,6 +218,24 @@ async fn tell(
         _ => {}
     }
     Told::Not
+}
+
+/// What the machine of `key` missed while it was off, still unread and on no screen.
+fn missed(daemon: &Daemon, key: &PublicKey) -> Vec<u64> {
+    let mut missed: Vec<u64> = (daemon.rings.told_to(key).into_iter())
+        .filter(|(_, stage)| *stage == Stage::Missed)
+        .map(|(id, _)| id)
+        .collect();
+    if !missed.is_empty() {
+        let rows = daemon.read(|store| store.notifications_of(&missed));
+        let rows = rows.unwrap_or_default();
+        missed.retain(|id| {
+            rows.iter()
+                .any(|(row, _)| row.id == *id && rings::waits(row))
+                && !daemon.rings.on_a_screen(*id)
+        });
+    }
+    missed
 }
 
 /// Notification `id` of this machine came to `stage` on the machine of `key`.
@@ -283,14 +314,58 @@ pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
 }
 
 /// What was said to a machine on one link, and when each is said again.
-#[derive(Default)]
 struct Said {
     /// What it had taken before this link: said again until it is taken.
     again: HashSet<u64>,
-    /// How many times each was said on this link, and when it is next.
-    tries: HashMap<u64, (u32, Instant)>,
-    /// The same for what is over.
+    /// What came while it was off and needs the user: the first is heard.
+    late: HashSet<u64>,
+    heard: bool,
+    tries: Tries,
+    /// How many times it had said where the user is: once more, and what was given up is tried.
+    inputs: u64,
+    /// The same as `tries` for what is over.
     over: (u32, Option<Instant>),
+}
+
+/// How many times each ring was said on a link in vain, and when it is next.
+#[derive(Default)]
+struct Tries(HashMap<u64, (u32, Instant)>);
+
+/// When a ring is to be said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    Now,
+    At(Instant),
+    /// Said [`RING_TRIES`] times: no more on this link, unless the user comes to the machine.
+    GivenUp,
+}
+
+impl Tries {
+    /// When the ring `id` is said; one not known yet is told by `ring` first.
+    fn when(&mut self, id: u64, now: Instant) -> When {
+        match *self.0.entry(id).or_insert((0, now + RETRY)) {
+            (count, _) if count >= RING_TRIES => When::GivenUp,
+            (_, next) if next <= now => When::Now,
+            (_, next) => When::At(next),
+        }
+    }
+
+    /// It was said, and not taken.
+    fn refused(&mut self, id: u64, now: Instant) {
+        let count = self.0.get(&id).map_or(0, |(count, _)| *count) + 1;
+        self.0.insert(id, (count, next_try(count, now)));
+    }
+
+    /// The user is at the machine: what was given up is said anew.
+    fn anew(&mut self, now: Instant) {
+        for tried in self
+            .0
+            .values_mut()
+            .filter(|(count, _)| *count >= RING_TRIES)
+        {
+            *tried = (0, now);
+        }
+    }
 }
 
 /// When a word said `count` times in vain is said again.
@@ -300,7 +375,7 @@ fn next_try(count: u32, now: Instant) -> Instant {
 
 /// Keeps the machine of `link`, while it lasts, up to date with what of this machine's it was told:
 /// what is over; what it had on its screen and still waits, said again, since it may have lost it;
-/// and what never came to it, as new. A ring not taken is said again, [`RING_TRIES`] times.
+/// and what never came to it and needs the user, as new, the rest being counted. A ring not taken is said again, [`RING_TRIES`] times.
 pub(crate) async fn keep_told(remote: Arc<Remote>, link: Link) {
     let key = link.peer();
     let Some((mut changed, had)) = remote.daemon().map(|daemon| {
@@ -314,18 +389,32 @@ pub(crate) async fn keep_told(remote: Arc<Remote>, link: Link) {
     }) else {
         return;
     };
+    let unsaid: Vec<u64> = (had.iter())
+        .filter(|(_, stage)| matches!(stage, Stage::Due | Stage::Sent))
+        .map(|(id, _)| *id)
+        .collect();
+    let Some(late) = remote.daemon().map(|daemon| late(&daemon, &key, &unsaid)) else {
+        return;
+    };
     let now = Instant::now();
     let mut said = Said {
+        late,
+        heard: false,
+        inputs: inputs_of(&remote, &key),
         again: (had.iter())
             .filter(|(_, stage)| *stage == Stage::Taken)
             .map(|(id, _)| *id)
             .collect(),
         // At once for what the link finds: what comes on it is told by `ring` first.
-        tries: had.iter().map(|(id, _)| (*id, (0, now))).collect(),
+        tries: Tries(had.iter().map(|(id, _)| (*id, (0, now))).collect()),
         over: (0, None),
     };
     loop {
         changed.borrow_and_update();
+        let inputs = inputs_of(&remote, &key);
+        if std::mem::replace(&mut said.inputs, inputs) != inputs {
+            said.tries.anew(Instant::now());
+        }
         let Some(daemon) = remote.daemon() else {
             return;
         };
@@ -345,6 +434,29 @@ pub(crate) async fn keep_told(remote: Arc<Remote>, link: Link) {
     }
 }
 
+/// How many times the machine of `key` said where the user is.
+fn inputs_of(remote: &Remote, key: &PublicKey) -> u64 {
+    remote.daemon().map_or(0, |daemon| {
+        let inputs = daemon.rings.inputs.lock().unwrap();
+        inputs.get(key.as_bytes()).copied().unwrap_or_default()
+    })
+}
+
+/// Of `ids`, which never came to the machine of `key`, those that need the user; the others are
+/// kept as missed.
+fn late(daemon: &Daemon, key: &PublicKey, ids: &[u64]) -> HashSet<u64> {
+    let rows = daemon.read(|store| store.notifications_of(ids));
+    let mut late = HashSet::new();
+    for (row, _) in rows.unwrap_or_default() {
+        if row.needs_you {
+            late.insert(row.id);
+        } else if rings::waits(&row) {
+            came_to(daemon, key, row.id, Stage::Missed);
+        }
+    }
+    late
+}
+
 /// Says to the machine of `link` what is due of `said`: when something is next.
 async fn say_told(
     daemon: &Arc<Daemon>,
@@ -354,8 +466,7 @@ async fn say_told(
 ) -> Option<Instant> {
     let key = link.peer();
     let told = daemon.rings.told_to(&key);
-    said.tries
-        .retain(|id, _| told.iter().any(|(of, _)| of == id));
+    (said.tries.0).retain(|id, _| told.iter().any(|(of, _)| of == id));
     if told.is_empty() {
         return None;
     }
@@ -372,15 +483,13 @@ async fn say_told(
             .find(|(id, _)| *id == row.id)
             .map(|(_, stage)| *stage);
         let again = stage == Some(Stage::Taken);
-        if again && !said.again.contains(&row.id) {
+        if (again && !said.again.contains(&row.id))
+            || matches!(stage, None | Some(Stage::Missed | Stage::Counted))
+        {
             continue;
         }
-        let (count, due) =
-            *(said.tries.entry(row.id)).or_insert_with(|| (0, Instant::now() + RETRY));
-        if count >= RING_TRIES {
-            continue;
-        }
-        if due <= Instant::now() {
+        let mut when = said.tries.when(row.id, Instant::now());
+        if when == When::Now {
             if !again {
                 if at.is_none() {
                     let asked = daemon.clone();
@@ -399,20 +508,21 @@ async fn say_told(
             }
             let mut says = rings::says_of(daemon, row, source);
             says.again = again;
-            if tell(daemon, remote, key, link, &says).await == Told::Taken {
+            says.silent = said.late.contains(&row.id) && said.heard;
+            let told = tell(daemon, remote, key, link, &says).await;
+            // Heard there whether or not it could be shown.
+            said.heard |= said.late.contains(&row.id);
+            if told == Told::Taken {
                 said.again.remove(&row.id);
-                said.tries.remove(&row.id);
+                said.tries.0.remove(&row.id);
                 continue;
             }
-            let count = count + 1;
-            said.tries
-                .insert(row.id, (count, next_try(count, Instant::now())));
-            if count >= RING_TRIES {
-                continue;
-            }
+            said.tries.refused(row.id, Instant::now());
+            when = said.tries.when(row.id, Instant::now());
         }
-        let due = said.tries[&row.id].1;
-        next = Some(next.map_or(due, |next| next.min(due)));
+        if let When::At(at) = when {
+            next = Some(next.map_or(at, |next| next.min(at)));
+        }
     }
     next
 }
@@ -434,7 +544,8 @@ async fn say_over(
     });
     let (never, over): (Vec<_>, Vec<_>) = over.partition(|(_, stage)| *stage == Stage::Due);
     let ids = |of: Vec<&(u64, Stage)>| of.into_iter().map(|(id, _)| *id).collect::<Vec<u64>>();
-    ended(daemon, &key, &ids(never));
+    // One sent since it was read is over there too, at the next look.
+    daemon.rings.forget_due(&ids(never));
     let over = ids(over);
     if over.is_empty() {
         *tried = (0, None);
@@ -492,6 +603,9 @@ pub(crate) async fn serve(
         }
         Ring::Here(here) => {
             daemon.presence.told_there(&peer, here);
+            *(daemon.rings.inputs.lock().unwrap())
+                .entry(*peer.as_bytes())
+                .or_default() += 1;
             // What waits may ring there now.
             daemon.rings.over.send_modify(|count| *count += 1);
             Ok(json!({}))
@@ -542,7 +656,9 @@ async fn shown(daemon: &Arc<Daemon>, from: PublicKey, says: &RingSays) -> bool {
 /// The user answered a notification of this machine on another's desktop: done as from this one's,
 /// and only what it offered, of one that machine was told of and that is not over.
 async fn acted(daemon: &Arc<Daemon>, peer: PublicKey, act: RingAct) -> Result<(), String> {
-    let sent = |(id, stage): &(u64, Stage)| *id == act.notification && *stage != Stage::Due;
+    let sent = |(id, stage): &(u64, Stage)| {
+        *id == act.notification && matches!(stage, Stage::Sent | Stage::Taken)
+    };
     if !daemon.rings.told_to(&peer).iter().any(sent) {
         return Err("it was answered or read already".to_owned());
     }
@@ -666,16 +782,33 @@ pub(crate) async fn unlinked(remote: Arc<Remote>, peer: PublicKey) {
 mod tests {
     use super::*;
 
+    /// How many times a ring that is never taken is said, and for how long, from `now`.
+    fn said(tries: &mut Tries, now: &mut Instant) -> (u32, Duration) {
+        let (start, mut count) = (*now, 0);
+        loop {
+            match tries.when(1, *now) {
+                When::Now => {
+                    count += 1;
+                    assert!(count <= 100, "it never stops");
+                    tries.refused(1, *now);
+                }
+                When::At(next) => *now = next,
+                When::GivenUp => return (count, *now - start),
+            }
+        }
+    }
+
     #[test]
     fn a_ring_not_taken_is_said_again_for_some_minutes_and_no_more() {
-        let start = Instant::now();
-        let mut now = start;
-        for count in 1..RING_TRIES {
-            let next = next_try(count, now);
-            assert!(next > now && next <= now + RETRY_MOST);
-            now = next;
-        }
-        let whole = now - start;
+        let (mut tries, mut now) = (Tries::default(), Instant::now());
+        let (count, whole) = said(&mut tries, &mut now);
+        assert_eq!(count, RING_TRIES);
         assert!(whole > Duration::from_secs(60) && whole < Duration::from_secs(300));
+
+        // However long it waits, until the user is at the machine.
+        now += Duration::from_secs(3600);
+        assert_eq!(tries.when(1, now), When::GivenUp);
+        tries.anew(now);
+        assert_eq!(said(&mut tries, &mut now).0, RING_TRIES);
     }
 }

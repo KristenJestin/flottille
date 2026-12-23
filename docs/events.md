@@ -562,7 +562,8 @@ toast of its own. `id` (the notification's number, `notifications.list`), `in` (
 others), and `whole`: the call and why the gate held it, one line each and uncut, when they can
 be said whole (`docs/design.md`, §11), the toast's text then and the only case it offers Allow;
 `null` otherwise; `words`, those of the request said whole, which its Allow gives back; `waited`, how many notifications the quiet hours or Do not disturb held since the
-last that rang (`0` for none), which the toast says (`3 new while quiet`). A notification that
+last that rang (`0` for none), which the toast says (`3 new while quiet`); `missed`, how many that
+wait for no answer came from that machine while this one was off (`3 new while away`). A notification that
 rings with no window focused is sent to the desktop and says
 no event. Its sound is played by the daemon in either case.
 

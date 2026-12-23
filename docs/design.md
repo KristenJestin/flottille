@@ -2491,9 +2491,11 @@ window is closed.
   on a screen and still waits is shown there again, with no sound; a daemon that was killed closes
   what it left on its desktop, and shows its own again so. Inside the quiet hours that waits until
   they end. A ring that never reached a machine, cut on its way or its machine off when it came,
-  rings there as new once it is back, if it still waits and the user is there or it is on no screen;
+  rings there as new once it is back, if it needs the user (a request, a question, a vault ask),
+  still waits, and the user is there or it is on no screen, one sound for all; what waits for no
+  answer is counted in a line of the next ring there (`3 new while away`);
   one refused, its notification server not up yet, is said again 8 times over two minutes, then at
-  the next link. An outside service's incident, which
+  the user's next input there or the next link. An outside service's incident, which
   each machine reads by itself, is on a screen once.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or

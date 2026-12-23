@@ -769,29 +769,109 @@ fn a_ring_that_waits_for_a_slow_desktop_is_not_dropped() {
         return;
     };
     let (_, mcp) = session(&desk);
-    desk.at_pc.desktop.slow_once(Duration::from_millis(4500));
+    desk.at_pc.desktop.hold(true);
 
     // Nobody anywhere: the first has the pc's turn for as long as its desktop takes. Then the user
     // is at the pc, which has 3 s to ring: the second waits its turn for longer.
     mcp.call("fs_read", json!({"path": "first/.env"}));
+    eventually("the pc's desktop has it", || desk.at_pc.desktop.came() == 1);
     let _window = at_the_pc(&desk);
     mcp.call("fs_read", json!({"path": "second/.env"}));
-
-    // The server did not wait for it, and the pc shows both in the end.
+    // The server rings in its place, the 3 s over; only then is the pc's desktop let go.
     desk.at_server.desktop.wait_for(2);
-    let told = desk.at_pc.desktop.wait_for(2);
-    assert!(
-        told.iter().any(|one| one.body.contains("second/.env")),
-        "{told:?}"
-    );
+    desk.at_pc.desktop.hold(false);
+
+    let second = |one: &Notified| one.body.contains("second/.env");
+    eventually("the pc shows the second too", || {
+        desk.at_pc.on_it().iter().any(second)
+    });
     for number in pending(&desk) {
         (desk.server.user)
             .call("approval.deny", json!({"number": number}))
             .unwrap();
     }
-    eventually("all closed together", || {
-        desk.at_pc.on_it().is_empty() && desk.at_server.on_it().is_empty()
+    eventually("closed together", || {
+        !desk.at_pc.on_it().iter().any(second) && desk.at_server.on_it().is_empty()
     });
+}
+
+#[test]
+fn a_machine_that_comes_back_rings_what_needs_the_user_and_counts_the_rest() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let (_, mcp) = session(&desk);
+    let _window = at_the_pc(&desk);
+    desk.at_server.desktop.stop();
+    let (pc, server, at_pc) = (&desk.pc, &desk.server, &desk.at_pc);
+    let off = || {
+        assert!(pc.user.run(&["daemon", "stop"]).status.success());
+        server.wait_for("pc", "offline");
+    };
+    let tell = |count: usize| {
+        for _ in 0..count {
+            let message = json!({"bot": bot, "message": "again"});
+            server.user.call("bot.send", message).unwrap();
+            eventually("its turn", || state(&server.user, &bot) == "idle");
+        }
+    };
+    off();
+    tell(3);
+    for path in ["first/.env", "second/.env"] {
+        mcp.call("fs_read", json!({"path": path}));
+    }
+    a_moment();
+    pc.user.status();
+
+    // The two requests, one sound for both, and one line for the messages.
+    let told = at_pc.desktop.wait_for(2);
+    a_moment();
+    a_moment();
+    let told_since = at_pc.desktop.notified();
+    assert_eq!(told_since.len(), 2, "{told_since:?}");
+    assert!(told[0].body.contains("first/.env"), "{told:?}");
+    assert!(told[0].body.ends_with("3 new while away"), "{told:?}");
+    assert!(told[1].body.contains("second/.env"), "{told:?}");
+    assert!(!told[1].body.contains("while away"), "{told:?}");
+    assert_eq!(at_pc.played(), ["zen-mention"]);
+
+    // Messages alone ring nothing when it is back: the next ring counts them.
+    off();
+    tell(2);
+    pc.user.status();
+    server.wait_for("pc", "online");
+    std::thread::sleep(Duration::from_secs(3));
+    let bodies = || -> Vec<String> {
+        let told = at_pc.desktop.notified().into_iter();
+        told.map(|one| one.body)
+            .filter(|body| body.contains("third"))
+            .collect()
+    };
+    let merged = at_pc.desktop.notified();
+    assert!(merged.iter().all(|one| one.summary != "Ada"), "{merged:?}");
+    mcp.call("fs_read", json!({"path": "third/.env"}));
+    eventually("the third", || bodies().len() == 1);
+    assert!(bodies()[0].ends_with("2 new while away"), "{:?}", bodies());
+}
+
+#[test]
+fn what_is_over_is_kept_for_no_machine_that_stays_off() {
+    let Some((_hub, pc, server, _at_pc, mcp)) = no_screen_on_the_server() else {
+        return;
+    };
+    assert!(pc.user.run(&["daemon", "stop"]).status.success());
+    server.wait_for("pc", "offline");
+    mcp.call("fs_read", json!({"path": ".env"}));
+    let file = server.user.path("state/flottille/rings/told.json");
+    let kept = || std::fs::read_to_string(&file).unwrap_or_default();
+    eventually("it is due on the pc", || kept().contains("due"));
+
+    (server.user)
+        .call("approval.deny", json!({"number": 1}))
+        .unwrap();
+
+    eventually("nothing is kept", || kept().trim() == "{}");
 }
 
 #[test]
