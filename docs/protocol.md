@@ -3936,6 +3936,7 @@ not offered is absent, and `{}` is only opened:
 | `failure` | `Failed` | its reason | never |
 | `failure` | `The workspace login is not removed` | why its removal, which went on after its answer, did not finish (`workspace.removal_failed`) | never |
 | `failure` | `The folder of app is kept, its launch did not start` | what was found in the folder, and its path (`project.folder_kept`) | never |
+| `failure` | `The folder of app is not deleted yet, its launch did not start` | what it waits for, its disk or a look that failed (`project.folder_kept` with `why`) | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |

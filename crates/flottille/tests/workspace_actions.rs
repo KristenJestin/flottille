@@ -1612,6 +1612,50 @@ fn a_folder_moved_in_since_a_cut_removal_is_kept() {
 }
 
 #[test]
+fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("old.o"), "old\n").unwrap();
+    begun_now(&user);
+    // The disk that holds the workspaces: that folder is not there until it is mounted.
+    let disk = folder.parent().unwrap();
+    let away = disk.with_extension("unmounted");
+    std::fs::rename(disk, &away).unwrap();
+
+    user.status();
+
+    let told = || {
+        store(&user)
+            .last_deliveries_of(&id, "workspace-removal", 9)
+            .unwrap()
+    };
+    eventually("the agent told", || !told().is_empty());
+    // A restart tells nothing again.
+    killed(&user);
+    user.status();
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(told().len(), 1);
+    let body = &told()[0].body;
+    assert!(body.contains("disk that is not mounted"), "{body}");
+    assert!(!body.contains("did not finish"), "{body}");
+    assert!(workspace(&user, "login").is_ok());
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.prepare", login).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+
+    assert!(!disk.exists(), "made again");
+    std::fs::rename(&away, disk).unwrap();
+
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!folder.exists());
+    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+    assert_eq!(told().len(), 1);
+}
+
+#[test]
 fn a_cut_removal_on_a_disk_that_does_not_answer_is_told_at_the_start() {
     let user = hanging_deletion();
     user.call(
