@@ -334,7 +334,7 @@ fn private_key(text: &str, cut: usize) -> usize {
             .match_indices(begin)
             .map(|(at, _)| at)
             .find(|&at| at < cut && cut < at + begin.len());
-        let coming = (1..begin.len())
+        let coming = (1..=begin.len())
             .rev()
             .filter(|&length| text.ends_with(&begin[..length]))
             .map(|length| text.len() - length)
@@ -1367,6 +1367,8 @@ fn mask_private_keys(text: &str) -> String {
     let mut done = 0;
     // The formats with no end line after one header: there is none after the next ones.
     let mut endless = Vec::new();
+    // Whether a part of a key cut short was found, which the next blocks may go on with.
+    let mut found = false;
     for (index, header) in headers.iter().enumerate() {
         if header.at < done {
             continue;
@@ -1376,6 +1378,7 @@ fn mask_private_keys(text: &str) -> String {
             if let Some((_, end)) = header.format.end(&text[header.from..]) {
                 out.push_str(MASK);
                 done = header.from + end;
+                found = false;
                 continue;
             }
             endless.push(header.format);
@@ -1388,7 +1391,7 @@ fn mask_private_keys(text: &str) -> String {
             .map(|next| next.at);
         done = next.unwrap_or(text.len());
         let block = &text[header.at..done];
-        let parts = key_parts(block, header.from - header.at, next.is_some());
+        let parts = key_parts(block, header.from - header.at, next.is_some(), &mut found);
         out.push_str(&mask_ranges(block, parts));
     }
     out.push_str(&text[done..]);
@@ -1396,7 +1399,7 @@ fn mask_private_keys(text: &str) -> String {
 }
 
 /// The most words between two lines of a key `key_rest` reads through: a log's prefix, a remark.
-const KEY_REST_WORDS: usize = 12;
+const KEY_REST_WORDS: usize = 24;
 
 /// Where the rest of a private key is in `text`, whose start a cut left out with the key's header:
 /// the lines that look like a key's before an end line no header comes before. Without that end
@@ -1510,16 +1513,15 @@ fn mixed(run: &str) -> bool {
 /// line: a key cut short, or a text that only names the header. The mask goes on until what is
 /// surely prose, two ordinary words in a row on a line or a word no key holds, and starts again at
 /// anything later that looks like a key's line. In doubt, it masks. `more`: another private key's
-/// header follows `text`.
-fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
+/// header follows `text`. `found`: whether a part of a key was found, rather than its header
+/// alone, before `text`, then in it too.
+fn key_parts(text: &str, from: usize, more: bool, found: &mut bool) -> Vec<(usize, usize)> {
     let mut parts = Vec::new();
     // Where the mask being made starts, and the end of the last thing it covers.
     let mut start = Some(0);
     let mut end = from;
     // The end of an ordinary word the line has just shown: the end of a key, or prose starting.
     let mut word: Option<usize> = None;
-    // Whether a part of a key was found, rather than its header alone.
-    let mut found = false;
     let mut at = from;
     while at < text.len() {
         let gap = key_gap(&text[at..]);
@@ -1543,7 +1545,7 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
         {
             let value = &text[at..at + key_line(&text[at..])];
             end = at + value.trim_end().len();
-            (word, found) = (None, true);
+            (word, *found) = (None, true);
             at += value.len();
             continue;
         }
@@ -1554,7 +1556,7 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
         let line = core.split(|c| !key_char(c)).any(|run| {
             run.len() >= 40 && run.contains(|c: char| c.is_ascii_uppercase())
                 || run.len() >= 16
-                    && (found && !ordinary_word(run)
+                    && (*found && !ordinary_word(run)
                         || mixed(run)
                             && (pure
                                 || start.is_some()
@@ -1564,7 +1566,7 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
         });
         if line {
             start = start.or(Some(core_at));
-            (end, word, found) = (core_end, None, true);
+            (end, word, *found) = (core_end, None, true);
             continue;
         }
         let Some(masked) = start else {
@@ -1573,16 +1575,18 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
         // A diff's mark is left out of a word.
         let bare = core.trim_start_matches('+');
         let closed = unit.ends_with(['.', '!', '?']);
-        let header = bare.contains('-')
-            && (KEY_HEADERS.iter().any(|name| name.starts_with(bare))
-                || KEY_KINDS
-                    .iter()
-                    .any(|kind| bare.starts_with(kind) || kind.starts_with(bare)));
-        let ordinary = !header && ordinary_word(bare);
+        let hyphen = bare.contains('-');
+        let header = hyphen && KEY_HEADERS.iter().any(|name| name.starts_with(bare));
+        // Only named, a kind of key says no more of one than its header does.
+        let kind = hyphen
+            && KEY_KINDS
+                .iter()
+                .any(|kind| bare.starts_with(kind) || kind.starts_with(bare));
+        let ordinary = !header && !kind && ordinary_word(bare);
         let number = !core.is_empty() && core.chars().all(|c| c.is_ascii_digit());
         let prose = unit.chars().any(|c| !c.is_ascii() && c.is_alphanumeric())
             || ordinary && (word.is_some() || closed)
-            || !found && !header && (!pure || number && closed);
+            || !*found && !header && !kind && (!pure || number && closed);
         if prose {
             parts.push((masked, end));
             (start, word) = (None, None);
@@ -1590,14 +1594,14 @@ fn key_parts(text: &str, from: usize, more: bool) -> Vec<(usize, usize)> {
             word = Some(core_end);
         } else if !core.is_empty() {
             (end, word) = (core_end, None);
-            found |= header;
-        } else if found && unit.contains('-') {
+            *found |= header;
+        } else if *found && unit.contains('-') {
             // The dashes of an end line cut short.
             (end, word) = (at, None);
         }
     }
     if let Some(masked) = start {
-        let last = if more && !found { None } else { word };
+        let last = if more && !*found { None } else { word };
         parts.push((masked, last.unwrap_or(end)));
     }
     parts
@@ -2551,6 +2555,80 @@ mod tests {
     }
 
     #[test]
+    fn a_report_that_names_a_putty_file_by_its_first_line_is_kept() {
+        let after = "and is now masked.\n\n- crates/flottille-core/src/secrets.rs\n\
+                     - fixed by 18d1d0719a6b5c4d3e2f18d1d0719a6b5c4d3e2f\n\
+                     - https://example.org/projects/fleet/pull/2306\n";
+        for kind in ["ssh-rsa", "ssh-ed25519", "ecdsa-sha2-nistp256"] {
+            assert_eq!(
+                mask(
+                    &format!("A PuTTY file starts with `{PUTTY} {kind}` {after}"),
+                    &BTreeMap::new()
+                ),
+                format!("A PuTTY file starts with `[masked]` {after}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_key_goes_on_past_another_format_s_header_named_in_its_middle() {
+        let body = key_lines(3);
+        let line = body.lines().next().unwrap();
+        // Neither two cases nor a length says it: only the line found before does.
+        let piece: String = body
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .take(20)
+            .collect();
+        for header in [PGP, SSH2, PUTTY] {
+            shows_no_line_of(
+                &piece,
+                &format!(
+                    "{}\n{line}\nthis is no {header} file\nthe web server said {piece}\n",
+                    key_header("")
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn the_rest_of_a_key_behind_a_syslog_s_prefix_is_masked() {
+        let secrets = Secrets::new(&BTreeMap::new(), &[]);
+        let body = key_lines(3);
+        for prefix in [
+            "Dec 23 06:51:21 web-1 app[812]: ",
+            "2026-12-23T06:51:21.123Z web-1 app: ",
+        ] {
+            let rest: String = body
+                .lines()
+                .chain(["=aB3d", "-----END PGP PRIVATE KEY BLOCK-----"])
+                .map(|line| format!("{prefix}{line}\n"))
+                .collect();
+            assert_eq!(
+                secrets.mask(&secrets.mask_cut_start(&format!("{rest}after\n"))),
+                "[masked]\nafter\n",
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_private_lines_of_a_putty_key_stream_as_they_read_whole() {
+        let env = BTreeMap::new();
+        let start = "found:\nPrivate-Lines: ";
+        assert_eq!(
+            Secrets::new(&env, &[]).settled(start),
+            "found:\n".len(),
+            "the number is still coming"
+        );
+        let text = format!("{start}4\n{}\n\nThe rest is kept.", key_lines(3));
+        let whole = mask(&text, &env);
+        for at in 1..text.len() {
+            assert_eq!(streamed(&text, &[at], &env), whole, "cut at {at}");
+        }
+    }
+
+    #[test]
     fn ordinary_base64_after_a_cut_start_is_kept() {
         let secrets = Secrets::new(&BTreeMap::new(), &[]);
         let body = key_lines(3);
@@ -2559,8 +2637,8 @@ mod tests {
             format!("{body}\n-----END CERTIFICATE-----\nafter\n"),
             format!(
                 "{body}\n\nThis picture is in base64, as the page wants it, and it has been \
-                 there for years.\nA key ends with `-----END PRIVATE KEY-----`, a PuTTY one with \
-                 `Private-MAC:`.\n"
+                 there for years: nobody reads it, and nothing in it is a secret of ours.\n\
+                 A key ends with `-----END PRIVATE KEY-----`, a PuTTY one with `Private-MAC:`.\n"
             ),
         ] {
             assert_eq!(secrets.mask(&secrets.mask_cut_start(&text)), text);
