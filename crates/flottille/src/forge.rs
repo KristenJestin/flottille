@@ -1749,16 +1749,15 @@ impl ForgeCall {
 
     /// Whether an `edit` changes something.
     fn changes(&self) -> bool {
-        let said = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
         let given = |list: &Option<Vec<String>>| list.as_ref().is_some_and(|l| !l.is_empty());
-        said(&self.title)
-            || said(&self.body)
+        self.title.is_some()
+            || self.body.is_some()
             || self.draft.is_some()
             || given(&self.reviewers_add)
             || given(&self.reviewers_remove)
             || given(&self.labels_add)
             || given(&self.labels_remove)
-            || said(&self.base)
+            || self.base.is_some()
     }
 }
 
@@ -3232,8 +3231,12 @@ async fn forge_note(
             "refused: forge {action} needs number, the pull request's: forge list lists them"
         ));
     };
-    let body = asked.body.as_deref().filter(|b| !b.trim().is_empty());
-    let title = asked.title.as_deref().filter(|t| !t.trim().is_empty());
+    // Given empty, an edit's body empties the description; a comment has none to say.
+    let body = match asked.body.as_deref() {
+        Some(body) if !body.trim().is_empty() => Some(body),
+        given => given.map(|_| "").filter(|_| action == "edit"),
+    };
+    let title = asked.title.as_deref();
     if let Some(why) = asked.malformed() {
         return Outcome::Refused(why);
     }

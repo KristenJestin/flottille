@@ -193,7 +193,7 @@ pub(super) fn unusable(project: &Project, action: &str, args: &Value) -> Option<
         "milestone_edit"
             if ["title", "description", "due", "state"]
                 .iter()
-                .all(|key| given(args, key).is_none()) =>
+                .all(|key| args[*key].is_null()) =>
         {
             Some(
                 "refused: tickets milestone_edit needs title, description, due or state: what \

@@ -645,7 +645,9 @@ repository started from: its rule's, or the `base` the workspace was made with,
 - `comment` and `edit` of a pull request by its number: `bkt pr comment <id> --text <body>` and
   `bkt pr edit <id> [--title T] [--description D]` (`pkg/cmd/pr/pr.go:1654-1669` and `:719-762`,
   which print `✓ Commented on pull request #<id>` and `✓ Updated pull request #<id>`); `bkt pr
-  edit` refuses a call with neither, and Flottille refuses it before.
+  edit` refuses a call with neither, and Flottille refuses it before. An empty `--description` is
+  one that is given (`cmd.Flags().Changed`, `pr.go:1695-1757` of v0.37.0): the description is
+  emptied, on Cloud and on Data Center.
 - `edit` goes further than a title and a description (v0.37.0 help, #360): `--reviewer R` and
   `--remove-reviewer R` of `bkt pr edit`, `bkt pr publish <id>` (alias `ready`) for `draft:
   false` and `bkt pr publish <id> --undo` for `draft: true`, and, for `base`, Cloud's API: `bkt api

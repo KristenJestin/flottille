@@ -1252,6 +1252,10 @@ pub fn keyed(daemon: &Daemon, project: &Project) -> bool {
 }
 
 pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String> {
+    refused_by_action(project, keyed, args).or_else(|| crate::given::empty("tickets", args))
+}
+
+fn refused_by_action(project: &Project, keyed: bool, args: &Value) -> Option<String> {
     let action = args["action"].as_str()?;
     if action != "sprints" && !args["board"].is_null() {
         return Some(format!(
@@ -1351,7 +1355,9 @@ pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String
             Some("refused: tickets status needs status, the name of the status to move to".into())
         }
         ProjectTracker::Github { .. }
-            if ["create", "edit"].contains(&action) && !args["assignee"].is_null() =>
+            if (action == "create" && !args["assignee"].is_null())
+                // `null` takes an assignee away, which only Jira's edit does.
+                || (action == "edit" && args.get("assignee").is_some()) =>
         {
             Some(format!(
                 "refused: tickets {action} on GitHub takes assignees, a list of logins, not \
@@ -2764,12 +2770,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         Ok(part) => part,
         Err(why) => return Outcome::Refused(why),
     };
-    // A section's new text is its part's, never the whole description.
-    let body = asked
-        .body
-        .as_deref()
-        .filter(|b| !b.trim().is_empty() && part.is_none());
-    let title = asked.title.as_deref().filter(|t| !t.trim().is_empty());
+    // A section's new text is its part's, never the whole description. Given empty, an edit's body
+    // empties the description; a comment has none to say.
+    let body = match asked.body.as_deref().filter(|_| part.is_none()) {
+        Some(body) if !body.trim().is_empty() => Some(body),
+        given => given.map(|_| "").filter(|_| action == "edit"),
+    };
+    let title = asked.title.as_deref();
     // `me` is the user, `gh`'s `@me` as `acli`'s.
     let people = |list: &'_ Option<Vec<String>>| -> Vec<String> {
         named(list)

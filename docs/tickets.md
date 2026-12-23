@@ -397,6 +397,20 @@ change one.
   description as it is then. A part an agent changed does not make the description the agent's
   (`What is read`): the rest is still the people's.
 
+### A field given empty
+
+**No edit drops a field it was given** (`edit`, `comment_edit`, `milestone_edit`, `worklog_edit`;
+#2356, `crates/flottille/src/given.rs`). A field left out, or `null`, stays as it is (a `null`
+`assignee` on Jira takes the assignee away). An empty `body` of an `edit` empties the description:
+`gh issue edit --body ""` on GitHub, and on Jira the document of one paragraph with no words, given
+to `acli` as any description is. An empty `description` of a `milestone_edit` empties the
+milestone's. Any other field given empty (`title`, `labels`, `milestone`, a worklog's `comment`…) is
+refused by its name before the user is asked (`refused: tickets edit: title is given empty: leave
+it out to keep it as it is, or say what it becomes; nothing was written`; a list of blank names is an
+empty one), and so is a field of
+another action (`refused: tickets edit takes no status`). **Assumed, and the maintainer checks it**:
+that `acli` replaces a description by that empty document.
+
 ### Subscribing to a ticket
 
 A session may be subscribed to its workspace's ticket without asking, when the user set its events
@@ -703,7 +717,7 @@ refused it, and the new work item went to the project's default assignee.
   are not all the site's people: `did you mean Ben Sample (…)? name them whole`; `docs/tools.md`,
   "People"), nothing written. A person no work item is assigned to is not found: the agent gives
   their e-mail. A blank assignee is no
-  assignee; a `null` one is told from a missing one (a blank is never a removal). On GitHub it is
+  assignee on a `create` and is refused on an `edit`; a `null` one is told from a missing one (a blank is never a removal). On GitHub it is
   `assignees` (`edit`, `--add-assignee`, `me` sent as `gh`'s `@me`); `assignee` there is refused,
   and on `comment`, `close`, `reopen` and `status` on both trackers.
 - **An assignee the site does not know**: a `create` `acli` refuses while it names an assignee
@@ -918,7 +932,7 @@ tickets becomes a release with its progress bar. What `gh` can do decides what F
 - **A title is used once**: `milestone_create`, and a `milestone_edit` that renames, are refused
   naming the milestone that has the title (case ignored, closed or open: GitHub's own rule).
 - **`due` is a day** (`YYYY-MM-DD`, a calendar day: `2026-02-30` is refused), sent at midnight UTC.
-  `milestone_edit` needs `milestone` and one of `title`, `description`, `due`, `state`; `state` is
+  `milestone_edit` needs `milestone` and one of `title`, `description` (empty to empty it), `due`, `state`; `state` is
   `open` or `closed`; `milestone_create` takes no `state` (a new milestone is open). A `due` or a `description` of a ticket's action, a `remove_milestone` off an
   `edit`, a `milestone` off `list`, `search`, `create`, `edit` and `milestone_edit` is refused,
   naming the actions that take it. `milestone` with `remove_milestone` is refused: a ticket is in a
