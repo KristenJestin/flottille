@@ -2177,7 +2177,8 @@ exception, whose rule no longer stops that session (`flottille exception list`).
 of a workspace only, removes it even with the work its card says would be lost; without it such a
 removal is refused, and the request still waits. `--read`, the words you read as `flottille approvals`
 names them, refuses the answer once the request says something else; without it, an Allow is to what it
-says now, and `--discard` discards nothing: it prints what is lost and the command that answers it. `--step` (once
+says now, and `--discard`, or a request asked again since it was allowed, does nothing: it prints the
+request and the command that answers it. `--step` (once
 per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
 that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
 `create`, `agent_launch` with `new_workspace`), its setup steps.

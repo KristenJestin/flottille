@@ -1609,6 +1609,10 @@ impl SessionPage {
 
     /// The decision the page knows of the request `key`.
     fn decision_of(&self, key: &RequestKey) -> Option<&str> {
+        // The decision known answered what it did before: its machine says that it waits again.
+        if self.request(key).is_some_and(Request::waits_again) {
+            return None;
+        }
         let number = key.number;
         match &key.origin {
             Origin::Page => self

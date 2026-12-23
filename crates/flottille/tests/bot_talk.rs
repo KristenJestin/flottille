@@ -557,6 +557,73 @@ fn a_call_held_for_another_bot_is_done_under_its_bound_once_the_turn_is_over() {
 }
 
 #[test]
+fn a_call_asked_again_for_another_bot_is_asked_and_done_under_its_bound() {
+    let user = with_app(
+        User::with_fake_agent().with_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/none/bus"),
+    );
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
+    let program = user.path("home/whose");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"$1 bus=[$DBUS_SESSION_BUS_ADDRESS]\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = |method: &str, word: &str| {
+        let line = format!("{} {word}", program.display());
+        user.call(
+            method,
+            json!({"project": "site", "name": "whose", "line": line}),
+        )
+        .unwrap();
+    };
+    task("task.add", "one");
+    passed(&write(&his, "Grace", "Hold on: run it for me."));
+    working_on(&user, &grace, "run it for me.");
+    let asked = hers.call("run", json!({"project": "site", "task": "whose"}));
+    let number: u64 = asked
+        .text
+        .split("request #")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{}", asked.text))
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap();
+    finish(&user, &grace);
+
+    // What it runs changed: allowed once she is in Full again, it is asked again, for Ada still.
+    task("task.edit", "two");
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
+    assert!(
+        again["reasons"]
+            .to_string()
+            .contains("asked by Ada, in Ask"),
+        "{again:#}"
+    );
+    user.call(
+        "approval.approve",
+        json!({"number": number, "words": again["words"]}),
+    )
+    .unwrap();
+
+    let said = || {
+        let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+        store
+            .delivery(&format!("approval-{number}"))
+            .unwrap()
+            .map(|answer| answer.body)
+    };
+    eventually("its answer", || said().is_some());
+    let body = said().unwrap();
+    assert!(body.contains("two bus=[]"), "{body}");
+}
+
+#[test]
 fn the_user_s_message_waits_for_the_end_of_a_turn_done_for_another_bot() {
     let user = user();
     let (_, his) = bot(&user, "Ada", "ask", json!("all"));

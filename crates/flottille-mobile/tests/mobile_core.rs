@@ -3574,7 +3574,7 @@ async fn a_request_held(place: &Place) -> Arc<Core> {
         json!({"notifications": [{"id": 12, "at": 1, "kind": "request", "session": "a1",
             "project": "app", "workspace": null, "title": "Request #7 waits for you",
             "excerpt": "Run make", "read_at": null, "resolved": false, "needs_you": true,
-            "request": 7}],
+            "request": 7, "words": "a1b2"}],
             "unread": {"needs_you": 1, "new": 0}}),
     );
     let (phone, _taken) = place.linked().await;
@@ -3610,8 +3610,9 @@ async fn a_request_notice_is_in_the_view_with_the_request_to_answer() {
     assert_eq!(notice.session, "a1");
     assert_eq!(notice.title, "Request #7 waits for you");
     assert_eq!(notice.excerpt, "Run make");
-    // The request of the session's tree that waits: what Allow and Deny answer.
-    assert_eq!(notice.request, 7);
+    // The request of the session's tree that waits: what Allow and Deny answer, and the words
+    // Allow is to.
+    assert_eq!((notice.request, notice.words.as_str()), (7, "a1b2"));
     // The row was read from the runner, after the one before it.
     let listed = place.runner.taken("notifications.list");
     assert_eq!(

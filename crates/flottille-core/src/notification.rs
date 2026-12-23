@@ -559,6 +559,7 @@ mod tests {
             decided_at: None,
             place: None,
             digest: None,
+            does: None,
         }
     }
 

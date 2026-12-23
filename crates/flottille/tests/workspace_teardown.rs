@@ -602,6 +602,42 @@ fn a_step_that_leaves_work_in_the_workspace_refuses_the_removal_before_any_workt
     }
 }
 
+#[test]
+fn a_removal_refused_once_its_teardown_ran_is_answered_and_never_asked_again() {
+    let user = User::with_fake_agent().with_fake_escalation();
+    project(&user);
+    let record = user.path("record.txt");
+    let drop = script(
+        &user,
+        "drop.sh",
+        &format!("echo drop >> {}\ntouch leftover.txt\n", record.display()),
+    );
+    teardown(
+        &user,
+        json!({"label": "Drop", "run": format!("sh {}", drop.display())}),
+    );
+    ready(&user, "login");
+    let mcp = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+
+    let body = approve(&user, number, &[]).body;
+
+    // The step ran: the agent is told why the removal stopped, and that it is not undone.
+    assert!(body.contains("was not executed"), "{body}");
+    assert!(body.contains("its teardown left"), "{body}");
+    assert!(body.contains("leftover.txt"), "{body}");
+    assert!(body.contains("is not undone"), "{body}");
+    assert!(!body.contains("othing was done"), "{body}");
+    let waiting = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(
+        waiting["requests"],
+        json!([]),
+        "a second Allow would run it"
+    );
+    assert_eq!(recorded(&record), ["drop"]);
+    assert!(workspace(&user, "login").is_ok());
+}
+
 /// A project `app` whose folder holds two repositories, `api` depending on `lib`.
 fn two_repositories(user: &User) {
     let folder = user.path("work/app");

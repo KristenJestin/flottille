@@ -558,6 +558,9 @@ pub struct NoticeView {
     /// For a request: the request the runner's row names, what Allow and Deny answer; 0 when the
     /// row could not be read or names none.
     pub request: u64,
+    /// The words of that request as the row was read: what Allow is to. Empty from a machine of
+    /// before.
+    pub words: String,
 }
 
 /// A notice the runner dismissed: answered or seen elsewhere.

@@ -321,7 +321,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
         tunnels = tunnels.map { it.toTunnel() },
         tunnelsEnded = tunnelsEnded.map { TunnelEnd(it.tunnel, it.machine, it.run, it.reason) },
         notices = notices.map {
-            Notice(it.machine, it.notification.toLong(), it.kind, it.session, it.title, it.excerpt, it.request.toLong())
+            Notice(it.machine, it.notification.toLong(), it.kind, it.session, it.title, it.excerpt, it.request.toLong(), it.words)
         },
         dismissed = dismissed.map { Dismissed(it.machine, it.notification.toLong()) },
         asks = asks.map { ask ->

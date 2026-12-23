@@ -1639,10 +1639,14 @@ fn a_comment_edited_after_the_card_is_not_answered() {
         json!({"action": "reply", "ticket": "ABC-1", "comment": "20000", "body": "Fixed"}),
     ));
     script("Actually it was my mistake");
-    let answer = allow(&user, number);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
     assert!(
-        answer.contains("what it does changed since the user allowed it"),
-        "{answer}"
+        again["says"]
+            .to_string()
+            .contains("Actually it was my mistake"),
+        "{again}"
     );
     assert!(
         acli_calls(&user)
@@ -1661,10 +1665,15 @@ fn a_comment_edited_after_the_card_is_not_answered() {
         json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "Fixed"}),
     ));
     github.gh_script(github_issue_with("Actually it was my mistake"));
-    let answer = allow(&github, number);
+    github
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = github.asked_again(number);
     assert!(
-        answer.contains("what it does changed since the user allowed it"),
-        "{answer}"
+        again["says"]
+            .to_string()
+            .contains("Actually it was my mistake"),
+        "{again}"
     );
     assert!(
         gh_calls(&github)

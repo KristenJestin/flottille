@@ -47,7 +47,7 @@ class NotificationsOnThePhoneTest {
     private lateinit var phone: PlayedPhone
     private val application get() = context.applicationContext as FlottilleApplication
 
-    private val request = Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7)
+    private val request = Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1")
     private val question = Notice("server", 13, "question", "a1", "Asks you a question", "Which branch?", 0)
 
     @Before
@@ -172,7 +172,7 @@ class NotificationsOnThePhoneTest {
         drawn.actions.single { it.title.toString() == "Allow" }.actionIntent.send()
         until("the request answered") { phone.answers.isNotEmpty() }
         val answered = phone.answers.single()
-        assertEquals(Answered("server", 7, true, answered.holds), answered)
+        assertEquals(Answered("server", 7, true, answered.holds, "w1"), answered)
         // The answer went over a connection the receiver held for it.
         assertTrue("held ${answered.holds}", answered.holds >= 1)
         until("the notification gone") { drawn(request) == null }

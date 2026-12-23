@@ -386,7 +386,7 @@ change one.
   "Setup" of the description of ABC-1, the rest kept as the tracker holds it`, then `Before:` and
   `After:` (an `append`'s before is nothing), masked, in place of `Its body`. The part is read
   again when the user allows it: a description changed meanwhile so that the part reads otherwise
-  is not written (`what it does changed since the user allowed it`), and the edit is made on the
+  is not written, the request waiting for the user again as it is now, and the edit is made on the
   description as it is then. A part an agent changed does not make the description the agent's
   (`What is read`): the rest is still the people's.
 
@@ -980,8 +980,8 @@ What Flottille does with it:
   (`It sets its fix version to "1.1" (id 10001, ABC, unreleased, 2026-12-01)`). **What is written
   is the version that card named**: when the user allows the request, its card is made again and
   compared with the one they read, as an action's is, so a version renamed, or another that took
-  its name, while the request waited is not written (`what it does changed since the user allowed
-  it; it would now: … (id 10009, …)`), nor one that is gone. The card is the request's own, kept
+  its name, while the request waited is not written (the request waits again, its card naming `… (id
+  10009, …)`), nor one that is gone. The card is the request's own, kept
   in the store: it holds after a restart of the daemon, and two requests in the same name are
   each checked against theirs. The name is kept as Jira holds it for the lookup, the JQL and the JSON, and masked only
   in what is shown. A version `acli` has no flag for is set from the JSON definition (`create

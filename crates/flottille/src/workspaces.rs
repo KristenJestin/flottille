@@ -3830,7 +3830,44 @@ async fn remove_held(
     // What the setup made outside goes first, while the workspace is all there: a forced
     // removal, whose work the user said to discard, never stays stuck on a step that fails.
     let discarding = approved.is_some_and(|approved| !approved.is_empty());
-    let teardown = tear_down(daemon, workspace, chosen, discarding).await?;
+    let teardown = tear_down(daemon, workspace, chosen, discarding)
+        .await
+        .map_err(begun)?;
+    taken_apart(
+        daemon, workspace, approved, moving, by, teardown, made, ours, laid,
+    )
+    .await
+    .map_err(begun)
+}
+
+/// What an agent is told of a removal that stopped once it had begun: the request that allowed it
+/// is not asked again, since what was done would be done twice.
+pub const BEGUN: &str = "what was done of the removal is not undone";
+
+/// How an agent is told to go on once its removal was refused for good.
+pub const DECIDED: &str = "; this request is decided: to remove it all the same, call workspace \
+    remove again, and the user may answer that new request with discard (flottille approve <n> \
+    --discard)";
+
+/// Marks the failure of a removal that had begun.
+fn begun(failure: Failure) -> Failure {
+    failure.with_data(json!({"begun": true}))
+}
+
+/// The rest of [`remove_held`], once the `teardown` ran: what it left is checked, then the copies
+/// of the repositories and the workspace's folder go.
+#[allow(clippy::too_many_arguments)]
+async fn taken_apart(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    approved: Option<&[String]>,
+    moving: Option<&Moving<'_>>,
+    by: Option<By<'_>>,
+    teardown: Vec<Value>,
+    made: Vec<&Worktree>,
+    ours: Vec<PathBuf>,
+    laid: Vec<String>,
+) -> Answer {
     // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
     // is checked as the work was, before any worktree is touched. A removal the user's answer
     // allowed forces every worktree, and takes it.
@@ -4611,18 +4648,16 @@ pub async fn workspace_remove(
         Ok(removed) => removed,
         Err(failure) => {
             return match failure.code {
+                "refused" if failure.data.is_some_and(|data| data["begun"] == true) => {
+                    Outcome::Refused(format!("refused: {}; {BEGUN}", failure.message))
+                }
                 // What would be lost, which the user's answer did not say to discard.
                 "refused"
                     if failure
                         .message
                         .starts_with(&format!("workspace {} of", workspace.name)) =>
                 {
-                    Outcome::Refused(format!(
-                        "refused: {}; this request is decided: to remove it all the same, call \
-                     workspace remove again, and the user may answer that new request with \
-                     discard (flottille approve <n> --discard)",
-                        failure.message
-                    ))
+                    Outcome::Refused(format!("refused: {}{DECIDED}", failure.message))
                 }
                 "refused" => Outcome::Refused(format!("refused: {}", failure.message)),
                 _ => Outcome::Failed(failure.message),

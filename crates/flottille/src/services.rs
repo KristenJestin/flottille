@@ -1369,6 +1369,9 @@ pub fn starts_said(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -> 
     }
 }
 
+/// How the line begins that says the services a call starts before what it names.
+pub const STARTS_FIRST: &str = "It starts first what it needs, shared by every project: ";
+
 fn said_first(
     daemon: &Daemon,
     services: &BTreeMap<String, Service>,
@@ -1396,10 +1399,7 @@ fn said_first(
         .collect();
     match said.is_empty() {
         true => Vec::new(),
-        false => vec![format!(
-            "It starts first what it needs, shared by every project: {}",
-            said.join("; ")
-        )],
+        false => vec![format!("{STARTS_FIRST}{}", said.join("; "))],
     }
 }
 

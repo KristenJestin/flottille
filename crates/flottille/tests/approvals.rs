@@ -304,13 +304,13 @@ fn an_allowed_request_is_checked_again_before_it_is_performed() {
 
     cli(&user, &["approve", &number.to_string()]).unwrap();
 
-    let body = settled(&user, number).body;
+    // It waits again, with why it would now be held.
+    let again = user.asked_again(number);
     assert!(
-        body.starts_with(&format!(
-            "Request #{number} (run) was not executed: the situation changed since you \
-             allowed it: the project's never list holds cat"
-        )),
-        "{body}"
+        again["reasons"]
+            .to_string()
+            .contains("the project's never list holds cat"),
+        "{again}"
     );
 }
 
@@ -368,6 +368,7 @@ fn a_request_held_by_an_agent_is_not_the_user_s_until_it_is_forwarded_to_them() 
             decided_at: None,
             place: None,
             digest: None,
+            does: None,
         })
         .unwrap();
     let number = request.number.to_string();
