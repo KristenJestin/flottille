@@ -109,10 +109,13 @@ for HEAD and its branch by default):
 - **`Release-As: X.Y.Z` moves the version by hand.** A footer of that form in the message of a
   commit of dev's own line since the last release (a squash's body) sets the next stable version,
   and the betas and alphas that follow it (`0.2.0-beta.N`). It applies when it is above the
-  computed one (equal changes nothing; with several, the highest wins), and it is forgotten once
-  released, the next release counting from its tag. A value below the computed version, or not
-  `X.Y.Z`, is refused: `tools/version.sh` exits 1 naming the commit, and so fails the build until
-  the commit is fixed. Example: the Specs pull request is developed on `feat/specs` and reaches
+  computed one (equal changes nothing), and it is forgotten once
+  released, the next release counting from its tag. **With several, the newest applies** (in one
+  message, the last), so a later commit corrects an earlier one, whose message stays for ever: after
+  `Release-As: 1.0.0` by mistake, a squash whose body ends with `Release-As: 0.10.0` gives `0.10.0`.
+  A newest value below the computed version, or not `X.Y.Z`, is refused: `tools/version.sh` exits 1
+  naming the commit, and so fails the build until the next squash corrects it. An older one that is
+  wrong so is ignored, with a warning in the build's log. Example: the Specs pull request is developed on `feat/specs` and reaches
   `dev` as one squash whose body ends with `Release-As: 0.2.0`; the next stable is `0.2.0`
   instead of `0.1.x`, the betas after it `0.2.0-beta.N`, and the release after that `0.2.1`.
 - **Dev's betas number above the ones a rewrite replaced.** A published release's tag stays

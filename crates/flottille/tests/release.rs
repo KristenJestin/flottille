@@ -610,6 +610,75 @@ fn a_malformed_release_as_is_refused() {
 }
 
 #[test]
+fn a_later_release_as_corrects_an_earlier_one() {
+    let repo = Repo::new();
+    repo.commit("feat(core): start");
+    repo.tag("v0.9.0");
+    repo.commit("feat(specs): the specs (#400)\n\nRelease-As: 1.0.0");
+    assert_eq!(repo.next(&["stable"]), "1.0.0");
+    repo.commit("docs(repo): the right version (#401)\n\nRelease-As: 0.10.0");
+    repo.commit("fix(cli): a typo (#402)");
+
+    let output = repo.version(&["stable"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0.10.0\n");
+    // A right one that a later one replaced is nothing to warn about.
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(repo.next(&["beta"]), "0.10.0-beta.3");
+
+    // In one message (a squash's body lists its commits, the oldest first), the last one.
+    repo.commit("chore(repo): twice (#403)\n\nRelease-As: 0.12.0\n\nRelease-As: 0.11.0");
+    assert_eq!(repo.next(&["stable"]), "0.11.0");
+}
+
+#[test]
+fn an_old_invalid_release_as_no_longer_fails_the_build() {
+    // Malformed, and below the computed 0.2.0.
+    for value in ["v0.3.0", "soon", "", "0.1.9"] {
+        let repo = Repo::new();
+        repo.commit("feat(core): start");
+        repo.tag("v0.1.1");
+        repo.commit("feat(cli)!: rename the commands (#1)");
+        repo.commit(&format!("fix(store): a lock (#2)\n\nRelease-As: {value}"));
+        let ignored = repo.head();
+        assert_eq!(repo.version(&["beta"]).status.code(), Some(1), "{value:?}");
+        repo.commit("docs(repo): the right version (#3)\n\nRelease-As: 0.3.0");
+
+        let output = repo.version(&["beta"]);
+
+        assert!(output.status.success(), "{value:?}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0.3.0-beta.3\n");
+        // The build's log says which one is ignored.
+        let warning = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            warning.contains("warning") && warning.contains(&ignored),
+            "{value:?}: {warning}"
+        );
+    }
+}
+
+#[test]
+fn the_newest_invalid_release_as_still_fails() {
+    for value in ["v0.3.0", "0.1.1"] {
+        let repo = Repo::new();
+        repo.commit("feat(core): start");
+        repo.tag("v0.1.1");
+        repo.commit("feat(specs): the specs (#400)\n\nRelease-As: 0.2.0");
+        repo.commit(&format!("fix(store): a lock (#401)\n\nRelease-As: {value}"));
+        let refused = repo.head();
+        repo.commit("fix(cli): a typo (#402)");
+
+        let output = repo.version(&["stable"]);
+
+        assert_eq!(output.status.code(), Some(1), "{value}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&refused), "{value}: {error}");
+    }
+}
+
+#[test]
 fn a_release_as_equal_to_the_computed_version_changes_nothing() {
     let repo = Repo::new();
     repo.commit("feat(core): start");
