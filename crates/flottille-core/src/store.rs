@@ -5486,6 +5486,22 @@ impl Store {
         Ok(())
     }
 
+    /// What this machine knows of its own launch `launch` to `machine`: `field` is `value` now.
+    pub fn note_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        field: &str,
+        value: &Value,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
+             WHERE way = 'out' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, field, value.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// The led session of the launch `launch` (`way`, with the machine of key `machine`) was
     /// detached by the user: it is theirs, as a session handed over is, and its caller reaches it
     /// no more as the session it started. `asked.detached` tells it from a session handed over at

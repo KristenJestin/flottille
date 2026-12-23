@@ -1420,12 +1420,15 @@ local child's work; nothing moves your branch.*
   machine: a `tree-mode` `call` of its launch, which carries the mode as every call does, played
   there through the code of a change made there, so that what that child started follows too. It
   goes before everything else kept for that machine and is never refused for want of room, the
-  latest alone kept; the user's change is answered once the linked machines took it (5 seconds at
-  most). A child whose start was under way when the mode changed is told it once it is known. A
-  led session keeps its own mode, as on one machine. A machine of before (0.7.2) refuses that
-  call: the agent keeps its mode there, and the user is told (`"Read the README" (agent …) on
-  server keeps the mode it had: server runs an older Flottille: update it, then set the mode
-  again.`).
+  latest alone kept, and it is sent again whenever that machine links: what was lost on the way,
+  or a child known late, follows then. The user's change is answered once the linked machines took
+  it (5 seconds at most). What is still in Full then, on a machine that is slow or not linked
+  (which may run all the same), is said to the user once, as a notification and in the inbox
+  (`"Prepare the export" (agent …) on server is still in Full until server is back.`), and that is
+  resolved when the agent takes the mode or ends. A led session keeps its own mode, as on one
+  machine. A machine of before (0.7.2) refuses that call: the agent keeps its mode there, and the
+  user is told (`… is still in Full: server runs an older Flottille. It follows once server is
+  updated.`).
 - **The mode** is the caller's tree's, as for any session an agent starts on one machine, Full
   included: Full follows the tree, with no switch signed from a device and no time limit. A
   runner is the user ("Machines are one"); a call of a device of another role is never taken in

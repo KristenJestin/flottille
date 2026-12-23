@@ -1789,7 +1789,7 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     {
         updated(daemon, Some(&other));
     }
-    crate::across::reached(told).await;
+    crate::across::reached(daemon, &bot.id, told).await;
     Ok(json!({"bot": shown(daemon, &bot)}))
 }
 

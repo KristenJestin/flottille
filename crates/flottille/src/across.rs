@@ -1769,12 +1769,7 @@ fn dropped(
     let mut title = None;
     let (kind, agent) = match serde_json::from_value::<MachineMessage>(outgoing.message.clone()) {
         Ok(MachineMessage::Deliver(deliver)) => (deliver.kind, deliver.agent),
-        Ok(MachineMessage::Call(call)) => {
-            if call.tool == TREE_MODE {
-                title = launch_title(daemon, &outgoing.machine, &outgoing.launch);
-            }
-            (call.tool, call.agent)
-        }
+        Ok(MachineMessage::Call(call)) => (call.tool, call.agent),
         Ok(MachineMessage::Close(request)) => {
             let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
             let agent = params["agent"].as_str().unwrap_or_default().to_owned();
@@ -1795,16 +1790,6 @@ fn dropped(
     };
     json!({"machine": outgoing.name, "launch": outgoing.launch, "kind": kind, "agent": agent,
         "title": title, "kept_at": outgoing.at, "refused": refused, "unkept": unkept})
-}
-
-/// The title this machine gave what its launch `launch` started on the machine of key `machine`.
-fn launch_title(daemon: &Daemon, machine: &str, launch: &str) -> Option<String> {
-    daemon
-        .read(|store| store.launches("out", Some(machine), LaunchFilter::Named(launch)))
-        .ok()?
-        .first()
-        .and_then(|launch| launch.asked["title"].as_str())
-        .map(str::to_owned)
 }
 
 /// The title of the session `agent` of the machine of key `machine`, as that machine last listed
@@ -1844,7 +1829,10 @@ pub(crate) fn drop_old(daemon: &Daemon) {
     let old = daemon
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
-    for outgoing in old.iter().filter(|outgoing| !told_stand_ins(outgoing)) {
+    // A mode is sent again whenever its machine links, and the user was told it waits.
+    let said =
+        |outgoing: &&Outgoing| !told_stand_ins(outgoing) && !outgoing.id.starts_with(MODE_ID);
+    for outgoing in old.iter().filter(said) {
         eprintln!(
             "flottille daemon: a message kept 30 days for {} is dropped",
             outgoing.name
@@ -1860,17 +1848,6 @@ pub(crate) fn drop_old(daemon: &Daemon) {
 pub(crate) fn dropped_text(data: &Value) -> String {
     let machine = data["machine"].as_str().unwrap_or("another machine");
     let agent = data["agent"].as_str().unwrap_or_default();
-    if data["kind"] == TREE_MODE {
-        let which = match data["title"].as_str().filter(|title| !title.is_empty()) {
-            Some(title) => format!("\"{title}\" (agent {agent})"),
-            None => format!("Agent {agent}"),
-        };
-        let why = match data["refused"].as_str() {
-            Some(why) => why.to_owned(),
-            None => format!("{machine} did not link to this machine for 30 days"),
-        };
-        return format!("{which} on {machine} keeps the mode it had: {why}.");
-    }
     let what = match data["kind"].as_str().unwrap_or_default() {
         // The session is named as its owner knows it: its title, else its id.
         "close" => {
@@ -2066,6 +2043,9 @@ fn delivered(
             })
             .map_err(|error| Refused::Now(error.to_string()))?;
     }
+    if deliver.ended {
+        mode_settled(daemon, &launch);
+    }
     // The following of a led session there ends with it, or once it is the user's alone.
     let detached = deliver.kind == DETACHED && launch.kind == "led";
     if (deliver.ended || detached)
@@ -2221,6 +2201,10 @@ pub(crate) async fn serve_call(
         }
         // The user changed the mode of the tree of a child here.
         Ok(daemon) if call.tool == TREE_MODE && !playing_no_tree_mode() => {
+            if cutting("before") {
+                cut(&remote, &from);
+                return;
+            }
             mode_here(&daemon, &remote, &from, &call).await
         }
         // What a led session's workspace holds that is not saved, for its pilot's End
@@ -3028,7 +3012,7 @@ pub(crate) fn recorded(daemon: &Arc<Daemon>, launch: &Launch) -> bool {
     };
     if !caller.state.is_final() {
         // Its tree's mode changed while it started there: it took the one it was sent with.
-        let now = crate::launches::mode_sent(daemon, &caller).1;
+        let (root, now) = crate::launches::mode_sent(daemon, &caller);
         if launch.asked["mode"]
             .as_str()
             .is_some_and(|sent| sent != now)
@@ -3036,7 +3020,9 @@ pub(crate) fn recorded(daemon: &Arc<Daemon>, launch: &Launch) -> bool {
                 .read(|store| store.children_elsewhere())
                 .is_ok_and(|children| children.iter().any(|(c, _)| c.launch == launch.launch))
         {
-            keep_mode(daemon, launch);
+            let sending = keep_mode(daemon, launch).into_iter().collect();
+            let daemon = daemon.clone();
+            tokio::spawn(async move { reached(&daemon, &root, sending).await });
         }
         return false;
     }
@@ -3066,6 +3052,7 @@ fn stop_started(daemon: &Arc<Daemon>, launch: &Launch, name: &str, failed: bool)
                     .end_launch(&launch.machine, &launch.launch)
                     .map(|()| ((), None))
             });
+            mode_settled(daemon, launch);
         }
         Err(error) => eprintln!(
             "flottille daemon: agent {} that agent {} started on {name} is not stopped with it: \
@@ -3134,28 +3121,197 @@ const MODE_WAIT: Duration = Duration::from_secs(5);
 /// The sending of the modes kept for each machine: one at a time, so that two changes never cross.
 static MODES: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
-/// Whether a test plays a machine of before the modes that follow (0.7.2): in a test build, when
-/// `FLOTTILLE_TEST_NO_TREE_MODE` is set.
+/// Whether a test plays a machine of before the modes that follow (0.7.2): in a test build, while
+/// the file `FLOTTILLE_TEST_NO_TREE_MODE_FILE` names exists.
 fn playing_no_tree_mode() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_NO_TREE_MODE").is_some()
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_NO_TREE_MODE_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
 }
 
-/// The mode of the tree of `root` changed: each child its agents started on another machine is
-/// told there, and what it started in turn by its own machine. The sendings (`reached`).
-pub(crate) fn mode_there(daemon: &Arc<Daemon>, root: &str) -> Vec<tokio::task::JoinHandle<()>> {
+/// The event that tells the user an agent on another machine has not taken its tree's mode, and the
+/// one that says it is over: it took it, or it ended.
+pub(crate) const MODE_WAITING: &str = "remote.mode_waiting";
+pub(crate) const MODE_SETTLED: &str = "remote.mode_settled";
+
+/// The live children the agents of the tree of `root` started on other machines.
+fn tree_elsewhere(daemon: &Daemon, root: &str) -> Vec<Launch> {
     daemon
         .read(|store| store.children_elsewhere())
         .unwrap_or_default()
-        .iter()
-        .filter(|(launch, _)| crate::tree::root_of(daemon, &launch.caller) == root)
-        .filter_map(|(launch, _)| keep_mode(daemon, launch))
+        .into_iter()
+        .map(|(launch, _)| launch)
+        .filter(|launch| crate::tree::root_of(daemon, &launch.caller) == root)
         .collect()
 }
 
-/// Waits until the linked machines took the modes `sendings` send, `MODE_WAIT` at most: once the
-/// user is answered, no agent of the tree goes on in Full there. One that is off is not waited for.
-pub(crate) async fn reached(sendings: Vec<tokio::task::JoinHandle<()>>) {
+/// The mode of the tree of `root` changed from `was`: each child its agents started on another
+/// machine is told there, and what it started in turn by its own machine. The sendings
+/// (`reached`).
+pub(crate) fn mode_there(
+    daemon: &Arc<Daemon>,
+    root: &str,
+    was: flottille_core::agent::GateMode,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut sendings = Vec::new();
+    for launch in tree_elsewhere(daemon, root) {
+        // A bot's launch of before this version says no mode: it runs in its tree's.
+        if !launch.asked["mode"].is_string() {
+            let _ = daemon.write(|store| {
+                store
+                    .note_launch(
+                        &launch.machine,
+                        &launch.launch,
+                        "mode",
+                        &json!(was.as_str()),
+                    )
+                    .map(|()| ((), None))
+            });
+        }
+        sendings.extend(keep_mode(daemon, &launch));
+    }
+    sendings
+}
+
+/// Sends the machine `machine`, linked now, the mode of each child it runs of an agent here: one
+/// it never took, whatever was lost on the way, is followed with nothing for the user to do.
+pub(crate) fn modes_again(daemon: &Arc<Daemon>, machine: &str) {
+    for (launch, _) in daemon
+        .read(|store| store.children_elsewhere())
+        .unwrap_or_default()
+    {
+        if launch.machine == machine {
+            keep_mode(daemon, &launch);
+        }
+    }
+}
+
+/// Waits until the machines of the tree of `root` took the modes `sendings` send, `MODE_WAIT` at
+/// most, then tells the user of each agent still in Full there while its tree left it. A machine
+/// not linked is not waited for: it may run all the same.
+pub(crate) async fn reached(
+    daemon: &Arc<Daemon>,
+    root: &str,
+    sendings: Vec<tokio::task::JoinHandle<()>>,
+) {
     let _ = tokio::time::timeout(MODE_WAIT, futures::future::join_all(sendings)).await;
+    for launch in tree_elsewhere(daemon, root) {
+        let why = match linked_now(daemon, &launch.machine) {
+            true => "slow",
+            false => "off",
+        };
+        mode_waits(daemon, &launch, why, None);
+    }
+}
+
+/// The user is told that the child of `launch` has not taken the mode of its tree, unless it has
+/// it: `why` is `off` or `slow` (told of an agent left in Full alone), `older` or `refused` (its
+/// machine's `reason`). Once for each reason, the first two being one.
+fn mode_waits(daemon: &Daemon, launch: &Launch, why: &str, reason: Option<&str>) {
+    let name = machine_name(daemon, launch);
+    let id = flottille_core::agent::new_id().unwrap_or_default();
+    let waits = matches!(why, "off" | "slow");
+    // Read and said in one write: one that takes it meanwhile is never said to wait after.
+    let _ = daemon.write(|store| {
+        let known = store
+            .launches(
+                "out",
+                Some(&launch.machine),
+                LaunchFilter::Named(&launch.launch),
+            )?
+            .into_iter()
+            .find(|known| !matches!(known.state.as_str(), "refused" | "ended"));
+        let root = crate::tree::root_in(store, &launch.caller);
+        let (Some(known), Some(root)) = (known, store.agent(&root)?) else {
+            return Ok(((), None));
+        };
+        let Some(mode) = known.asked["mode"].as_str() else {
+            return Ok(((), None));
+        };
+        let told = &known.asked["mode_waits"];
+        if mode == root.gate_mode.as_str()
+            || (waits && (mode != "full" || told.is_object()))
+            || told["why"] == why
+        {
+            return Ok(((), None));
+        }
+        store.note_launch(
+            &launch.machine,
+            &launch.launch,
+            "mode_waits",
+            &json!({"id": id, "why": why}),
+        )?;
+        let event = store.append_event(
+            MODE_WAITING,
+            json!({"id": id, "replaces": told["id"], "machine": name, "launch": launch.launch,
+                "agent": launch.agent, "title": launch.asked["title"], "mode": mode, "why": why,
+                "reason": reason}),
+        )?;
+        Ok(((), Some(event)))
+    });
+}
+
+/// What the user is told of an agent that has not taken its tree's mode (`MODE_WAITING`).
+pub(crate) fn mode_waiting_text(data: &Value) -> String {
+    let word = |field: &str| data[field].as_str().unwrap_or_default();
+    let (machine, agent) = (word("machine"), word("agent"));
+    let which = match word("title") {
+        "" => format!("Agent {agent}"),
+        title => format!("\"{title}\" (agent {agent})"),
+    };
+    let mode = match word("mode") {
+        "full" => "Full",
+        "auto" => "Auto",
+        _ => "Ask",
+    };
+    let still = format!("{which} on {machine} is still in {mode}");
+    match word("why") {
+        "off" => format!("{still} until {machine} is back."),
+        "slow" => format!("{still}: {machine} has not answered yet. It follows once it does."),
+        "older" => format!(
+            "{still}: {machine} runs an older Flottille. It follows once {machine} is updated."
+        ),
+        _ => format!(
+            "{still}: {machine} refused the change ({}).",
+            word("reason")
+        ),
+    }
+}
+
+/// The child of `launch` has the mode `mode` there now, as its machine said.
+fn mode_followed(daemon: &Daemon, launch: &Launch, mode: &str) {
+    let _ = daemon.write(|store| {
+        store
+            .note_launch(&launch.machine, &launch.launch, "mode", &json!(mode))
+            .map(|()| ((), None))
+    });
+    mode_settled(daemon, launch);
+}
+
+/// What the user was told of the mode of the child of `launch` is over: it took it, its tree is
+/// back in the one it has, or it ended.
+fn mode_settled(daemon: &Daemon, launch: &Launch) {
+    let _ = daemon.write(|store| {
+        let told = store
+            .launches(
+                "out",
+                Some(&launch.machine),
+                LaunchFilter::Named(&launch.launch),
+            )?
+            .into_iter()
+            .next()
+            .map(|known| known.asked["mode_waits"].clone())
+            .filter(Value::is_object);
+        let Some(told) = told else {
+            return Ok(((), None));
+        };
+        store.note_launch(&launch.machine, &launch.launch, "mode_waits", &Value::Null)?;
+        let event = store.append_event(
+            MODE_SETTLED,
+            json!({"id": told["id"], "launch": launch.launch, "agent": launch.agent}),
+        )?;
+        Ok(((), Some(event)))
+    });
 }
 
 /// Keeps the mode of the tree of the child `launch` started for its machine, in place of the one
@@ -3201,6 +3357,9 @@ fn keep_mode(daemon: &Arc<Daemon>, launch: &Launch) -> Option<tokio::task::JoinH
         );
         return None;
     }
+    if launch.asked["mode"].as_str() == Some(crate::launches::mode_sent(daemon, &caller).1) {
+        mode_settled(daemon, launch);
+    }
     let (daemon, machine) = (daemon.clone(), launch.machine.clone());
     Some(tokio::spawn(async move {
         send_modes(&daemon, &machine).await;
@@ -3230,7 +3389,7 @@ async fn send_modes(daemon: &Arc<Daemon>, machine: &str) -> bool {
             let (link, _) = remote.link_to(&name).ok()?;
             Some((link, name))
         });
-        let Some((link, name)) = link else {
+        let Some((link, _)) = link else {
             return false;
         };
         sent.insert(outgoing.id.clone());
@@ -3244,13 +3403,19 @@ async fn send_modes(daemon: &Arc<Daemon>, machine: &str) -> bool {
                 .ok()
                 .flatten()
         });
-        let (Some(mut call), Some(caller)) = (call, caller) else {
+        let launch = daemon
+            .read(|store| {
+                store.launches("out", Some(machine), LaunchFilter::Named(&outgoing.launch))
+            })
+            .ok()
+            .and_then(|launches| launches.into_iter().next());
+        let (Some(mut call), Some(caller), Some(launch)) = (call, caller, launch) else {
             forget(daemon, &outgoing.id);
             continue;
         };
         // The mode as it is now: two changes made at once may have been kept in the other order.
         call.mode = crate::launches::mode_sent(daemon, &caller).1.to_owned();
-        let refused = match link
+        match link
             .send(&Message::Machine(MachineMessage::Call(call)))
             .await
         {
@@ -3258,26 +3423,25 @@ async fn send_modes(daemon: &Arc<Daemon>, machine: &str) -> bool {
                 retry(daemon, machine);
                 return false;
             }
-            Ok(answer) if answer["mode"].is_string() => None,
-            // A machine of before plays it as a tool its agent has not.
-            Ok(_) => Some(format!(
-                "{name} runs an older Flottille: update it, then set the mode again"
-            )),
+            // Refused or gone there: there is no agent whose mode to follow.
+            Ok(answer) if answer["gone"] == true => mode_settled(daemon, &launch),
+            Ok(answer) => match answer["mode"].as_str() {
+                Some(mode) => mode_followed(daemon, &launch, mode),
+                // A machine of before plays it as a tool its agent has not.
+                None => mode_waits(daemon, &launch, "older", None),
+            },
             Err(LinkError::Declined { reason, .. }) => {
-                Some(format!("{name} refused it ({reason})"))
+                mode_waits(daemon, &launch, "refused", Some(&reason));
             }
+            // The link that comes next sends it again: a wait only while this one is up.
             Err(_) => {
-                retry(daemon, machine);
+                if !link.is_gone() {
+                    retry(daemon, machine);
+                }
                 return false;
             }
-        };
-        forget(daemon, &outgoing.id);
-        if let Some(why) = refused {
-            let _ = daemon.emit(
-                "remote.delivery_dropped",
-                dropped(daemon, &outgoing, Some(&why), None),
-            );
         }
+        forget(daemon, &outgoing.id);
     }
 }
 
@@ -3289,11 +3453,18 @@ async fn mode_here(
     from: &PublicKey,
     call: &Call,
 ) -> Result<Value, Refused> {
-    let launch = own_launch(daemon, remote, from, call)?;
+    let gone = |why: String| Ok(json!({"text": why, "gone": true}));
+    let launch = match own_launch(daemon, remote, from, call) {
+        Ok(launch) => launch,
+        Err(Refused::Never(why)) => return gone(why),
+        Err(later) => return Err(later),
+    };
     let agent = daemon
         .read(|store| store.agent(&call.agent))
-        .map_err(|error| Refused::Now(error.to_string()))?
-        .ok_or_else(|| format!("there is no agent {}", call.agent))?;
+        .map_err(|error| Refused::Now(error.to_string()))?;
+    let Some(agent) = agent else {
+        return gone(format!("there is no agent {}", call.agent));
+    };
     if launch.kind != "child" {
         return Err(format!("{} is no child: its mode is its own", named(&agent)).into());
     }
@@ -3310,7 +3481,8 @@ async fn mode_here(
         .ok_or_else(|| "it is no member's machine".to_owned())?
         .role;
     let mode = crate::launches::mode_taken(&call.mode, role);
-    if !agent.state.is_final() {
+    // Sent again at each link: one it has already is no change.
+    if !agent.state.is_final() && agent.gate_mode != mode {
         crate::agents::put_in_mode(daemon, &agent, mode)
             .map_err(|failure| Refused::Now(failure.message))?;
     }
@@ -3766,6 +3938,7 @@ pub(crate) async fn call(
                             .end_launch(&launch.machine, &launch.launch)
                             .map(|()| ((), None))
                     });
+                    mode_settled(daemon, &launch);
                 }
             }
             Some(call_answered(sent, &name, &agent, place))

@@ -243,7 +243,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
 
 /// Tells the tree of `root` that the user changed its mode from `was`: into Full or out of it,
 /// which changes what its commands are. Its agents on other machines follow, told there: the
-/// sendings to those machines (`across::reached`).
+/// sendings to those machines, for `across::reached`.
 pub fn tell_mode(
     daemon: &Arc<Daemon>,
     root: &Agent,
@@ -259,7 +259,7 @@ pub fn tell_mode(
         }
         _ => {}
     }
-    crate::across::mode_there(daemon, &root.id)
+    crate::across::mode_there(daemon, &root.id, was)
 }
 
 /// Puts the tree of `root` in `mode` and tells it: `root` as it is now, and the sendings to the
@@ -579,7 +579,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let agent = find(daemon, &root)?;
             // Only the user's door reaches this method: no tool of an agent changes a mode.
             let (agent, told) = put_in_mode(daemon, &agent, mode)?;
-            crate::across::reached(told).await;
+            crate::across::reached(daemon, &agent.id, told).await;
             Ok(json!({"agent": agent.to_json()}))
         }
         "agent.pin" => {
