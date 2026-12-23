@@ -1433,7 +1433,7 @@ const BOT_SESSION_SEND: Definition = Definition {
     schema: || {
         json!({"type": "object", "properties": {
             "session": {"type": "string", "description": "Its id, or its title, whole."},
-            "project": {"type": "string", "description": "With a title: its project."},
+            "project": {"type": "string"},
             "text": {"type": "string"},
             "answers": {"type": "integer", "description": "Its question to the user it answers."}
         }, "required": ["session", "text"], "additionalProperties": false})
@@ -1650,7 +1650,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 11] = [
+const BOT_ON_DEMAND: [(&str, &str); 12] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1685,10 +1685,13 @@ const BOT_ON_DEMAND: [(&str, &str); 11] = [
     ),
     (
         "routine",
-        "The routines of a project: work the daemon starts by itself, each run a new session \
-         asked the routine's prompt, on a schedule or an event. A routine's mode is never above \
-         yours. {\"action\": \"create\", \"name\": \"Tickets to review\", \"prompt\": \"List the \
-         tickets waiting for my review\", \"schedule\": \"weekdays 08:30\"}.",
+        "The routines of a project: work started by itself, each run a new session asked its \
+         prompt, on a schedule or an event. Its mode is never above yours.",
+    ),
+    (
+        "notebook",
+        "Your own working state, for yourself: read it, or write it whole, 8,000 characters at \
+         most.",
     ),
     (
         "history",
