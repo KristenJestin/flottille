@@ -606,8 +606,10 @@ fn a_task_s_request_of_a_version_that_kept_no_line_shows_it_once_asked_again(
         has(format!("allow-{number}"), cx)
     });
 
-    let shown = label(format!("approval-call-{number}"), cx).unwrap();
+    let shown = label(format!("approval-says-{number}-0"), cx).unwrap();
     assert!(shown.contains("`touch made.txt`"), "{shown}");
+    // In place of the call, which says the name alone.
+    assert!(!has(format!("approval-call-{number}"), cx));
 }
 
 // 1440 px is enough: the card has the rail's own width (`RAIL`), in the rail of a wide window
