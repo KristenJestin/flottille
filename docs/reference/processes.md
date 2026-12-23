@@ -41,6 +41,37 @@ This needs no cgroup, only `pidfd_open` (Linux 5.3 and later), so it works in a 
 systemd user service alike. Where `pidfd_open` is refused (an older kernel, a seccomp filter),
 the daemon says so once in its log and ends only the command's process group: nothing is ever
 signalled by its bare pid, so what a command left in a group of its own keeps running, and the
-sweep waits for it once it ends. What escapes it everywhere: a process that starts a session of
-its own (`setsid`, a daemon that detaches). It keeps running; once it ends, the sweep waits for
-it.
+sweep waits for it once it ends. What escapes it: a process that starts a session of its own
+(`setsid`, a daemon that detaches). It keeps running, unless a stopped run left it (below); once it
+ends, the sweep waits for it.
+
+## What a stopped run left in another session
+
+A run that is **stopped** (by the agent, the user, a restart, the end of its session, the removal
+of its workspace, the daemon stopping) also ends what it started in sessions of their own: a test
+runner's preview server would keep its port, and fail the next run. A run that **ends by itself**
+leaves what it detached: that was meant to go on (an application opened, a daemon started).
+
+What is the run's is told by its marker alone, `FLOTTILLE_RUN=<run id>`, which the daemon sets in
+the run's environment and its children inherit. The id is drawn at random (48 bits), so it is no
+other run's, of this daemon or another. Each process is signalled (`SIGKILL`) through a pidfd opened
+before its start time and its marker are read again, in the same rounds as a session's. Where the
+marker cannot be read, nothing is signalled: a process of another user (`sudo`), one that cleared
+its environment, one that hides it (not dumpable). A cgroup is not used: a container, or a
+session with no systemd user instance, has none to give.
+
+- **A confined run** (Ask, Auto): everything that carries the marker is ended.
+- **A run in Full, one the user started, or a push let out of the sandbox** is the user's own
+  terminal, and what it opened may be theirs by now: the browser a development server opens, an
+  editor, an ssh control master or gpg's agent their other terminals share. Only **servers** are
+  ended: the sessions where a process listens on a TCP port, and where none has a terminal or has
+  loaded a display's library (`libwayland-client`, `libX11`, `libxcb`), nor was started from a
+  session that has. Anything else keeps running, a server that does not listen yet included.
+- **A service** (`docs/projects.md`, "Services") is a run of its own, with its own marker: the end
+  of the run that needed it never touches it. A daemon that a run's `flottille` command starts
+  is not marked either.
+- **In a container**, the daemon sees the processes of its own container only, and the marker does
+  not cross into a container a run starts, which is its engine's child, not the run's.
+
+A daemon started after a crash does not do this: it ends only what is in the run's own session
+(`docs/tools.md`, "Runs are records").

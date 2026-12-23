@@ -3,7 +3,7 @@
 //! and never for one an owner waits itself; and the commands of runs, setup steps and probes
 //! each get a session of their own, ended whole with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
@@ -138,9 +138,12 @@ pub fn boot() -> &'static str {
 /// Whether `pid` carries the marker of the run `run` (`MARKER`) and started at `at` or later:
 /// started by what that run started. One whose environment cannot be read does not.
 pub fn marked(pid: u32, run: &str, at: u64) -> bool {
-    if !stat(pid).is_some_and(|stat| stat.started >= at) {
-        return false;
-    }
+    stat(pid).is_some_and(|stat| stat.started >= at) && carries(pid, run)
+}
+
+/// Whether the environment `pid` started with holds the marker of the run `run`. One of another
+/// user, or that ended, cannot be read, and does not.
+fn carries(pid: u32, run: &str) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return false;
     };
@@ -148,6 +151,94 @@ pub fn marked(pid: u32, run: &str, at: u64) -> bool {
     environ
         .split(|byte| *byte == 0)
         .any(|entry| entry == wanted.as_bytes())
+}
+
+/// Kills what the stopped run `run` left in sessions of its own making (a test runner's preview
+/// server), off the async workers. Only what carries the run's marker, whose id is drawn at random
+/// and is no other run's of any daemon. `confined`: whether the run was; one that was not is the
+/// user's own terminal, where what carries the marker may be theirs by now (`servers`).
+pub async fn end_left(run: String, confined: bool) {
+    let _ = crate::timings::spawn_blocking(move || end_left_now(&run, confined)).await;
+}
+
+/// `end_left`, on the calling thread: in rounds and through pidfds, as `end_session_where`.
+fn end_left_now(run: &str, confined: bool) {
+    // Kept from one round to the next: what is left of a session whose server is killed goes too.
+    let mut ending = HashSet::new();
+    for round in 0..ROUNDS {
+        if round > 0 {
+            std::thread::sleep(Duration::from_millis(2 * round as u64));
+        }
+        let mut left: Vec<(u32, Stat)> = processes()
+            .into_iter()
+            .filter(|pid| carries(*pid, run))
+            .filter_map(|pid| Some((pid, stat(pid)?)))
+            .collect();
+        if !confined {
+            ending.extend(servers(&left));
+            left.retain(|(_, process)| ending.contains(&process.session));
+        }
+        if left.is_empty() {
+            return;
+        }
+        for (pid, process) in left {
+            let Some(fd) = pidfd(pid) else {
+                continue;
+            };
+            // Read again now that the descriptor holds it: still the process that was chosen.
+            if start_time(pid) == Some(process.started) && carries(pid, run) {
+                kill_through(fd);
+            }
+            // SAFETY: the descriptor is ours and closed once.
+            unsafe { libc::close(fd) };
+        }
+    }
+}
+
+/// The sessions of `left` that are servers for certain: a process of theirs listens on a TCP port,
+/// and none has a terminal or a window, nor was started from a session that has. A run in Full may
+/// have opened the user's browser or editor, a terminal they type in, or a helper their other
+/// programs share (an ssh control master, gpg's agent), which are not its to end.
+fn servers(left: &[(u32, Stat)]) -> HashSet<u32> {
+    let mut theirs: HashSet<u32> = left
+        .iter()
+        .filter(|(pid, process)| process.terminal != 0 || shows_windows(*pid))
+        .map(|(_, process)| process.session)
+        .collect();
+    let sessions: HashMap<u32, u32> = left
+        .iter()
+        .map(|(pid, process)| (*pid, process.session))
+        .collect();
+    loop {
+        let before = theirs.len();
+        for (_, process) in left {
+            if sessions
+                .get(&process.parent)
+                .is_some_and(|session| theirs.contains(session))
+            {
+                theirs.insert(process.session);
+            }
+        }
+        if theirs.len() == before {
+            break;
+        }
+    }
+    let listening = crate::tunnel::listening(left.iter().map(|(pid, _)| *pid));
+    left.iter()
+        .filter(|(pid, process)| listening.contains(pid) && !theirs.contains(&process.session))
+        .map(|(_, process)| process.session)
+        .collect()
+}
+
+/// Whether `pid` has loaded a library that talks to the display; one that cannot be read counts
+/// as one that has.
+fn shows_windows(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/maps")).map_or(true, |maps| {
+        let maps = String::from_utf8_lossy(&maps);
+        ["/libwayland-client.so", "/libX11.so", "/libxcb.so"]
+            .iter()
+            .any(|library| maps.contains(library))
+    })
 }
 
 /// `end_session`, on the calling thread.
@@ -419,6 +510,8 @@ struct Stat {
     parent: u32,
     group: u32,
     session: u32,
+    /// The number of its controlling terminal, 0 when it has none.
+    terminal: i32,
     /// In clock ticks after boot.
     started: u64,
 }
@@ -432,6 +525,7 @@ fn stat(pid: u32) -> Option<Stat> {
         parent: fields.get(1)?.parse().ok()?,
         group: fields.get(2)?.parse().ok()?,
         session: fields.get(3)?.parse().ok()?,
+        terminal: fields.get(4)?.parse().ok()?,
         started: fields.get(19)?.parse().ok()?,
     })
 }

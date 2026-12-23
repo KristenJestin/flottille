@@ -1905,6 +1905,136 @@ fn a_grandchild_in_its_own_group_is_ended_with_its_run() {
     eventually("the left shell to be ended", || !alive(left));
 }
 
+/// What a run left in a session of its own, or the test started: ended with the test.
+struct Left(u64);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        if alive(self.0) {
+            // SAFETY: kill has no memory precondition; the process is one the test had started.
+            unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+/// The pid a script wrote in `file`, once it did.
+fn written_pid(file: &std::path::Path) -> u64 {
+    let mut pid = None;
+    eventually(&format!("a pid in {}", file.display()), || {
+        pid = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        pid.is_some()
+    });
+    pid.unwrap()
+}
+
+/// A task `tests` that starts a server in a session of its own, as a test runner does, on `port`,
+/// its pid written to `preview.pid`, then does `then`.
+fn with_a_preview(user: &User, workspace: &std::path::Path, port: u16, then: &str) {
+    with_tasks(
+        user,
+        workspace,
+        "\n[tasks.tests]\nline = \"./tests.sh\"\nserve = true\n",
+        &[
+            (
+                "tests.sh",
+                &format!("#!/bin/sh\nsetsid ./preview.sh &\n{then}\n"),
+            ),
+            (
+                "preview.sh",
+                &format!(
+                    "#!/bin/sh\necho $$ > preview.pid\nexec {} --listen {port}\n",
+                    common::fake_server().display()
+                ),
+            ),
+        ],
+    );
+}
+
+fn session_id(pid: u64) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, after) = stat.rsplit_once(')').unwrap();
+    after.split_whitespace().nth(3).unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_stopped_run_ends_a_child_of_another_session() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    let port = free_port();
+    with_a_preview(&user, &workspace, port, "exec sleep 300");
+    let run = run_id(&ok(mcp.call("run", json!({"task": "tests"}))));
+    let preview = written_pid(&workspace.join("preview.pid"));
+    let _left = Left(preview);
+    assert_eq!(session_id(preview), preview, "it leads no session");
+    eventually("the port taken", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+
+    eventually("the server to be ended", || !alive(preview));
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is still taken");
+}
+
+#[test]
+fn a_process_of_the_user_s_with_the_same_name_stays_when_a_run_is_stopped() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    with_a_preview(&user, &workspace, 0, "exec sleep 300");
+    let run = run_id(&ok(mcp.call("run", json!({"task": "tests"}))));
+    let preview = written_pid(&workspace.join("preview.pid"));
+    let _left = Left(preview);
+    // The same program, started by the user: with no marker, and with another run's.
+    let mut own: Vec<_> = [None, Some("0123456789ab")]
+        .into_iter()
+        .map(|marker| {
+            let mut command = std::process::Command::new(common::fake_server());
+            command
+                .args(["--listen", "0"])
+                .stdout(std::process::Stdio::null())
+                .env_remove("FLOTTILLE_RUN");
+            if let Some(marker) = marker {
+                command.env("FLOTTILLE_RUN", marker);
+            }
+            command.spawn().unwrap()
+        })
+        .collect();
+
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+    eventually("the run's server to be ended", || !alive(preview));
+
+    let stayed: Vec<bool> = own.iter().map(|child| alive(child.id() as u64)).collect();
+    for child in &mut own {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert_eq!(stayed, [true, true], "a process of the user's was ended");
+}
+
+#[test]
+fn a_run_that_ends_by_itself_leaves_what_it_detached() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    with_a_preview(
+        &user,
+        &workspace,
+        0,
+        "while [ ! -s preview.pid ]; do sleep 0.1; done",
+    );
+
+    let run = run_id(&ok(mcp.call("run", json!({"task": "tests"}))));
+    let preview = written_pid(&workspace.join("preview.pid"));
+    let _left = Left(preview);
+    eventually("the run's end", || {
+        ok(mcp.call("run_status", json!({"run": run}))).contains("exited with code 0")
+    });
+
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(alive(preview), "what the run detached was ended");
+}
+
 #[test]
 fn the_daemon_leaves_no_zombie_after_runs_end_stop_and_time_out() {
     let user = User::with_fake_agent();

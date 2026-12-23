@@ -2363,6 +2363,11 @@ async fn follow(
     if !left_open {
         crate::children::end_session(pid).await;
     }
+    // Stopped, the servers it started in sessions of their own go too. One that ended by itself
+    // leaves what it detached, which it meant to go on.
+    if status.is_none() {
+        crate::children::end_left(going.run.id.clone(), going.confined).await;
+    }
     // Its display goes with it.
     going.display.lock().unwrap().take();
     let push_folder = going.push_folder.lock().unwrap().take();

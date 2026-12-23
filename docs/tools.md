@@ -693,7 +693,8 @@ pending requests.
   - no push: `url./dev/null/flottille-refused-push/.pushInsteadOf` set the same way, which
     rewrites every push URL to a path that is no remote;
   - `FLOTTILLE_RUN` set to the run's id (to `address` for the line that prints a run's address),
-    the marker a daemon started after a crash finds what the run left by ("Runs are records").
+    the marker what the run left is found by, when it is stopped or by a daemon started after a
+    crash ("Runs are records").
 - **In Full, a run is the user's own, as in their terminal, and nothing is held back from it.**
   A command an agent runs while its session is in Full (the mode read at the run's start: a
   switch reaches the next run, never one that goes on) gets none of the above: the daemon's
@@ -835,8 +836,10 @@ pending requests.
   what the run left in its session is killed when its own process ends, even in a process group
   of its own (what pnpm starts), each process through a pidfd of its own: once the run's process
   is reaped its pid, and its group's number, may be a stranger's, so nothing is signalled by
-  them. A process that left the session (`setsid`, a daemon that forks
-  and detaches) escapes all of this and keeps running; Flottille does not stop it. It stays the
+  them. What a stopped run left in another session (`setsid`, a daemon that forks and detaches) is
+  ended too when it carries the run's marker, in Full only when it is a server
+  (`docs/reference/processes.md`, "What a stopped run left in another session"); what a run that
+  ended by itself left there keeps running. It stays the
   daemon's descendant, though: the daemon is the subreaper of what it starts, so a process
   orphaned there is taken in by the daemon rather than by init, waited for when it ends, and
   refused if it connects to the socket.
@@ -877,10 +880,10 @@ pending requests.
   session and group whole while their leader is the process it started, else only the processes
   of that session that carry the run's marker, `FLOTTILLE_RUN=<run id>`, in their environment;
   never a pid another program took since. A long-lived helper that a run starts and that leaves
-  its session (a `tmux` server started detached makes a session of its own) is neither ended
-  with the run nor by this cleanup, and what it starts later, long after the run ended and at
-  anyone's request, still carries the run's marker: tmux hands the environment it started with
-  to every window it opens. The marker alone never makes a process the run's: one is ended
+  its session (a `tmux` server started detached makes a session of its own) is not ended by this
+  cleanup, nor with a run that ends by itself, and what it starts later, long after the run ended
+  and at anyone's request, still carries the run's marker: tmux hands the environment it started with
+  to every window it opens. The marker alone never makes a process the run's here: one is ended
   only if it is in the run's own session, carries the run's marker and started after the
   recorded leader. The session check is strong, not absolute: a daemon that stayed down across a
   pid wraparound may find that pid leading another session, and its members that carry the
