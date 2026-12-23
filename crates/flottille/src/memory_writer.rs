@@ -5,8 +5,9 @@
 //!
 //! The notes of one turn of one agent are one batch, filed by one run at that turn's end. Batches
 //! run one at a time per project, in the order their turns ended, two projects at most side by
-//! side. A run that fails changes nothing: its notes stay, tried again at the project's next
-//! batch, and after three failures until the writer's settings change or its provider is ready.
+//! side. A run that fails changes nothing: its notes stay and hold no other batch, tried again at
+//! the project's next batch or a while later, and after three failures once the writer's settings
+//! change or its provider is ready.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -44,16 +45,33 @@ fn run_time() -> Duration {
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(5 * 60))
 }
-/// The failures in a row after which the writer waits for its settings to change.
+/// The failures after which a batch waits for the writer's settings to change, and those in a row
+/// after which every batch does while its provider is not ready.
 const FAILURES: u64 = 3;
+
+/// How often the turns whose end was missed, and the batches to try again, are looked for; tests
+/// shorten it (`FLOTTILLE_MEMORY_WRITER_SWEEP_MS`).
+fn sweep_every() -> Duration {
+    std::env::var("FLOTTILLE_MEMORY_WRITER_SWEEP_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(60))
+}
+/// The sweeps after which a failed batch is tried again: ten minutes after its first failure, an
+/// hour after its second.
+const RETRY_ONCE: u64 = 10;
+const RETRY_THEN: u64 = 60;
+/// The notes that ended `memory.notes` answers, at most, the newest first.
+const ENDED: usize = 200;
 /// The user's messages a run is given of each session, at most, and of each their characters.
 const MESSAGES: usize = 30;
 const MESSAGE_CHARS: usize = 4_000;
 
 /// The runs of different projects side by side, at most.
 static SLOTS: Semaphore = Semaphore::const_new(2);
-/// The projects whose batches are being filed.
-static DRAINING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// The projects whose batches are being filed, and whether they are to be once more after.
+static DRAINING: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 /// The runs going on, by the name of their grant.
 static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
 
@@ -96,7 +114,8 @@ fn with_run<T>(agent: &str, act: impl FnOnce(&mut Run) -> T) -> Option<T> {
 
 /// Follows the events until the daemon stops: a turn that ended makes a batch of its agent's
 /// notes, and starts the writer of its project; a change of the memory's settings, and the
-/// daemon's start, start every project that has notes waiting.
+/// daemon's start, start every project that has notes waiting. Every so often, what an event
+/// missed, or a failure, left waiting is caught up.
 pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     let Some(mut live) = daemon.live() else {
         return;
@@ -106,11 +125,19 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         let _ = daemon.read(|store| store.batch_open_memory_notes(seq));
     }
     kick_all(&daemon);
+    let mut sweeps = tokio::time::interval(sweep_every());
+    sweeps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let event = tokio::select! {
+            _ = sweeps.tick() => {
+                sweep(&daemon);
+                continue;
+            }
             received = live.recv() => match received {
                 Ok(event) => event,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // A turn's end, or a change of settings, may be among those missed.
+                    sweep(&daemon);
                     kick_all(&daemon);
                     continue;
                 }
@@ -124,6 +151,18 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
             "memory.settings_changed" | "provider.changed" => kick_all(&daemon),
             _ => {}
         }
+    }
+}
+
+/// Makes a batch of the notes whose turn ended unseen, and tries again the batches whose time has
+/// come.
+fn sweep(daemon: &Arc<Daemon>) {
+    let every = sweep_every().as_millis() as u64;
+    let ended = daemon.read(|store| store.batch_ended_memory_notes());
+    let failed =
+        daemon.read(|store| store.memory_projects_to_retry(every * RETRY_ONCE, every * RETRY_THEN));
+    for project in ended.into_iter().chain(failed).flatten() {
+        kick(daemon, &project);
     }
 }
 
@@ -151,40 +190,37 @@ fn kick_all(daemon: &Arc<Daemon>) {
     }
 }
 
-/// Files the batches of `project` waiting, unless they are being filed already.
+/// Files the batches of `project` waiting; while they are being filed already, once more after.
 pub fn kick(daemon: &Arc<Daemon>, project: &str) {
-    if !DRAINING
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashSet::new)
-        .insert(project.to_owned())
     {
-        return;
+        let mut draining = DRAINING.lock().unwrap();
+        let draining = draining.get_or_insert_with(HashMap::new);
+        if let Some(again) = draining.get_mut(project) {
+            *again = true;
+            return;
+        }
+        draining.insert(project.to_owned(), false);
     }
     let (daemon, project) = (daemon.clone(), project.to_owned());
     tokio::spawn(async move {
-        drain(&daemon, &project).await;
-        DRAINING
-            .lock()
-            .unwrap()
-            .get_or_insert_with(HashSet::new)
-            .remove(&project);
-        // A batch made while the last run ended is filed too.
-        let waiting = daemon
-            .read(|store| store.memory_batch(&project))
-            .is_ok_and(|batch| !batch.is_empty());
-        let state = daemon
-            .read(|store| store.memory_writer_state(&project))
-            .unwrap_or_default();
-        if waiting && state.failures == 0 && crate::memory::on_in(&daemon, &project) {
-            kick(&daemon, &project);
+        loop {
+            drain(&daemon, &project).await;
+            let mut draining = DRAINING.lock().unwrap();
+            let draining = draining.get_or_insert_with(HashMap::new);
+            match draining.get_mut(&project) {
+                Some(again) if *again => *again = false,
+                _ => {
+                    draining.remove(&project);
+                    return;
+                }
+            }
         }
     });
 }
 
-/// What the writer's settings and its provider's readiness are: a run that failed three times
-/// waits for this to change.
-async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> String {
+/// What the writer's settings and its provider's readiness are, which a batch that failed three
+/// times waits to see changed; and that readiness.
+async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> (String, bool) {
     // Off the daemon's thread, as the judge reads it: a provider's check may run its program.
     let ready = match crate::providers::get(&writer.provider) {
         Some(provider) => {
@@ -197,13 +233,14 @@ async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> String 
         }
         None => false,
     };
-    format!(
+    let settings = format!(
         "{}/{}/{}/{}",
         writer.provider,
         writer.model.as_deref().unwrap_or_default(),
         writer.effort.as_deref().unwrap_or_default(),
         ready
-    )
+    );
+    (settings, ready)
 }
 
 fn waiting(daemon: &Daemon, project: &str, notes: usize, why: &str) {
@@ -213,16 +250,19 @@ fn waiting(daemon: &Daemon, project: &str, notes: usize, why: &str) {
     );
 }
 
+/// Files the batches of `project`, oldest first, each tried once: one that fails holds no other.
 async fn drain(daemon: &Arc<Daemon>, project: &str) {
+    let mut tried: HashSet<(u64, String)> = HashSet::new();
     loop {
         // Off, the notes stay: filed once it is on again.
         if !crate::memory::on_in(daemon, project) {
             return;
         }
-        let Ok(batch) = daemon.read(|store| store.memory_batch(project)) else {
+        let Ok(mut batches) = daemon.read(|store| store.memory_batches(project)) else {
             return;
         };
-        if batch.is_empty() {
+        batches.retain(|batch| !tried.contains(&(batch.batch, batch.agent.clone())));
+        if batches.is_empty() {
             return;
         }
         let mut state = daemon
@@ -232,32 +272,54 @@ async fn drain(daemon: &Arc<Daemon>, project: &str) {
             let why = "no provider is ready for the memory writer: install and sign in to one";
             state.error = Some(why.to_owned());
             let _ = daemon.read(|store| store.set_memory_writer_state(project, &state));
-            waiting(daemon, project, batch.len(), why);
+            let notes = daemon
+                .read(|store| store.memory_batch(project, &batches[0]))
+                .map_or(0, |notes| notes.len());
+            waiting(daemon, project, notes, why);
             return;
         };
-        let now = fingerprint(daemon, &writer).await;
+        let (now, ready) = fingerprint(daemon, &writer).await;
         if state.failures >= FAILURES {
-            if state.blocked.as_deref() == Some(now.as_str()) {
+            // No batch would do better while the provider is not ready.
+            if !ready && state.blocked.as_deref() == Some(now.as_str()) {
+                let _ = daemon.read(|store| store.postpone_memory_batches(project));
                 return;
             }
             // Its settings changed, or its provider is ready again.
-            state.failures = 0;
+            if state.blocked.as_deref() != Some(now.as_str()) {
+                state.failures = 0;
+            }
+        }
+        let Some(mut batch) = batches.into_iter().find(|batch| {
+            batch.failures < FAILURES || batch.blocked.as_deref() != Some(now.as_str())
+        }) else {
+            return;
+        };
+        if batch.failures >= FAILURES {
+            batch.failures = 0;
         }
         let _slot = SLOTS.acquire().await;
-        let count = batch.len();
-        match file(daemon, project, batch, &writer).await {
+        let Ok(notes) = daemon.read(|store| store.memory_batch(project, &batch)) else {
+            return;
+        };
+        let count = notes.len();
+        match file(daemon, project, notes, &writer).await {
             Ok(()) => {
                 let _ = daemon
                     .read(|store| store.set_memory_writer_state(project, &WriterState::default()));
             }
             Err(why) => {
+                let why = crate::forge::masked(&why);
                 state.failures += 1;
                 state.error = Some(why.clone());
-                state.blocked = (state.failures >= FAILURES).then_some(now);
+                state.blocked = (state.failures >= FAILURES).then(|| now.clone());
                 let _ = daemon.read(|store| store.set_memory_writer_state(project, &state));
+                batch.failures += 1;
+                batch.blocked = (batch.failures >= FAILURES).then_some(now);
+                let _ = daemon.read(|store| store.fail_memory_batch(project, &batch, &why));
                 eprintln!("flottille daemon: the memory writer in {project}: {why}");
                 waiting(daemon, project, count, &why);
-                return;
+                tried.insert((batch.batch, batch.agent));
             }
         }
     }
@@ -534,27 +596,103 @@ fn developer_log(
     );
 }
 
-/// `memory.notes`: the notes not filed yet, and why each project's wait.
+/// Why the note waits, `state` what the writer's last failures in its project say.
+fn why_waits(daemon: &Daemon, note: &Note, state: &WriterState) -> String {
+    if note.batch.is_none() {
+        return "its turn is not over".to_owned();
+    }
+    if !crate::memory::on_in(daemon, &note.project) {
+        return "the memory is off".to_owned();
+    }
+    match (&note.error, &state.error) {
+        (Some(error), _) if note.failures >= FAILURES => format!(
+            "{} tries to file it failed, the last: {error}; it is tried again once the memory \
+             writer's settings change or its provider is ready",
+            note.failures
+        ),
+        (Some(error), _) => {
+            format!("the last try to file it failed: {error}; it is tried again later")
+        }
+        // Not tried itself: what stops the writer in its project stops it.
+        (None, Some(error)) if state.failures == 0 || state.blocked.is_some() => error.clone(),
+        _ => "the memory writer is about to file it".to_owned(),
+    }
+}
+
+/// What became of the note named `name` (`N-12`), as `memory.show` answers it: `None` for a name
+/// that is no note's, or a note there is none of or whose end is no longer kept.
+pub fn became(daemon: &Daemon, name: &str) -> flottille_core::Result<Option<Value>> {
+    let Some(id) = name.starts_with("N-").then(|| note_number(name)).flatten() else {
+        return Ok(None);
+    };
+    // In one read: the note may be filed between two.
+    let (note, end) = daemon.read(|store| {
+        let note = match store.memory_note(id)? {
+            Some(note) => {
+                let state = store.memory_writer_state(&note.project)?;
+                Some((note, state))
+            }
+            None => None,
+        };
+        Ok((note, store.memory_note_end(id)?))
+    })?;
+    Ok(match (note, end) {
+        (Some((note, state)), _) => {
+            let why = why_waits(daemon, &note, &state);
+            Some(
+                json!({"id": note.name(), "project": note.project, "agent": note.agent,
+                "session": note.noted_by["session"], "at": note.at, "state": "waiting",
+                "entry": null, "why": why, "said": format!("{} waits: {why}", note.name())}),
+            )
+        }
+        (None, Some(end)) => Some(end.to_json()),
+        (None, None) => None,
+    })
+}
+
+/// `memory.notes`: the notes not filed yet, why each waits, why each project's do, and what
+/// became of the last ones that ended.
 pub fn notes(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
     let notes = daemon.read(|store| store.memory_notes(project))?;
-    let mut projects: Vec<&str> = notes.iter().map(|note| note.project.as_str()).collect();
-    projects.sort();
-    projects.dedup();
+    let ended = daemon.read(|store| store.memory_note_ends(project, ENDED))?;
+    let mut states: HashMap<&str, WriterState> = HashMap::new();
+    for note in &notes {
+        if !states.contains_key(note.project.as_str()) {
+            let state = daemon.read(|store| store.memory_writer_state(&note.project))?;
+            states.insert(&note.project, state);
+        }
+    }
     let mut waiting = Map::new();
-    for project in projects {
-        let state = daemon.read(|store| store.memory_writer_state(project))?;
-        let why = match (state.error, crate::memory::on_in(daemon, project)) {
-            (_, false) => Some("the memory is off".to_owned()),
-            (error, true) => error,
+    for (project, state) in &states {
+        // One batch may have failed since another was filed.
+        let failed = notes
+            .iter()
+            .filter(|note| note.project == *project && note.error.is_some())
+            .max_by_key(|note| note.failures);
+        let why = match crate::memory::on_in(daemon, project) {
+            false => Some("the memory is off".to_owned()),
+            true => state
+                .error
+                .clone()
+                .or_else(|| failed.and_then(|note| note.error.clone())),
         };
+        let failures = failed.map_or(0, |note| note.failures).max(state.failures);
         waiting.insert(
-            project.to_owned(),
-            json!({"failures": state.failures, "why": why,
-                "waits_for_settings": state.blocked.is_some()}),
+            (*project).to_owned(),
+            json!({"failures": failures, "why": why, "waits_for_settings": failures >= FAILURES}),
         );
     }
+    let listed: Vec<Value> = notes
+        .iter()
+        .map(|note| {
+            let mut listed = note.to_json();
+            listed["waits"] = why_waits(daemon, note, &states[note.project.as_str()]).into();
+            listed
+        })
+        .collect();
     Ok(json!({
-        "notes": notes.iter().map(Note::to_json).collect::<Vec<_>>(),
+        "notes": listed,
+        "ended": ended.iter().map(|end| end.to_json()).collect::<Vec<_>>(),
         "projects": waiting,
         "writer": crate::memory::writer(daemon).map(|writer| writer.to_json()),
     }))

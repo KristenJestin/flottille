@@ -137,7 +137,7 @@ Each is said again, with its reasons, in the section named.
 | D17 | The digest is a part of its own, **Memory**, in the Usage tab's "Where the tokens go", and `memory` a word of `tuning` | "What it costs" |
 | D18 | A writer's run: one process per batch, at a turn's end, one batch at a time per project (two projects at most side by side), 5 minutes at most, its instructions fixed | "The memory writer" |
 | D19 | The writer's model, unset, is picked as the judge's is (the smallest of the first provider ready), written once and said once | "The memory writer" |
-| D20 | A failed batch is tried again at the project's next batch, then, after three failures, waits for the writer's settings to change or its provider to be ready; the tab says it, with File now | "The memory writer" |
+| D20 | A failed batch holds no other and is tried again at the project's next batch or a while later, then, after three failures, waits for the writer's settings to change or its provider to be ready; the tab says it, with File now | "The memory writer" |
 
 ## Words
 
@@ -425,12 +425,23 @@ a notice that opens the memory's tab. It runs on the user's quota, through their
 **When it cannot run (D20, to confirm).** A provider not enabled, not installed, not signed in, out
 of quota, a model it no longer offers, a run that fails or ends past its time: **no note is lost.**
 Notes are stored when they are taken (`memory_notes`), before the call is answered, and leave the
-table only once an entry files them or the writer drops them. A batch that fails is tried again at
-the next batch of the project, and after three failures it waits until the writer's settings change
+table only once an entry files them or the writer drops them. A batch that fails holds no other: those
+after it are filed all the same. It is tried again at the next batch of the project, or ten minutes
+after its first failure and an hour after its second, and after three failures it waits until the writer's settings change
 or its provider becomes ready again (the daemon already reads providers' readiness, `agents.md`,
 "Providers"); then the notes waiting are filed, oldest first. The memory's tab says it: `12 notes
 waiting: Claude is not signed in`, with the last error and **File now**. A quota spent waits for its
 reset (`design.md` §5.9). The memory turned off keeps its notes; they are filed once it is on again.
+
+A turn whose end the writer did not see (its events lagged) is found by a look each minute, and its
+notes filed then.
+
+**What becomes of a note** is kept once it leaves `memory_notes` (`memory_note_ends`): its id, its
+end (filed as an entry, merged into one, dropped and why), its date and whose it was, never its text
+again; 90 days, the last 2,000 at most. `memory show N-12` says it, to an agent of the note's
+project (a bot, of its own notes) as to the user, or why the note still waits: its turn is not over,
+the memory is off, a try failed. The agent is not woken for it: the next answer of its `memory` tool
+names, in one line said once, the notes dropped since its last call.
 
 **Its cost** is a part of its own in the Usage tab ("What it costs").
 
@@ -761,8 +772,9 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
 - **New entry**, at the top of the tab: a type, a scope, a date (now by default), a title, a body,
   the type's fields, its sources picked from the project's sessions, tickets and pull requests.
 - **In a session's conversation**, a `memory` call is the step every tool call is: `Noted: <its
-  first line>`, which, once the writer filed it, says `filed as M-230` or `updated M-230` (a link to
-  the entry) or `dropped: <why>`, or `Recalled 6 entries`, which unfolds to what was read; the
+  first line>`, which says `waits for the memory writer` (and why, when a try failed or none can be
+  made), then, once the writer filed it, `filed as M-230` or `updated M-230` (a link to the entry)
+  or `dropped: <why>`, read from what is kept of it whenever the window is opened, or `Recalled 6 entries`, which unfolds to what was read; the
   writer itself has no step and no session; the digest of the first message is one folded line,
   `Memory: 6 lines`, which unfolds to what the agent was given, as a list: one line for each memory,
   its text, then its kind and its date in grey, without the sentences written for the model. On a
@@ -785,7 +797,8 @@ showing up staggered.
   cursor?}` (no `project`: the global entries only), `memory.show {id}`, `memory.write {scope, type,
   title, body?, fields?, at?, sources?, replaces?}`, `memory.edit {id, …}`, `memory.move {id, scope,
   project?}`, `memory.remove {id}`, `memory.pin {id, pinned}`, `memory.types`, `memory.type_set
-  {…}`, `memory.type_retire {name}`, `memory.notes` (those waiting, and why), `memory.file_now`,
+  {…}`, `memory.type_retire {name}`, `memory.notes` (those waiting and why,
+  and the last that ended), `memory.file_now`,
   `memory.settings` and `memory.set {…}` (the writer's model among them).
 - `flottille memory list [--project P |
   --global]|show|write|edit|move|rm|pin|types|type|notes|file|set`, with `--json`. Each has its

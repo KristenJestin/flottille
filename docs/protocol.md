@@ -4562,6 +4562,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   version, `{"state": "waiting"}` while that version waits here to be given, `{"state":
   "not_shared", "why"}` when this machine held it back or the hub refused it (`memory.not_shared`);
   `null` without a hub.
+- `memory.show {id}` of a note (`N-12`) answers `{"note": {"id", "project", "agent", "session",
+  "at", "state", "entry", "why", "said"}}`: `state` is `waiting` (`why` says why, `at` when it was
+  taken), `filed` in `entry`, `updated` (merged into `entry`) or `dropped` (`why`), `at` then when
+  it ended, `said` the same in a sentence. `not-found` for a note there is none of, or whose end is
+  no longer kept (90 days, the last 2,000).
 - `memory.show {id}` answers `{"entry", "revisions"}`, whole, `revisions` the texts updates
   replaced, oldest first (`{at, by, title, body, fields}`; `by` says who wrote that text,
   `{"by", "noted_by"}`, and `"edited": true` when the user's edit replaced it); `not-found` when
@@ -4586,8 +4591,11 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
 - `memory.notes {project?}` answers `{"notes": [...], "projects": {<name>: {"failures", "why",
   "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
   "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",
-  "why", "sources", "outside", "batch"}` (`batch` `null` while the turn it was taken in runs), and
-  why each project's wait (its last error, `the memory is off`). A bot's notes are of no project:
+  "why", "sources", "outside", "batch", "waits"}` (`batch` `null` while the turn it was taken in
+  runs; `waits` why it waits: its turn is not over, the memory is off, its last try failed and how),
+  and why each project's wait (its last error, `the memory is off`). It also answers `"ended"`, what
+  became of the last 200 notes that ended, the newest first, each `{"id", "project", "agent",
+  "session", "at", "state", "entry", "why", "said"}` as `memory.show` answers it. A bot's notes are of no project:
   their `project` is `""`, and so is the key of their wait, which follows the memory of the
   machine and its writer settings, never a project's switch.
 - `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
@@ -4685,8 +4693,10 @@ filed, never one the user wrote or corrected. A `user_said` is three words at le
 in a script written without spaces), part of a message the user wrote in the noting agent's session
 (or its root's), whenever it was sent. Each note is filed in an entry or dropped (`memory.filed`);
 an entry it writes is `by` `"writer"`, its `noted_by` the notes it was filed and updated from. A run
-that fails leaves its notes: tried again at the project's next batch, and after three failures once
-the writer's settings change or its provider is ready, or at `memory.file_now`
+that fails leaves its notes, and the batches after it are filed all the same: it is tried again at
+the project's next batch, or ten minutes after its first failure and an hour after its second, and
+after three failures once the writer's settings change or its provider is ready, or at
+`memory.file_now`
 (`memory.writer_waiting`). Its turns are counted under the purpose `memory` (`docs/usage.md`).
 
 ### `test.advance`

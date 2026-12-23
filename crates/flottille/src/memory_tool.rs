@@ -174,18 +174,55 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "refused: the memory is off in project {project}: nothing is noted nor recalled"
         ));
     }
-    match asked.action.as_str() {
+    let answer = match asked.action.as_str() {
         "note" => note(daemon, grant, asked, reader.bot.as_ref()),
         "recall" => recall(daemon, &reader, asked),
         "show" => match asked.id {
             Some(id) => show(daemon, &reader, &id),
-            None => Outcome::Invalid("show: name the entry's id".into()),
+            None => Outcome::Invalid("show: name the entry's id, or a note's".into()),
         },
         "types" => types(daemon),
         other => Outcome::Invalid(format!(
             "there is no action {other}: note, recall, show or types"
         )),
+    };
+    match answer {
+        Outcome::Done(text) => Outcome::Done(match dropped_since(daemon, &grant.agent) {
+            Some(line) => format!("{line}\n{text}"),
+            None => text,
+        }),
+        answer => answer,
     }
+}
+
+/// The notes a line names, at most.
+const DROPPED_NAMED: usize = 5;
+
+/// The notes of `agent` dropped since its last call, in one line said once: no turn is started
+/// to tell it, and the reason, written from what it read, is given framed, by `show`.
+fn dropped_since(daemon: &Daemon, agent: &str) -> Option<String> {
+    let notes = daemon
+        .read(|store| store.tell_dropped_notes(agent))
+        .unwrap_or_default();
+    if notes.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = notes
+        .iter()
+        .take(DROPPED_NAMED)
+        .map(|note| format!("N-{note}"))
+        .collect();
+    if notes.len() > DROPPED_NAMED {
+        names.push(format!("{} more", notes.len() - DROPPED_NAMED));
+    }
+    Some(format!(
+        "Since your last call, {} {} dropped: show says why.",
+        names.join(", "),
+        match notes.len() {
+            1 => "was",
+            _ => "were",
+        }
+    ))
 }
 
 /// Who noted, as the writer and the user are told: the agent, its session and the session's
@@ -324,6 +361,8 @@ fn note(
         sources,
         outside: read_outside(daemon, &grant.agent),
         batch: None,
+        failures: 0,
+        error: None,
     };
     let cap = crate::memory::retention(&daemon.paths)
         .unwrap_or_default()
@@ -350,8 +389,9 @@ fn note(
         Ok(Some(note)) => {
             crate::mcp::call_said("memory", json!({"note": note.name()}));
             Outcome::Done(format!(
-                "noted ({}): the memory writer files it when this turn ends. Go on.",
-                note.name()
+                "noted ({name}): the memory writer files it when this turn ends; show {name} says \
+                 what became of it. Go on.",
+                name = note.name()
             ))
         }
         Ok(None) => Outcome::Refused(format!(
@@ -604,7 +644,46 @@ fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
     Outcome::Done(framed(project, &text))
 }
 
+/// What became of a note, read by those who read the entries of its project; a bot's, by itself.
+fn show_note(daemon: &Daemon, reader: &Reader, id: &str) -> Outcome {
+    let note = match crate::memory_writer::became(daemon, id) {
+        Ok(note) => note,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let reads = |note: &Value| match &reader.bot {
+        Some(bot) => note["agent"] == bot.id.as_str(),
+        None => !reader.project.is_empty() && note["project"] == reader.project.as_str(),
+    };
+    match note {
+        Some(note) if reads(&note) => {
+            let what = match note["state"] == "waiting" {
+                true => "noted",
+                false => "ended",
+            };
+            Outcome::Done(framed(
+                &reader.project,
+                &format!(
+                    "{}\n  {what}: {}",
+                    note["said"].as_str().unwrap_or_default(),
+                    when(note["at"].as_u64().unwrap_or_default())
+                ),
+            ))
+        }
+        // Another's is as unknown as one there is none of.
+        _ => Outcome::Refused(format!(
+            "refused: there is no note {id} {}, or it ended too long ago for its end to be kept",
+            match reader.bot {
+                Some(_) => "of yours",
+                None => "in this project",
+            }
+        )),
+    }
+}
+
 fn show(daemon: &Daemon, reader: &Reader, id: &str) -> Outcome {
+    if id.starts_with("N-") {
+        return show_note(daemon, reader, id);
+    }
     let entry = match daemon.read(|store| store.memory_entry(id)) {
         Ok(entry) => entry,
         Err(error) => return Outcome::Failed(error.to_string()),

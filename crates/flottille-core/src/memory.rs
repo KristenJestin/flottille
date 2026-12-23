@@ -181,6 +181,51 @@ pub struct Note {
     /// The end of the turn it was taken in, which makes it part of a batch; `None` while that
     /// turn runs.
     pub batch: Option<u64>,
+    /// How many tries to file its batch failed, and the last one's error.
+    pub failures: u64,
+    pub error: Option<String>,
+}
+
+/// What became of a note that waits no more (`docs/memory.md`, "What becomes of a note").
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteEnd {
+    pub id: i64,
+    pub project: String,
+    pub agent: String,
+    pub session: String,
+    /// When it was filed or dropped.
+    pub at: u64,
+    /// `filed` (in a new entry), `updated` (merged into one) or `dropped`.
+    pub state: String,
+    pub entry: Option<String>,
+    /// Why it was dropped.
+    pub why: Option<String>,
+}
+
+impl NoteEnd {
+    pub fn name(&self) -> String {
+        format!("N-{}", self.id)
+    }
+
+    /// What became of it, in a sentence.
+    pub fn said(&self) -> String {
+        let name = self.name();
+        let entry = self.entry.as_deref().unwrap_or("an entry");
+        match self.state.as_str() {
+            "dropped" => format!(
+                "{name} was dropped: {}",
+                self.why.as_deref().unwrap_or("no reason given")
+            ),
+            "updated" => format!("{name} was merged into {entry}"),
+            _ => format!("{name} was filed as {entry}"),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"id": self.name(), "project": self.project, "agent": self.agent,
+            "session": self.session, "at": self.at, "state": self.state, "entry": self.entry,
+            "why": self.why, "said": self.said()})
+    }
 }
 
 /// What a session's note counts against, each up to the cap: its agent and its session.

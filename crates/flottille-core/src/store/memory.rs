@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::{Store, append_event, event_row, now_ms};
 use crate::memory::{
-    CANDIDATES, Entry, Filter, Link, Note, PAGE, PAGE_MAX, Recorded, Source, Written, close_enough,
-    shared_words, title_words, words_query,
+    CANDIDATES, Entry, Filter, Link, Note, NoteEnd, PAGE, PAGE_MAX, Recorded, Source, Written,
+    close_enough, shared_words, title_words, words_query,
 };
 use crate::protocol::Event;
 use crate::{Error, Result};
@@ -578,7 +578,28 @@ impl Store {
     }
 }
 
-const NOTE: &str = "id, project, agent, noted_by, at, text, why, sources, outside, batch";
+const NOTE: &str = "id, project, agent, noted_by, at, text, why, sources, outside, batch, \
+    failures, error";
+
+/// How long, and how many of, the ends of notes are kept: enough for an agent, or the user, to
+/// ask what became of one.
+const NOTE_ENDS_DAYS: u64 = 90;
+const NOTE_ENDS: u64 = 2_000;
+
+const NOTE_END: &str = "note, project, agent, session, at, state, entry, why";
+
+fn note_end_row(row: &rusqlite::Row) -> rusqlite::Result<NoteEnd> {
+    Ok(NoteEnd {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        agent: row.get(2)?,
+        session: row.get(3)?,
+        at: row.get(4)?,
+        state: row.get(5)?,
+        entry: row.get(6)?,
+        why: row.get(7)?,
+    })
+}
 
 fn note_row(row: &rusqlite::Row) -> rusqlite::Result<Note> {
     let sources: Vec<Value> = serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default();
@@ -601,6 +622,8 @@ fn note_row(row: &rusqlite::Row) -> rusqlite::Result<Note> {
             .collect(),
         outside: row.get(8)?,
         batch: row.get(9)?,
+        failures: row.get(10)?,
+        error: row.get(11)?,
     })
 }
 
@@ -644,6 +667,15 @@ pub(super) fn link(connection: &Connection, from: i64, to: i64, kind: &str) -> R
 pub struct WriterState {
     pub failures: u64,
     pub error: Option<String>,
+    pub blocked: Option<String>,
+}
+
+/// A batch of notes to file: the notes of one turn of one agent, and the failed tries at it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteBatch {
+    pub batch: u64,
+    pub agent: String,
+    pub failures: u64,
     pub blocked: Option<String>,
 }
 
@@ -725,18 +757,138 @@ impl Store {
         )?)
     }
 
-    /// The notes of the project's oldest batch, oldest first: one agent's, so that a bot's notes
-    /// and a session's are never filed in one run, even those a daemon's stop left open, which
-    /// share one batch (`batch_open_memory_notes`).
-    pub fn memory_batch(&self, project: &str) -> Result<Vec<Note>> {
+    /// The notes whose turn ended without the writer seeing it (its events lagged), now of the
+    /// batch of that end: the projects that have some.
+    pub fn batch_ended_memory_notes(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare_cached(
+            "UPDATE memory_notes SET batch = ended.seq FROM ( \
+                 SELECT n.id, min(a.seq) AS seq FROM memory_notes n \
+                 JOIN agent_events a ON a.agent = n.agent \
+                     AND a.name IN ('agent.turn_ended', 'agent.ended', 'agent.failed') \
+                 JOIN events e ON e.seq = a.seq AND e.at >= n.at \
+                 WHERE n.batch IS NULL GROUP BY n.id) AS ended \
+             WHERE memory_notes.id = ended.id RETURNING project",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        let mut projects = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
+    }
+
+    /// The project's batches, oldest first: each one agent's, so that a bot's notes and a
+    /// session's are never filed in one run, even those a daemon's stop left open, which share
+    /// one batch (`batch_open_memory_notes`).
+    pub fn memory_batches(&self, project: &str) -> Result<Vec<NoteBatch>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT batch, agent, max(failures), max(blocked) FROM memory_notes \
+             WHERE project = ?1 AND batch IS NOT NULL GROUP BY batch, agent \
+             ORDER BY batch, min(id)",
+        )?;
+        let rows = statement.query_map([project], |row| {
+            Ok(NoteBatch {
+                batch: row.get(0)?,
+                agent: row.get(1)?,
+                failures: row.get(2)?,
+                blocked: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The notes of `batch` in `project`, oldest first.
+    pub fn memory_batch(&self, project: &str, batch: &NoteBatch) -> Result<Vec<Note>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {NOTE} FROM memory_notes WHERE project = ?1 AND (batch, agent) = \
-             (SELECT batch, agent FROM memory_notes WHERE project = ?1 AND batch IS NOT NULL \
-              ORDER BY batch, id LIMIT 1) \
+            "SELECT {NOTE} FROM memory_notes WHERE project = ?1 AND batch = ?2 AND agent = ?3 \
              ORDER BY id"
         ))?;
-        let rows = statement.query_map([project], note_row)?;
+        let rows = statement.query_map(params![project, batch.batch, batch.agent], note_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A try to file `batch` failed: `failures` so far, `error` the last, and `blocked` the
+    /// settings it waits to see changed, when it does. Its notes filed meanwhile are gone.
+    pub fn fail_memory_batch(&self, project: &str, batch: &NoteBatch, error: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE memory_notes SET failures = ?4, error = ?5, blocked = ?6, tried_at = ?7 \
+             WHERE project = ?1 AND batch = ?2 AND agent = ?3",
+            params![
+                project,
+                batch.batch,
+                batch.agent,
+                batch.failures,
+                error,
+                batch.blocked,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The failed batches of `project` could not be tried again now: their time counts from now.
+    pub fn postpone_memory_batches(&self, project: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE memory_notes SET tried_at = ?2 WHERE project = ?1 AND failures > 0",
+            params![project, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The projects with a batch whose last try failed and is to be tried again: `once` after its
+    /// first failure, `then` after each other, in milliseconds.
+    pub fn memory_projects_to_retry(&self, once: u64, then: u64) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT project FROM memory_notes WHERE failures > 0 AND blocked IS NULL \
+             AND tried_at + CASE failures WHEN 1 THEN ?1 ELSE ?2 END <= ?3 ORDER BY project",
+        )?;
+        let rows = statement.query_map(params![once, then, now_ms()], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The note `id`, while it waits.
+    pub fn memory_note(&self, id: i64) -> Result<Option<Note>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {NOTE} FROM memory_notes WHERE id = ?1"),
+                [id],
+                note_row,
+            )
+            .optional()?)
+    }
+
+    /// What became of the note `id`, once it waits no more.
+    pub fn memory_note_end(&self, id: i64) -> Result<Option<NoteEnd>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {NOTE_END} FROM memory_note_ends WHERE note = ?1"),
+                [id],
+                note_end_row,
+            )
+            .optional()?)
+    }
+
+    /// The last notes that ended, of a project or of all, the newest first, `limit` at most.
+    pub fn memory_note_ends(&self, project: Option<&str>, limit: usize) -> Result<Vec<NoteEnd>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {NOTE_END} FROM memory_note_ends WHERE ?1 IS NULL OR project = ?1 \
+             ORDER BY at DESC, note DESC LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![project, limit as u64], note_end_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The notes of `agent` dropped since it was last told, oldest first: told now.
+    pub fn tell_dropped_notes(&self, agent: &str) -> Result<Vec<i64>> {
+        let mut statement = self.connection.prepare_cached(
+            "UPDATE memory_note_ends SET told = 1 \
+             WHERE agent = ?1 AND told = 0 AND state = 'dropped' RETURNING note",
+        )?;
+        let rows = statement.query_map([agent], |row| row.get(0))?;
+        let mut notes = rows.collect::<rusqlite::Result<Vec<i64>>>()?;
+        notes.sort();
+        Ok(notes)
     }
 
     /// The projects with a batch of notes to file.
@@ -757,9 +909,9 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Files the notes `ids` (those still waiting): they leave the table, each with its
-    /// `memory.filed` event, `entry` and `how` (`filed`, `updated`) or `dropped` saying what
-    /// became of it.
+    /// Files the notes `ids` (those still waiting): they leave the table, each with its end kept
+    /// and its `memory.filed` event, `entry` and `how` (`filed`, `updated`) or `dropped` saying
+    /// what became of it.
     pub fn file_memory_notes(
         &mut self,
         ids: &[i64],
@@ -768,17 +920,33 @@ impl Store {
     ) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let mut events = Vec::new();
+        let now = now_ms();
         for id in ids {
-            let known: Option<(String, String)> = transaction
+            let known: Option<(String, String, Value)> = transaction
                 .query_row(
-                    "DELETE FROM memory_notes WHERE id = ?1 RETURNING project, agent",
+                    "DELETE FROM memory_notes WHERE id = ?1 RETURNING project, agent, noted_by",
                     [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, json_of(row.get(2)?))),
                 )
                 .optional()?;
-            let Some((project, agent)) = known else {
+            let Some((project, agent, noted_by)) = known else {
                 continue;
             };
+            transaction.execute(
+                "INSERT OR REPLACE INTO memory_note_ends \
+                 (note, project, agent, session, at, state, entry, why) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    project,
+                    agent,
+                    noted_by["session"].as_str().unwrap_or(&agent),
+                    now,
+                    entry.map_or("dropped", |(_, how)| how),
+                    entry.map(|(entry, _)| entry),
+                    dropped
+                ],
+            )?;
             let mut data = json!({"note": format!("N-{id}"), "agent": agent, "project": project});
             if let Some((entry, how)) = entry {
                 data["entry"] = entry.into();
@@ -789,6 +957,14 @@ impl Store {
             }
             events.push(append_event(&transaction, "memory.filed", data)?);
         }
+        transaction.execute(
+            "DELETE FROM memory_note_ends WHERE at < ?1 OR note IN \
+             (SELECT note FROM memory_note_ends ORDER BY at DESC, note DESC LIMIT -1 OFFSET ?2)",
+            params![
+                now.saturating_sub(NOTE_ENDS_DAYS * 24 * 3_600_000),
+                NOTE_ENDS
+            ],
+        )?;
         transaction.commit()?;
         Ok(events)
     }
@@ -1130,6 +1306,11 @@ impl Store {
     /// Forgets every project's failures: the user asked to file now.
     pub fn clear_memory_writer_states(&self) -> Result<()> {
         self.connection.execute("DELETE FROM memory_writer", [])?;
+        self.connection.execute(
+            "UPDATE memory_notes SET failures = 0, error = NULL, blocked = NULL, tried_at = NULL \
+             WHERE failures > 0",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1316,6 +1497,8 @@ mod tests {
             sources: Vec::new(),
             outside: false,
             batch: None,
+            failures: 0,
+            error: None,
         }
     }
 
@@ -1328,14 +1511,96 @@ mod tests {
             store.add_memory_note(&note, 20, &keys).unwrap().unwrap();
         }
         store.batch_open_memory_notes(7).unwrap();
-        let first = store.memory_batch("web").unwrap();
+        let batches = store.memory_batches("web").unwrap();
+        assert_eq!(batches.len(), 2, "{batches:?}");
+        let first = store.memory_batch("web", &batches[0]).unwrap();
         assert_eq!(first.len(), 2, "{first:?}");
         assert!(first.iter().all(|note| note.agent == "bot"), "{first:?}");
         let ids: Vec<i64> = first.iter().map(|note| note.id).collect();
         store.file_memory_notes(&ids, None, Some("filed")).unwrap();
-        let second = store.memory_batch("web").unwrap();
+        assert_eq!(store.memory_batches("web").unwrap(), batches[1..]);
+        let second = store.memory_batch("web", &batches[1]).unwrap();
         assert_eq!(second.len(), 1, "{second:?}");
         assert_eq!(second[0].agent, "root");
+    }
+
+    #[test]
+    fn a_store_of_before_opens_and_its_notes_wait_as_they_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let named = super::super::NAMED_MIGRATIONS;
+        let before = named
+            .iter()
+            .position(|(name, _)| *name == "memory_note_ends")
+            .unwrap();
+        let mut old = Connection::open(&path).unwrap();
+        super::super::migrate_with(&mut old, super::super::MIGRATIONS, &named[..before], || {})
+            .unwrap();
+        old.execute_batch(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text, batch) VALUES \
+             ('web', 'a', '{\"session\": \"s\"}', 1, 'one', 5), \
+             ('web', 'a', '{\"session\": \"s\"}', 2, 'two', 9), \
+             ('web', 'a', '{\"session\": \"s\"}', 3, 'three', NULL), \
+             ('app', 'b', '{\"session\": \"b\"}', 4, 'four', 6); \
+             INSERT INTO memory_writer VALUES ('web', 3, 'claude is not signed in', 'claude/f');",
+        )
+        .unwrap();
+        drop(old);
+
+        let mut store = Store::open(&path).unwrap();
+        let notes = store.memory_notes(None).unwrap();
+        let texts: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+        assert_eq!(texts, ["one", "two", "three", "four"]);
+        // What the writer had failed at, and what it waits for, is its oldest batch's.
+        let failed: Vec<_> = notes.iter().map(|note| note.failures).collect();
+        assert_eq!(failed, [3, 0, 0, 0]);
+        assert_eq!(notes[0].error.as_deref(), Some("claude is not signed in"));
+        let batches = store.memory_batches("web").unwrap();
+        assert_eq!(batches.len(), 2, "{batches:?}");
+        assert_eq!(batches[0].blocked.as_deref(), Some("claude/f"));
+        assert_eq!(batches[1].blocked, None);
+        assert!(store.memory_note_ends(None, 10).unwrap().is_empty());
+
+        store
+            .file_memory_notes(&[1], Some(("M-7", "updated")), None)
+            .unwrap();
+        let end = store.memory_note_end(1).unwrap().unwrap();
+        assert_eq!(end.said(), "N-1 was merged into M-7");
+        assert_eq!((end.session.as_str(), end.project.as_str()), ("s", "web"));
+        assert!(store.memory_note(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_ends_of_notes_are_bounded_in_time_and_number() {
+        let (_dir, mut store) = store();
+        let filed = |store: &mut Store| {
+            let note = note_of("a", "a");
+            let (note, _) = store.add_memory_note(&note, 1, &[]).unwrap().unwrap();
+            store
+                .file_memory_notes(&[note.id], None, Some("a plan"))
+                .unwrap();
+            note.id
+        };
+        let first = filed(&mut store);
+        store
+            .connection
+            .execute("UPDATE memory_note_ends SET at = 1000", [])
+            .unwrap();
+        let second = filed(&mut store);
+        assert_eq!(store.memory_note_end(first).unwrap(), None, "too old");
+        store
+            .connection
+            .execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n \
+                 WHERE i < 99 + {NOTE_ENDS}) \
+                 INSERT INTO memory_note_ends (note, project, agent, session, at, state) \
+                 SELECT i, 'web', 'b', 'b', (SELECT max(at) FROM memory_note_ends), 'filed' FROM n;"
+            ))
+            .unwrap();
+        filed(&mut store);
+        let ends = store.memory_note_ends(None, usize::MAX >> 1).unwrap();
+        assert_eq!(ends.len() as u64, NOTE_ENDS);
+        assert_eq!(store.memory_note_end(second).unwrap(), None, "the oldest");
     }
 
     #[test]
