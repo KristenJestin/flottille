@@ -1308,7 +1308,8 @@ A file or a folder of this machine that an agent of another machine showed, or w
 in its message, kept for that machine to be served the file by (`docs/remote.md`, "A file an agent
 showed"). Its agent is the caller's stand-in here; nothing is shown to the user of it on this
 machine: the agent's own machine says it, in its conversation. Its fields are those of
-`agent.link_shown` or `agent.path_shown` that say the file.
+`agent.link_shown` or `agent.path_shown` that say the file, and `masked`, the project it was read
+in, on a file given as the proof of a bot's task: its text is served masked as a read there is.
 
 #### `agent.picture_shown`
 
