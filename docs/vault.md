@@ -908,14 +908,16 @@ the way is renamed to put another file at the path. **Which folders are kept is 
 chooses where workspaces go** (`project.add`, `project.remove`, `workspaces_folder.set`), by the
 rule of the start, for the commands started from then on: those that run keep what they had. A
 project added in `~/dots` is then written at once, and `~/dots/versions` stays kept where the
-project is not in it. Nothing else is worked out again: the settings files, their copies and what
+project is not in it: adding one has at once the effect a restart has, and what else `~/dots` holds
+(its own `.git`) is then the runs' to write. Nothing else is worked out again: the settings files, their copies and what
 they were are the start's, since a restart ends every command that could write them and this does
 not. Only the folders the user named count: a projects' file changed by itself, or a checkout's
 `.git`, is one a run may have written, and opens nothing. A folder kept again after a removal is
 read-only but no longer trusted at a push until a restart, a command having been able to write in
 it meanwhile. Where the daemon's git cannot write because of a kept folder, its error names that
-folder and what to do: move the repository's folder out of it, or restart the daemon where that
-leaves it writable, the settings there being then no longer kept (once they move to another file, a
+folder and what to do: move the repository's folder out of it (a git folder a checkout's `.git`
+leads to only if it is that project's own, since a run may have written that `.git`), or restart
+the daemon where that leaves it writable, naming the folder it would open, the settings there being then no longer kept (once they move to another file, a
 push over SSH is refused until the daemon restarts). `~/.ssh` is the account's (the home of the
 user database, which `ssh` reads `~` as, whatever `HOME` says); the daemon makes it at its start
 (`0700`, as `ssh` would) when it is missing, since a folder that is not there could not be kept

@@ -360,7 +360,7 @@ fn found_again(found: &Found, added: &[PathBuf], removed: &[PathBuf]) -> Found {
         .collect();
     again
         .read_only
-        .retain(|(path, _)| !found.kept.contains(path));
+        .retain(|(path, _)| *path == found.ssh || !found.kept.contains(path));
     for folder in &again.kept {
         if let Some(id) = recorded(found, folder).or_else(|| identity(folder)) {
             again.read_only.push((folder.clone(), id));
@@ -372,41 +372,70 @@ fn found_again(found: &Found, added: &[PathBuf], removed: &[PathBuf]) -> Found {
     again
 }
 
-/// Why git could not write in `folders`, those of a repository: the read-only path that holds one
-/// of them, and what to do. None where none is.
-pub fn unwritable(folders: &[PathBuf]) -> Option<String> {
+/// Why git could not write in the repository at `checkout`, whose git folder is `git`, or in one of
+/// `named`, the folders its line names: the read-only path that holds one of them, and what to do.
+/// None where none is.
+pub fn unwritable(checkout: &Path, git: &Path, named: &[PathBuf]) -> Option<String> {
     let work = WORK.get().map(|work| work()).unwrap_or_default();
-    found().and_then(|found| unwritable_of(&found, folders, &work))
+    found().and_then(|found| unwritable_of(&found, checkout, git, named, &work))
 }
 
 /// [`unwritable`], a restart advised only where it would leave the folder writable, `work` being
 /// the folders runs work in as the daemon would then find them.
-fn unwritable_of(found: &Found, folders: &[PathBuf], work: &[PathBuf]) -> Option<String> {
+fn unwritable_of(
+    found: &Found,
+    checkout: &Path,
+    git: &Path,
+    named: &[PathBuf],
+    work: &[PathBuf],
+) -> Option<String> {
     let holds = |found: &Found, folder: &Path| {
         let mut paths = found.read_only.iter().map(|(path, _)| path);
         paths.find(|path| folder.starts_with(path)).cloned()
     };
-    let (folder, path) = folders
-        .iter()
+    let (folder, path) = [checkout, git]
+        .into_iter()
+        .chain(named.iter().map(PathBuf::as_path))
         .find_map(|folder| Some((folder, holds(found, folder)?)))?;
+    // A run may have written the `.git` that leads there, to a repository that is not the
+    // project's: moving that one would harm the user.
+    let moved = match folder == git && !git.starts_with(checkout) {
+        true => format!(
+            "the .git of {} leads there, to {}: move that folder out of it only if it is that \
+             project's own",
+            checkout.display(),
+            git.display()
+        ),
+        false => format!("move {} out of it", folder.display()),
+    };
     let shown = path.display();
     if path.starts_with(&found.ssh) {
         return Some(format!(
-            "{shown} is kept read-only, since ssh reads it: move {} out of it",
-            folder.display()
+            "{shown} is kept read-only, since ssh reads it: {moved}"
         ));
     }
     let kept =
         format!("{shown} is kept read-only, since the user's git settings are read through it");
-    Some(match holds(&found_again(found, work, &[]), folder) {
-        Some(_) => format!("{kept}: move {} out of it", folder.display()),
-        None => format!(
-            "{kept}: restart the daemon (`flottille daemon stop` stops it, and the next command \
-             starts another), which then finds the project there and no longer keeps that folder. \
-             The git settings in it may then be changed by a command: once they move to another \
-             file, a push over SSH is refused until the daemon restarts"
-        ),
-    })
+    if holds(&found_again(found, work, &[]), folder).is_some() {
+        return Some(format!("{kept}: {moved}"));
+    }
+    // What a restart would open, named: a run may have written it in a project's file.
+    let opens: Vec<String> = work
+        .iter()
+        .filter(|work| !found.shared.work.contains(work))
+        .filter(|work| {
+            let kept = |kept: &PathBuf| work.starts_with(kept) || kept.starts_with(work);
+            found.kept.iter().any(kept)
+        })
+        .map(|work| work.display().to_string())
+        .collect();
+    Some(format!(
+        "{kept}: if {} is where you want commands to work, restart the daemon (`flottille daemon \
+         stop` stops it, and the next command starts another), which then no longer keeps the \
+         folder that holds it. The git settings there may then be changed by a command: once they \
+         move to another file, a push over SSH is refused until the daemon restarts",
+        opens.join(", ")
+    ))
 }
 
 /// Copies what each of the user's git settings holds into `copies`, made anew (`0700`, its files
@@ -836,9 +865,16 @@ fn recorded(found: &Found, path: &Path) -> Option<(u64, u64)> {
 /// Why `path`, made read-only at the daemon's start, may no longer be what a command sees
 /// read-only: gone, or another file at its path since, which a command started before it still
 /// sees writable; or reached through a link now, which a command started since does not follow
-/// to make it read-only (`mounts::Plan::enter`).
+/// to make it read-only (`mounts::Plan::enter`). `~/.ssh` is always to be one of those paths.
 fn changed(found: &Found, path: &Path) -> Option<String> {
-    let start = recorded(found, path)?;
+    let Some(start) = recorded(found, path) else {
+        return (path == found.ssh).then(|| {
+            format!(
+                "{} is not kept read-only, and a run can write it: {RESTART}",
+                path.display()
+            )
+        });
+    };
     let same = identity(path) == Some(start) && path.canonicalize().is_ok_and(|real| real == path);
     match same {
         true => None,
@@ -2727,6 +2763,32 @@ mod tests {
     }
 
     #[test]
+    fn ssh_stays_read_only_when_it_is_a_kept_folder_a_project_is_added_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let ssh = home.join(".ssh");
+        // The git settings are a link to a file of `~/.ssh`, which is kept for them.
+        let setting = linked(&home, &ssh.join("git/config"));
+        let mut found = found_now(&home);
+        found.settings.push(setting);
+        found.read_only.push((ssh.clone(), identity(&ssh).unwrap()));
+        let found = found_again(&found, &[], &[]).trusted();
+        assert_eq!(found.kept, [ssh.clone(), home.join("gitlink")]);
+        let app = ssh.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+
+        let mut added = found_again(&found, std::slice::from_ref(&app), &[]);
+
+        assert!(!added.kept.contains(&ssh));
+        assert_eq!(recorded(&added, &ssh), identity(&ssh));
+        assert_eq!(changed(&added, &ssh), None);
+        // Were it ever not there, no agent would be lent.
+        added.read_only.retain(|(path, _)| *path != ssh);
+        let why = changed(&added, &ssh).unwrap();
+        assert!(why.contains("is not kept read-only"), "{why}");
+    }
+
+    #[test]
     fn a_restart_is_advised_only_where_it_helps() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
@@ -2738,21 +2800,30 @@ mod tests {
         }
         found.read_only.push((ssh.clone(), identity(&ssh).unwrap()));
         let said = |folder: &Path, work: &[PathBuf]| {
-            unwritable_of(&found, &[folder.to_owned()], work).unwrap_or_default()
+            unwritable_of(&found, folder, &folder.join(".git"), &[], work).unwrap_or_default()
         };
 
         // A project put in the projects' files by hand: a restart finds it.
         let why = said(&app, std::slice::from_ref(&app));
         assert!(why.contains("restart the daemon"), "{why}");
         assert!(why.contains("a push over SSH is refused"), "{why}");
-        // A git folder there of a project elsewhere, and what `ssh` reads: it changes nothing.
+        // The folder it would open is named, and no other project's.
+        let why = said(&app, &[home.join("web"), app.clone()]);
+        assert!(
+            why.contains(&format!("if {} is where", app.display())),
+            "{why}"
+        );
+        // What `ssh` reads, and a git folder there of a project elsewhere: it changes nothing.
         let web = [home.join("web"), ssh.join("web")];
-        for folder in [git, ssh.join("web")] {
-            let why = said(&folder, &web);
-            let moved = format!("move {} out of it", folder.display());
-            assert!(why.contains(&moved), "{why}");
-            assert!(!why.contains("restart"), "{why}");
-        }
+        let why = said(&ssh.join("web"), &web);
+        let moved = format!("move {} out of it", ssh.join("web").display());
+        assert!(why.contains(&moved), "{why}");
+        assert!(!why.contains("restart"), "{why}");
+        let why = unwritable_of(&found, &web[0], &git, &[], &web).unwrap();
+        let leads = format!("the .git of {} leads there", web[0].display());
+        assert!(why.contains(&leads), "{why}");
+        assert!(why.contains("only if it is that project's own"), "{why}");
+        assert!(!why.contains("restart"), "{why}");
         assert_eq!(said(&home.join("web"), &web), "");
     }
 

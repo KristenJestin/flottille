@@ -324,8 +324,13 @@ fn a_git_folder_elsewhere_in_a_kept_folder_is_said_to_be_moved() {
     for said in said_of_failure(&user) {
         let kept = format!("{} is kept read-only", user.path("home/dots").display());
         assert!(said.contains(&kept), "{said}");
-        let moved = format!("move {} out of it", git.display());
-        assert!(said.contains(&moved), "{said}");
+        let leads = format!(
+            "the .git of {} leads there, to {}",
+            folder.display(),
+            git.display()
+        );
+        assert!(said.contains(&leads), "{said}");
+        assert!(said.contains("only if it is that project's own"), "{said}");
         // A restart keeps that folder too.
         assert!(!said.contains("restart"), "{said}");
     }
@@ -350,6 +355,8 @@ fn a_project_put_in_the_files_by_hand_is_said_to_need_a_restart() {
 
     for said in said_of_failure(&user) {
         assert!(said.contains("restart the daemon"), "{said}");
+        let opened = format!("if {} is where", folder.display());
+        assert!(said.contains(&opened), "{said}");
         assert!(said.contains("a push over SSH is refused"), "{said}");
     }
 }

@@ -78,9 +78,18 @@ async fn explained<S: AsRef<OsStr>>(mut output: Output, dir: &Path, args: &[S]) 
         .filter(|path| path.is_absolute())
         .collect();
     let why = crate::timings::spawn_blocking(move || {
-        let git = held::git_folder(&dir);
-        let folders: Vec<PathBuf> = [dir, git].into_iter().chain(named).collect();
-        crate::pushed::unwritable(&folders)
+        let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+        let dir = real(dir);
+        // Its links followed: a run may have made it one.
+        let git = real(held::git_folder(&dir));
+        // A copy's is in its repository's, which is the one to name.
+        let git = match git.parent() {
+            Some(copies) if copies.ends_with("worktrees") => {
+                copies.parent().unwrap_or(copies).to_owned()
+            }
+            _ => git,
+        };
+        crate::pushed::unwritable(&dir, &git, &named)
     });
     if let Ok(Some(why)) = why.await {
         output.stderr = format!("{}\n{why}", output.stderr.trim_end());
