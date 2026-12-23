@@ -104,6 +104,13 @@ what was left, its cursor not having moved.
   `bkt pr checks <id> --json`); those of a merged or closed one never are again. A read of them
   that fails is said once in the daemon's log for that pull request, and tried again at the next
   round.
+- **A push read before its checks exist**: an open pull request read with no check right after its
+  head changed (or just opened) has its checks read again as above, 1, 2, 4 and 8 minutes after,
+  at the first round from then on (5 and 10 minutes after with no window), until some are there:
+  four reads at most, none later than 15 minutes, but for the first when the rhythm is slower. A
+  repository without CI is then asked no more until its next push. `details.checks_awaited` holds
+  `since` and `reads` meanwhile; `items.refresh` reads them at once and is not counted. Checks that
+  started and ended since it was read with none are `item.checks`, as any other end.
 - **Once an hour, a GitHub source compares its stored open items with its open list**
   (`gh pr list` or `gh issue list -R … --state open --limit 1000 --json number`), since a deleted
   or transferred item never shows again in a search of what changed: each stored open one missing
@@ -145,10 +152,10 @@ what was left, its cursor not having moved.
 
 | Source | A first round | A round after it |
 |---|---|---|
-| GitHub pull requests | `gh auth status`, 1 conditional request, 1 list, 1 `gh pr view` per open pull request, `gh api user` once per daemon | 1 conditional request, free while nothing changed; 1 `gh pr view` per changed one (and 1 list when more than 30 changed); per open one whose CI still runs, 2 conditional requests and 1 `gh pr view` when its checks moved; once an hour, 1 open list and 1 `gh pr view` per stored open one missing from it |
+| GitHub pull requests | `gh auth status`, 1 conditional request, 1 list, 1 `gh pr view` per open pull request, `gh api user` once per daemon | 1 conditional request, free while nothing changed; 1 `gh pr view` per changed one (and 1 list when more than 30 changed); per open one whose CI still runs, 2 conditional requests and 1 `gh pr view` when its checks moved; per push read with no check, those of a CI that runs, four times at most; once an hour, 1 open list and 1 `gh pr view` per stored open one missing from it |
 | GitHub issues | `gh auth status`, 1 conditional request, 1 list, 1 `gh issue view` per open issue | 1 conditional request, free while nothing changed; 2 `gh issue view` per changed one (and 1 list when more than 30 changed); once an hour, 1 open list and 1 `gh issue view` per stored open one missing from it |
-| Bitbucket Cloud | the contexts, 1 page per 50 pull requests, about 4 calls per open one (its checks, the pull request, its comments, its diffstat), `/user` once per daemon | the contexts, 1 page per 50 changed, about 4 calls per changed one, 1 checks read per open one whose CI still runs |
-| Bitbucket Data Center | the contexts, 1 page per 50 open pull requests, about 3 calls per open one | the contexts, 1 page per 50 open, about 3 calls per changed one, 1 per stored open one that left the list, 1 checks read per open one whose CI still runs |
+| Bitbucket Cloud | the contexts, 1 page per 50 pull requests, about 4 calls per open one (its checks, the pull request, its comments, its diffstat), `/user` once per daemon | the contexts, 1 page per 50 changed, about 4 calls per changed one, 1 checks read per open one whose CI still runs, 4 at most per push read with no check |
+| Bitbucket Data Center | the contexts, 1 page per 50 open pull requests, about 3 calls per open one | the contexts, 1 page per 50 open, about 3 calls per changed one, 1 per stored open one that left the list, 1 checks read per open one whose CI still runs, 4 at most per push read with no check |
 | Jira | `acli jira auth status`, 2 searches per project of the tracker, 1 `acli … view` per followed work item | the same, the view per followed work item that changed |
 
 ## Rhythm

@@ -1280,7 +1280,8 @@ while it is in a turn are pumped together, in order, at its end. When the logs o
 read for a `checks` delivery, what comes for the subscription meanwhile is kept and delivered with
 it, after the checks.
 
-- `checks` (`item.checks`): none runs now, and one was running or the head commit changed; the
+- `checks` (`item.checks`): none runs now, and one was running, the head commit changed or it had none
+  (a run that starts after the push was read: `items.md`, "A push read before its checks exist"); the
   delivery is a summary, not the logs: how many passed, failed and were skipped, then for each
   failed job (three at most, the others counted: `and 5 more failed, not listed`) its name, how
   long it took and the line that says why it failed, and where the details are
