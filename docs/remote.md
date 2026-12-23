@@ -942,10 +942,12 @@ too.
   `bot.task_proof` event that keeps it: a copy in the bot's folder on the bot's machine, whichever
   machine it came from. A file of another machine is asked of it `masked` (`written-paths`): that
   machine masks the text whole, with the values of its own files of secrets, before it cuts it into
-  chunks, and says so; the text of a machine of before, which does not, is refused as a proof, a
-  picture or a PDF being kept as they are (#2274). A report or a run of another machine is asked of
-  it by its id (`task-proof`, a daemon's own call), judged there in the scope the call carries; a
-  machine of before does not know it, and the proof is refused.
+  chunks, and says so. The masked text is held in memory from the first chunk to the last, two files
+  at once and two minutes at most, so that a copy is of one version; one no longer held is copied
+  again from its start. The text of a machine of before, which masks nothing, is refused as a proof,
+  an SVG included; a PDF and what is no text (a PNG) are kept as they are (#2274). A report or a run
+  of another machine is asked of it by its id (`task-proof`, a daemon's own call), judged there in
+  the scope the call carries; a machine of before does not know it, and the proof is refused.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at

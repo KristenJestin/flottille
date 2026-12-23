@@ -558,7 +558,7 @@ pub fn path_given(daemon: &Arc<Daemon>, grant: &Grant, named: &str) -> Result<Va
                 {
                     true => format!(
                         "{why}; if it is on another machine, read it there first (fs_read with its \
-                         project), then give this path again"
+                         project and machine), then give this path again"
                     ),
                     false => why,
                 }
@@ -585,6 +585,7 @@ pub async fn whole(
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut tries = 0;
+    let mut again = 0;
     loop {
         let offset = bytes.len() as u64;
         let (size, chunk) = if found["there"].is_object() {
@@ -602,6 +603,12 @@ pub async fn whole(
                     Err(why) if why.message.contains("busy:") && tries < BUSY_TRIES => {
                         tries += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    // The rest of another masking of it could be of another version.
+                    Err(why) if why.message.contains(GONE) && again < GONE_TRIES => {
+                        again += 1;
+                        bytes.clear();
                         continue;
                     }
                     Err(why) => return Err(why.message),
@@ -629,6 +636,8 @@ pub async fn whole(
 
 /// How many times a chunk is asked again of a machine that is busy.
 const BUSY_TRIES: u32 = 20;
+/// How many times a copy is started again whose masked text its machine no longer holds.
+const GONE_TRIES: u32 = 2;
 
 /// What the other machines say of those of the paths `written` in a message of `agent` that it
 /// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. What
@@ -1010,31 +1019,99 @@ pub async fn serve_file(
     let key = (agent, shown);
     let first = !SERVED.lock().unwrap().contains(&key);
     let own = own_folders(daemon);
-    let asked_of = daemon.clone();
+    let (asked_of, copy) = (daemon.clone(), key.clone());
+    let masked = event.data["masked"].is_string();
     let served = serve(target, mime, page, move |target| {
         // Once per file: what this machine never sends is decided before its first chunk.
         if first {
             never_served(&own, target, &shown_as)?;
         }
         match event.data["masked"].as_str() {
-            Some(project) => masked_chunk(&asked_of, &asked.agent, project, &event.data, page),
+            Some(project) => masked_chunk(&copy, page, || {
+                masked_whole(&asked_of, &asked.agent, project, &event.data)
+            }),
             None => read_chunk(target, page.0, page.1),
         }
     })
     .await?;
+    // Its last chunk is served: nothing more is asked of it.
+    if masked && page.0.saturating_add(page.1) >= served["size"].as_u64().unwrap_or(0) {
+        MASKED.lock().unwrap().retain(|(copy, _)| *copy != key);
+    }
     SERVED.lock().unwrap().insert(key);
     Ok(served)
 }
 
-/// A chunk of the file `shown` says, and its size, once the whole of it is masked as a read of
-/// `agent`, a stand-in, in `project` is: a value cut by the end of a chunk would not be.
+/// A file masked whole, by the session and the event that name it.
+type MaskedCopy = ((String, u64), Arc<Vec<u8>>);
+
+/// The masked files being copied by another machine, in memory only: every chunk of a copy is of
+/// the one text masked at its first.
+static MASKED: std::sync::Mutex<Vec<MaskedCopy>> = std::sync::Mutex::new(Vec::new());
+/// The most of them held at once: another copy waits, as when the machine is busy.
+const MOST_MASKED: usize = 2;
+/// How long one is held at most, its copy ended or not.
+const MASKED_HELD: std::time::Duration = std::time::Duration::from_secs(120);
+/// What a chunk after the first is refused with once its text is no longer held.
+const GONE: &str = "its masked text is no longer held: copy it again from its start";
+
+/// A chunk of the file `key` names, which `mask` gives masked, and its size: masked at the first
+/// chunk and held for the others.
 fn masked_chunk(
+    key: &(String, u64),
+    (offset, length): (u64, u64),
+    mask: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(u64, Vec<u8>), String> {
+    let held = MASKED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(copy, _)| copy == key)
+        .map(|(_, bytes)| bytes.clone());
+    let bytes = match held {
+        Some(bytes) => bytes,
+        None if offset > 0 => return Err(format!("refused: {GONE}")),
+        None => {
+            let bytes = Arc::new(mask()?);
+            if bytes.len() as u64 > length {
+                hold(key, &bytes)?;
+            }
+            bytes
+        }
+    };
+    let size = bytes.len() as u64;
+    let from = offset.min(size);
+    let to = from.saturating_add(length).min(size);
+    Ok((size, bytes[from as usize..to as usize].to_vec()))
+}
+
+/// Holds `bytes` for the next chunks of `key`, [`MASKED_HELD`] at most.
+fn hold(key: &(String, u64), bytes: &Arc<Vec<u8>>) -> Result<(), String> {
+    let mut copies = MASKED.lock().unwrap();
+    copies.retain(|(copy, _)| copy != key);
+    if copies.len() >= MOST_MASKED {
+        return Err(BUSY.to_owned());
+    }
+    copies.push((key.clone(), bytes.clone()));
+    let held = Arc::downgrade(bytes);
+    tokio::runtime::Handle::current().spawn(async move {
+        tokio::time::sleep(MASKED_HELD).await;
+        MASKED
+            .lock()
+            .unwrap()
+            .retain(|(_, bytes)| !std::ptr::eq(Arc::as_ptr(bytes), held.as_ptr()));
+    });
+    Ok(())
+}
+
+/// The file `shown` says, masked whole as a read of `agent`, a stand-in, in `project` is: a value
+/// cut by the end of a chunk would not be.
+fn masked_whole(
     daemon: &Daemon,
     agent: &str,
     project: &str,
     shown: &Value,
-    (offset, length): (u64, u64),
-) -> Result<(u64, Vec<u8>), String> {
+) -> Result<Vec<u8>, String> {
     let most = flottille_core::protocol::attached::MAX_FILE_BYTES as u64;
     let target = shown["target"].as_str().unwrap_or_default();
     let (size, bytes) = read_chunk(target, 0, most)?;
@@ -1051,11 +1128,7 @@ fn masked_chunk(
         place: Place::main(&project, project.folder.clone()),
         ..crate::mcp::grant_of(daemon, &record)?
     };
-    let bytes = crate::bot_proofs::masked(daemon, &grant, shown, bytes);
-    let size = bytes.len() as u64;
-    let from = offset.min(size);
-    let to = from.saturating_add(length).min(size);
-    Ok((size, bytes[from as usize..to as usize].to_vec()))
+    Ok(crate::bot_proofs::masked(daemon, &grant, shown, bytes))
 }
 
 /// A chunk of the file the daemon keeps in the folder of `agent` under `name`.
@@ -1083,6 +1156,10 @@ async fn serve_attached(
     .await
 }
 
+/// What an asker is refused with while the machine serves all it takes: it asks again.
+const BUSY: &str =
+    "busy: this machine is serving as many files as it takes at once; ask again in a moment";
+
 /// The chunk `read` gives of the file at `target`, with the file's size, once this machine has room
 /// and time for it.
 async fn serve(
@@ -1092,11 +1169,7 @@ async fn serve(
     read: impl FnOnce(&str) -> Result<(u64, Vec<u8>), String> + Send + 'static,
 ) -> Result<Value, crate::projects::Failure> {
     use crate::projects::Failure;
-    let busy = || {
-        Failure::refused(
-            "busy: this machine is serving as many files as it takes at once; ask again in a moment",
-        )
-    };
+    let busy = || Failure::refused(BUSY);
     let _held = InFlight::enter().ok_or_else(busy)?;
     let (size, bytes) = crate::timings::spawn_blocking(move || read(&target))
         .await

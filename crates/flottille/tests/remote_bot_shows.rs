@@ -405,6 +405,17 @@ fn a_proof_of_another_machine_is_masked_there_with_its_own_values() {
     assert!(short.ends_with("\nall is well\n"), "{short}");
     assert!(!short.contains(secret), "{short}");
 
+    // A byte that is no UTF-8 leaves it a text.
+    let old = site(&server).join("old.log");
+    let mut accented = b"caf\xe9: signed in with ".to_vec();
+    accented.extend(secret.as_bytes());
+    std::fs::write(&old, accented).unwrap();
+    let done = proved(&pc, &ada, &mcp, old.to_str().unwrap());
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    let text = String::from_utf8(file(&pc, &ada, &kept).unwrap()).unwrap();
+    assert!(text.contains(": signed in with "), "{text}");
+    assert!(!text.contains(secret), "{text}");
+
     let done = proved(&pc, &ada, &mcp, long.to_str().unwrap());
     let shown = done["proof_file"]["shown"].clone();
     let rest = pc
@@ -467,6 +478,75 @@ fn a_file_of_another_machine_not_read_yet_is_refused_with_what_to_do() {
     );
     assert!(refused(&gone).contains("it is not a file"), "{}", gone.text);
     assert!(!refused(&gone).contains(hint), "{}", gone.text);
+}
+
+#[test]
+fn a_file_of_a_project_both_machines_have_is_kept_once_read_as_the_refusal_says() {
+    let (_hub, pc, server) = machines();
+    let log = server.folder().join("check.log");
+    std::fs::write(&log, "all is well\n").unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app"]));
+    let task = task_for(&mcp, "Check the app");
+    let unread = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done", "proof": log}),
+    );
+    assert!(
+        refused(&unread).contains("fs_read with its project and machine"),
+        "{}",
+        unread.text
+    );
+
+    passed(&mcp.call(
+        "fs_read",
+        json!({"project": "app", "machine": "server", "path": "check.log"}),
+    ));
+    let done = proved(&pc, &ada, &mcp, log.to_str().unwrap());
+
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    assert_eq!(file(&pc, &ada, &kept).unwrap(), b"all is well\n");
+}
+
+#[test]
+fn a_file_rewritten_between_two_chunks_is_copied_as_it_was_at_the_first() {
+    use base64::Engine as _;
+    let (_hub, pc, server) = machines();
+    let chunk = 512 * 1024;
+    let log = site(&server).join("check.log");
+    let first = "first\n".repeat(chunk / 4);
+    std::fs::write(&log, &first).unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    passed(&mcp.call("fs_list", json!({"project": "site", "path": "."})));
+    proved(&pc, &ada, &mcp, log.to_str().unwrap());
+
+    // The copy is done: the test asks the server for the same file again, chunk by chunk, as the
+    // bot's machine does.
+    let key = pc.key();
+    let key: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let caller = format!("{ada}@{key}");
+    let seq = events(&server, &caller, "agent.shown_elsewhere")[0]["seq"].clone();
+    let asked = |offset: usize| {
+        let answer = server
+            .user
+            .call(
+                "agent.file",
+                json!({"agent": caller, "shown": seq, "offset": offset}),
+            )
+            .map_err(|why| format!("{why:?}"))?;
+        Ok::<_, String>(
+            base64::engine::general_purpose::STANDARD
+                .decode(answer["data"].as_str().unwrap())
+                .unwrap(),
+        )
+    };
+    let mut copied = asked(0).unwrap();
+    std::fs::write(&log, "other\n".repeat(chunk / 4)).unwrap();
+    copied.extend(asked(chunk).unwrap());
+    assert!(copied == first.as_bytes(), "a mix of two versions");
+
+    // Its last chunk served, the text is let go: a chunk of the other version is refused.
+    let why = asked(chunk).unwrap_err();
+    assert!(why.contains("copy it again from its start"), "{why}");
 }
 
 #[test]
