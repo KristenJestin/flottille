@@ -1108,6 +1108,8 @@ async fn serve(
     // started outside Flottille.
     runs::settle_at_start(&daemon).await;
     runs::tell_guarded_at_start(&daemon);
+    // Before any launch comes: a project whose removal was cut may have no folder.
+    crate::travelled::remove_left(&daemon);
     // Before a setup is resumed or a brief sent: an allowed launch of another machine cut while it
     // was set up never starts.
     crate::launches::interrupted_at_start(&daemon);

@@ -1611,6 +1611,77 @@ fn a_folder_moved_in_since_a_cut_removal_is_kept() {
     assert!(folder.join("saved/mine.txt").exists());
 }
 
+#[test]
+fn a_cut_removal_on_a_disk_that_does_not_answer_is_told_at_the_start() {
+    let user = hanging_deletion();
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "other"}),
+    )
+    .unwrap();
+    eventually("the other's setup", || {
+        workspace(&user, "other").unwrap()["state"] == "ready"
+    });
+    let (id, folder) = cut_removal(&user);
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "500");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pipe = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    user.status();
+
+    let other = workspace(&user, "other").unwrap();
+    assert_eq!(other["repositories"][0]["uncommitted"], 0, "{other}");
+    told_unfinished(&user, &id, "does not answer");
+    assert!(folder.exists());
+    // It is let go: only its agent is in the way of another removal.
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.remove", login).unwrap_err();
+    assert!(
+        why.contains(&format!("the agent {id} works in it")),
+        "{why}"
+    );
+    // It answers again: nothing is left waiting.
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&pipe).unwrap());
+}
+
+#[test]
+fn a_cut_removal_still_deleting_past_the_limit_is_told_then_finished() {
+    let user = hanging_deletion();
+    let (id, mcp) = root_in_login(&user);
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    answer(&user, "approve", removal);
+    killed(&user);
+
+    // It hangs again.
+    user.status();
+
+    let told = || {
+        store(&user)
+            .last_deliveries_of(&id, "workspace-removal", 9)
+            .unwrap()
+    };
+    eventually("the agent told", || !told().is_empty());
+    let body = &told()[0].body;
+    assert!(body.contains("goes on"), "{body}");
+    assert!(!body.contains("did not finish"), "{body}");
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.prepare", login).unwrap_err();
+    assert!(why.contains("is being removed"), "{why}");
+
+    deletion_ends(&user);
+
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+    assert_eq!(told().len(), 1);
+}
+
 /// The deletion that hangs ends on a folder it cannot delete.
 fn deletion_fails(user: &User) {
     use std::os::unix::fs::PermissionsExt as _;

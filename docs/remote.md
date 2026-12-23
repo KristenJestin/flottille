@@ -1323,8 +1323,12 @@ local child's work; nothing moves your branch.*
   for the launch goes with it, unless it was changed since (its inode tells, which the store keeps,
   never what it holds). Else it is renamed beside itself first (`.flottille-removed-…`), so that
   its name is free at once, then deleted; one that cannot be yet is tried again by the sweep, after a
-  restart too, wherever projects are made by then: the store keeps the very folders renamed, and no
-  other is taken by its name. Two launches of a new project at once make it once: the second takes the
+  restart too, wherever projects are made by then: the store keeps the very folders renamed, each
+  before it is, and no other is taken by its name. A stop right after the rename is gone on with at
+  the next start: the folder takes its name back, and the removal is done again. Before each try it
+  is looked at: with something put in it since it was renamed (a terminal still open there), it stays
+  under that name and the user is told the same way. So does one left by 0.7.3 or before, which
+  kept no more than its path. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
   (#1214): Settings, General, "Projects from other machines" (`travelled_folder.set`), on that
