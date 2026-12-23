@@ -296,6 +296,40 @@ fn an_answer_passed_on_closes_the_question_in_the_bell() {
 }
 
 #[test]
+fn attaching_a_session_with_a_question_open_to_the_user_says_it_and_how_to_answer_it() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    let session = users_session(&user);
+    let quiet = users_session(&user);
+    let asked = asks_the_user(&user, &session, 1);
+
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": task, "sessions": [session, quiet]}),
+    );
+
+    assert!(!attached.error, "{}", attached.text);
+    let said = &attached.text;
+    assert!(
+        said.contains(&format!("#{asked}: Cover the timeout too?")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "Session {session} has 1 question open to the user"
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("session_send") && said.contains("answers"),
+        "{said}"
+    );
+    assert!(!said.contains(&format!("Session {quiet} has")), "{said}");
+}
+
+#[test]
 fn a_message_of_the_bot_s_that_answers_nothing_leaves_the_question_open() {
     let user = user();
     script(&user);

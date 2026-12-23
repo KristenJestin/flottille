@@ -1688,6 +1688,28 @@ fn a_session_send_to_a_bot_s_name_is_refused_as_a_bot_s_never_as_no_session() {
     );
 }
 
+#[test]
+fn a_session_send_to_the_id_of_the_bot_that_leads_it_is_told_to_report_or_ask() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (ada, mcp) = bot(&user, "Ada", "full");
+    let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
+
+    let refused = session_mcp.call("session_send", json!({"session": ada, "text": "Done."}));
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused.text.contains("is a bot, not a session")
+            && refused.text.contains("report your result with report")
+            && refused.text.contains("ask what you need with ask"),
+        "{}",
+        refused.text
+    );
+}
+
 /// A session the user opened in `app`, once it ended its first turn: its id.
 fn user_session(user: &User) -> String {
     let started = user

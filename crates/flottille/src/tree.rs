@@ -1298,12 +1298,11 @@ pub fn session_of(
             )));
         }
         Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
+            let name = crate::bot_sessions::bot_named(daemon, &agent.id)
+                .unwrap_or_else(|| "the bot".to_owned());
             return Err(refused(format!(
                 "refused: {id} is a bot, not a session: {}",
-                match crate::bots::is_bot(daemon, &caller.id) {
-                    true => "bot_send writes to a bot",
-                    false => "only the user writes to a bot",
-                }
+                crate::session_name::way_to_bot(daemon, caller, &name)
             )));
         }
         Some(agent)
