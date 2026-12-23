@@ -14,8 +14,11 @@
 
 use std::rc::Rc;
 
-use gpui_design_system::{Confirm, Modal};
-use gpui_kit::{AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global, SharedString};
+use gpui_design_system::{Confirm, FollowFocus, Modal};
+use gpui_kit::{
+    AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global, IntoElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Window,
+};
 
 /// A dialog that opened or closed: its id, the view that draws it, and whether it is open now.
 pub struct Change {
@@ -139,6 +142,25 @@ pub fn confirm<T: 'static>(
     let id = id.into();
     said(&id, open, cx);
     Confirm::new(id, question).open(open)
+}
+
+/// `column`, the part `id` of a dialog that scrolls by itself, brought to the stop that has the
+/// focus as the dialog's own body is. Its place is forgotten once it is no longer drawn.
+pub fn following(
+    id: &'static str,
+    column: impl StatefulInteractiveElement + IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> FollowFocus {
+    let scroll = window
+        .use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(id.into()), "scroll".into()),
+            cx,
+            |_, _| ScrollHandle::new(),
+        )
+        .read(cx)
+        .clone();
+    FollowFocus::new(id, &scroll, column.track_scroll(&scroll))
 }
 
 /// Whether a dialog is open that `known` does not know, by its id and the view that draws it.

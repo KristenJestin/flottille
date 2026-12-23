@@ -746,7 +746,7 @@ impl CommandsSection {
         })
     }
 
-    fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
+    fn modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let open = self.form != Form::Closed;
@@ -758,7 +758,8 @@ impl CommandsSection {
             crate::dialogs::modal("command-modal", title, open, cx).on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
-        let error = problem_line("command-error", self.form_error.clone(), space::LG, cx);
+        let error = problem_line("command-error", self.form_error.clone(), space::LG, cx)
+            .into_any_element();
         match self.form.clone() {
             Form::Closed => modal,
             Form::Choosing => {
@@ -860,7 +861,13 @@ impl CommandsSection {
                     .test_support();
                 modal
                     .sentence("Instructions you send to a session by typing /name in its composer.")
-                    .child(div().flex().flex_col().child(body).child(error))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(crate::dialogs::following("command-form", body, window, cx))
+                            .child(error),
+                    )
                     .action(
                         Button::primary(
                             "save-command",
