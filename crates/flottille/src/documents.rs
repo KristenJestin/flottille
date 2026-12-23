@@ -104,7 +104,7 @@ fn write(
 /// `new` after those still open, each with a number of its own; one about a passage that has one
 /// already takes its place.
 fn with_choices(open: Vec<Choice>, new: Vec<Choice>) -> Vec<Choice> {
-    let mut next = open.iter().map(|choice| choice.id).max().unwrap_or(0) + 1;
+    let last = open.iter().map(|choice| choice.id).max().unwrap_or(0);
     let mut all: Vec<Choice> = open
         .into_iter()
         .filter(|old| {
@@ -112,11 +112,11 @@ fn with_choices(open: Vec<Choice>, new: Vec<Choice>) -> Vec<Choice> {
                 .any(|new| (new.at, &new.mine) == (old.at, &old.mine))
         })
         .collect();
-    for mut choice in new {
-        choice.id = next;
-        next += 1;
-        all.push(choice);
-    }
+    all.extend(
+        (last + 1..)
+            .zip(new)
+            .map(|(id, choice)| Choice { id, ..choice }),
+    );
     all.sort_by_key(|choice| (choice.at, choice.id));
     all
 }
