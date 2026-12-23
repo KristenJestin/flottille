@@ -694,31 +694,54 @@ agent wrote is data.
 When an agent's quota runs out, its provider ends the turn with words of its own, for Claude
 "You've hit your weekly limit · resets 1pm (Europe/Paris)", and the agent is idle like one that
 finished its work. Flottille tells them apart by what the provider reports, never by what the agent
-says: at the end of each turn of a root, the limits its provider reported during it
-(`agent.provider_limit`) go through that provider's recogniser (Claude's reads the reset after
-`resets`; another provider's wording is one more recogniser). A reported limit makes the session
-**wait for its reset**: the instant read from the words, the next occurrence of that time of day
-(on that date when they give one) in the zone they name in brackets, the machine's when they name
-none, or the one passed up to ten minutes ago when the provider's clock is late; unknown when the
-words cannot be read. The wait is stored (`quota_waits`), so a restart keeps it, and it is said by
-`agent.quota` and in `agent.list`, `agent.tree` and `agent.show` (`quota`: `reset_at`, `resume`).
+says: at the end of each turn, the limits its provider reported during it
+(`agent.provider_limit`) go through that provider's recogniser (another provider's wording is one
+more recogniser). **The limit is the account's**, kept once for all its sessions (`quota_limits`,
+said by `provider.limited` and `provider.limit_over`): of the provider, its account
+(`docs/agents.md`, "Accounts") and, when the provider names one ("your Opus limit"), of the
+sessions on that model alone.
+
+**Its reset is a date**: read from the words after `resets` (Claude), the next occurrence of that
+time of day, on that date when they give one, in the zone they name in brackets, the machine's when
+they name none, or the one passed up to ten minutes ago when the provider's clock is late (it is
+then tried again five minutes later); else, from the windows the account last said, the last reset
+of those that are full (Codex, whose words are not read); unknown when neither says it. It is said
+in the machine's zone, its whole date when it is not today (`on 27 Dec 2026, 13:00`).
+
+**Every agent of the account waits on it**, sessions, bots and children: the one whose turn it
+stopped, at once; another as soon as something would wake it (a report, a check that ended, a
+message of a bot or of a session, its first message when an agent or a routine started it).
+**Nothing is tried meanwhile**: what would wake it stays queued, no compaction starts, and a lead is
+not told how its children are. **The user's own message is tried at once**, with all that waits: the
+limit may have been lifted. The waits are stored (`quota_waits`), so a restart keeps them, and a
+root's is said by `agent.quota` and in `agent.list`, `agent.tree` and `agent.show` (`quota`:
+`reset_at`, `resume`). A child stopped is told to its parent, unless the limit is its parent's too.
+One notification tells the limit (`usage_limit`, which rings as a failure does), not one a session,
+resolved when it is over. A session that waits for a known reset is not inactive (§5.7).
+
+The limit is over at its reset plus a minute; or before, when a session of the account runs (a tool
+called or a turn ended well, in a turn started since), when the windows of the account are read again
+with none full, or when the user signs in again. While something waits, Codex's are read again every
+15 minutes, with no turn and nothing of the quota; Claude Code says them during a turn only. A
+limit with no known reset ends in these ways alone: nothing is tried by itself.
+
+**What waits then goes, by default**: the bots first, three at once, the next ones 30 seconds later,
+so that a limit that still holds stops only the first. An agent whose turn was stopped is delivered
+one message, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never
+the user's), with all that was queued, in one turn; another is woken with what was queued. The sweep
+does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
+soon as it can. A wait is taken in one write, so each goes once. "Resume when the quota resets",
+`resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
+it off, and the session's own choice wins over it (`agent.quota_resume`, for its tree): its wait
+then ends with the limit and nothing is sent; what came meanwhile is read with what wakes it next. A
+wait also ends with a message of the user's, a turn that ran without the limit, and the end of the
+agent. Each machine keeps the limits of the accounts it runs on, by the same code.
 
 The window says it as the session's state, once: waiting, its words `Out of quota, resets at
-13:00` (the reset in the user's local time; `Out of quota` when unknown), on the session's row in
-the sidebar and in the rail of its page, in place of idle.
-
-A setting resumes the session at its reset, **off by default**: "Resume sessions when the quota
-resets", `resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`.
-While a session waits for a known reset, its composer's toolbar shows a chip, `Resume at 13:00`,
-at the end of its controls, ticked or not from that setting, which the user toggles for this session alone
-(`agent.quota_resume`). When it is on, the sweep (no timer of its own) delivers the session one message at the reset plus a
-minute, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never the
-user's), and the session runs again. The wait for that instant is taken in one write, so the
-message goes once; a reset that could not be read resumes nothing; a reset that came while it is
-off ends the wait and sends nothing. A reset already past when the daemon starts is looked at
-then: it resumes at once when allowed. The wait ends with a message of the user's (which starts a
-turn anyway), a turn that ran without the limit, the reset, and the end of the session. Only a
-root waits: a child's limit is its parent's to read (§5.3).
+13:00` (`Out of quota` when unknown), on the session's row in the sidebar and in the rail of its
+page, in place of idle. While a session waits for a known reset, its composer's toolbar shows a chip,
+`Resume at 13:00`, at the end of its controls, ticked or not from that setting, which the user toggles
+for this session alone; its tooltip says the date when it is another day.
 
 ### 5.10 Routines
 
@@ -797,8 +820,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   `missed_hours`), never once for each missed day (off from Saturday to Monday 07:30, Monday's
   07:00 runs); when even the last is older, it is skipped and said. The next run is the
   schedule's next after now.
-- **A spent quota** delays the run to the reset: while a session of the routine's provider waits
-  for its quota's known reset (§5.9), the run waits until a minute after it, said in the
+- **A spent quota** delays the run to the reset: while the usage limit its session would hit is
+  reached and its reset is known (§5.9), the run waits until a minute after it, said in the
   routine's `delayed`.
 - **One at a time**: a run due while an earlier one still runs, or while the session of one whose
   work goes on is still open, is skipped, and said in the history and by `routine.ran`;
@@ -1959,7 +1982,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   off by default; switched on it chooses 7 days and **After**, a select of the days, unfolds
   under it: 1, 3, 7, 14, 30, 60 or 90, and what a file edited by hand says (`sessions.set`,
   §5.7); under it a switch, "Resume when the quota resets" ("A session stopped by its quota goes
-  on at the reset. Each session can change it in its composer."), off by default, §5.9.
+  on at the reset. Each session can change it in its composer."), on by default, §5.9.
   **Approvals** holds the **Auto judge**, drawn as a feature's page (`reference/gpui.md`, rule
   14): its switch, "Let a model decide in Auto" ("The rules let through what is known to be harmless;
   the model allows the rest or asks you. It never denies."), its usage line ("Used by sessions in

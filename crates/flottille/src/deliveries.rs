@@ -876,6 +876,11 @@ fn take(
     if queued.is_empty() {
         return None;
     }
+    // Its account's usage limit is reached: what came waits for it to be over. A prompt taken
+    // already is joined as ever.
+    if joined.is_none() && kind.is_none() && crate::quota::holds(daemon, &found, &queued) {
+        return None;
+    }
     // The first message by its id: a root's is the user's (`user`), as any message of theirs.
     // The digest of the memory goes just before it.
     let first = format!("brief-{agent}-");

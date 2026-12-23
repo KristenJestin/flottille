@@ -170,6 +170,7 @@ fn resting(daemon: &Daemon, agent: &Agent) -> bool {
         && daemon
             .read(|store| store.deliveries(&agent.id, "queued"))
             .is_ok_and(|queued| queued.is_empty())
+        && !crate::quota::limited(daemon, agent)
 }
 
 /// The bot at rest (`super::at_rest`): it compacts the margin before its cache expires, as a
@@ -382,7 +383,7 @@ fn due(daemon: &Daemon, agent: &str) -> bool {
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return false;
     };
-    queued.is_empty() && !found.state.is_final()
+    queued.is_empty() && !found.state.is_final() && !crate::quota::limited(daemon, &found)
 }
 
 /// Sends the bot its memory-first message, its next prompt alone. Called with its phase

@@ -57,6 +57,8 @@ const EVENTS: &[&str] = &[
     "incident.resolved",
     "forge.limited",
     "forge.limit_over",
+    "provider.limited",
+    "provider.limit_over",
     "workspace.removal_failed",
     "project.folder_kept",
 ];
@@ -434,6 +436,18 @@ fn session_at(daemon: &Daemon, root: String) -> (Option<String>, Option<String>,
         }) => (Some(id), Some(project), workspace),
         None => (Some(root), None, None),
     }
+}
+
+/// What the row of an account's usage limit is about: the limit, since it was first said.
+fn usage_limit_source(data: &Value) -> String {
+    let of = |key: &str| data[key].as_str().unwrap_or_default();
+    format!(
+        "usage-limit:{}:{}:{}:{}",
+        of("provider"),
+        of("account"),
+        of("model"),
+        data["since"]
+    )
 }
 
 /// Keeps one row: its number when it is new.
@@ -935,6 +949,24 @@ fn note(
             &format!("{}{}", crate::forge::budget::SOURCE, data["since"]),
             event.at,
         )?,
+        // An account's usage limit: told once for all that waits on it, resolved when it is over.
+        "provider.limited" => {
+            let source = usage_limit_source(data);
+            let title = data["title"].as_str().unwrap_or_default();
+            match daemon.read(|store| store.renew_notification(&source, title))? {
+                Some(id) => vec![id],
+                None => add(
+                    daemon,
+                    event,
+                    "usage_limit",
+                    source,
+                    None,
+                    title,
+                    data["says"].as_str().unwrap_or_default(),
+                )?,
+            }
+        }
+        "provider.limit_over" => resolve(daemon, &usage_limit_source(data), event.at)?,
         "incident.resolved" => resolve(
             daemon,
             &format!(

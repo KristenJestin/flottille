@@ -129,6 +129,22 @@ before, or the user signed the provider in or out, or removed the account, and t
 |---|---|
 | `name` | The provider's name. |
 
+### `provider.limited`, `provider.limit_over`
+
+An account reached its usage limit, or its reset is another one than was said, and the limit is over
+(`docs/design.md` §5.9). Said once for all the sessions of the account; the notification centre makes
+one row of kind `usage_limit` of the first and resolves it with the second.
+
+| Field | |
+|---|---|
+| `provider` | The provider's name. |
+| `account` | The account's name, empty for a provider that has one. |
+| `model` | The model the limit is of (`opus`), empty for the whole account's. |
+| `since` | When it was first said, ms: the same in both events. |
+| `reset_at` | `provider.limited`: when it resets, ms; `null` when it is not known. |
+| `title`, `says` | `provider.limited`: what the notification says. |
+| `why` | `provider.limit_over`: `the quota reset`, `a session ran`, `its limits were read again` or `signed in again`. |
+
 ### `provider.checking`
 
 The start check of a provider's bare mode started (`"checking": true`), Codex's only
@@ -1236,13 +1252,13 @@ control is enabled until the agent's next turn or compaction. Said once per expi
 
 #### `agent.quota`
 
-A root's wait for its quota's reset began, changed or ended (`docs/design.md` §5.9).
+An agent's wait for its account's usage limit began, changed or ended (`docs/design.md` §5.9).
 
 | Field | |
 |---|---|
 | `agent` | |
 | `limited` | `true` while it waits; `false` once the wait ended. |
-| `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when the provider's words could not be read. |
+| `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when it is not known. |
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
 | `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` or `the quota reset`. |

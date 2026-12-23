@@ -35,8 +35,8 @@ fn config(paths: &Paths) -> PathBuf {
 }
 
 /// What `sessions.toml` says: the days after which an inactive session is ended, `None` while the
-/// ending is off, and whether a session is resumed when its quota resets (`docs/design.md` §5.9).
-/// Both are off when there is no file. And the minutes after which an agent is reminded of what it
+/// ending is off, as it is with no file, and whether a session is resumed when its quota resets
+/// (`docs/design.md` §5.9), on unless the user turned it off. And the minutes after which an agent is reminded of what it
 /// asked that is still unanswered (`docs/design.md` §5.2), `None` while reminders are off: 3
 /// unless the user chose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,7 +50,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             days: None,
-            resume: false,
+            resume: true,
             remind: Some(REMIND_MINUTES),
         }
     }
@@ -117,7 +117,7 @@ pub fn shared_resume(value: &str) -> Result<bool, String> {
         .map_err(|_| format!("{RESUME_KEY} is true or false"))
 }
 
-/// What applies here: this machine's own key (`own`), else all machines' value, else off.
+/// What applies here: this machine's own key (`own`), else all machines' value, else the default.
 pub fn read(paths: &Paths) -> Result<Settings, String> {
     let own = own(paths)?;
     let all = flottille_core::all_machines::all(paths);
@@ -129,7 +129,7 @@ pub fn read(paths: &Paths) -> Result<Settings, String> {
                 .flatten()
         }),
         resume: own.resume.unwrap_or_else(|| {
-            shared(SHARED_RESUME).and_then(|value| shared_resume(value).ok()) == Some(true)
+            shared(SHARED_RESUME).and_then(|value| shared_resume(value).ok()) != Some(false)
         }),
         remind: own.remind.unwrap_or_else(|| {
             shared(SHARED_REMIND)
@@ -373,7 +373,7 @@ pub fn check(daemon: &Arc<Daemon>) {
 
 /// When the root's tree last did anything, `None` while it has work waiting or running (a turn, a
 /// message not read, a command running, a request or a question not answered, a subscription or
-/// a timer pending) or when it cannot be told.
+/// a timer pending, a usage limit whose reset resumes it) or when it cannot be told.
 fn quiet_since(daemon: &Daemon, root: &Agent) -> Option<u64> {
     let ids = tree::ids(daemon, &root.id).ok()?;
     for id in &ids {
@@ -381,6 +381,10 @@ fn quiet_since(daemon: &Daemon, root: &Agent) -> Option<u64> {
         if matches!(agent.state, AgentState::Starting | AgentState::Working)
             || agent.waiting_on_answer
         {
+            return None;
+        }
+        let wait = daemon.read(|store| store.quota_wait(id)).ok()?;
+        if wait.is_some_and(|wait| wait.reset_at.is_some()) {
             return None;
         }
         for state in ["queued", "sending"] {

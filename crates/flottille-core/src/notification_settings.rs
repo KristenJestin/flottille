@@ -250,6 +250,8 @@ pub fn label(kind: &str) -> &'static str {
 pub fn kind_of(row_kind: &str) -> &str {
     match row_kind {
         "unchecked" | "put_back" | "dropped" | "limit" => "daemon",
+        // What stops the sessions of an account is told as a failure of theirs is.
+        "usage_limit" => "failure",
         // What a bot tells the user is a result, as a session's report is.
         "told" => "report",
         other => other,
@@ -666,6 +668,7 @@ mod tests {
         for row in ["unchecked", "put_back", "dropped", "limit"] {
             assert_eq!(settings.level(row, None), Level::Centre, "{row}");
         }
+        assert_eq!(settings.level("usage_limit", None), Level::Ring);
         assert!(settings.sounds("report"));
         assert_eq!(settings.volume(), 1.0);
         assert_eq!(settings.to_toml().unwrap(), "");

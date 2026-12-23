@@ -492,6 +492,27 @@ pub fn known(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// When something resets, in the machine's local time: `at 13:00` today, else its whole date, `on
+/// 28 Dec 2026, 09:00`. `None` for an instant no calendar has.
+pub fn reset_said(at: u64, now: u64) -> Option<String> {
+    reset_said_in(at, now, &jiff::tz::TimeZone::system())
+}
+
+fn reset_said_in(at: u64, now: u64, zone: &jiff::tz::TimeZone) -> Option<String> {
+    let local = |ms: u64| {
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+        Some(at.to_zoned(zone.clone()))
+    };
+    let at = local(at)?;
+    let today = local(now).is_some_and(|now| now.date() == at.date());
+    let when = if today {
+        "at %H:%M"
+    } else {
+        "on %-d %b %Y, %H:%M"
+    };
+    Some(at.strftime(when).to_string())
+}
+
 /// The usage limits of a provider's account on one line, as every client says them (`limits` of
 /// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
 /// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
@@ -506,25 +527,16 @@ fn limits_said_in(
     now: u64,
     zone: &jiff::tz::TimeZone,
 ) -> Option<String> {
-    let local = |ms: u64| {
-        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
-        Some(at.to_zoned(zone.clone()))
-    };
     let said: Vec<String> = limits
         .as_array()?
         .iter()
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .filter_map(|window| {
             let used = flottille_protocol::words::limit_said(window)?;
-            let resets = window["resets_at"].as_u64().and_then(local).map(|at| {
-                let today = local(now).is_some_and(|now| now.date() == at.date());
-                let when = if today {
-                    "at %H:%M"
-                } else {
-                    "on %-d %b %Y, %H:%M"
-                };
-                format!(", resets {}", at.strftime(when))
-            });
+            let resets = window["resets_at"]
+                .as_u64()
+                .and_then(|at| reset_said_in(at, now, zone))
+                .map(|when| format!(", resets {when}"));
             Some(used + &resets.unwrap_or_default())
         })
         .collect();

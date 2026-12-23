@@ -1018,8 +1018,9 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         Some(Phase::Running | Phase::Remembering) => return,
         Some(Phase::Handing) => return handed(daemon, agent),
         Some(Phase::Asked) => {}
+        // Its usage limit is reached: a summary would hit it too.
         None => {
-            if !due(daemon, agent) {
+            if crate::quota::waits(daemon, agent) || !due(daemon, agent) {
                 return;
             }
         }
@@ -1204,7 +1205,11 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
         .read(|store| store.deliveries(&agent.id, "queued"))
         .unwrap_or_default();
     // Once expired, the next message decides (`before_turn`).
-    if settings.before_expiry && queued.is_empty() && inside_margin(&settings, expires, now) {
+    if settings.before_expiry
+        && queued.is_empty()
+        && inside_margin(&settings, expires, now)
+        && !crate::quota::limited(daemon, agent)
+    {
         start(daemon, &agent.id);
         return;
     }
@@ -1261,6 +1266,10 @@ pub fn before_turn(daemon: &Arc<Daemon>, agent: &str) {
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return;
     };
+    // What waits for its usage limit starts no turn now.
+    if crate::quota::holds(daemon, &found, &queued) {
+        return;
+    }
     if found.state.is_final()
         || expiry(daemon, &found, &settings).is_none_or(|expires| now_ms() < expires)
     {

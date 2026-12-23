@@ -2063,6 +2063,33 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE left_folders ADD COLUMN made TEXT;
 "#,
     ),
+    (
+        "quota_limits",
+        r#"
+    -- The usage limits reached, each of a provider's account (`docs/design.md` §5.9): `account`
+    -- empty for a provider that has one, `model` the model a limit is of, empty for the whole
+    -- account's; `reset_at` NULL when it is not known; `since` when it was first said.
+    CREATE TABLE quota_limits (
+        provider   TEXT NOT NULL,
+        account    TEXT NOT NULL,
+        model      TEXT NOT NULL,
+        reset_at   INTEGER,
+        since      INTEGER NOT NULL,
+        limited_at INTEGER NOT NULL,
+        PRIMARY KEY (provider, account, model)
+    ) STRICT;
+    -- Whether a turn of the agent's own was stopped by the limit, or it only holds what would wake
+    -- it: every wait of before was of the first kind.
+    ALTER TABLE quota_waits ADD COLUMN stopped INTEGER NOT NULL DEFAULT 1;
+    -- What waits already waits on its account's: the last one said (SQLite takes the other columns
+    -- of the row that has the maximum).
+    INSERT INTO quota_limits (provider, account, model, reset_at, since, limited_at)
+        SELECT a.provider,
+            CASE a.provider WHEN 'claude' THEN coalesce(a.account, 'Default') ELSE '' END,
+            '', w.reset_at, w.limited_at, max(w.limited_at)
+        FROM quota_waits w JOIN agents a ON a.id = w.agent GROUP BY 1, 2;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2175,6 +2202,24 @@ pub struct QuotaWait {
     pub resume: Option<bool>,
     /// When the provider said it.
     pub limited_at: u64,
+    /// A turn of its own was stopped by the limit; else it only holds what would wake it.
+    pub stopped: bool,
+}
+
+/// A usage limit reached, of a provider's account (`docs/design.md` §5.9): what every session on it
+/// waits for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaLimit {
+    pub provider: String,
+    /// The account's name; empty for a provider that has one.
+    pub account: String,
+    /// The model the limit is of, a word of its id; empty for the whole account's.
+    pub model: String,
+    /// When it resets; `None` when it is not known.
+    pub reset_at: Option<u64>,
+    /// When it was first said, and last.
+    pub since: u64,
+    pub limited_at: u64,
 }
 
 impl QuotaWait {
@@ -2184,6 +2229,7 @@ impl QuotaWait {
             reset_at: row.get(1)?,
             resume: row.get(2)?,
             limited_at: row.get(3)?,
+            stopped: row.get(4)?,
         })
     }
 
@@ -5138,20 +5184,23 @@ impl Store {
     }
 
     /// The session `agent` waits for its quota's reset at `reset_at` (`None`: it could not be
-    /// read), and its `agent.quota` event. A wait already there takes the new instant and keeps
-    /// the user's choice for this session.
+    /// read), and its `agent.quota` event: a turn of its own was `stopped`, or it only holds what
+    /// would wake it. A wait already there takes the new instant and keeps the user's choice for
+    /// this session.
     pub fn limit_quota(
         &mut self,
         agent: &str,
         reset_at: Option<u64>,
+        stopped: bool,
     ) -> Result<(QuotaWait, Option<Event>)> {
         let transaction = self.connection.transaction()?;
         let wait = transaction.query_row(
-            "INSERT INTO quota_waits (agent, reset_at, resume, limited_at) VALUES (?1, ?2, NULL, ?3) \
+            "INSERT INTO quota_waits (agent, reset_at, resume, limited_at, stopped) \
+             VALUES (?1, ?2, NULL, ?3, ?4) \
              ON CONFLICT (agent) DO UPDATE SET reset_at = excluded.reset_at, \
-             limited_at = excluded.limited_at \
-             RETURNING agent, reset_at, resume, limited_at",
-            params![agent, reset_at, now_ms()],
+             limited_at = excluded.limited_at, stopped = max(stopped, excluded.stopped) \
+             RETURNING agent, reset_at, resume, limited_at, stopped",
+            params![agent, reset_at, now_ms(), stopped],
             QuotaWait::of_row,
         )?;
         let event = append_event(&transaction, "agent.quota", wait.to_json())?;
@@ -5164,7 +5213,8 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT agent, reset_at, resume, limited_at FROM quota_waits WHERE agent = ?1",
+                "SELECT agent, reset_at, resume, limited_at, stopped FROM quota_waits \
+                 WHERE agent = ?1",
                 params![agent],
                 QuotaWait::of_row,
             )
@@ -5174,7 +5224,8 @@ impl Store {
     /// Every session waiting for its quota's reset.
     pub fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT agent, reset_at, resume, limited_at FROM quota_waits ORDER BY limited_at",
+            "SELECT agent, reset_at, resume, limited_at, stopped FROM quota_waits \
+             ORDER BY limited_at",
         )?;
         let rows = statement.query_map([], QuotaWait::of_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5191,7 +5242,7 @@ impl Store {
         let wait = transaction
             .query_row(
                 "UPDATE quota_waits SET resume = ?2 WHERE agent = ?1 \
-                 RETURNING agent, reset_at, resume, limited_at",
+                 RETURNING agent, reset_at, resume, limited_at, stopped",
                 params![agent, resume],
                 QuotaWait::of_row,
             )
@@ -5204,18 +5255,18 @@ impl Store {
         Ok((Some(wait), Some(event)))
     }
 
-    /// The session no longer waits for its quota (`why`); with `reset_at`, only the wait for that
-    /// instant goes, so that two takers never both take it. Whether a wait went.
+    /// The session no longer waits for its quota (`why`); with `limited_at`, only the wait said
+    /// then goes, so that two takers never both take it. Whether a wait went.
     pub fn end_quota_wait(
         &mut self,
         agent: &str,
-        reset_at: Option<u64>,
+        limited_at: Option<u64>,
         why: &str,
     ) -> Result<(bool, Option<Event>)> {
         let transaction = self.connection.transaction()?;
-        let gone = match reset_at {
+        let gone = match limited_at {
             Some(at) => transaction.execute(
-                "DELETE FROM quota_waits WHERE agent = ?1 AND reset_at = ?2",
+                "DELETE FROM quota_waits WHERE agent = ?1 AND limited_at = ?2",
                 params![agent, at],
             )?,
             None => {
@@ -5229,6 +5280,90 @@ impl Store {
             &transaction,
             "agent.quota",
             json!({"agent": agent, "limited": false, "why": why}),
+        )?;
+        transaction.commit()?;
+        Ok((true, Some(event)))
+    }
+
+    /// The usage limits reached now.
+    pub fn quota_limits(&self) -> Result<Vec<QuotaLimit>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT provider, account, model, reset_at, since, limited_at FROM quota_limits",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(QuotaLimit {
+                provider: row.get(0)?,
+                account: row.get(1)?,
+                model: row.get(2)?,
+                reset_at: row.get(3)?,
+                since: row.get(4)?,
+                limited_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The account reached `limit`, kept with its event `data`: said when it is new or its reset
+    /// changed. One already there keeps when it was first said, given in the event as `since`.
+    pub fn reach_quota_limit(
+        &mut self,
+        limit: &QuotaLimit,
+        mut data: Value,
+    ) -> Result<((), Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let key = params![limit.provider, limit.account, limit.model];
+        let before: Option<(Option<u64>, u64)> = transaction
+            .query_row(
+                "SELECT reset_at, since FROM quota_limits \
+                 WHERE provider = ?1 AND account = ?2 AND model = ?3",
+                key,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let since = before.map_or(limit.since, |(_, since)| since);
+        transaction.execute(
+            "INSERT OR REPLACE INTO quota_limits \
+             (provider, account, model, reset_at, since, limited_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                limit.provider,
+                limit.account,
+                limit.model,
+                limit.reset_at,
+                since,
+                limit.limited_at
+            ],
+        )?;
+        let event = if before.is_none_or(|(reset_at, _)| reset_at != limit.reset_at) {
+            data["since"] = since.into();
+            Some(append_event(&transaction, "provider.limited", data)?)
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(((), event))
+    }
+
+    /// The account's limit is over (`why`), unless it was said again since `limit` was read.
+    pub fn end_quota_limit(
+        &mut self,
+        limit: &QuotaLimit,
+        why: &str,
+    ) -> Result<(bool, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let gone = transaction.execute(
+            "DELETE FROM quota_limits WHERE provider = ?1 AND account = ?2 AND model = ?3 \
+             AND limited_at = ?4",
+            params![limit.provider, limit.account, limit.model, limit.limited_at],
+        )?;
+        if gone == 0 {
+            return Ok((false, None));
+        }
+        let event = append_event(
+            &transaction,
+            "provider.limit_over",
+            json!({"provider": limit.provider, "account": limit.account, "model": limit.model,
+                "since": limit.since, "why": why}),
         )?;
         transaction.commit()?;
         Ok((true, Some(event)))

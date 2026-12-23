@@ -1,7 +1,7 @@
 //! The scenarios of a spent quota (`docs/design.md` §5.9): the provider's words recognised at the
-//! end of a turn, the reset read with its zone and stored, the session resumed once at the reset
-//! when the user allows it and never otherwise, a message of the user's ending the wait, and a
-//! restart keeping it. The agent is the fake ACP agent, which reports a limit as the bridge does
+//! end of a turn, the reset read with its zone and stored, the limit told once for all the sessions
+//! of the account, nothing tried before it is over, the sessions resumed then, a few at a time, unless
+//! the user said not to, a message of the user's tried at once, and a restart keeping it all. The agent is the fake ACP agent, which reports a limit as the bridge does
 //! (`agent.provider_limit`, Claude's words in it); the clock is the one the daemon's tests move (`FLOTTILLE_TEST_CLOCK`, `test.advance`), so no test
 //! waits for a reset.
 
@@ -10,6 +10,7 @@ use crate::common;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -42,6 +43,32 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Another session of the project, started with `message`.
+fn started(user: &User, message: &str) -> String {
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": message}))
+        .unwrap();
+    answer["agent"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Another session of the project that its account's limit stopped too.
+fn limited(user: &User) -> String {
+    let id = started(user, "hello");
+    eventually("its limit", || quota(user, &id).is_object());
+    id
+}
+
+/// The notifications of the usage limits.
+fn told(user: &User) -> Vec<Value> {
+    user.call("notifications.list", json!({})).unwrap()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "usage_limit")
+        .cloned()
+        .collect()
 }
 
 /// A project `app` over a throwaway repository and a root agent started in its folder with
@@ -153,7 +180,7 @@ fn a_spent_quota_is_recognised_and_its_reset_read_in_its_zone() {
         .unwrap()
         .to_zoned(TimeZone::get("Europe/Paris").unwrap());
     assert_eq!(paris.strftime("%H:%M").to_string(), "13:00");
-    assert_eq!(wait["resume"], false, "off by default");
+    assert_eq!(wait["resume"], true, "on by default");
     assert_eq!(listed_quota(&user, &id), wait, "the list says it too");
     assert_eq!(show(&user, &id)["state"], "idle");
 }
@@ -214,10 +241,9 @@ fn a_turn_without_the_limit_is_no_wait() {
 }
 
 #[test]
-fn with_the_setting_on_the_session_is_resumed_once_at_its_reset() {
+fn a_limited_session_resumes_at_the_reset_by_default() {
     let user = user();
     let id = session(&user, "hello");
-    resume_setting(&user, true);
     assert_eq!(quota(&user, &id)["resume"], true);
 
     // Before the reset and its margin: nothing.
@@ -241,6 +267,7 @@ fn with_the_setting_on_the_session_is_resumed_once_at_its_reset() {
 fn with_the_setting_off_nothing_is_sent_at_the_reset() {
     let user = user();
     let id = session(&user, "hello");
+    resume_setting(&user, false);
 
     past_the_reset(&user, &id);
     eventually("the wait ends with its reset", || {
@@ -253,26 +280,31 @@ fn with_the_setting_off_nothing_is_sent_at_the_reset() {
 }
 
 #[test]
-fn the_session_s_own_choice_wins_over_the_setting() {
+fn the_user_s_choice_not_to_resume_is_kept() {
     let user = user();
     let id = session(&user, "hello");
-    resume_setting(&user, true);
 
     let answer = user
         .call("agent.quota_resume", json!({"agent": id, "resume": false}))
         .unwrap();
     assert_eq!(answer["quota"]["resume"], false);
+    // Another session of the account hits the limit again, and Flottille restarts.
+    limited(&user);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
     assert_eq!(quota(&user, &id)["resume"], false);
     past_the_reset(&user, &id);
     eventually("the wait ends", || quota(&user, &id).is_null());
+    eventually("the other resumes", || resumes(&user) == 1);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(resumes(&user), 0, "off for this session");
+    assert_eq!(resumes(&user), 1, "off for this session");
 }
 
 #[test]
 fn a_session_switched_on_alone_is_resumed_with_the_setting_off() {
     let user = user();
     let id = session(&user, "hello");
+    resume_setting(&user, false);
 
     user.call("agent.quota_resume", json!({"agent": id, "resume": true}))
         .unwrap();
@@ -294,10 +326,9 @@ fn a_session_that_does_not_wait_has_no_choice_to_make() {
 }
 
 #[test]
-fn a_message_of_the_user_s_clears_the_wait() {
+fn the_user_s_message_tries_at_once() {
     let user = user();
     let id = session(&user, "hello");
-    resume_setting(&user, true);
     let watch = user.watch(&["--after", "0"]);
 
     user.call("agent.send", json!({"agent": id, "message": "go on"}))
@@ -316,11 +347,12 @@ fn a_message_of_the_user_s_clears_the_wait() {
 }
 
 #[test]
-fn a_restart_keeps_the_wait() {
+fn the_waits_hold_across_a_restart() {
     let user = user();
     let id = session(&user, "hello");
+    let other = limited(&user);
     let before = quota(&user, &id);
-    user.call("agent.quota_resume", json!({"agent": id, "resume": true}))
+    user.call("agent.quota_resume", json!({"agent": id, "resume": false}))
         .unwrap();
 
     assert!(user.run(&["daemon", "stop"]).status.success());
@@ -328,8 +360,13 @@ fn a_restart_keeps_the_wait() {
 
     let after = quota(&user, &id);
     assert_eq!(after["reset_at"], before["reset_at"]);
-    assert_eq!(after["resume"], true, "the session's choice kept");
+    assert_eq!(after["resume"], false, "the session's choice kept");
+    assert_eq!(quota(&user, &other)["reset_at"], before["reset_at"]);
+    assert_eq!(told(&user).len(), 1);
     assert_eq!(resumes(&user), 0);
+
+    past_the_reset(&user, &other);
+    eventually("the other resumes", || resumes(&user) == 1);
 }
 
 /// The stored reset moved to an instant already past, the daemon stopped: as if it was down at
@@ -349,6 +386,8 @@ fn reset_passed_while_stopped(user: &User, id: &str) {
         )
         .unwrap();
     assert_eq!(moved, 1);
+    db.execute("UPDATE quota_limits SET reset_at = ?1", [past])
+        .unwrap();
 }
 
 #[test]
@@ -367,6 +406,7 @@ fn a_reset_already_past_at_start_resumes_at_once_when_allowed() {
 fn a_reset_already_past_at_start_resumes_nothing_when_not_allowed() {
     let user = user();
     let id = session(&user, "hello");
+    resume_setting(&user, false);
     reset_passed_while_stopped(&user, &id);
 
     user.status();
@@ -381,18 +421,18 @@ fn the_setting_is_kept_beside_the_days() {
     let user = user();
     assert_eq!(
         user.call("sessions.show", json!({})).unwrap()["resume"],
-        false
+        true
     );
     user.call("sessions.set", json!({"days": 7})).unwrap();
 
-    resume_setting(&user, true);
+    resume_setting(&user, false);
 
     let shown = user.call("sessions.show", json!({})).unwrap();
-    assert_eq!(shown["resume"], true);
+    assert_eq!(shown["resume"], false);
     assert_eq!(shown["days"], 7, "the days kept");
     assert_eq!(
         std::fs::read_to_string(user.path("config/flottille/sessions.toml")).unwrap(),
-        "end_inactive_days = 7\nresume_at_reset = true\n"
+        "end_inactive_days = 7\nresume_at_reset = false\n"
     );
     let refused = user
         .call("sessions.set", json!({"resume": "yes"}))
@@ -412,4 +452,231 @@ fn an_ended_session_waits_no_more() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(resumes(&user), 0);
     assert_eq!(quota(&user, &id), Value::Null);
+}
+
+#[test]
+fn a_setting_turned_off_before_stays_off() {
+    let user = user();
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(
+        user.path("config/flottille/sessions.toml"),
+        "resume_at_reset = false\n",
+    )
+    .unwrap();
+
+    let id = session(&user, "hello");
+
+    assert_eq!(quota(&user, &id)["resume"], false);
+    past_the_reset(&user, &id);
+    eventually("the wait ends", || quota(&user, &id).is_null());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(resumes(&user), 0);
+}
+
+#[test]
+fn a_reset_with_a_date_is_said_whole() {
+    let user = user();
+    let paris = TimeZone::get("Europe/Paris").unwrap();
+    let day = Timestamp::from_millisecond(now(&user) as i64)
+        .unwrap()
+        .to_zoned(paris)
+        .date()
+        .checked_add(jiff::Span::new().days(4))
+        .unwrap();
+    let words = day.strftime("%b %-d, 1pm (Europe/Paris)");
+    user.fake_script(json!({"turns": [{"when": "dated", "do": [
+        limit(&format!("You've hit your weekly limit · resets {words}"))]}]}));
+
+    let id = session(&user, "dated");
+
+    let reset = reset_at(&user, &id);
+    let at = day.at(13, 0, 0, 0).in_tz("Europe/Paris").unwrap();
+    assert_eq!(reset as i64, at.timestamp().as_millisecond());
+    let local = Timestamp::from_millisecond(reset as i64)
+        .unwrap()
+        .to_zoned(TimeZone::system());
+    eventually("the notification", || told(&user).len() == 1);
+    assert_eq!(
+        told(&user)[0]["title"],
+        format!(
+            "Claude's usage limit is reached, it resets {}",
+            local.strftime("on %-d %b %Y, %H:%M")
+        )
+    );
+}
+
+#[test]
+fn nothing_wakes_a_limited_session_before_the_reset() {
+    let user = user();
+    let id = session(&user, "hello");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    for why in ["look at the export", "look at the import"] {
+        let wake = mcp.call("wake", json!({"minutes": 20, "why": why}));
+        assert!(!wake.error, "{}", wake.text);
+        advance(&user, 21 * MINUTE);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    assert_eq!(prompts(&user).len(), 1, "what wakes it waits");
+    assert!(quota(&user, &id).is_object());
+
+    past_the_reset(&user, &id);
+    eventually("the resume", || prompts(&user).len() == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let prompts = prompts(&user);
+    assert_eq!(prompts.len(), 2, "in one turn");
+    for part in [RESUME, "look at the export", "look at the import"] {
+        assert!(prompts[1].contains(part), "{part}: {}", prompts[1]);
+    }
+}
+
+#[test]
+fn an_agent_launched_on_a_limited_account_starts_once_the_limit_is_over() {
+    let user = user();
+    let id = session(&user, "hello");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "Write the export."}),
+    );
+
+    assert!(!launched.error, "{}", launched.text);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(prompts(&user).len(), 1, "its first message waits");
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let child = tree["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] != id.as_str())
+        .unwrap_or_else(|| panic!("no child: {}; {tree}", launched.text))
+        .clone();
+    assert_eq!(child["state"], "idle", "{child}");
+
+    past_the_reset(&user, &id);
+    eventually("it starts", || {
+        prompts(&user)
+            .iter()
+            .any(|prompt| prompt.contains("Write the export."))
+    });
+    assert!(
+        prompts(&user)
+            .iter()
+            .all(|prompt| !(prompt.contains("Write the export.") && prompt.contains(RESUME))),
+        "it never stopped: it has nothing to continue"
+    );
+}
+
+#[test]
+fn a_child_its_limit_stopped_goes_on_at_the_reset() {
+    let user = user();
+    session(&user, "work");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "hello"}),
+    );
+
+    assert!(!launched.error, "{}", launched.text);
+    eventually("its limit", || !told(&user).is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    // Neither reminded to report nor said to its parent, whose limit it is too.
+    assert_eq!(prompts(&user).len(), 2, "{:?}", prompts(&user));
+
+    advance(&user, 24 * 60 * MINUTE);
+    eventually("it goes on", || resumes(&user) == 1);
+}
+
+#[test]
+fn the_limit_of_an_account_is_told_once_for_all_its_sessions() {
+    let user = user();
+    let first = session(&user, "hello");
+
+    let others = [limited(&user), limited(&user)];
+
+    eventually("the notification", || !told(&user).is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    let rows = told(&user);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let title = rows[0]["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("Claude's usage limit is reached, it resets "),
+        "{title}"
+    );
+    for other in &others {
+        assert_eq!(
+            quota(&user, other)["reset_at"],
+            quota(&user, &first)["reset_at"]
+        );
+    }
+
+    past_the_reset(&user, &first);
+    eventually("it is over", || told(&user)[0]["resolved"] == true);
+}
+
+#[test]
+fn a_limit_lifted_early_resumes_every_session_of_the_account() {
+    let user = user();
+    let first = session(&user, "hello");
+    let unread = limited(&user);
+
+    // A session of the account runs, hours before the reset.
+    started(&user, "work");
+
+    eventually("both resume", || resumes(&user) == 2);
+    eventually("neither waits", || {
+        quota(&user, &first).is_null() && quota(&user, &unread).is_null()
+    });
+    eventually("it is over", || told(&user)[0]["resolved"] == true);
+}
+
+#[test]
+fn a_limit_with_no_known_reset_is_lifted_by_a_session_that_runs() {
+    let user = user();
+    let id = session(&user, "unreadable");
+    advance(&user, 8 * 24 * 60 * MINUTE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(resumes(&user), 0, "nothing by itself");
+
+    started(&user, "work");
+
+    eventually("it resumes", || resumes(&user) == 1);
+    eventually("it waits no more", || quota(&user, &id).is_null());
+}
+
+#[test]
+fn sessions_resume_a_few_at_a_time() {
+    let user = user();
+    let first = session(&user, "hello");
+    for _ in 0..3 {
+        limited(&user);
+    }
+    // The bot is stopped last, and goes first.
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": "", "mode": "auto"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    eventually("the bot's limit", || quota(&user, &bot).is_object());
+
+    past_the_reset(&user, &first);
+
+    eventually("the first ones", || resumes(&user) == 3);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(resumes(&user), 3, "the others wait their turn");
+    eventually("the bot is among them", || quota(&user, &bot).is_null());
+
+    advance(&user, 31_000);
+    eventually("the others", || resumes(&user) == 5);
 }
