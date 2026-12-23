@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
 use crate::browsers::BrowserCard;
-use crate::conversation::{VaultAsk, one_line};
+use crate::conversation::{Conversation, VaultAsk, one_line};
 use crate::exceptions::ExceptionRow;
 use crate::leaves::LeaveRow;
 use crate::link::{Conn, Connect, Update, Updates, quiet_wait};
@@ -710,14 +710,34 @@ impl SessionLink {
 
     /// Reads the page of the shown agent's events numbered before `before`, the oldest shown,
     /// and sends it as [`SessionUpdate::Earlier`]. It is read beside the link, whose own
-    /// connection waits on the events: the link goes on, and nothing read is read again.
-    pub fn earlier(&self, before: u64) {
+    /// connection waits on the events: the link goes on, and nothing read is read again. While a
+    /// bot's work is hidden (`told_only`), a page that is all work shows nothing: the ones before
+    /// it are read too, one after the other, at most [`PASSED_OVER`], and sent at once.
+    pub fn earlier(&self, before: u64, told_only: bool) {
         let (connect, updates) = (self.connect.clone(), self.updates.clone());
         let (token, stop, shown) = (self.token, self.stop.clone(), self.shown.clone());
+        let stopped = stop.clone();
         let read = move || {
             let mut conn =
                 Conn::new(connect().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            read_page(&mut conn, &shown, before)
+            let (mut events, mut earlier) = read_page(&mut conn, &shown, before)?;
+            let mut says = !told_only || Conversation::says_something(&events);
+            for _ in 1..PASSED_OVER {
+                let Some(oldest) = events.first().map(|event| event.seq) else {
+                    break;
+                };
+                if says || !earlier || stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                // What is read stays when the page before cannot be: asked again, it says why.
+                let Ok((page, more)) = read_page(&mut conn, &shown, oldest) else {
+                    break;
+                };
+                says = Conversation::says_something(&page);
+                earlier = more;
+                events.splice(0..0, page);
+            }
+            Ok::<_, String>((events, earlier))
         };
         std::thread::Builder::new()
             .name("flottille-earlier".into())
@@ -733,6 +753,9 @@ impl SessionLink {
             .expect("a thread for an earlier page");
     }
 }
+
+/// The most pages of a bot's hidden work read for one page asked: what the window folds at once.
+const PASSED_OVER: usize = 8;
 
 /// The page of `agent`'s events numbered before `before`, oldest first, as the daemon pages
 /// them; whether older ones remain.
