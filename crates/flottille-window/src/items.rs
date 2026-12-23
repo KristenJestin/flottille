@@ -68,6 +68,14 @@ pub enum Shown {
     All,
 }
 
+/// Since when a pull request was merged, as the filter offers it, in days; none for any.
+pub const MERGED: [(&str, &str); 4] = [
+    ("any", "Any time"),
+    ("7", "Last 7 days"),
+    ("30", "Last 30 days"),
+    ("90", "Last 90 days"),
+];
+
 const SHOWN: [(&str, &str); 3] = [("open", "Open"), ("closed", "Closed"), ("all", "All")];
 
 /// How long the `item.*` events must stop before the items are read again: a round says many at
@@ -105,6 +113,9 @@ pub struct ItemRow {
     /// When the forge says it last changed, RFC 3339 in UTC.
     pub updated_at: Option<String>,
     pub mine: bool,
+    /// When a pull request was merged, as `updated_at`, and by whom, when its forge said it.
+    pub merged_at: Option<String>,
+    pub merged_by: Option<String>,
     /// A pull request's checks as one mark: `passing`, `failing` or `pending`; none without.
     pub ci: Option<String>,
 }
@@ -132,6 +143,8 @@ impl ItemRow {
             url: value["url"].as_str().map(str::to_owned),
             updated_at: value["updated_at"].as_str().map(str::to_owned),
             mine: value["mine"] == true,
+            merged_at: value["details"]["merged_at"].as_str().map(str::to_owned),
+            merged_by: value["details"]["merged_by"].as_str().map(str::to_owned),
             ci: ci_of(&value["checks"]),
         }
     }
@@ -204,6 +217,13 @@ impl ItemRow {
         }
         if repositories > 1 && !self.repository.is_empty() {
             facts.push(("Repository", repository_label(project, &self.repository)));
+        }
+        let merged = self.merged_at.as_deref().and_then(utc_ms);
+        if merged.is_some() || self.merged_by.is_some() {
+            let at = merged.map(|at| ago_said(now, at));
+            let by = self.merged_by.as_ref().map(|by| format!("by {by}"));
+            let said: Vec<String> = at.into_iter().chain(by).collect();
+            facts.push(("Merged", said.join(" ")));
         }
         if let Some(at) = self.updated_at.as_deref().and_then(utc_ms) {
             facts.push(("Updated", ago_said(now, at)));
@@ -494,6 +514,10 @@ pub struct ProjectItems {
     search: Option<Entity<Search>>,
     /// The repository whose pull requests alone are listed.
     repository: Option<String>,
+    /// Whose pull requests alone are listed.
+    author: Option<String>,
+    /// Since when those listed were merged, an index of [`MERGED`].
+    merged: usize,
     /// The workspace each pull request is of, by its repository and number, as the page last read
     /// the workspaces: its row says `in <workspace>`.
     workspaces: HashMap<(String, String), String>,
@@ -549,6 +573,8 @@ impl ProjectItems {
             query: String::new(),
             search: None,
             repository: None,
+            author: None,
+            merged: 0,
             workspaces: HashMap::new(),
             lists: [Listing::default(), Listing::default()],
             marks: HashMap::new(),
@@ -694,6 +720,14 @@ impl ProjectItems {
             {
                 self.repository = None;
             }
+            if self.author.as_ref().is_some_and(|author| {
+                !read
+                    .items
+                    .iter()
+                    .any(|row| row.author.as_ref() == Some(author))
+            }) {
+                self.author = None;
+            }
         }
         self.read = Some(read);
         self.open_wanted(cx);
@@ -823,6 +857,10 @@ impl ProjectItems {
 
     pub fn toggle_mine(&mut self, cx: &mut Context<Self>) {
         self.mine = !self.mine;
+        // "Mine" and an author are one choice, whose: the last one made.
+        if self.mine {
+            self.author = None;
+        }
         self.to_the_top();
         cx.notify();
     }
@@ -831,6 +869,72 @@ impl ProjectItems {
         self.repository = repository;
         self.to_the_top();
         cx.notify();
+    }
+
+    /// Keeps the pull requests of `author` alone. Another's are none of the user's: "Mine" goes off.
+    pub fn filter_author(&mut self, author: Option<String>, cx: &mut Context<Self>) {
+        self.mine &= author.is_none();
+        self.author = author;
+        self.to_the_top();
+        cx.notify();
+    }
+
+    /// Keeps the pull requests merged within the days of [`MERGED`] at `at`.
+    pub fn filter_merged(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.merged = at.min(MERGED.len() - 1);
+        self.to_the_top();
+        cx.notify();
+    }
+
+    /// The merged pull requests read, and those of them whose forge said when (Bitbucket Cloud's
+    /// list never does).
+    fn merges(&self) -> (usize, usize) {
+        let Some(Ok(read)) = &self.read else {
+            return (0, 0);
+        };
+        let merged = || read.items.iter().filter(|row| row.state == "merged");
+        let dated = merged().filter(|row| row.merged_at.is_some()).count();
+        (merged().count(), dated)
+    }
+
+    /// Whether the filter of the merge's date is there: no open pull request has one, and where no
+    /// date is known it would keep nothing.
+    pub fn offers_merged(&self) -> bool {
+        self.tab == Kind::Pulls && self.shown != Shown::Open && self.merges().1 > 0
+    }
+
+    /// Whether the pull requests are kept by the date of their merge now.
+    fn keeps_merged(&self) -> bool {
+        self.merged > 0 && self.offers_merged()
+    }
+
+    /// How many merged pull requests the filter leaves out for want of a date.
+    fn undated_said(&self) -> Option<SharedString> {
+        let (merged, dated) = self.merges();
+        match merged - dated {
+            _ if !self.keeps_merged() => None,
+            0 => None,
+            1 => Some("1 merged pull request has no known date: it is left out.".into()),
+            n => Some(
+                format!("{n} merged pull requests have no known date: they are left out.").into(),
+            ),
+        }
+    }
+
+    /// Those who opened the project's pull requests, by name.
+    fn authors(&self) -> Vec<String> {
+        let Some(Ok(read)) = &self.read else {
+            return Vec::new();
+        };
+        let mut authors: Vec<String> = read
+            .items
+            .iter()
+            .filter(|row| row.kind == Kind::Pulls.word())
+            .filter_map(|row| row.author.clone())
+            .collect();
+        authors.sort_by_key(|author| author.to_lowercase());
+        authors.dedup();
+        authors
     }
 
     /// Why "Mine only" means nothing on the tab of `kind`: none of its sources can tell the
@@ -870,6 +974,13 @@ impl ProjectItems {
             Some(Ok(read)) => Some(read),
             _ => None,
         };
+        // Left as chosen while the open ones are shown, which it says nothing of.
+        let since = MERGED[self.merged]
+            .0
+            .parse::<u64>()
+            .ok()
+            .filter(|_| self.keeps_merged())
+            .map(|days| now_ms().saturating_sub(days * 24 * 3_600_000));
         read.into_iter()
             .flat_map(|read| read.items.iter())
             .filter(move |row| row.kind == kind.word())
@@ -885,6 +996,19 @@ impl ProjectItems {
                         .repository
                         .as_ref()
                         .is_none_or(|path| &row.repository == path)
+            })
+            .filter(move |row| {
+                kind == Kind::Tickets
+                    || self.author.is_none()
+                    || self.author.as_ref() == row.author.as_ref()
+            })
+            .filter(move |row| match since {
+                Some(since) if kind == Kind::Pulls => row
+                    .merged_at
+                    .as_deref()
+                    .and_then(utc_ms)
+                    .is_some_and(|at| at >= since),
+                _ => true,
             })
     }
 
@@ -1149,6 +1273,61 @@ impl ProjectItems {
             Some(why) => tipped(mine, why, 32., window, cx).into_any_element(),
             None => mine.into_any_element(),
         };
+        let labelled = move |id: &'static str, label: &'static str, select: Select| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .id(id)
+                        .reads(label)
+                        .text_size(px(13.))
+                        .text_color(p.mute)
+                        .child(label)
+                        .test_support(),
+                )
+                .child(select)
+        };
+        let authors = self.authors();
+        let author = (self.tab == Kind::Pulls && authors.len() > 1).then(|| {
+            let options = std::iter::once(SelectOption::new("anyone", "Anyone")).chain(
+                authors
+                    .iter()
+                    .map(|author| SelectOption::new(author.clone(), author.clone())),
+            );
+            let chosen = self
+                .author
+                .as_ref()
+                .and_then(|author| authors.iter().position(|a| a == author))
+                .map_or(0, |at| at + 1);
+            let (this, authors) = (this.clone(), authors.clone());
+            let select = Select::new("project-items-author", options, chosen)
+                .fit()
+                .on_choose(move |at, _, cx| {
+                    let author = at.checked_sub(1).and_then(|at| authors.get(at).cloned());
+                    this.update(cx, |this, cx| this.filter_author(author, cx))
+                        .ok();
+                });
+            labelled("project-items-author-label", "Author", select)
+        });
+        let merged = Select::new(
+            "project-items-merged",
+            MERGED.map(|(key, title)| SelectOption::new(key, title)),
+            self.merged,
+        )
+        .fit()
+        .on_choose({
+            let this = this.clone();
+            move |at, _, cx| {
+                this.update(cx, |this, cx| this.filter_merged(at, cx)).ok();
+            }
+        });
+        let merged = presence(
+            "project-items-merged-block",
+            self.offers_merged(),
+            labelled("project-items-merged-label", "Merged", merged),
+        );
         let repository = (self.tab == Kind::Pulls && forges.len() > 1).then(|| {
             let options = std::iter::once(SelectOption::new("all", "All repositories")).chain(
                 forges.iter().map(|path| {
@@ -1168,20 +1347,7 @@ impl ProjectItems {
                     this.update(cx, |this, cx| this.filter_repository(repository, cx))
                         .ok();
                 });
-            div()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .id("project-items-repository-label")
-                        .reads("Repository")
-                        .text_size(px(13.))
-                        .text_color(p.mute)
-                        .child("Repository")
-                        .test_support(),
-                )
-                .child(select)
+            labelled("project-items-repository-label", "Repository", select)
         });
         div()
             .flex()
@@ -1191,6 +1357,8 @@ impl ProjectItems {
             .child(states)
             .child(mine)
             .children(repository)
+            .children(author)
+            .child(merged)
             .child(
                 div()
                     .w(px(240.))
@@ -1617,8 +1785,8 @@ impl Render for ProjectItems {
         let present = !self.lists[tab.index()].is_empty();
         // The list crossfades into the one a tab or a filter chooses; a search narrows it in place.
         let list_key = format!(
-            "{tab:?}-{:?}-{}-{:?}",
-            self.shown, self.mine, self.repository
+            "{tab:?}-{:?}-{}-{:?}-{:?}-{}",
+            self.shown, self.mine, self.repository, self.author, self.merged
         );
         self.write_spec.update(cx, |write, _| write.begin_draw());
         let card = listed.into_iter().fold(
@@ -1683,9 +1851,14 @@ impl Render for ProjectItems {
             (Kind::Tickets, Shown::All) => "No ticket.",
         };
         let empty_said = if searching {
-            "Nothing matches the search."
+            "Nothing matches the search.".to_owned()
+        } else if tab == Kind::Pulls && self.keeps_merged() {
+            format!(
+                "No pull request merged in the {}.",
+                MERGED[self.merged].1.to_lowercase()
+            )
         } else {
-            empty_said
+            empty_said.to_owned()
         };
         let empty = set == Some(true) && !present;
         let body = div()
@@ -1703,6 +1876,20 @@ impl Render for ProjectItems {
                         .gap(space::SM)
                         .child(filters)
                         .child(count_line)
+                        .child(presence_of(
+                            "project-items-undated-block",
+                            self.undated_said(),
+                            move |said| {
+                                div()
+                                    .id("project-items-undated")
+                                    .reads(said.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(said)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        ))
                 },
             ))
             .child(presence_of(
