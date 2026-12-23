@@ -33,7 +33,7 @@ use tokio::sync::oneshot;
 
 use crate::daemon::Daemon;
 use crate::forge;
-use crate::git::held::Held;
+use crate::git::held::{Held, Of};
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, workspace_named};
 use crate::place::Place;
@@ -228,6 +228,7 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
                 .iter()
                 .flat_map(|project| checkouts(&project.folder, project))
                 .collect(),
+            before: None,
             review: true,
         }));
     };
@@ -240,15 +241,22 @@ pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
         return Ok(Some(Held {
             copy: None,
             of: Vec::new(),
+            before: None,
             review: false,
         }));
     };
+    let folders = project_folders(daemon, workspace);
     Ok(Some(Held {
         copy: Some(workspace.folder_of(&repository.path)),
-        of: project_folders(daemon, workspace)
-            .iter()
+        of: folders
+            .last()
             .map(|folder| main_checkout(folder, &repository.path))
+            .into_iter()
             .collect(),
+        before: (folders.len() > 1).then(|| {
+            let then = &workspace.project_folder;
+            (then.clone(), main_checkout(then, &repository.path))
+        }),
         review: false,
     }))
 }
@@ -264,28 +272,66 @@ fn project_folders(daemon: &Daemon, workspace: &Workspace) -> Vec<PathBuf> {
     folders
 }
 
-/// The folder of the main checkouts the workspace's copies are of: where `project` is now, unless
-/// it was given another checkout and the copies are still of the one it had when they were made.
-pub fn project_folder(workspace: &Workspace, project: Option<&Project>) -> PathBuf {
-    let then = &workspace.project_folder;
-    let still = || {
-        workspace.repositories.iter().any(|repository| {
-            git::held::made_by(
-                &workspace.folder_of(&repository.path),
-                &main_checkout(then, &repository.path),
-            )
-        })
-    };
-    match project {
-        Some(project) if project.folder != *then && !still() => project.folder.clone(),
-        _ => then.clone(),
+/// The main checkout each repository of a workspace is a copy of.
+#[derive(Clone)]
+pub struct Checkouts {
+    /// The folder of those that are not in `then`.
+    folder: PathBuf,
+    /// Those still where the project was when the workspace was made.
+    then: BTreeMap<String, PathBuf>,
+    /// The repositories no checkout says it made the copy of.
+    unknown: Vec<String>,
+}
+
+impl Checkouts {
+    /// All where `project` is now, nothing read.
+    pub fn now(workspace: &Workspace, project: Option<&Project>) -> Checkouts {
+        let folder = project.map_or(&workspace.project_folder, |project| &project.folder);
+        Checkouts {
+            folder: folder.clone(),
+            then: BTreeMap::new(),
+            unknown: Vec::new(),
+        }
+    }
+
+    /// The checkout of the repository `place`, or, for `.`, the project's folder when the
+    /// workspace does not take the root one.
+    pub fn of(&self, place: &str) -> PathBuf {
+        let then = self.then.get(place).cloned();
+        then.unwrap_or_else(|| main_checkout(&self.folder, place))
     }
 }
 
-/// `project_folder`, of the project as its file says it now.
-pub(crate) fn home(daemon: &Daemon, workspace: &Workspace) -> PathBuf {
+/// The checkouts the workspace's copies are of, each repository on its own: where `project` is
+/// now, unless the copy is still of the one where the project was then (it was given another
+/// clone). The older folder may be on a disk that is gone: no answer is the folder of now.
+pub async fn checkouts(workspace: &Workspace, project: Option<&Project>) -> Checkouts {
+    let mut found = Checkouts::now(workspace, project);
+    let then = &workspace.project_folder;
+    if found.folder == *then {
+        return found;
+    }
+    for Worktree { path, .. } in &workspace.repositories {
+        let (copy, before) = (workspace.folder_of(path), main_checkout(then, path));
+        let now = main_checkout(&found.folder, path);
+        match git::held::made_by(&copy, &now, then, &before).await {
+            Of::Now => {}
+            Of::Then => {
+                found.then.insert(path.clone(), before);
+            }
+            Of::Unknown => found.unknown.push(path.clone()),
+        }
+    }
+    if found.then.len() == workspace.repositories.len() {
+        found.folder = then.clone();
+    }
+    found
+}
+
+/// `checkouts`, of the project as its file says it now.
+pub(crate) async fn checkouts_now(daemon: &Daemon, workspace: &Workspace) -> Checkouts {
     let project = projects::load_project(daemon, &workspace.project).ok();
-    project_folder(workspace, project.as_ref())
+    checkouts(workspace, project.as_ref()).await
 }
 
 /// Which of `folders` holds `dir`, the deepest, and the path of `dir` in it. As they are written
@@ -324,14 +370,14 @@ fn folder_holding(folders: &[&Path], dir: &Path) -> Option<(usize, PathBuf)> {
 /// branch its worktree is on, its commits ahead of its base and its files not committed.
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let (workspace, _) = follow(daemon, find(daemon, &asked)?).await;
-    let home = home(daemon, &workspace);
+    let checkouts = checkouts_now(daemon, &workspace).await;
     let folders = project_folders(daemon, &workspace);
     let mut shown = workspace.to_json();
     // A few repositories read at once, each with its git calls together: a workspace of several
     // waits for its slowest, and one of twenty does not start eighty gits.
     let mut read = Vec::new();
     for worktree in &workspace.repositories {
-        read.push(repository_read(&workspace, worktree, &home, &folders));
+        read.push(repository_read(&workspace, worktree, &checkouts, &folders));
     }
     let read: Vec<Value> = futures::stream::iter(read)
         .buffered(READ_AT_ONCE)
@@ -362,11 +408,11 @@ async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
 async fn repository_read(
     workspace: &Workspace,
     worktree: &Worktree,
-    home: &Path,
+    checkouts: &Checkouts,
     folders: &[PathBuf],
 ) -> Value {
     let folder = workspace.folder_of(&worktree.path);
-    let setup = copied_by_setup(workspace, &worktree.path, home).await;
+    let setup = copied_by_setup(workspace, &worktree.path, checkouts).await;
     // Read only where the worktree is made: git would answer for the one around it.
     let made = std::fs::symlink_metadata(folder.join(".git")).is_ok();
     let read = async |args: &[&str]| match made {
@@ -430,7 +476,11 @@ fn uncommitted(
 
 /// The files the setup's `copy` steps wrote in the worktree of `place` that are as they were
 /// copied: what the setup put there is not the user's work, but a copy that was edited since is.
-async fn copied_by_setup(workspace: &Workspace, place: &str, home: &Path) -> HashSet<PathBuf> {
+async fn copied_by_setup(
+    workspace: &Workspace,
+    place: &str,
+    checkouts: &Checkouts,
+) -> HashSet<PathBuf> {
     let copies: Vec<Vec<String>> = workspace
         .steps
         .iter()
@@ -441,7 +491,7 @@ async fn copied_by_setup(workspace: &Workspace, place: &str, home: &Path) -> Has
             _ => None,
         })
         .collect();
-    let source = main_checkout(home, place);
+    let source = checkouts.of(place);
     let target = workspace.folder_of(place);
     crate::timings::spawn_blocking(move || {
         let mut same = HashSet::new();
@@ -731,8 +781,8 @@ pub async fn renaming(daemon: &Daemon, asked: &WorkspaceRenameBranch) -> Result<
         return Err(Failure::refused(format!("{why}: choose one that does")));
     }
     let heads = heads(&workspace).await;
-    let read = forge_read(daemon, &workspace).await;
-    let home = project_folder(&workspace, Some(&project));
+    let checkouts = checkouts(&workspace, Some(&project)).await;
+    let read = forge_read(daemon, &workspace, &checkouts).await;
     let mut repositories = Vec::new();
     for (worktree, head) in workspace.repositories.iter().zip(&heads) {
         if asked
@@ -778,7 +828,7 @@ pub async fn renaming(daemon: &Daemon, asked: &WorkspaceRenameBranch) -> Result<
                  remote one behind"
             )));
         }
-        let main = main_checkout(&home, path);
+        let main = checkouts.of(path);
         if let Some(elsewhere) = checked_out_in(&main, &asked.branch).await? {
             return Err(Failure::refused(format!(
                 "the branch {} is checked out in {elsewhere} for {path}: switch that checkout \
@@ -2183,11 +2233,11 @@ async fn run_step(
         return Ok(StepState::Skipped);
     }
     let place = step.repository.clone().unwrap_or_else(|| ".".into());
-    let home = home(daemon, workspace);
-    let source = main_checkout(&home, &place);
+    let checkouts = checkouts_now(daemon, workspace).await;
+    let source = checkouts.of(&place);
     let target = workspace.folder_of(&place);
     match &step.action {
-        Action::Worktree => make_worktree(workspace, &place, &home)
+        Action::Worktree => make_worktree(workspace, &place, &source)
             .await
             .map_err(fail)?,
         Action::Copy { globs } => {
@@ -2201,7 +2251,8 @@ async fn run_step(
             blocking(move || link(&from, &to)).await.map_err(fail)?
         }
         Action::RootEntries { except } => {
-            let (folder, root, except) = (home, workspace.folder.clone(), except.clone());
+            let (folder, root, except) =
+                (checkouts.of("."), workspace.folder.clone(), except.clone());
             blocking(move || {
                 for entry in root_entries(&folder, &root, &except)? {
                     link(&folder.join(&entry), &root.join(&entry))?;
@@ -2282,8 +2333,7 @@ async fn blocking(
         .unwrap_or_else(|error| Err(format!("the step stopped: {error}")))
 }
 
-async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> Result<(), String> {
-    let main = main_checkout(home, repository);
+async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> Result<(), String> {
     let target = workspace.folder_of(repository);
     let parent = target.parent().unwrap_or(&target).to_owned();
     std::fs::create_dir_all(&parent)
@@ -2293,7 +2343,7 @@ async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> 
         return Ok(());
     }
     // Clears what a folder removed by hand left registered.
-    git::output(&main, &["worktree", "prune"], Class::Work).await?;
+    git::output(main, &["worktree", "prune"], Class::Work).await?;
     let branch = &workspace.branch;
     let worktree = workspace
         .repositories
@@ -2301,7 +2351,7 @@ async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> 
         .find(|r| r.path == repository)
         .expect("a worktree step is for a repository of the workspace");
     let exists = git::run(
-        &main,
+        main,
         &[
             "rev-parse",
             "--verify",
@@ -2323,7 +2373,7 @@ async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> 
     if exists {
         // Made by an earlier attempt: taken again, never made twice.
         git::output(
-            &main,
+            main,
             &[
                 "worktree",
                 "add",
@@ -2339,7 +2389,7 @@ async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> 
         // Only the remote has it: a local branch tracking the remote's.
         let tracking = format!("refs/remotes/{}/{branch}", worktree.base.remote);
         git::output(
-            &main,
+            main,
             &[
                 "worktree",
                 "add",
@@ -2357,7 +2407,7 @@ async fn make_worktree(workspace: &Workspace, repository: &str, home: &Path) -> 
     } else {
         let base = &worktree.base.commit;
         git::output(
-            &main,
+            main,
             &[
                 "worktree",
                 "add",
@@ -2693,8 +2743,8 @@ async fn resume_held(
     workspace: &Workspace,
 ) -> Result<(Workspace, Value), Failure> {
     let checked = workspace.clone();
-    let home = home(daemon, workspace);
-    let redone = crate::timings::spawn_blocking(move || done_but_missing(&checked, &home))
+    let checkouts = checkouts_now(daemon, workspace).await;
+    let redone = crate::timings::spawn_blocking(move || done_but_missing(&checked, &checkouts))
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     let resumed = reset(daemon, workspace, redone)?;
@@ -2726,16 +2776,15 @@ fn reset(daemon: &Daemon, workspace: &Workspace, redone: Vec<u32>) -> Result<Val
     Ok(counts)
 }
 
-/// The done steps, other than runs (never run twice), whose result is gone from the disk; `home` is
-/// the workspace's `project_folder`.
-pub(crate) fn done_but_missing(workspace: &Workspace, home: &Path) -> Vec<u32> {
+/// The done steps, other than runs (never run twice), whose result is gone from the disk.
+pub(crate) fn done_but_missing(workspace: &Workspace, checkouts: &Checkouts) -> Vec<u32> {
     workspace
         .steps
         .iter()
         .filter(|step| step.state == StepState::Done)
         .filter(|step| {
             let place = step.repository.as_deref().unwrap_or(".");
-            let source = main_checkout(home, place);
+            let source = checkouts.of(place);
             let target = workspace.folder_of(place);
             match &step.action {
                 Action::Worktree => std::fs::symlink_metadata(target.join(".git")).is_err(),
@@ -2744,7 +2793,8 @@ pub(crate) fn done_but_missing(workspace: &Workspace, home: &Path) -> Vec<u32> {
                 }
                 Action::Link { path } => std::fs::symlink_metadata(target.join(path)).is_err(),
                 Action::RootEntries { except } => {
-                    root_entries(home, &workspace.folder, except).is_ok_and(|left| !left.is_empty())
+                    root_entries(&checkouts.of("."), &workspace.folder, except)
+                        .is_ok_and(|left| !left.is_empty())
                 }
                 Action::Run { .. } => false,
             }
@@ -3256,7 +3306,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         if !commits.is_empty() && !remotes.trim().is_empty() {
             let read = match &mut read {
                 Some(read) => read,
-                None => read.insert(forge_read(daemon, workspace).await),
+                None => {
+                    let checkouts = checkouts_now(daemon, workspace).await;
+                    read.insert(forge_read(daemon, workspace, &checkouts).await)
+                }
             };
             if let Some(head) =
                 merged_pull(read, &worktree.path).and_then(|p| p.head_commit.as_deref())
@@ -3908,12 +3961,12 @@ async fn remove_held(
     }
     let laid_with = crate::travel::laid(daemon, workspace);
     // Read while the copies are there to say it.
-    let home = home(daemon, workspace);
+    let checkouts = checkouts_now(daemon, workspace).await;
     // The deepest first: the others may stand inside the root one.
     let mut order = made.clone();
     order.sort_by_key(|r| std::cmp::Reverse(depth(&r.path)));
     for worktree in &order {
-        let main = main_checkout(&home, &worktree.path);
+        let main = checkouts.of(&worktree.path);
         let dir = workspace.folder_of(&worktree.path);
         let dir = dir.to_string_lossy();
         let force: &[&str] = if forced(approved.is_some(), &laid, &worktree.path) {
@@ -3956,7 +4009,7 @@ async fn remove_held(
             })?;
     }
     for worktree in &workspace.repositories {
-        let main = main_checkout(&home, &worktree.path);
+        let main = checkouts.of(&worktree.path);
         git::output(&main, &["worktree", "prune"], Class::Work)
             .await
             .map_err(|error| {
@@ -3982,7 +4035,7 @@ async fn remove_held(
     // What was laid in it is gone with it: the snapshots it was told from may go too.
     crate::travel::forget_laid(daemon, workspace).await;
     for worktree in &workspace.repositories {
-        let main = main_checkout(&home, &worktree.path);
+        let main = checkouts.of(&worktree.path);
         let list = git::output(&main, &["worktree", "list", "--porcelain"], Class::Read)
             .await
             .map_err(Failure::refused)?;
@@ -4055,7 +4108,7 @@ async fn remove_held(
             }
         }
     }
-    let branches = landed(daemon, workspace, &home).await;
+    let branches = landed(daemon, workspace, &checkouts).await;
     Ok(json!({
         "removed": workspace.name,
         "project": workspace.project,
@@ -4197,7 +4250,7 @@ async fn tear_down(
 /// remote. The remote branch is never touched, and nothing is deleted on a guess: a forge that
 /// cannot be read keeps it. Each repository's branch as `{repository, deleted, why}`, none where
 /// it is gone already.
-async fn landed(daemon: &Daemon, workspace: &Workspace, home: &Path) -> Vec<Value> {
+async fn landed(daemon: &Daemon, workspace: &Workspace, checkouts: &Checkouts) -> Vec<Value> {
     // A branch counted as integrated into another must still be there when it is deleted.
     let _landing = daemon.landing.lock().await;
     let local = format!("refs/heads/{}", workspace.branch);
@@ -4208,9 +4261,18 @@ async fn landed(daemon: &Daemon, workspace: &Workspace, home: &Path) -> Vec<Valu
         if worktree.resumed {
             continue;
         }
-        let main = main_checkout(home, &worktree.path);
+        let main = checkouts.of(&worktree.path);
         let exists = ["show-ref", "--verify", "--quiet", &local];
         if git::output(&main, &exists, Class::Read).await.is_err() {
+            continue;
+        }
+        // Another clone may have a branch of that name, which is not the workspace's.
+        if checkouts.unknown.contains(&worktree.path) {
+            let why = format!(
+                "nothing says the workspace's copy was made from {}",
+                main.display()
+            );
+            fates.push((worktree, main, Err(why)));
             continue;
         }
         let in_base = [
@@ -4230,7 +4292,7 @@ async fn landed(daemon: &Daemon, workspace: &Workspace, home: &Path) -> Vec<Valu
         }
     }
     if !unsure.is_empty() {
-        let read = forge_read(daemon, workspace).await;
+        let read = forge_read(daemon, workspace, checkouts).await;
         for (worktree, main) in unsure {
             let said = read.repositories.iter().find(|r| r.path == worktree.path);
             let merged = match said {
@@ -4421,7 +4483,8 @@ async fn integrated_by_forge(
     local: &str,
     own: Vec<(&Worktree, PathBuf)>,
 ) -> Option<String> {
-    let read = forge_read(daemon, workspace).await;
+    let checkouts = checkouts_now(daemon, workspace).await;
+    let read = forge_read(daemon, workspace, &checkouts).await;
     let mut into = None;
     for (worktree, dir) in own {
         let said = read.repositories.iter().find(|r| r.path == worktree.path)?;
@@ -4469,9 +4532,9 @@ async fn contained_in_base(dir: &Path, commit: &str, base: &Base) -> Option<Stri
 }
 
 /// The workspace's forges, read for its branch.
-async fn forge_read(daemon: &Daemon, workspace: &Workspace) -> forge::Read {
+async fn forge_read(daemon: &Daemon, workspace: &Workspace, of: &Checkouts) -> forge::Read {
     let project = projects::load_project(daemon, &workspace.project).ok();
-    let checkouts = forge::repositories_of(workspace, project.as_ref());
+    let checkouts = forge::repositories_in(workspace, project.as_ref(), of);
     let branches = branches(workspace, &heads(workspace).await);
     forge::read(&checkouts, &branches, false).await
 }

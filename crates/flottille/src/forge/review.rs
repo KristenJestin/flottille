@@ -83,6 +83,7 @@ async fn resolved(
     asked: &ForgeCall,
 ) -> Result<(Checkout, Forge), Outcome> {
     let checkout = place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), "review", true))
         .map(|mut checkouts| checkouts.remove(0))?;
     let forge = match declared_forge(&checkout).await {

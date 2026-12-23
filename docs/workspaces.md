@@ -33,8 +33,10 @@ repository has a plain folder there.
 
 A project's folder may be moved: once `folder` is edited in its file and `git worktree repair` is run
 in its repositories, its workspaces go on, prepared, read and removed from the folder the project
-has now. A copy not repaired yet is refused, and kept, the message saying where to run it. A project
-given another checkout instead keeps its older workspaces on the one they were made from.
+has now. A copy not repaired yet is refused, and kept, the message saying where to run it. A repository
+cloned again instead keeps its older copies on the checkout they were made from, each repository on
+its own; when that one is gone, or does not answer, the folder of now is used, and the removal
+keeps a branch there that nothing says is the workspace's.
 
 The name is 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or a
 digit, and is not `main`: `main` names the project folder where a session for the user is

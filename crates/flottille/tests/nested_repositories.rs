@@ -380,6 +380,138 @@ fn a_workspace_of_a_project_given_another_checkout_is_removed_from_its_own() {
     assert_eq!(worktrees(&Fixture { app, ..fixture }), 1);
 }
 
+#[test]
+fn an_old_folder_on_a_disk_that_does_not_answer_holds_no_workspace_of_the_moved_project() {
+    let user = User::new();
+    let dead = user.path("work/app");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", dead.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "500");
+    let fixture = Fixture::new(user);
+    fixture.create("login");
+    let lost = fixture.create("lost");
+    let fixture = moved(fixture, "");
+    fixture.user.git(&fixture.app, &["worktree", "repair"]);
+    // One the folder of now does not answer for: the older one is asked.
+    std::fs::write(lost.join(".git"), "nothing\n").unwrap();
+    std::fs::create_dir(&dead).unwrap();
+    let pipe = dead.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    let (send, told) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            let shown = fixture.show("lost");
+            let refused = fixture.remove("lost");
+            let project = fixture.user.call("project.show", json!({"name": "app"}));
+            let removed = fixture.remove("login");
+            let _ = send.send((shown, refused, project, removed));
+        });
+        let told = told.recv_timeout(Duration::from_secs(15));
+        // It answers again, whatever was said: nothing is left waiting.
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        std::fs::remove_file(&pipe).unwrap();
+        drop(writer);
+        let (shown, refused, project, removed) = told.expect("the old folder held the daemon");
+        asked.join().unwrap();
+        assert_eq!(shown["name"], "lost", "{shown}");
+        let (_, why) = refused.unwrap_err();
+        let advice = format!("`git worktree repair`, run in {}", fixture.app.display());
+        assert!(why.contains(&advice), "{why}");
+        assert_eq!(project.unwrap()["repositories"][0]["branch"], "main");
+        removed.unwrap();
+    });
+}
+
+/// The project given another clone, which has a branch of the workspace's name, once the copy of
+/// the workspace `login` was deleted by hand: the first checkout, and the project.
+fn given_another_clone(fixture: Fixture) -> (PathBuf, Fixture) {
+    std::fs::remove_dir_all(fixture.create("login")).unwrap();
+    let Fixture { user, app } = fixture;
+    let other = user.path("work/other");
+    repository(&user, &other);
+    user.git(&other, &["branch", "app/login"]);
+    (app, Fixture::over(user, other, &["."]))
+}
+
+#[test]
+fn a_branch_of_another_clone_is_kept_when_the_copy_was_deleted_by_hand() {
+    let (app, fixture) = given_another_clone(Fixture::new(User::new()));
+
+    let removed = fixture.remove("login").unwrap();
+
+    assert_eq!(removed["branches"][0]["deleted"], true, "{removed}");
+    let branches = |at: &Path| {
+        fixture
+            .user
+            .git_output(at, &["branch", "--list", "app/login"])
+    };
+    assert_eq!(branches(&app), "");
+    assert_ne!(branches(&fixture.app), "");
+}
+
+#[test]
+fn a_branch_is_kept_when_no_checkout_says_the_copy_was_its_own() {
+    let (app, fixture) = given_another_clone(Fixture::new(User::new()));
+    fixture.user.git(&app, &["worktree", "prune"]);
+
+    let removed = fixture.remove("login").unwrap();
+
+    let fate = &removed["branches"][0];
+    assert_eq!(fate["deleted"], false, "{removed}");
+    let why = fate["why"].as_str().unwrap();
+    assert!(why.starts_with("nothing says"), "{why}");
+}
+
+#[test]
+fn a_workspace_of_a_repository_moved_and_one_cloned_again_is_removed_from_both() {
+    let fixture = pair(User::new());
+    let folder = fixture.create("login");
+    let Fixture { user, app } = fixture;
+    let moved = user.path("work/moved");
+    std::fs::create_dir_all(moved.join("libs")).unwrap();
+    std::fs::rename(app.join("libs/web"), moved.join("libs/web")).unwrap();
+    user.git(&moved.join("libs/web"), &["worktree", "repair"]);
+    repository(&user, &moved.join("libs/api"));
+    let fixture = Fixture::over(user, moved.clone(), &["libs/web", "libs/api"]);
+
+    let removed = fixture.remove("login").unwrap();
+
+    assert!(!folder.exists());
+    for branch in removed["branches"].as_array().unwrap() {
+        assert_eq!(branch["deleted"], true, "{removed}");
+    }
+    for own in [moved.join("libs/web"), app.join("libs/api")] {
+        let listed = fixture.user.git_output(&own, &["worktree", "list"]);
+        assert_eq!(listed.lines().count(), 1, "{listed}");
+    }
+}
+
+#[test]
+fn a_repository_cloned_again_is_not_told_to_repair_what_it_does_not_know() {
+    let fixture = Fixture::new(User::new());
+    let folder = fixture.create("login");
+    let Fixture { user, app } = fixture;
+    std::fs::rename(&app, user.path("work/away")).unwrap();
+    let other = user.path("work/other");
+    repository(&user, &other);
+    let fixture = Fixture::over(user, other, &["."]);
+
+    let (_, why) = fixture.remove("login").unwrap_err();
+
+    assert!(why.contains("does not know this copy"), "{why}");
+    assert!(!why.contains("worktree repair"), "{why}");
+    assert!(folder.exists());
+    // What it says to do does let the workspace go.
+    std::fs::rename(&folder, fixture.user.path("work/kept")).unwrap();
+    fixture.remove("login").unwrap();
+}
+
 /// How many worktrees git lists for the project, its own checkout included.
 fn worktrees(fixture: &Fixture) -> usize {
     let listed = fixture

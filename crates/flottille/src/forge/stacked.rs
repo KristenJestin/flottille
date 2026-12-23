@@ -347,7 +347,7 @@ async fn target(
     let project = projects::load_project(daemon, &place.project)
         .map_err(|failure| Outcome::Failed(failure.message))?;
     let (workspace, heads) = workspaces::follow(daemon, workspace).await;
-    let checkouts = repositories_of(&workspace, Some(&project));
+    let checkouts = repositories_of(&workspace, Some(&project)).await;
     let checkout = chosen(checkouts, path, action, true)?.remove(0);
     let (base, branch) = workspace
         .repositories
@@ -456,7 +456,7 @@ async fn before_edit(
             "refused: forge edit needs number, the pull request's: forge list lists them".into(),
         ));
     };
-    let checkouts = place_checkouts(daemon, place)?;
+    let checkouts = place_checkouts(daemon, place).await?;
     let checkout = chosen(checkouts, asked.repository.as_deref(), "edit", true)?.remove(0);
     let forge = written_to(&checkout).await?;
     let seen = seen_of(&forge, number).await?;

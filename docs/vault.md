@@ -671,7 +671,8 @@ file and the repositories standing in it included:
 - its `.git` must still lead to the project it was made from: the git folder it names is one of the
   project's own worktrees, where the project was when the workspace was made or where it is now, and
   that one names the workspace back. Else no git runs there, and what asked says so, with what puts
-  it back (`git worktree repair` in the project's folder). A workspace whose disk does not answer is
+  it back (`git worktree repair` in the project's folder). The folder of now is read first, and the
+  older one, which may be on a disk that is gone, only when it must be. A workspace whose disk does not answer is
   refused after the limit of a call, then at once, and holds no other folder's git. When it does, git is given that
   folder, the project's and the workspace's (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`) rather
   than left to read the file again. The place of a pull request's review is checked the same way,
