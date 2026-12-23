@@ -1918,7 +1918,9 @@ impl VaultSection {
         let select = s.project_select(this.downgrade(), cx);
         let binding = s.binding(this.downgrade(), cx);
         let groups = s.groups_offered(this.downgrade(), cx);
-        let error = problem_line("vault-error", s.form_error.clone(), space::LG, cx);
+        let error =
+            problem_line("vault-error", s.form_error.clone(), space::LG, cx).into_any_element();
+        let saving = s.saving;
         let fields = s.fields.as_ref().expect("made when the form opens");
         let description = Field::new(
             "vault-description-field",
@@ -2057,7 +2059,7 @@ impl VaultSection {
                     "save-vault-entry",
                     if original.is_some() { "Save" } else { "Add" },
                 )
-                .disabled(s.saving)
+                .disabled(saving)
                 .on_click(window.listener_for(this, |this, _, window, cx| this.save(window, cx))),
             )
     }

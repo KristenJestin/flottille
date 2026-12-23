@@ -18,10 +18,12 @@ use flottille_window::bots::{
 use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
+use gpui_kit::base::Root;
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    App, ElementId, Entity, Focusable as _, Keystroke, TestAppContext, VisualTestContext, px, size,
+    App, AppContext as _, ElementId, Entity, Focusable as _, Keystroke, TestAppContext,
+    VisualTestContext, px, size,
 };
 use serde_json::json;
 
@@ -116,7 +118,14 @@ fn writing_to_ada<'a>(
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(user.connector());
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    // Under the root the real window has, which moves the focus on Tab.
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        built = Some(shell.clone());
+        Root::new(shell, window, cx)
+    });
+    let shell = built.unwrap();
     cx.simulate_resize(size(px(1280.), px(1600.)));
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     let field = write_ab(&shell, &id, cx);
