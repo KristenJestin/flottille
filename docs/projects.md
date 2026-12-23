@@ -474,7 +474,7 @@ before the cache boundary, where every project shares them, so editing them chan
 part once for everyone. A project's own rules would make that part differ from one project to
 the next, so they sit after the boundary (a project with `rules_alone` leaves the global ones out
 of its agents, and has its own there as well). An agent reads the rules the agents created next will get with
-`project {action: "rules"}` and proposes a change with `set_rules {text}`, a base call that only
+`project {action: "rules"}` (another project's, with `project`) and proposes a change with `set_rules {text}`, a base call that only
 the user allows, since it rewrites the instructions of every agent created after it
 (`docs/tools.md`, "The project").
 

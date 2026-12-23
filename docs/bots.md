@@ -35,8 +35,8 @@ the sessions it launches. Its tools are a root's, but those it has no use
 of: it follows no child (`agent_status`; `agent_launch` starts sessions, "The sessions it
 launches", and its short reads, whose questions it answers with `agent_send`, "Its agents"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
-is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists the
-user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists
+the user's machines, says what was done and reads the rules of its projects, alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `bots` and `bot_send`, the
 user's other bots ("Bots between them"); `forge` and `tickets` when
 a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
@@ -143,6 +143,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
 - **`project {"action": "done"}`** says what was done in its scope, or in one `project` of it, between
   two days ([`done.md`](done.md)): a read, which a routine asks with no more than its brief.
+- **`project {"action": "rules"}`** reads the rules of a project of its scope ("The rules of its
+  projects").
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `vault`,
   `agent_launch`, a `review` of a pull request and a task's `run` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
@@ -187,6 +189,35 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   (`docs/remote.md`, "A project of another machine").
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
+
+## The rules of its projects
+
+A bot has no project of its own, so its instructions hold the global rules alone
+(`docs/projects.md`, "Rules"). The rules of each project it acts in come to it (#2350), by one
+mechanism for every tool that acts in a project it names (`forge`, `tickets`, `workspace`,
+`routine`, `vault`, `review`, `run`, the reads) and for `agent_launch`:
+
+- **With its first call there**, the answer ends with `# The rules of app`: whether they add to the
+  global rules or stand alone (the global ones do not hold there), the project's own text, then the
+  names of the rule files of its repositories (`AGENTS.md`, `CLAUDE.md`), each with the `fs_read`
+  that reads it. The global rules are not repeated. A project with no text and no rule file of its
+  own brings nothing.
+- **Once per project and process**: a restart and the new session of a compaction are given them
+  again. Changed since, they come again with the next answer, which says so.
+- **Before its first write**: when the first call that would bring them writes (one the gate would
+  hold for the judge or the user in Ask, or the launch of a session), it is answered with the rules
+  in place of being done (`not done yet: this is your first write in app, …`), and nothing is asked
+  of the user. Made again, it is judged as ever.
+- **`project {"action": "rules", "project": "app"}`** reads them, for any project of its scope.
+- **They win over what it noted**: its role says that they come by themselves, and that it never
+  copies them into its notebook or its memory.
+- **Machines are one**: a project another machine has brings its rules the same way. That machine
+  says them (`project-rules`, a daemon's own call, before a first write; the digest of the rules in
+  each answer), and the bot's machine keeps what it was given. A machine of before says nothing of
+  them, and its answers come without.
+
+A tool that names a project only to find a session by its title (`sessions`, `session_read`,
+`session_send`) brings none.
 
 ## The sessions it launches
 

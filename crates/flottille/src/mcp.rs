@@ -49,6 +49,7 @@ use crate::files::{self, Context};
 use crate::gate;
 use crate::judge;
 use crate::place::{Place, Resolved};
+use crate::project_rules::{self, Acts, There};
 use crate::projects;
 use crate::providers::{self, Provider};
 use crate::reads::Reads;
@@ -550,7 +551,7 @@ const SERVED: [Definition; 44] = [
         name: "project",
         title: "The project's settings",
         description: "This project's settings: settings reads each repository's forge and the \
-            tracker, rules how agents are told to work, about what they are told of the user, \
+            tracker, rules how agents are told to work (project: another's), about what they are told of the user, \
             machines the user's machines, done what was done between two days (from, to). set_settings is judged; the tracker, set_rules and \
             set_about are the user's to allow. set_rules replaces the project's text whole (text, \
             at most 8000 characters): send every rule, never one alone. set_about {name?, \
@@ -582,7 +583,9 @@ const SERVED: [Definition; 44] = [
                 "to": {"type": "string", "description": "done: the last day, included; today when left out."},
                 "by": {"type": "string", "description": "done: one person's alone: me (the user), a login, an e-mail or a name."},
                 "by_ticket": {"type": "boolean", "description": "done: the lines of one ticket together rather than those of one day."},
-                "fresh": {"type": "boolean", "description": "done: read the forge and the tracker again; what they said is kept 5 minutes otherwise, its age said."}
+                "fresh": {"type": "boolean", "description": "done: read the forge and the tracker again; what they said is kept 5 minutes otherwise, its age said."},
+                "project": {"type": "string", "description": "rules: another project you work with, whose rules to read; yours when left out."},
+                "machine": {"type": "string", "description": "rules, with project: its machine, when several have one of that name."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1322,7 +1325,8 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     tracker; set_settings declares them (null removes one; a tracker left out is kept), \
     and a repository's base branches and dependencies; what is left out is kept, a \
     refused change saves nothing. rules reads how agents are told to work (the global \
-    rules, then the project's); set_rules replaces the project's text whole \
+    rules, then the project's), or with project the rules of another project and its rule files; \
+    set_rules replaces the project's text whole \
     (text, at most 8000 characters), so send every rule, never one alone, and sets \
     rules_alone, for the agents created after. about reads About you, what every agent \
     is told of the user, as about.show answers it; set_about {name?, pronouns?, notes?} \
@@ -1395,21 +1399,24 @@ pub const BOT_LAUNCH: Definition = Definition {
     },
 };
 
-/// `project` as a bot has it: it has no project of its own, so the user's machines and what was
-/// done in its scope are all it can read of it (`actions::lists_machines`, `actions::says_done`).
+/// `project` as a bot has it: it has no project of its own, so the user's machines, what was done
+/// in its scope and the rules of its projects are all it can read of it (`actions::lists_machines`,
+/// `actions::says_done`, `project_rules`).
 const BOT_PROJECT: Definition = Definition {
     name: "project",
-    title: "The user's machines, what was done",
+    title: "Machines, what was done, rules",
     description: "machines: the user's: name, role (only a runner runs agents), online or not, \
-        agent providers. done: what was merged, closed, logged and decided in your scope, or in \
-        project, from a day to another (2026-12-14; else the last 7), by all or one (me: the user).",
+        agent providers. done: what was merged, closed, logged, decided in your scope or in \
+        project, between two days (2026-12-14; else the last 7), by all or one (me: the user). \
+        rules: project's.",
     read_only: true,
     idempotent: true,
     destructive: false,
     schema: || {
         json!({"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["machines", "done"]},
+            "action": {"type": "string", "enum": ["machines", "done", "rules"]},
             "project": {"type": "string"},
+            "machine": {"type": "string"},
             "from": {"type": "string"},
             "to": {"type": "string"},
             "by": {"type": "string"},
@@ -2149,6 +2156,9 @@ pub struct Server {
     changes: watch::Sender<u64>,
     /// The families read on demand whose guide each agent's process was given, by agent.
     guided: crate::locks::Lock<HashSet<(String, &'static str)>>,
+    /// The rules each bot's process was given (`project_rules`): their digest, by the bot, the key
+    /// of the machine the project is on (empty for this one) and its name.
+    ruled: crate::locks::Lock<HashMap<(String, String, String), String>>,
 }
 
 /// Where a running session stands with the tools its grant serves (`docs/tools.md`, "When the
@@ -2191,6 +2201,16 @@ impl Notice {
     }
 }
 
+/// What the rules a bot was given are kept by.
+fn ruled(bot: &str, acts: &Acts) -> (String, String, String) {
+    let machine = acts.machine.as_ref().map(|(key, _)| key.clone());
+    (
+        bot.to_owned(),
+        machine.unwrap_or_default(),
+        acts.project.clone(),
+    )
+}
+
 #[derive(Default)]
 struct Tokens {
     /// By the SHA-256 digest of the token, never the token.
@@ -2230,7 +2250,22 @@ impl Server {
             seen: crate::web::Seen::default(),
             changes: watch::Sender::new(0),
             guided: crate::locks::Lock::named("guided", Default::default()),
+            ruled: crate::locks::Lock::named("ruled", Default::default()),
         }
+    }
+
+    /// The digest of the rules of the project of `acts` the bot's process was given last.
+    pub fn rules_given(&self, bot: &str, acts: &Acts) -> Option<String> {
+        self.ruled.lock().unwrap().get(&ruled(bot, acts)).cloned()
+    }
+
+    /// Records that the bot's process is given these rules of the project of `acts`: those it was
+    /// given before.
+    pub fn give_rules(&self, bot: &str, acts: &Acts, digest: &str) -> Option<String> {
+        self.ruled
+            .lock()
+            .unwrap()
+            .insert(ruled(bot, acts), digest.to_owned())
     }
 
     /// Whether the agent's process is yet to be given the guide of `family`: true once.
@@ -2395,11 +2430,15 @@ impl Server {
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let token = base64url(&bytes);
         let digest = files::sha256(token.as_bytes());
-        // A new process has read no guide.
+        // A new process has read no guide, and no project's rules.
         self.guided
             .lock()
             .unwrap()
             .retain(|(guided, _)| *guided != grant.agent);
+        self.ruled
+            .lock()
+            .unwrap()
+            .retain(|(bot, _, _), _| *bot != grant.agent);
         let mut tokens = self.tokens.lock().unwrap();
         let agent = grant.agent.clone();
         if let Some(old) = tokens.by_agent.insert(agent.clone(), digest.clone()) {
@@ -3463,6 +3502,18 @@ pub fn call_said(key: &str, value: Value) {
     });
 }
 
+/// What the forwarding of a call says the digest of its project's rules as (`call_said`).
+pub const RULES_HEARD: &str = "rules";
+
+/// Takes back `key` of what the call in progress says of itself: said by its forwarding, for the
+/// daemon alone.
+fn call_heard(key: &str) -> Option<Value> {
+    CALL_SAID
+        .try_with(|served| served.lock().unwrap().remove(key))
+        .ok()
+        .flatten()
+}
+
 tokio::task_local! {
     /// The pictures the call in progress gives the agent with its text, as names of files in the
     /// agent's folder of images.
@@ -3663,6 +3714,29 @@ async fn played_through(
         Some((placed, args)) => (Some(Arc::new(placed)), args),
         None => (None, args),
     };
+    // The project a bot's call acts in, whose rules it is given (`project_rules`).
+    let acts = match (&holder, &placed) {
+        _ if scoped_out.is_some()
+            || replaced
+            || removed.is_some()
+            || !grant.tools.contains(&tool)
+            || !crate::bots::is_bot(daemon, &grant.agent) =>
+        {
+            None
+        }
+        (Some((project, machine)), _) => Some((project.clone(), Some(machine.clone()))),
+        (None, Some(placed)) => Some((placed.place.project.clone(), None)),
+        // A launch in a project of this machine.
+        (None, None) if tool == "agent_launch" => {
+            crate::bots::project_named(tool, &args).map(|project| (project.to_owned(), None))
+        }
+        (None, None) => None,
+    }
+    .map(|(project, machine)| Acts {
+        project,
+        machine,
+        asks: tool == "project",
+    });
     let grant = placed.as_ref().unwrap_or(grant);
     // Where a bot reads a path: one its message writes is found there (`show::paths`). That of
     // another machine is said by its answer.
@@ -3741,6 +3815,13 @@ async fn played_through(
         away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
     let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
+    // The rules of a project of another machine come before the bot's first write there.
+    let ruled_there = match &acts {
+        Some(acts) => project_rules::first_there(daemon, grant, acts, tool, &args).await,
+        None => None,
+    };
+    let mut waits_for_rules = false;
+    let asked_with = acts.as_ref().map(|_| args.clone());
     let mut verdict = None;
     let mut judgement = None;
     // What the developer log says of the call, gathered only while it is on.
@@ -3776,6 +3857,11 @@ async fn played_through(
     } else if let Some(away) = &away {
         // Judged by the machine it runs on, as a call of its own agents is: nothing of it here.
         crate::across::forward(daemon, grant, tool, &args, away).await
+    } else if let (Some(acts), Some(There { said, writes: true })) = (&acts, &ruled_there)
+        && !said.digest.is_empty()
+    {
+        waits_for_rules = true;
+        project_rules::held_back(&acts.project)
     } else if let Some(holder) = &holder {
         // Judged by the machine the project is on, as its own bots' calls are.
         crate::across::forward_in_project(daemon, grant, tool, &args, holder).await
@@ -3827,8 +3913,18 @@ async fn played_through(
                     _ => decided,
                 };
                 verdict = Some(decided.word());
+                // A bot's first write in a project waits for its rules, before anyone is asked.
+                let waiting = acts
+                    .as_ref()
+                    .filter(|acts| project_rules::waits(daemon, grant, acts, tool, &args, &decided))
+                    .map(|acts| project_rules::held_back(&acts.project));
                 // What a pull request's merge or move acts on is read before anyone is asked.
                 let (refused, decided) = match decided {
+                    decided if waiting.is_some() => {
+                        waits_for_rules = true;
+                        verdict = None;
+                        (waiting, decided)
+                    }
                     gate::Verdict::Ask(mut ask) if tool == "forge" => {
                         let read =
                             crate::actions::read_before(daemon, grant, &args, &mut ask, &mut card);
@@ -4014,6 +4110,8 @@ async fn played_through(
             grant.tools.join(", ")
         ))
     };
+    let heard = call_heard(RULES_HEARD).and_then(|digest| digest.as_str().map(str::to_owned));
+    let came = waits_for_rules || matches!(outcome, Outcome::Done(_) | Outcome::Held(_));
     // What a `run` line was answered as, said before what it read.
     let outcome = match (outcome, said) {
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
@@ -4061,9 +4159,24 @@ async fn played_through(
         ) => (masked(&text, &grant.place), RESULT_LIMIT),
         (false, outcome) => shown(outcome, &grant.place),
     };
+    let late = is_replaced(daemon, grant) || given_up.is_cancelled();
+    // The rules of the project a bot's call acts in, after its result and out of its limit.
+    let rules = match (&acts, &asked_with) {
+        (Some(acts), Some(args)) if came && !late => {
+            project_rules::given(daemon, grant, acts, (tool, args), ruled_there, heard).await
+        }
+        _ => None,
+    };
+    let text = match rules {
+        Some(rules) => format!(
+            "{text}\n\n{}",
+            deliveries::escape(&masked(&rules, &grant.place))
+        ),
+        None => text,
+    };
     // Notes left for the session that replaced this one are its own, not this late call's; a
     // call given up has no one to read them.
-    let notes = if is_replaced(daemon, grant) || given_up.is_cancelled() {
+    let notes = if late {
         Vec::new()
     } else {
         deliveries::take_notes(
