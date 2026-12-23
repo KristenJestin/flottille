@@ -343,6 +343,32 @@ pub(super) fn plain(path: &Path) -> PathBuf {
     plain
 }
 
+/// Has the repository at `checkout` forget its copy `copy`, which is gone or is on a disk that is
+/// away: the record whose `gitdir` names it, and no other. Never `git worktree prune`, which forgets
+/// every copy git cannot see, those of a disk that is not mounted with it (#2389).
+pub async fn forget_copy(checkout: &Path, copy: &Path) -> Result<(), String> {
+    let (of, git) = (checkout.to_owned(), copy.join(".git"));
+    read_in(checkout, super::Class::Read, move || {
+        let common = shared(&of).ok_or_else(|| format!("{} is no repository", of.display()))?;
+        let copies = common.join("worktrees");
+        let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+        let entries = match std::fs::read_dir(&copies) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            entries => entries.map_err(|error| failed(&copies, error))?,
+        };
+        for entry in entries {
+            let own = entry.map_err(|error| failed(&copies, error))?.path();
+            let names = is_folder(&own)
+                && small(&own.join("gitdir")).is_some_and(|to| plain(&own.join(line(&to))) == git);
+            if names {
+                std::fs::remove_dir_all(&own).map_err(|error| failed(&own, error))?;
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
 /// The git folder the copies of the repository at `checkout` share.
 fn shared(checkout: &Path) -> Option<PathBuf> {
     crate::test_time::may_hang(checkout);
@@ -469,6 +495,32 @@ mod tests {
         assert_eq!(pins[0].1, common.join("worktrees/login").as_os_str());
         assert_eq!(pins[1].1, common.as_os_str());
         assert_eq!(pins[2].1, held.copy.unwrap().as_os_str());
+    }
+
+    #[test]
+    fn a_copy_forgotten_leaves_every_other_that_is_away_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let held = project(&dir);
+        let (checkout, copy) = (&held.of[0].1, held.copy.clone().unwrap());
+        let other = dir.join("work/other");
+        let add = ["worktree", "add", "--quiet", other.to_str().unwrap()];
+        git(checkout, &add);
+        // As git writes it with `worktree.useRelativePaths`.
+        let own = checkout.join(".git/worktrees/login");
+        std::fs::write(own.join("gitdir"), "../../../../work/login/.git\n").unwrap();
+        std::fs::rename(dir.join("work"), dir.join("away")).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+
+        assert!(!own.exists());
+        // Its branch is free again.
+        git(checkout, &["branch", "-D", "login"]);
+        // One git does not know is none.
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+        std::fs::rename(dir.join("away"), dir.join("work")).unwrap();
+        git(&other, &["status"]);
     }
 
     #[test]

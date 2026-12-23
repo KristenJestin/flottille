@@ -2423,8 +2423,8 @@ async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> 
     if git::held::read_in(&workspace.folder, Class::Read, there).await?? {
         return Ok(());
     }
-    // Clears what a folder removed by hand left registered.
-    git::output(main, &["worktree", "prune"], Class::Work).await?;
+    // Its folder removed by hand, git still lists it.
+    git::held::forget_copy(main, &target).await?;
     let branch = &workspace.branch;
     let worktree = workspace
         .repositories
@@ -3179,7 +3179,7 @@ async fn finish_deletion(
     };
     removed.map_err(Failure::refused)?;
     let checkouts = checkouts_now(daemon, workspace).await;
-    prune(workspace, &checkouts).await?;
+    forget_copies(workspace, &checkouts).await?;
     gone_for_good(daemon, workspace, moving, teardown, &checkouts).await
 }
 
@@ -3195,7 +3195,7 @@ async fn forgotten_without_its_disk(
     for worktree in &workspace.repositories {
         // The project may be on that disk too: then it lists the copy until git prunes it itself.
         let main = checkouts.of(&worktree.path);
-        let _ = git::output(&main, &["worktree", "prune"], Class::Read).await;
+        let _ = git::held::forget_copy(&main, &workspace.folder_of(&worktree.path)).await;
     }
     let mut event = Value::Object(about(workspace));
     event["left"] = json!(workspace.folder);
@@ -5003,7 +5003,7 @@ async fn taken_apart(
                 ))
             })?;
     }
-    prune(workspace, &checkouts).await?;
+    forget_copies(workspace, &checkouts).await?;
     let folder = workspace.folder.clone();
     // Links are removed as links, never followed.
     let deleting = Arc::new(AtomicBool::new(false));
@@ -5073,14 +5073,17 @@ fn delete_folder(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Has git forget, in each repository of the workspace, the copies that are gone.
-async fn prune(workspace: &Workspace, checkouts: &Checkouts) -> Result<(), Failure> {
+/// Has git forget, in each repository of the workspace, its copy, which is gone.
+async fn forget_copies(workspace: &Workspace, checkouts: &Checkouts) -> Result<(), Failure> {
     for worktree in &workspace.repositories {
         let main = checkouts.of(&worktree.path);
-        git::output(&main, &["worktree", "prune"], Class::Work)
+        git::held::forget_copy(&main, &workspace.folder_of(&worktree.path))
             .await
             .map_err(|error| {
-                Failure::refused(format!("cannot prune {}: {error}", worktree.path))
+                Failure::refused(format!(
+                    "git cannot forget the copy of {}: {error}",
+                    worktree.path
+                ))
             })?;
     }
     Ok(())
