@@ -175,6 +175,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             // The file names no folder for the workspaces: the project is what reads back.
             let project = load(projects, &project.name)?;
             held.known.insert(project.name.clone(), project.clone());
+            // Before anything runs in it: the folder the user named is one runs write.
+            crate::pushed::work_changed(std::slice::from_ref(&project.folder), &[]);
             emit(
                 daemon,
                 "project.added",
@@ -522,7 +524,9 @@ async fn remove_marked(
     }
 
     let mut failed = Vec::new();
+    let mut gone_workspaces = Vec::new();
     for workspace in workspaces_of(daemon, name)? {
+        gone_workspaces.push(workspace.folder.clone());
         // A workspace whose losses cannot be read is kept: nothing is lost on a guess.
         let read = workspaces::looked_once(async {
             let (_, losses) = workspaces::loss_state(daemon, &workspace).await?;
@@ -592,8 +596,16 @@ async fn remove_marked(
             "workspaces": {"removed": done.removed, "kept": done.kept},
         }));
     }
-    projects.known.remove(name);
+    let known = projects.known.remove(name);
     drop(projects);
+    // Not where a workspace of it stays: runs' work is still there.
+    if let Some(known) = known.filter(|_| done.kept.is_empty()) {
+        let gone: Vec<PathBuf> = [known.folder, known.workspaces_root]
+            .into_iter()
+            .chain(gone_workspaces)
+            .collect();
+        crate::pushed::work_changed(&[], &gone);
+    }
     let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
     crate::drafts::forget_project(daemon, name, &sessions);
     crate::notification_settings::forget_project(daemon, name);

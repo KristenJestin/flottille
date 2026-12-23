@@ -58,7 +58,43 @@ pub async fn run_with<S: AsRef<OsStr>>(
     let pins = held::pins(dir).await?;
     let pins = pins.iter().map(|(name, value)| (*name, value.as_os_str()));
     let env: Vec<(&str, &OsStr)> = pins.chain(env.iter().copied()).collect();
-    run_there(dir, args, class, &env).await
+    let output = run_there(dir, args, class, &env).await?;
+    Ok(explained(output, dir, args).await)
+}
+
+/// `output` of `git <args>` in `dir`, saying which folder is read-only and what to do where git
+/// could not write one.
+async fn explained<S: AsRef<OsStr>>(mut output: Output, dir: &Path, args: &[S]) -> Output {
+    // The second is what git says of a ref's folder it cannot make, without the system's reason.
+    let refused = ["Read-only file system", "unable to create directory for"];
+    if output.success || !refused.iter().any(|said| output.stderr.contains(said)) {
+        return output;
+    }
+    // Where it may have written: its folder, its git folder, a folder its line names.
+    let dir = dir.to_owned();
+    let named: Vec<PathBuf> = args
+        .iter()
+        .map(|arg| PathBuf::from(arg.as_ref()))
+        .filter(|path| path.is_absolute())
+        .collect();
+    let why = crate::timings::spawn_blocking(move || {
+        let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+        let dir = real(dir);
+        // Its links followed: a run may have made it one.
+        let git = real(held::git_folder(&dir));
+        // A copy's is in its repository's, which is the one to name.
+        let git = match git.parent() {
+            Some(copies) if copies.ends_with("worktrees") => {
+                copies.parent().unwrap_or(copies).to_owned()
+            }
+            _ => git,
+        };
+        crate::pushed::unwritable(&dir, &git, &named)
+    });
+    if let Ok(Some(why)) = why.await {
+        output.stderr = format!("{}\n{why}", output.stderr.trim_end());
+    }
+    output
 }
 
 /// [`run_with`] in whatever repository git finds from `dir`: for what is read of an agent's own
@@ -184,7 +220,8 @@ pub async fn output_remote(
         git.env(crate::ssh_agent::VARIABLE, socket);
     }
     let git = confined_aside(git, lent.is_some()).await?;
-    said(bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?)
+    let output = bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?;
+    said(explained(output, dir, &args).await)
 }
 
 /// The credential helpers of the user's own settings (the system's, then the user's), each as
