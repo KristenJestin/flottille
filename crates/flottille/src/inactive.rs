@@ -373,7 +373,7 @@ pub fn check(daemon: &Arc<Daemon>) {
 
 /// When the root's tree last did anything, `None` while it has work waiting or running (a turn, a
 /// message not read, a command running, a request or a question not answered, a subscription or
-/// a timer pending, a usage limit whose reset resumes it) or when it cannot be told.
+/// a timer pending, a usage limit it waits on) or when it cannot be told.
 fn quiet_since(daemon: &Daemon, root: &Agent) -> Option<u64> {
     let ids = tree::ids(daemon, &root.id).ok()?;
     for id in &ids {
@@ -384,7 +384,7 @@ fn quiet_since(daemon: &Daemon, root: &Agent) -> Option<u64> {
             return None;
         }
         let wait = daemon.read(|store| store.quota_wait(id)).ok()?;
-        if wait.is_some_and(|wait| wait.reset_at.is_some()) {
+        if wait.is_some_and(|wait| wait.waits()) {
             return None;
         }
         for state in ["queued", "sending"] {

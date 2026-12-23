@@ -3942,7 +3942,7 @@ not offered is absent, and `{}` is only opened:
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
 | `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, ended, or its machine was removed (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
-| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then | the limit is over (`provider.limit_over`) |
+| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 

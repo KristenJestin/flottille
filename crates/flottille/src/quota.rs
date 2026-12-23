@@ -1,17 +1,21 @@
-//! A spent quota (`docs/design.md` §5.9): when a turn ends on its provider reporting the quota is
-//! spent (`agent.provider_limit`, whose message reads "You've hit your weekly limit · resets Dec
-//! 27, 1pm (Europe/Paris)"; the agent's own words are never read), the **account** has reached its
-//! limit, kept once (`quota_limits`) with the instant it resets, read from those words or from the
-//! windows the account last said (none when neither says it).
+//! A spent quota (`docs/design.md` §5.9): when a turn ends on its provider reporting a limit
+//! (`agent.provider_limit`, whose message reads "You've hit your weekly limit · resets Dec 27, 1pm
+//! (Europe/Paris)"; the agent's own words are never read), the **account** has reached its limit,
+//! kept once (`quota_limits`) with the instant it resets, read from those words or from the windows
+//! the account last said. A refusal that is no limit of the account's (a rate limit that passes)
+//! holds the one session, a few minutes.
 //!
 //! Every agent on that account waits on it: the one whose turn was stopped at once, another as soon
-//! as something would wake it (`holds`), and nothing is tried until the limit is over. The user's
-//! own message is: it may have been lifted. It is over at its reset plus a margin, when a session
-//! of the account runs, or when its windows are read again under 100 % ([`limits_read`]). Then what
-//! waits goes, a few at a time and the bots first ([`check`]), each in one turn, unless the user
-//! chose not to resume (`resume_at_reset` of `sessions.toml`, or their choice for the session).
+//! as something would wake it (`holds`). The user's own message is tried at once: the limit may
+//! have been lifted. It is over at its reset plus a margin, when a session of the account runs
+//! (`ran`), or when its windows are read again with room (`limits_read`). **No hold is without an
+//! end**: with no known reset, one session tries by itself, later and later, and lifts it for all
+//! once it runs. Then what waits goes, a few at a time and the bots first (`check`), each in one
+//! turn, unless the user chose not to resume it (`resume_at_reset` of `sessions.toml`, or their
+//! choice for the session).
 //!
-//! Every time is read from the store's clock, which a test moves ahead (`test.advance`).
+//! What came before or after a limit is told by the numbers of the events, never by the clock,
+//! which may be set back. Every time is read from the store's (`test.advance` moves it).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -20,6 +24,7 @@ use std::time::Duration;
 use flottille_core::agent::{Agent, AgentState};
 use flottille_core::approval::{self, Delivery};
 use flottille_core::store::{QuotaLimit, QuotaWait, Store, now_ms};
+use flottille_protocol::Event;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
@@ -40,8 +45,10 @@ pub const RESUME: &str = "Your quota has reset: continue where you stopped.";
 /// still holds stops the first, and the others wait on.
 const AT_ONCE: usize = 3;
 const NEXT_MS: u64 = 30_000;
-/// A reset said that has passed already: the provider's clock is late, and it is tried again then.
-const RETRY_MS: u64 = 5 * 60_000;
+const MINUTE_MS: u64 = 60_000;
+const HOUR_MS: u64 = 60 * MINUTE_MS;
+/// How long a limit that is over is known again: said within it, before a session ran, it never was.
+const KNOWN_MS: u64 = HOUR_MS;
 /// How often the limits of an account something waits on are read again, where its provider gives
 /// them outside a turn, and how long a reading may take.
 const READ_MS: u64 = 15 * 60_000;
@@ -54,8 +61,12 @@ const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 /// it can be read from it, `said` being when it was said.
 type Recogniser = fn(text: &str, said: u64) -> Option<Option<u64>>;
 
-/// How far in the past a reset time is still that reset and not the next occurrence.
-const JUST_PASSED_MS: i64 = 10 * 60_000;
+/// How far in the past a reset is still that one and not the next occurrence: an hour of the day,
+/// and a date. A provider refuses a while after the reset it says.
+const HOUR_PASSED_MS: i64 = 60 * 60_000;
+const DAY_PASSED_MS: i64 = 7 * 24 * 60 * 60_000;
+/// No limit resets later than this (a month and some days): what says so was not read right.
+const FARTHEST_MS: i64 = 35 * 24 * 60 * 60_000;
 
 /// The recognisers, by provider: another provider's wording is one more entry.
 const RECOGNISERS: &[(&str, Recogniser)] = &[("claude", claude), ("codex", codex)];
@@ -84,9 +95,9 @@ pub fn recognise(provider: &str, texts: &[String], said: u64) -> Option<Option<u
 
 /// The next instant after `now` that `when` names, in the zone it names in brackets (the
 /// machine's when it names none): `1pm (Europe/Paris)`, `1:30pm`, `13:00 (UTC)`, `Nov 10, 1pm
-/// (Europe/Paris)`, `Nov 10 at 1pm`, `10 Nov, 1pm`. An instant passed up to `JUST_PASSED_MS` ago
-/// is that one, not the next: a provider whose clock is late says a reset that came already, and
-/// the next occurrence would be a day (a year) away. `None` for anything else, a zone it does not know included.
+/// (Europe/Paris)`, `Nov 10 at 1pm`, `10 Nov, 1pm`. One that passed a short while ago
+/// (`HOUR_PASSED_MS`, `DAY_PASSED_MS`) is that one, in the past, not the next. `None` for anything
+/// else, a zone it does not know and an instant too far ahead included.
 pub fn reset_at(when: &str, now: u64) -> Option<u64> {
     let when = when.trim().trim_end_matches(['.', '!']);
     let (when, zone) = match when.split_once('(') {
@@ -126,27 +137,25 @@ pub fn reset_at(when: &str, now: u64) -> Option<u64> {
         .ok()?
         .to_zoned(zone.clone());
     let at = |date: Date| -> Option<Zoned> { date.to_datetime(time).to_zoned(zone.clone()).ok() };
-    let still = |at: &Zoned| {
-        at.timestamp().as_millisecond() + JUST_PASSED_MS > now.timestamp().as_millisecond()
-    };
+    let ahead = |at: &Zoned| at.timestamp().as_millisecond() - now.timestamp().as_millisecond();
     let next = match day {
         None => {
             let today = at(now.date())?;
-            if still(&today) {
+            if ahead(&today) > -HOUR_PASSED_MS {
                 today
             } else {
                 at(now.date().tomorrow().ok()?)?
             }
         }
-        Some((month, day)) => {
-            let this_year = at(Date::new(now.year(), month, day).ok()?)?;
-            if still(&this_year) {
-                this_year
-            } else {
-                at(Date::new(now.year() + 1, month, day).ok()?)?
-            }
-        }
+        // Said in January, a day of December is last year's.
+        Some((month, day)) => [now.year() - 1, now.year(), now.year() + 1]
+            .into_iter()
+            .filter_map(|year| at(Date::new(year, month, day).ok()?))
+            .find(|at| ahead(at) > -DAY_PASSED_MS)?,
     };
+    if ahead(&next) > FARTHEST_MS {
+        return None;
+    }
     u64::try_from(next.timestamp().as_millisecond()).ok()
 }
 
@@ -200,13 +209,23 @@ fn month(word: &str) -> Option<i8> {
         .map(|at| at as i8 + 1)
 }
 
-/// Whether the session is resumed at its reset: the user's choice for it, else the app's setting.
-fn resumes(daemon: &Daemon, wait: &QuotaWait) -> bool {
-    wait.resume.unwrap_or_else(|| {
-        crate::inactive::read(&daemon.paths)
-            .map(|settings| settings.resume)
-            // A file that cannot be read may hold the user's no.
-            .unwrap_or(false)
+/// Whether the agent goes on once the limit is over: the user's choice for it, or for the session
+/// of its tree, else the app's setting, which is about going on after a stop: one that only holds
+/// what came is woken by it.
+fn resumes(daemon: &Daemon, agent: &Agent, wait: &QuotaWait) -> bool {
+    let of_tree = || {
+        let root = agent
+            .is_child()
+            .then(|| crate::tree::root_of(daemon, &agent.id))?;
+        let of_root = daemon.read(|store| store.quota_wait(&root)).ok().flatten();
+        of_root?.resume
+    };
+    wait.resume.or_else(of_tree).unwrap_or_else(|| {
+        !wait.stopped
+            || crate::inactive::read(&daemon.paths)
+                .map(|settings| settings.resume)
+                // A file that cannot be read may hold the user's no.
+                .unwrap_or(false)
     })
 }
 
@@ -215,18 +234,21 @@ fn account_of(agent: &Agent) -> String {
     crate::accounts::counted(&agent.provider, agent.account.as_deref())
 }
 
-/// Whether `limit` stops a turn of `agent`: its account's, and of its model when it is of one.
+/// Whether `limit` stops the next turn of `agent`: its account's, and of the model that turn runs
+/// on (the one just chosen, else the one it took) when it is of one.
 fn stops(limit: &QuotaLimit, agent: &Agent) -> bool {
-    limit.provider == agent.provider
-        && limit.account == account_of(agent)
-        && of_model(limit, runs_on(agent))
+    let next = agent.pending.model.as_ref().or_else(|| took(agent));
+    of_account(limit, agent) && of_model(limit, next)
 }
 
-/// The model the next turn of `agent` runs on: the one just chosen, else the one it took.
-fn runs_on(agent: &Agent) -> Option<&String> {
-    let next = agent.pending.model.as_ref();
-    next.or(agent.taken.model.as_ref())
-        .or(agent.chosen.model.as_ref())
+fn of_account(limit: &QuotaLimit, agent: &Agent) -> bool {
+    limit.provider == agent.provider && limit.account == account_of(agent)
+}
+
+/// The model the turn of `agent` that runs, or just ended, is on: one chosen meanwhile is the next
+/// one's.
+fn took(agent: &Agent) -> Option<&String> {
+    agent.taken.model.as_ref().or(agent.chosen.model.as_ref())
 }
 
 fn of_model(limit: &QuotaLimit, model: Option<&String>) -> bool {
@@ -241,21 +263,66 @@ fn limit_of<'a>(limits: &'a [QuotaLimit], agent: &Agent) -> Option<&'a QuotaLimi
         .max_by_key(|limit| limit.reset_at.unwrap_or(u64::MAX))
 }
 
+/// The limits reached now.
 fn limits(daemon: &Daemon) -> Vec<QuotaLimit> {
-    daemon.read(Store::quota_limits).unwrap_or_default()
+    let mut limits = daemon.read(Store::quota_limits).unwrap_or_default();
+    limits.retain(|limit| limit.over_at.is_none());
+    limits
 }
 
-/// The model the limit `text` tells is of, for `agent` it stopped: empty for the whole account's.
-/// A model the agent's own does not name (`default`) is said by the agent's.
+/// The model the limit `text` tells is of, for the turn of `agent` it stopped: empty for the whole
+/// account's. The agent's own word for its model (`default`) when it names none.
 fn model_of(text: &str, agent: &Agent) -> String {
     let named = text.split(['·', '.']).next().unwrap_or_default();
     let named = named.to_lowercase();
     let Some(family) = FAMILIES.iter().find(|family| named.contains(*family)) else {
         return String::new();
     };
-    match runs_on(agent).map(|model| model.to_lowercase()) {
-        Some(model) if !model.contains(family) => model,
+    match took(agent).map(|model| model.to_lowercase()) {
+        Some(model) if !FAMILIES.iter().any(|family| model.contains(family)) => model,
         _ => (*family).to_owned(),
+    }
+}
+
+/// How many percent of a window is used.
+fn used(window: &Value) -> Option<u64> {
+    window["used_percent"].as_u64()
+}
+
+/// Whether one of the windows of an account is full now.
+fn full(windows: &Value, now: u64) -> bool {
+    windows.as_array().into_iter().flatten().any(|window| {
+        used(window).is_some_and(|used| used >= 100)
+            && window["resets_at"].as_u64().is_none_or(|at| at > now)
+    })
+}
+
+/// The windows its account last said, for `agent`.
+fn windows_of(daemon: &Daemon, agent: &Agent) -> Value {
+    let account = account_of(agent);
+    let known = daemon.provider_limits.lock().unwrap();
+    known
+        .iter()
+        .find(|((provider, on), _)| *provider == agent.provider && *on == account)
+        .map_or_else(|| json!([]), |(_, windows)| windows.clone())
+}
+
+/// Whether the instant `at` a try waits for has come: a clock set back never holds it for long.
+fn due(at: u64, now: u64) -> bool {
+    now >= at || at - now > 2 * HOUR_MS
+}
+
+/// How long a refusal of one session alone holds it, after `tries`.
+fn alone_ms(tries: u32) -> u64 {
+    ((3 * MINUTE_MS) << tries.min(5)).min(HOUR_MS)
+}
+
+/// How long until one session tries a limit whose reset is not known, or has `passed`, after `tries`.
+fn try_ms(passed: bool, tries: u32) -> u64 {
+    match (passed, tries) {
+        (true, tries) => ((5 * MINUTE_MS) << tries.min(5)).min(HOUR_MS),
+        (false, 0) => 15 * MINUTE_MS,
+        (false, _) => HOUR_MS,
     }
 }
 
@@ -279,7 +346,7 @@ fn full_until(windows: &Value, now: u64) -> Option<u64> {
 pub fn waits(daemon: &Daemon, id: &str) -> bool {
     daemon
         .read(|store| store.quota_wait(id))
-        .is_ok_and(|wait| wait.is_some())
+        .is_ok_and(|wait| wait.is_some_and(|wait| wait.waits()))
 }
 
 /// Whether a turn of `agent` would hit a limit reached, or waits its turn to go on after one:
@@ -288,21 +355,30 @@ pub fn limited(daemon: &Daemon, agent: &Agent) -> bool {
     waits(daemon, &agent.id) || limit_of(&limits(daemon), agent).is_some()
 }
 
-/// What the parent of `child`, stopped by its usage limit, is told of it.
-pub fn told(daemon: &Daemon, child: &Agent) -> String {
-    let wait = daemon.read(|store| store.quota_wait(&child.id));
-    let reset = wait.ok().flatten().and_then(|wait| wait.reset_at);
-    match reset.and_then(|at| flottille_core::provider::reset_said(at, now_ms())) {
-        Some(when) => format!(
-            "reached its account's usage limit, which resets {when}: it waits, and goes on by \
-             itself then unless the user chose otherwise. Nothing you send it is read before."
-        ),
-        None => {
-            "reached its account's usage limit, whose reset is not known: it waits until it is \
-                 over. Nothing you send it is read before."
+/// What the parent of `child`, stopped by its usage limit, is told of it: once, not at each try.
+pub fn told(daemon: &Daemon, child: &Agent) -> Option<String> {
+    let wait = daemon
+        .read(|store| store.quota_wait(&child.id))
+        .ok()
+        .flatten()
+        .filter(|wait| wait.tries == 0)?;
+    let when = wait
+        .reset_at
+        .and_then(|at| flottille_core::provider::reset_said(at, now_ms()));
+    let what = match when {
+        _ if wait.again_at.is_some() => {
+            "was refused by its provider: it waits, and tries again by itself in a few minutes"
                 .to_owned()
         }
-    }
+        Some(when) => format!(
+            "reached its account's usage limit, which resets {when}: it waits, and goes on by \
+             itself then unless the user chose otherwise"
+        ),
+        None => "reached its account's usage limit, whose reset is not known: it waits until it \
+                 is over"
+            .to_owned(),
+    };
+    Some(format!("{what}. Nothing you send it is read before."))
 }
 
 /// Whether what is `queued` for `agent` waits for its usage limit to be over: it then waits on it
@@ -315,10 +391,27 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
     {
         return false;
     }
-    let waiting = waits(daemon, &agent.id);
+    let wakes = |delivery: &&Delivery| !deliveries::rings_nobody(&delivery.kind, &delivery.id);
+    let mut wait = daemon
+        .read(|store| store.quota_wait(&agent.id))
+        .ok()
+        .flatten();
+    if wait.as_ref().is_some_and(|wait| wait.going) {
+        return false;
+    }
+    // Not resumed, it stays at rest until something new comes.
+    if let Some(held) = wait.as_ref().and_then(|wait| wait.held.as_ref())
+        && queued
+            .iter()
+            .filter(wakes)
+            .any(|delivery| !held.contains(&delivery.id))
+    {
+        end(daemon, &agent.id, "something new came");
+        wait = None;
+    }
     let limits = limits(daemon);
     let limit = limit_of(&limits, agent);
-    if !waiting && limit.is_none() {
+    if wait.is_none() && limit.is_none() {
         return false;
     }
     // One that never started is at rest, not starting: `check` lets only those go.
@@ -326,12 +419,53 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
         crate::agents::change(daemon, &agent.id, AgentState::Idle, None, None);
     }
     if let Some(limit) = limit
-        && !waiting
-        && deliveries::wakes_soon(daemon, &agent.id)
+        && wait.is_none()
+        && queued.iter().any(|delivery| wakes(&delivery))
     {
-        let _ = daemon.write(|store| store.limit_quota(&agent.id, limit.reset_at, false));
+        change(daemon, &agent.id, "", |wait| {
+            wait.or_else(|| Some(new_wait(&agent.id, limit.reset_at, false)))
+        });
     }
     true
+}
+
+fn new_wait(agent: &str, reset_at: Option<u64>, stopped: bool) -> QuotaWait {
+    QuotaWait {
+        agent: agent.to_owned(),
+        reset_at,
+        resume: None,
+        limited_at: now_ms(),
+        stopped,
+        going: false,
+        tries: 0,
+        again_at: None,
+        held: None,
+    }
+}
+
+/// Changes the wait of `id` in one write (`why`, once it no longer waits).
+fn change(
+    daemon: &Daemon,
+    id: &str,
+    why: &str,
+    change: impl FnOnce(Option<QuotaWait>) -> Option<QuotaWait>,
+) -> Option<QuotaWait> {
+    daemon
+        .write(|store| store.change_quota_wait(id, why, change))
+        .ok()
+        .flatten()
+}
+
+/// Changes `limit` in one write, as it is there (`why`, once it is over).
+fn change_limit(
+    daemon: &Daemon,
+    limit: &QuotaLimit,
+    why: &str,
+    change: impl FnOnce(Option<QuotaLimit>) -> Option<QuotaLimit>,
+) {
+    let said = said_of(daemon, limit, now_ms());
+    let key = (&*limit.provider, &*limit.account, &*limit.model);
+    let _ = daemon.write(|store| store.change_quota_limit(key, said, why, change));
 }
 
 /// Whether the user wrote `delivery`: not a message given again, nor the first one of a session an
@@ -374,22 +508,29 @@ pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
 /// [`shown`], of the wait read already (a list reads them all at once).
 pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
     match wait {
-        Some(wait) if !agent.is_child() => {
+        Some(wait) if !agent.is_child() && wait.waits() => {
             // Nothing is resumed at an instant not read.
-            let resume = wait.reset_at.is_some() && resumes(daemon, wait);
+            let resume = wait.reset_at.is_some() && resumes(daemon, agent, wait);
             json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at})
         }
         _ => Value::Null,
     }
 }
 
-/// The last prompt of `id`: its event's number and when it was given.
-fn prompted(daemon: &Daemon, id: &str) -> (u64, u64) {
-    daemon
-        .read(|store| store.last_agent_events(id, "agent.prompted", 1))
-        .ok()
-        .and_then(|events| events.first().map(|event| (event.seq, event.at)))
-        .unwrap_or_default()
+/// The number of the event of the last prompt of `id`.
+fn prompted(daemon: &Daemon, id: &str) -> u64 {
+    last_of(daemon, id, "agent.prompted", 1)
+        .first()
+        .map_or(0, |event| event.seq)
+}
+
+/// The last `count` events `name` of `id`, the oldest first.
+fn last_of(daemon: &Daemon, id: &str, name: &str, count: usize) -> Vec<Event> {
+    let mut events = daemon
+        .read(|store| store.last_agent_events(id, name, count))
+        .unwrap_or_default();
+    events.sort_by_key(|event| event.seq);
+    events
 }
 
 /// A turn of `id` ended: the limit its provider reported during it is its account's, which it waits
@@ -402,70 +543,151 @@ pub fn turn_ended(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if agent.state.is_final() {
         return;
     }
-    let (seq, at) = prompted(daemon, id);
-    let during = |name: &str| -> Vec<String> {
-        daemon
-            .read(|store| store.last_agent_events(id, name, 5))
-            .unwrap_or_default()
-            .into_iter()
-            .rev()
-            .filter(|event| event.seq > seq)
-            .map(|event| {
-                event.data["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect()
+    let since = prompted(daemon, id);
+    let during = |name: &str| -> Vec<Event> {
+        let mut events = last_of(daemon, id, name, 5);
+        events.retain(|event| event.seq > since);
+        events
     };
-    let texts = during("agent.provider_limit");
-    match recognise(&agent.provider, &texts, now_ms()) {
-        Some(reset) => reached(daemon, &agent, &texts, reset),
-        None => {
-            end(daemon, id, "a turn ran");
-            // A turn cut or failed says nothing of the limit.
-            if !matches!(stop_reason, "cancelled" | "failed")
-                && during("agent.provider_error").is_empty()
-            {
-                ran(daemon, &agent, at);
-            }
-        }
+    let told = during("agent.provider_limit");
+    let texts: Vec<String> = told
+        .iter()
+        .map(|event| {
+            let text = event.data["message"].as_str();
+            text.unwrap_or_default().to_owned()
+        })
+        .collect();
+    if let Some(reset) = recognise(&agent.provider, &texts, now_ms()) {
+        let seq = told.last().map_or(0, |event| event.seq);
+        return refused(
+            daemon,
+            &agent,
+            texts.last().map_or("", String::as_str),
+            reset,
+            seq,
+        );
+    }
+    let failed = stop_reason == "failed" || !during("agent.provider_error").is_empty();
+    if failed {
+        // One let go that failed before it could tell (the network) waits on, longer each time.
+        change(daemon, id, "a turn ran", |wait| {
+            wait.filter(|wait| wait.going).map(|wait| QuotaWait {
+                going: false,
+                // It may have read what woke it.
+                stopped: true,
+                again_at: Some(now_ms() + alone_ms(wait.tries.saturating_sub(1))),
+                ..wait
+            })
+        });
+        return;
+    }
+    end(daemon, id, "a turn ran");
+    // A turn cut says nothing of the limit.
+    if stop_reason != "cancelled" {
+        ran(daemon, &agent, since);
     }
 }
 
-/// The turn of `agent` was stopped by the limit `texts` tell, which resets at `reset` when they say
-/// it: it is its account's, told once, and those that wait on it already follow its reset.
-fn reached(daemon: &Daemon, agent: &Agent, texts: &[String], reset: Option<u64>) {
+/// The turn of `agent` was refused with `text`, said by the event `seq`, its reset `reset` when the
+/// words say it. It is its account's limit when they are a usage limit's, say a reset, or one of
+/// its windows is full: told once, and those that wait on it already follow its reset. Anything else
+/// passes: the agent alone waits a few minutes.
+fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: u64) {
     let now = now_ms();
-    let account = account_of(agent);
-    let model = model_of(texts.last().map_or("", String::as_str), agent);
-    let reset = reset
-        .or_else(|| {
-            let known = daemon.provider_limits.lock().unwrap();
-            known
-                .iter()
-                .find(|((provider, on), _)| *provider == agent.provider && *on == account)
-                .filter(|_| model.is_empty())
-                .and_then(|(_, windows)| full_until(windows, now))
-        })
-        .map(|at| if at <= now { now + RETRY_MS } else { at });
-    let limit = QuotaLimit {
+    let windows = windows_of(daemon, agent);
+    let model = model_of(text, agent);
+    let said = reset.or_else(|| {
+        model
+            .is_empty()
+            .then(|| full_until(&windows, now))
+            .flatten()
+    });
+    let of_account = said.is_some()
+        || full(&windows, now)
+        || crate::bridge::USAGE_LIMIT
+            .iter()
+            .any(|start| text.starts_with(start));
+    if !of_account {
+        change(daemon, &agent.id, "", |wait| {
+            let wait = wait.unwrap_or_else(|| new_wait(&agent.id, None, true));
+            Some(QuotaWait {
+                reset_at: None,
+                limited_at: now,
+                stopped: true,
+                going: false,
+                again_at: Some(now + alone_ms(wait.tries)),
+                held: None,
+                ..wait
+            })
+        });
+        return;
+    }
+    let passed = said.is_some_and(|at| at <= now);
+    let mut limit = QuotaLimit {
         provider: agent.provider.clone(),
-        account,
+        account: account_of(agent),
         model,
-        reset_at: reset,
+        reset_at: said.filter(|at| *at > now),
         since: now,
-        limited_at: now,
+        seq,
+        windows,
+        tries: 0,
+        try_at: None,
+        over_at: None,
     };
-    let said = said_of(daemon, &limit, now);
-    let _ = daemon.write(|store| store.reach_quota_limit(&limit, said));
-    let _ = daemon.write(|store| store.limit_quota(&agent.id, reset, true));
+    let before = daemon
+        .read(Store::quota_limits)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|known| {
+            (&known.provider, &known.account, &known.model)
+                == (&limit.provider, &limit.account, &limit.model)
+        });
+    match before {
+        Some(open) if open.over_at.is_none() => {
+            limit.since = open.since;
+            limit.tries = open.tries;
+            // Known already, and these words do not say it.
+            if limit.reset_at.is_none() {
+                limit.reset_at = open.reset_at.filter(|at| *at > now);
+            }
+        }
+        // Over a moment ago, and no session ran since: it still holds.
+        Some(over) if over.over_at.is_some_and(|at| now.abs_diff(at) < KNOWN_MS) => {
+            limit.since = over.since;
+            limit.tries = over.tries + 1;
+        }
+        _ => {}
+    }
+    if limit.reset_at.is_none() {
+        limit.try_at = Some(now + try_ms(passed, limit.tries));
+    }
+    // Read again in a while, not at once.
+    daemon.quota_read.store(now, Ordering::Relaxed);
+    let (reset_at, reached) = (limit.reset_at, limit.clone());
+    change_limit(daemon, &limit, "", |_| Some(reached));
+    // A limit of another model than its own next turn's does not hold it: it goes on by itself.
+    change(daemon, &agent.id, "", |wait| {
+        let wait = wait.unwrap_or_else(|| new_wait(&agent.id, None, true));
+        Some(QuotaWait {
+            reset_at,
+            limited_at: now,
+            stopped: true,
+            going: false,
+            again_at: (!of_model(&limit, took(agent))).then(|| now + alone_ms(wait.tries)),
+            held: None,
+            ..wait
+        })
+    });
     for wait in daemon.read(Store::quota_waits).unwrap_or_default() {
-        if wait.reset_at != reset
+        if wait.waits()
+            && wait.reset_at != reset_at
             && let Ok(Some(other)) = daemon.read(|store| store.agent(&wait.agent))
             && stops(&limit, &other)
         {
-            let _ = daemon.write(|store| store.limit_quota(&other.id, reset, false));
+            change(daemon, &other.id, "", |wait| {
+                wait.map(|wait| QuotaWait { reset_at, ..wait })
+            });
         }
     }
 }
@@ -488,7 +710,7 @@ fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
     let resumes = crate::inactive::read(&daemon.paths).is_ok_and(|settings| settings.resume);
     let (until, says) = match when {
         Some(when) => (
-            format!(", it resets {when}"),
+            format!("{}{when}", flottille_core::provider::IT_RESETS),
             match resumes {
                 true => "Its sessions and bots go on by themselves then",
                 false => "Its sessions and bots wait for you: resuming at the reset is off",
@@ -496,7 +718,8 @@ fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
         ),
         None => (
             String::new(),
-            "Its sessions and bots wait until it is over, or until you write to one",
+            "Its reset is not known: one session tries again now and then, and the others go on once \
+             it runs",
         ),
     };
     json!({"provider": limit.provider, "account": limit.account, "model": limit.model,
@@ -504,12 +727,26 @@ fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
         "says": says})
 }
 
-/// `agent` ran in a turn started at `at`: the limits said before it that would have stopped it are
-/// over, and what waits on them goes.
-fn ran(daemon: &Daemon, agent: &Agent, at: u64) {
-    for limit in limits(daemon) {
-        if limit.limited_at < at && stops(&limit, agent) {
-            over(daemon, &limit, "a session ran");
+/// The provider answers `agent`, in the turn of the prompt `since`: the limits said before that
+/// would have stopped it are over, and what waits on them goes. A turn that ran already then is
+/// answered once it went on from a tool's result given since: what it still streams proves nothing.
+fn ran(daemon: &Daemon, agent: &Agent, since: u64) {
+    for limit in daemon.read(Store::quota_limits).unwrap_or_default() {
+        if !of_account(&limit, agent) || !of_model(&limit, took(agent)) {
+            continue;
+        }
+        let answered = since > limit.seq
+            || last_of(daemon, &agent.id, "agent.tool_call", 50)
+                .iter()
+                .any(|event| {
+                    event.seq > limit.seq
+                        && matches!(event.data["status"].as_str(), Some("completed" | "failed"))
+                });
+        if answered {
+            let seq = limit.seq;
+            change_limit(daemon, &limit, "a session ran", |known| {
+                known.filter(|known| known.seq != seq)
+            });
         }
     }
 }
@@ -517,36 +754,53 @@ fn ran(daemon: &Daemon, agent: &Agent, at: u64) {
 /// The agent called a tool: its provider answered it. Heard before its turn ends, which can be
 /// long, so that the agents it launches are not held.
 pub fn called(daemon: &Daemon, id: &str) {
-    if limits(daemon).is_empty() {
+    if daemon
+        .read(Store::quota_limits)
+        .is_ok_and(|limits| limits.is_empty())
+    {
         return;
     }
     if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
-        ran(daemon, &agent, prompted(daemon, id).1);
+        ran(daemon, &agent, prompted(daemon, id));
     }
 }
 
-/// The windows of the limits of `provider`'s `account` were read: with none full, its limit is
-/// over. They say nothing of a limit of one model.
+/// The windows of the limits of `provider`'s `account` were read: with none full, its limit is over
+/// when they showed it, one full then, or one's share went down since. They say nothing of a limit
+/// of one model, nor of one they never showed.
 pub fn limits_read(daemon: &Daemon, provider: &str, account: &str, windows: &Value) {
-    let free = windows.as_array().is_some_and(|windows| {
-        !windows.is_empty()
-            && windows.iter().all(|window| {
-                window["used_percent"]
-                    .as_u64()
-                    .is_some_and(|used| used < 100)
-            })
-    });
-    if !free {
+    let list = |windows: &Value| windows.as_array().cloned().unwrap_or_default();
+    let now = list(windows);
+    if now.is_empty() || !now.iter().all(|w| used(w).is_some_and(|used| used < 100)) {
         return;
     }
     for limit in limits(daemon) {
-        if limit.provider == provider && limit.account == account && limit.model.is_empty() {
+        if limit.provider != provider || limit.account != account || !limit.model.is_empty() {
+            continue;
+        }
+        let then = list(&limit.windows);
+        if then.is_empty() {
+            change_limit(daemon, &limit, "", |known| {
+                known.map(|known| QuotaLimit {
+                    windows: windows.clone(),
+                    ..known
+                })
+            });
+            continue;
+        }
+        let freed = then.iter().any(|before| {
+            used(before) >= Some(100)
+                || now
+                    .iter()
+                    .any(|w| w["minutes"] == before["minutes"] && used(w) < used(before))
+        });
+        if freed {
             over(daemon, &limit, "its limits were read again");
         }
     }
 }
 
-/// The user signed in to `provider` again, on its first account: another account may be there.
+/// The user signed in to `provider` again, on its first account: what was refused to it is tried.
 pub fn signed_in(daemon: &Daemon, provider: &str) {
     let account = crate::accounts::counted(provider, None);
     for limit in limits(daemon) {
@@ -554,27 +808,97 @@ pub fn signed_in(daemon: &Daemon, provider: &str) {
             over(daemon, &limit, "signed in again");
         }
     }
+    for wait in daemon.read(Store::quota_waits).unwrap_or_default() {
+        if wait.again_at.is_some()
+            && let Ok(Some(agent)) = daemon.read(|store| store.agent(&wait.agent))
+            && agent.provider == provider
+            && account_of(&agent) == account
+        {
+            change(daemon, &agent.id, "", |wait| {
+                wait.map(|wait| QuotaWait {
+                    again_at: None,
+                    ..wait
+                })
+            });
+        }
+    }
 }
 
-/// The limit is over: those that wait on it go with the next sweeps ([`check`]).
+/// `provider`'s `account` was removed: its limits go with it, another may take its name.
+pub fn account_removed(daemon: &Daemon, provider: &str, account: &str) {
+    for limit in daemon.read(Store::quota_limits).unwrap_or_default() {
+        if limit.provider == provider && limit.account == account {
+            change_limit(daemon, &limit, "the account was removed", |_| None);
+        }
+    }
+}
+
+/// The limit is over: those that wait on it go with the next sweeps ([`check`]). Kept a while: said
+/// again before a session ran, it is the same one.
 fn over(daemon: &Daemon, limit: &QuotaLimit, why: &str) {
-    let _ = daemon.write(|store| store.end_quota_limit(limit, why));
+    let seq = limit.seq;
+    change_limit(daemon, limit, why, |known| {
+        known.map(|known| match known.seq == seq {
+            true => QuotaLimit {
+                over_at: Some(now_ms()),
+                ..known
+            },
+            false => known,
+        })
+    });
 }
 
-/// The session no longer waits for its quota.
-pub fn end(daemon: &Daemon, id: &str, why: &str) {
-    let _ = daemon.write(|store| store.end_quota_wait(id, None, why));
+/// The agent no longer waits for its quota.
+fn end(daemon: &Daemon, id: &str, why: &str) {
+    change(daemon, id, why, |_| None);
 }
 
-/// The user wrote to the session: it no longer waits for its reset.
+/// The user gave the session their words: it no longer waits, and its tree, not resumed until now,
+/// goes on with it.
 pub fn user_wrote(daemon: &Daemon, id: &str) {
     end(daemon, id, "the user wrote");
+    for agent in crate::tree::descendants(daemon, id) {
+        change(daemon, &agent.id, "", |wait| {
+            wait.map(|wait| match wait.held {
+                Some(_) => QuotaWait {
+                    held: None,
+                    resume: Some(true),
+                    ..wait
+                },
+                None => wait,
+            })
+        });
+    }
+}
+
+/// The source of the notification of a usage limit, from its event's or its record's fields.
+pub fn source(provider: &str, account: &str, model: &str, since: u64) -> String {
+    format!("usage-limit:{provider}:{account}:{model}:{since}")
+}
+
+/// When the limit the notification `id` tells resets: each client says it in its own user's zone.
+pub fn reset_told(daemon: &Daemon, id: u64) -> Option<u64> {
+    limits(daemon)
+        .into_iter()
+        .find(|limit| {
+            let source = source(&limit.provider, &limit.account, &limit.model, limit.since);
+            daemon.read(|store| store.notification_of(&source)).ok() == Some(Some(id))
+        })?
+        .reset_at
 }
 
 /// `agent.quota_resume`: the user's choice to resume this session at its reset or not.
 pub fn choose(daemon: &Daemon, agent: &Agent, resume: bool) -> Result<Value, Failure> {
-    let wait = daemon.write(|store| store.choose_quota_resume(&agent.id, resume))?;
-    match wait {
+    let wait = change(daemon, &agent.id, "", |wait| {
+        wait.map(|wait| match wait.waits() {
+            true => QuotaWait {
+                resume: Some(resume),
+                ..wait
+            },
+            false => wait,
+        })
+    });
+    match wait.filter(QuotaWait::waits) {
         Some(_) => Ok(json!({"quota": shown(daemon, agent)})),
         None => Err(Failure::refused(format!(
             "agent {} does not wait for its quota's reset",
@@ -583,50 +907,63 @@ pub fn choose(daemon: &Daemon, agent: &Agent, resume: bool) -> Result<Value, Fai
     }
 }
 
-/// From the daemon's start and the sweep: each limit whose reset (plus the margin) has come is over,
-/// and what no limit stops any more goes: a few at a time, the bots first. An agent in a turn keeps
-/// its wait: the end of that turn says whether the quota is back. One the user chose not to resume
-/// is not woken: it waits no more, and reads what came meanwhile with what wakes it next.
+/// From the daemon's start and the sweep: each limit whose reset (plus the margin) has come is over;
+/// one with no known reset is tried by one session when its time comes; and what no limit stops any
+/// more goes: a few at a time, the bots first. An agent in a turn keeps its wait: the end of that
+/// turn says whether the quota is back. One the user chose not to resume is not woken: it waits no
+/// more, and reads what came meanwhile with the next thing that wakes it.
 pub fn check(daemon: &Arc<Daemon>) {
     let now = now_ms();
-    for limit in limits(daemon) {
-        if limit
-            .reset_at
-            .is_some_and(|at| now >= at.saturating_add(MARGIN_MS))
-        {
-            over(daemon, &limit, "the quota reset");
+    for limit in daemon.read(Store::quota_limits).unwrap_or_default() {
+        let reset = |at: u64| now >= at.saturating_add(MARGIN_MS);
+        match limit.over_at {
+            Some(at) if now.abs_diff(at) >= KNOWN_MS => {
+                change_limit(daemon, &limit, "", |known| {
+                    known.filter(|known| known.over_at.is_none())
+                });
+            }
+            None if limit.reset_at.is_some_and(reset) => over(daemon, &limit, "the quota reset"),
+            _ => {}
         }
     }
     let limits = limits(daemon);
     read_again(daemon, &limits, now);
-    let mut free: Vec<(bool, Agent, QuotaWait)> = Vec::new();
-    for wait in daemon.read(Store::quota_waits).unwrap_or_default() {
-        let Ok(Some(agent)) = daemon.read(|store| store.agent(&wait.agent)) else {
-            continue;
-        };
-        if agent.state != AgentState::Idle || limit_of(&limits, &agent).is_some() {
-            continue;
-        }
-        free.push((crate::bots::is_bot(daemon, &agent.id), agent, wait));
-    }
-    // The choice made for a session is its whole tree's: read before any wait ends.
-    let chosen: Vec<bool> = free
-        .iter()
-        .map(|(_, agent, wait)| match agent.is_child() {
-            true => {
-                let root = crate::tree::root_of(daemon, &agent.id);
-                let of_root = daemon.read(|store| store.quota_wait(&root)).ok().flatten();
-                resumes(daemon, of_root.as_ref().unwrap_or(wait))
-            }
-            false => resumes(daemon, wait),
+    let waiting: Vec<(Agent, QuotaWait)> = daemon
+        .read(Store::quota_waits)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|wait| wait.waits() && wait.again_at.is_none_or(|at| due(at, now)))
+        .filter_map(|wait| {
+            let agent = daemon.read(|store| store.agent(&wait.agent)).ok()??;
+            (agent.state == AgentState::Idle).then_some((agent, wait))
         })
         .collect();
+    for limit in &limits {
+        if limit.reset_at.is_none() && limit.try_at.is_none_or(|at| due(at, now)) {
+            try_one(daemon, limit, &limits, &waiting, now);
+        }
+    }
     let mut going = Vec::new();
-    for ((bot, agent, wait), resume) in free.into_iter().zip(chosen) {
-        match resume {
-            true => going.push((bot, agent, wait)),
+    for (agent, wait) in waiting {
+        if limit_of(&limits, &agent).is_some() {
+            continue;
+        }
+        match resumes(daemon, &agent, &wait) {
+            true => going.push((crate::bots::is_bot(daemon, &agent.id), agent, wait)),
             false => {
-                let _ = take(daemon, &wait, "the quota reset");
+                let queued = daemon
+                    .read(|store| store.deliveries(&agent.id, "queued"))
+                    .unwrap_or_default();
+                let held: Vec<String> = queued.into_iter().map(|delivery| delivery.id).collect();
+                change(daemon, &agent.id, "the quota reset", |now| {
+                    now.map(|now| match now == wait {
+                        true => QuotaWait {
+                            held: Some(held),
+                            ..now
+                        },
+                        false => now,
+                    })
+                });
             }
         }
     }
@@ -636,44 +973,92 @@ pub fn check(daemon: &Arc<Daemon>) {
         return;
     }
     daemon.quota_resumed.store(now, Ordering::Relaxed);
-    going.sort_by_key(|(bot, _, wait)| (!bot, wait.limited_at));
+    // The first stopped first, as they were read.
+    going.sort_by_key(|(bot, ..)| !bot);
     for (_, agent, wait) in going.into_iter().take(AT_ONCE) {
-        if !take(daemon, &wait, "resumed") {
-            continue;
-        }
-        // One prompt either way: this message is queued with what waited.
-        match wait.stopped {
-            true => {
-                deliveries::deliver(
-                    daemon,
-                    &agent.id,
-                    KIND,
-                    Some(format!("quota-{}-{}", agent.id, wait.limited_at)),
-                    RESUME,
-                    approval::BETWEEN_TURNS,
-                );
-            }
-            false => deliveries::ring(daemon, &agent.id),
-        }
+        go(daemon, &agent, &wait);
     }
 }
 
-/// The wait ends, taken in one write: only its taker resumes the agent.
-fn take(daemon: &Daemon, wait: &QuotaWait, why: &str) -> bool {
-    daemon
-        .write(|store| store.end_quota_wait(&wait.agent, Some(wait.limited_at), why))
-        .unwrap_or(false)
+/// One session, the first stopped, tries `limit`, whose reset is not known: it lifts it for all if
+/// it runs, and the next try is later if not. With none that may, the next one that comes tries.
+fn try_one(
+    daemon: &Arc<Daemon>,
+    limit: &QuotaLimit,
+    limits: &[QuotaLimit],
+    waiting: &[(Agent, QuotaWait)],
+    now: u64,
+) {
+    let Some((agent, wait)) = waiting.iter().find(|(agent, wait)| {
+        let mut others = limits.iter().filter(|other| *other != limit);
+        stops(limit, agent)
+            && !others.any(|other| stops(other, agent))
+            && resumes(daemon, agent, wait)
+    }) else {
+        return;
+    };
+    // The end of its turn says when the next is, sooner than this if it says so.
+    change_limit(daemon, limit, "", |known| {
+        known.map(|known| QuotaLimit {
+            tries: known.tries + 1,
+            try_at: Some(now + HOUR_MS),
+            ..known
+        })
+    });
+    go(daemon, agent, wait);
+}
+
+/// Lets `agent` go, unless its `wait` changed since it was read, taken in one write: what waited is
+/// one prompt, with the message that says to go on when a turn of its own was stopped.
+fn go(daemon: &Arc<Daemon>, agent: &Agent, wait: &QuotaWait) {
+    let mut taken = false;
+    change(daemon, &agent.id, "resumed", |now| {
+        now.map(|now| {
+            taken = now == *wait;
+            match taken {
+                true => QuotaWait {
+                    going: true,
+                    tries: now.tries + 1,
+                    again_at: None,
+                    ..now
+                },
+                false => now,
+            }
+        })
+    });
+    if !taken {
+        return;
+    }
+    let told = daemon
+        .read(|store| store.deliveries(&agent.id, "queued"))
+        .is_ok_and(|queued| queued.iter().any(|delivery| delivery.kind == KIND));
+    match wait.stopped && !told {
+        true => {
+            deliveries::deliver(
+                daemon,
+                &agent.id,
+                KIND,
+                Some(format!(
+                    "quota-{}-{}-{}",
+                    agent.id, wait.limited_at, wait.tries
+                )),
+                RESUME,
+                approval::BETWEEN_TURNS,
+            );
+        }
+        false => deliveries::ring(daemon, &agent.id),
+    }
 }
 
 /// Reads again, in the background, the limits of an account whose limit is reached, where its
 /// provider gives them outside a turn: Codex, with no turn and nothing of the quota. Claude Code
 /// says them during a turn only.
 fn read_again(daemon: &Arc<Daemon>, limits: &[QuotaLimit], now: u64) {
-    let Some(limit) = limits.iter().find(|limit| limit.provider == "codex") else {
+    if !limits.iter().any(|limit| limit.provider == "codex") {
         return;
-    };
+    }
     let last = daemon.quota_read.load(Ordering::Relaxed);
-    if now.abs_diff(last) < READ_MS || now.abs_diff(limit.limited_at) < READ_MS {
+    if now.abs_diff(last) < READ_MS {
         return;
     }
     daemon.quota_read.store(now, Ordering::Relaxed);
@@ -741,15 +1126,31 @@ mod tests {
             paris(reset_at("Nov 8, 9:55am (Europe/Paris)", NOW).unwrap()),
             "2026-11-08 09:55"
         );
-        // Longer past, it is the next one.
+        // An hour past, an hour of the day is the next one.
         assert_eq!(
-            paris(reset_at("9:49am (Europe/Paris)", NOW).unwrap()),
-            "2026-11-09 09:49"
+            paris(reset_at("8:49am (Europe/Paris)", NOW).unwrap()),
+            "2026-11-09 08:49"
         );
+    }
+
+    #[test]
+    fn a_dated_reset_just_passed_is_never_next_year_s() {
+        for (when, that) in [
+            ("Nov 8, 8am (Europe/Paris)", "2026-11-08 08:00"),
+            ("Nov 3, 1pm (Europe/Paris)", "2026-11-03 13:00"),
+        ] {
+            assert_eq!(paris(reset_at(when, NOW).unwrap()), that);
+        }
+        // Said on the second of January.
+        let january = NOW + 55 * 86_400_000;
+        assert_eq!(paris(january), "2027-01-02 10:00");
         assert_eq!(
-            paris(reset_at("Nov 8, 9:49am (Europe/Paris)", NOW).unwrap()),
-            "2027-11-08 09:49"
+            paris(reset_at("Dec 31, 1pm (Europe/Paris)", january).unwrap()),
+            "2026-12-31 13:00"
         );
+        // Neither just passed nor soon: not read.
+        assert_eq!(reset_at("Oct 20, 1pm (Europe/Paris)", NOW), None);
+        assert_eq!(reset_at("Jan 2, 8am (Europe/Paris)", NOW), None);
     }
 
     #[test]
@@ -767,8 +1168,9 @@ mod tests {
             "2026-11-10 00:00"
         );
         // Past this year: next year's.
+        let december = NOW + 45 * 86_400_000;
         assert_eq!(
-            paris(reset_at("Jan 2, 8am (Europe/Paris)", NOW).unwrap()),
+            paris(reset_at("Jan 2, 8am (Europe/Paris)", december).unwrap()),
             "2027-01-02 08:00"
         );
     }
@@ -837,7 +1239,11 @@ mod tests {
             model,
             reset_at: None,
             since: NOW,
-            limited_at: NOW,
+            seq: 1,
+            windows: json!([]),
+            tries: 0,
+            try_at: None,
+            over_at: None,
         };
         let of = |text: &str, agent: &Agent| limit(model_of(text, agent));
 
@@ -848,6 +1254,13 @@ mod tests {
         // The agent's own word for its model, when it does not name it.
         let default = on(Some("default"));
         assert!(stops(&of("You've hit your Opus limit", &default), &default));
+
+        // Another model chosen during the turn is the next one's, not the one refused.
+        let mut leaving = opus.clone();
+        leaving.pending.model = Some("sonnet".into());
+        let left = of("You've hit your Opus limit", &leaving);
+        assert_eq!(left.model, "opus");
+        assert!(stops(&left, &opus) && !stops(&left, &leaving));
 
         let all = of("You've hit your weekly limit · /model opus", &opus);
         assert_eq!(all.model, "");

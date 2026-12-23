@@ -25,16 +25,31 @@ fn limit(message: &str) -> Value {
 }
 
 fn user() -> User {
+    user_with(json!([]))
+}
+
+/// The same, whose agents play `turns` too: a process reads its script as it starts.
+fn user_with(turns: Value) -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
-    user.fake_script(json!({"turns": [
+    let mut turns = turns.as_array().unwrap().clone();
+    let known = json!([
         {"when": "hello", "do": [
             limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
         {"when": "unreadable", "do": [limit("You've hit your limit · resets whenever")]},
         {"when": "rejected", "do": [limit("Request rejected by the provider")]},
         {"when": "quoting", "do": [
             {"say": "You've hit your limit · resets 3pm (Europe/Paris)"}]},
-    ]}));
+    ]);
+    turns.extend(known.as_array().unwrap().clone());
+    user.fake_script(json!({"turns": turns}));
     user
+}
+
+/// The step in which the provider's service fails, no limit in it.
+fn broken() -> Value {
+    json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+        {"sessionFailure": {"severity": "error", "category": "service",
+            "message": "API Error: connection refused"}}}}}})
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -55,7 +70,12 @@ fn started(user: &User, message: &str) -> String {
 
 /// Another session of the project that its account's limit stopped too.
 fn limited(user: &User) -> String {
-    let id = started(user, "hello");
+    limited_by(user, "hello")
+}
+
+/// The same, its first message `message`.
+fn limited_by(user: &User, message: &str) -> String {
+    let id = started(user, message);
     eventually("its limit", || quota(user, &id).is_object());
     id
 }
@@ -136,6 +156,24 @@ fn advance(user: &User, ms: u64) {
     user.call("test.advance", json!({"ms": ms})).unwrap();
 }
 
+/// The agent's MCP session, for the first one opened.
+fn mcp(user: &User) -> Mcp {
+    let (url, authorization) = server_of(user, 0);
+    Mcp::initialize(&url, &authorization)
+}
+
+/// Its agent asks to be woken in 20 minutes, which come.
+fn woken(user: &User, mcp: &Mcp, why: &str) {
+    let wake = mcp.call("wake", json!({"minutes": 20, "why": why}));
+    assert!(!wake.error, "{}", wake.text);
+    advance(user, 21 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+fn prompted_with(user: &User, text: &str) -> bool {
+    prompts(user).iter().any(|prompt| prompt.contains(text))
+}
+
 /// Moves the daemon's clock to the next `hour`:`minute` in Paris, far from every reset the fake
 /// agent says (1pm, 3pm), so that no test depends on the real time of day.
 fn move_clock_to(user: &User, hour: i8, minute: i8) {
@@ -186,20 +224,35 @@ fn a_spent_quota_is_recognised_and_its_reset_read_in_its_zone() {
 }
 
 #[test]
-fn a_reset_that_cannot_be_read_is_stored_unknown_and_resumes_nothing() {
-    let user = user();
+fn a_limit_with_no_known_reset_is_tried_by_one_session_later_and_later() {
+    let user = user_with(json!([{"when": RESUME, "times": 1, "do": [
+        limit("You've hit your limit · resets whenever")]}]));
     let id = session(&user, "unreadable");
-    resume_setting(&user, true);
-
+    let other = limited_by(&user, "unreadable");
     let wait = quota(&user, &id);
-    assert!(wait.is_object(), "limited: {wait}");
-    assert_eq!(wait["reset_at"], Value::Null);
+    assert_eq!(wait["reset_at"], Value::Null, "{wait}");
     assert_eq!(wait["resume"], false);
 
-    advance(&user, 8 * 24 * 60 * MINUTE);
+    advance(&user, 14 * MINUTE);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(resumes(&user), 0);
-    assert!(quota(&user, &id).is_object(), "still limited");
+    assert_eq!(resumes(&user), 0, "not at once");
+    advance(&user, 2 * MINUTE);
+    eventually("one tries", || resumes(&user) == 1);
+    eventually("it waits again", || quota(&user, &id).is_object());
+    advance(&user, 40 * MINUTE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(resumes(&user), 1, "an hour now, and one alone");
+    assert!(quota(&user, &other).is_object());
+
+    // The next one runs: it is over for both.
+    advance(&user, 21 * MINUTE);
+    eventually("it tries again", || resumes(&user) >= 2);
+    advance(&user, 31_000);
+    eventually("the other goes on", || resumes(&user) == 3);
+    eventually("neither waits", || {
+        quota(&user, &id).is_null() && quota(&user, &other).is_null()
+    });
+    assert_eq!(told(&user).len(), 1, "told once, not at each try");
 }
 
 #[test]
@@ -216,20 +269,29 @@ fn an_agent_quoting_the_limit_message_does_not_wait_for_a_reset() {
 }
 
 #[test]
-fn a_rejected_rate_limit_without_a_known_sentence_waits_with_an_unknown_reset() {
+fn a_passing_refusal_holds_its_session_alone_a_few_minutes() {
     let user = user();
     let id = session(&user, "rejected");
-    resume_setting(&user, true);
 
     let wait = quota(&user, &id);
-
-    assert!(wait.is_object(), "limited: {wait}");
+    assert!(wait.is_object(), "it waits: {wait}");
     assert_eq!(wait["reset_at"], Value::Null);
-    assert_eq!(wait["resume"], false);
-    advance(&user, 8 * 24 * 60 * MINUTE);
     std::thread::sleep(Duration::from_millis(300));
+    assert!(told(&user).is_empty(), "no limit of the account's");
+    // Another agent of the account is not held.
+    let launched = mcp(&user).call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "Write the export."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    eventually("the child runs", || {
+        prompted_with(&user, "Write the export.")
+    });
     assert_eq!(resumes(&user), 0);
-    assert!(quota(&user, &id).is_object(), "still limited");
+
+    advance(&user, 4 * MINUTE);
+    eventually("it tries again", || resumes(&user) == 1);
+    eventually("it waits no more", || quota(&user, &id).is_null());
 }
 
 #[test]
@@ -640,9 +702,6 @@ fn a_limit_lifted_early_resumes_every_session_of_the_account() {
 fn a_limit_with_no_known_reset_is_lifted_by_a_session_that_runs() {
     let user = user();
     let id = session(&user, "unreadable");
-    advance(&user, 8 * 24 * 60 * MINUTE);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(resumes(&user), 0, "nothing by itself");
 
     started(&user, "work");
 
@@ -680,4 +739,150 @@ fn sessions_resume_a_few_at_a_time() {
 
     advance(&user, 31_000);
     eventually("the others", || resumes(&user) == 5);
+}
+
+#[test]
+fn a_dated_reset_just_passed_is_tried_again_soon() {
+    let user = user();
+    session(&user, "work");
+    advance(&user, (5 * 60 + 13) * MINUTE);
+    let today = Timestamp::from_millisecond(now(&user) as i64)
+        .unwrap()
+        .to_zoned(TimeZone::get("Europe/Paris").unwrap());
+    let words = today.strftime("%b %-d, 1pm (Europe/Paris)");
+    user.fake_script(json!({"turns": [{"when": "dated", "do": [
+        limit(&format!("You've hit your weekly limit · resets {words}"))]}]}));
+
+    let id = limited_by(&user, "dated");
+
+    // Never next year's.
+    assert_eq!(quota(&user, &id)["reset_at"], Value::Null);
+    advance(&user, 6 * MINUTE);
+    eventually("it tries again", || resumes(&user) == 1);
+    eventually("it waits no more", || quota(&user, &id).is_null());
+}
+
+#[test]
+fn a_refusal_just_after_the_reset_is_the_same_limit_tried_later() {
+    let user = user_with(json!([{"when": RESUME, "times": 1, "do": [
+        limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]}]));
+    let id = session(&user, "hello");
+
+    past_the_reset(&user, &id);
+    eventually("the resume", || resumes(&user) == 1);
+    eventually("it is refused still", || quota(&user, &id).is_object());
+    assert_eq!(quota(&user, &id)["reset_at"], Value::Null, "not tomorrow's");
+
+    advance(&user, 11 * MINUTE);
+    eventually("it tries again", || resumes(&user) == 2);
+    eventually("it is over", || {
+        let rows = told(&user);
+        rows.len() == 1 && rows[0]["resolved"] == true
+    });
+}
+
+#[test]
+fn what_was_only_held_goes_at_the_reset_with_the_setting_off() {
+    let user = user();
+    let id = session(&user, "hello");
+    resume_setting(&user, false);
+    let launched = mcp(&user).call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "Write the export."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!prompted_with(&user, "Write the export."));
+
+    past_the_reset(&user, &id);
+
+    eventually("the child starts", || {
+        prompted_with(&user, "Write the export.")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(resumes(&user), 0, "the one stopped does not go on");
+}
+
+#[test]
+fn the_user_s_no_holds_for_its_tree_and_across_a_restart() {
+    let user = user();
+    let id = session(&user, "hello");
+    let mcp = mcp(&user);
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "Write the export."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    woken(&user, &mcp, "look at the export");
+    user.call("agent.quota_resume", json!({"agent": id, "resume": false}))
+        .unwrap();
+
+    past_the_reset(&user, &id);
+    eventually("the wait ends", || quota(&user, &id).is_null());
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(
+        prompts(&user).len(),
+        1,
+        "nothing starts: {:?}",
+        prompts(&user)
+    );
+
+    // Their word starts it, with what waited, and its tree goes on with it.
+    user.call("agent.send", json!({"agent": id, "message": "go on"}))
+        .unwrap();
+    eventually("the session goes", || {
+        prompted_with(&user, "look at the export")
+    });
+    eventually("its child too", || {
+        prompted_with(&user, "Write the export.")
+    });
+}
+
+#[test]
+fn one_that_resumes_and_fails_on_the_network_waits_on() {
+    let user = user_with(json!([{"when": RESUME, "times": 1, "do": [broken()]}]));
+    let id = session(&user, "hello");
+
+    past_the_reset(&user, &id);
+    eventually("the resume", || resumes(&user) == 1);
+    eventually("it waits on", || quota(&user, &id).is_object());
+
+    advance(&user, 4 * MINUTE);
+    eventually("it tries again", || resumes(&user) == 2);
+    eventually("it waits no more", || quota(&user, &id).is_null());
+}
+
+#[test]
+fn a_turn_already_running_that_is_answered_lifts_the_limit() {
+    let user = user();
+    let call = |id: &str, update: &str, status: &str| {
+        json!({"update": {"sessionUpdate": update, "toolCallId": id, "title": "read",
+            "kind": "other", "status": status}})
+    };
+    user.fake_script(json!({"turns": [
+        {"when": "long", "do": [
+            {"hold": "before"},
+            call("c1", "tool_call", "in_progress"),
+            {"hold": "result"},
+            call("c1", "tool_call_update", "completed"),
+            call("c2", "tool_call", "in_progress"),
+            {"hold": "end"}]},
+        {"when": "hello", "do": [
+            limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+    ]}));
+    session(&user, "work");
+    started(&user, "long");
+    eventually("the long turn", || prompted_with(&user, "long"));
+    let id = limited(&user);
+
+    // What it still said of its request of before proves nothing.
+    std::fs::write(user.path("fake/before"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(quota(&user, &id).is_object());
+
+    std::fs::write(user.path("fake/result"), "").unwrap();
+    eventually("it goes on", || resumes(&user) == 1);
+    std::fs::write(user.path("fake/end"), "").unwrap();
 }

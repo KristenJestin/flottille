@@ -498,6 +498,18 @@ pub fn reset_said(at: u64, now: u64) -> Option<String> {
     reset_said_in(at, now, &jiff::tz::TimeZone::system())
 }
 
+/// What parts the title of a usage limit's notification from when it resets.
+pub const IT_RESETS: &str = ", it resets ";
+
+/// The title of a usage limit's notification, `title`, its reset `at` said in this machine's local
+/// time: another machine's may be in another zone.
+pub fn reset_retold(title: &str, at: u64, now: u64) -> String {
+    match (title.split_once(IT_RESETS), reset_said(at, now)) {
+        (Some((limit, _)), Some(when)) => format!("{limit}{IT_RESETS}{when}"),
+        _ => title.to_owned(),
+    }
+}
+
 fn reset_said_in(at: u64, now: u64, zone: &jiff::tz::TimeZone) -> Option<String> {
     let local = |ms: u64| {
         let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
@@ -581,6 +593,21 @@ mod tests {
             Some("Weekly limit: 11% used, resets at 10:00")
         );
         assert_eq!(said(serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn a_reset_told_by_another_machine_is_said_in_the_user_s_time() {
+        let now = 1_797_930_000_000;
+        let at = now + 4 * 86_400_000;
+        let told = "Claude's usage limit is reached, it resets on 1 Jan 2020, 05:00";
+        assert_eq!(
+            reset_retold(told, at, now),
+            format!(
+                "Claude's usage limit is reached, it resets {}",
+                reset_said(at, now).unwrap()
+            )
+        );
+        assert_eq!(reset_retold("Failed", at, now), "Failed");
     }
 
     #[test]

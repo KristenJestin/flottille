@@ -100,3 +100,34 @@ fn a_session_on_another_machine_without_that_account_signed_in_says_so() {
     );
     assert!(folders(&server).is_empty(), "{:?}", folders(&server));
 }
+
+#[test]
+fn a_session_on_another_machine_waits_for_its_limit_and_resumes_there() {
+    let server_user = server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (_hub, pc, server) = pc_and_server(server_user, Some(""));
+    server
+        .user
+        .fake_script(json!({"turns": [{"when": "Work.", "do": [
+        {"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+            {"sessionFailure": {"severity": "error", "category": "limit",
+                "message": "You've hit your weekly limit · resets soon"}}}}}}]}]}));
+    account(&server.user, "Work 1");
+    let id = launched_on_server(&pc, &server)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("it waits there", || server.agent(&id)["quota"].is_object());
+
+    server
+        .user
+        .call("test.advance", json!({"ms": 16 * 60_000}))
+        .unwrap();
+
+    eventually("it resumes there", || {
+        server
+            .prompts()
+            .iter()
+            .any(|prompt| prompt.contains("Your quota has reset"))
+    });
+    eventually("it waits no more", || server.agent(&id)["quota"].is_null());
+}

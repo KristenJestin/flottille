@@ -436,3 +436,36 @@ fn codex_s_limits_are_read_again_while_something_waits() {
             .any(|turn| turn.to_string().contains("Your quota has reset"))
     });
 }
+
+#[test]
+fn a_codex_limit_its_windows_do_not_show_is_not_tried_at_each_reading() {
+    let (user, _) = with_codex(User::with_fake_codex().with_env("FLOTTILLE_TEST_CLOCK", "1"));
+    let limits = json!({"limitId": "codex", "primary": window(20, 300, seconds_ahead(4 * 3600)),
+        "secondary": window(30, 10_080, seconds_ahead(5 * 86_400))});
+    let refused = json!({"message": "You've hit your usage limit.",
+        "codexErrorInfo": "usageLimitExceeded"});
+    user.codex_script(json!({"limits": limits, "turns": [
+        {"when": "hello", "do": [], "error": refused},
+        {"when": "Your quota has reset", "do": [], "error": refused}]}));
+    let id = run(&user, "hello").0;
+    eventually("the limit", || agent(&user, &id)["quota"].is_object());
+    assert_eq!(agent(&user, &id)["quota"]["reset_at"], Value::Null);
+    let tries = || {
+        sent(&user, "turn/start")
+            .iter()
+            .filter(|turn| turn.to_string().contains("Your quota has reset"))
+            .count()
+    };
+
+    for quarter in 1..=3 {
+        user.call("test.advance", json!({"ms": 16 * 60_000}))
+            .unwrap();
+        eventually("the one try", || tries() == 1);
+        eventually("it waits", || agent(&user, &id)["quota"].is_object());
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert_eq!(tries(), 1, "quarter {quarter}: it is read again, not tried");
+    }
+    let rows = user.call("notifications.list", json!({})).unwrap()["notifications"].clone();
+    let told = rows.as_array().unwrap().iter();
+    assert_eq!(told.filter(|row| row["kind"] == "usage_limit").count(), 1);
+}

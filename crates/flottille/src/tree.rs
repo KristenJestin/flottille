@@ -3711,14 +3711,10 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         let parent = agent
             .parent_here()
             .and_then(|parent| daemon.read(|store| store.agent(parent)).ok().flatten());
-        if !parent.is_some_and(|parent| crate::quota::limited(daemon, &parent)) {
-            tell_parent(
-                daemon,
-                &agent,
-                "child-idle",
-                &crate::quota::told(daemon, &agent),
-                approval::BETWEEN_TURNS,
-            );
+        if !parent.is_some_and(|parent| crate::quota::limited(daemon, &parent))
+            && let Some(told) = crate::quota::told(daemon, &agent)
+        {
+            tell_parent(daemon, &agent, "child-idle", &told, approval::BETWEEN_TURNS);
         }
         return;
     }

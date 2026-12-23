@@ -696,17 +696,22 @@ When an agent's quota runs out, its provider ends the turn with words of its own
 finished its work. Flottille tells them apart by what the provider reports, never by what the agent
 says: at the end of each turn, the limits its provider reported during it
 (`agent.provider_limit`) go through that provider's recogniser (another provider's wording is one
-more recogniser). **The limit is the account's**, kept once for all its sessions (`quota_limits`,
+more recogniser). A refusal is the account's limit when its words are a usage limit's, when it says a
+reset or when one of the account's windows is full; any other passes (a rate limit), and holds that
+one session alone: 3 minutes, then twice as long each time, an hour at most. **The limit is the
+account's**, kept once for all its sessions (`quota_limits`,
 said by `provider.limited` and `provider.limit_over`): of the provider, its account
 (`docs/agents.md`, "Accounts") and, when the provider names one ("your Opus limit"), of the
 sessions on that model alone.
 
 **Its reset is a date**: read from the words after `resets` (Claude), the next occurrence of that
 time of day, on that date when they give one, in the zone they name in brackets, the machine's when
-they name none, or the one passed up to ten minutes ago when the provider's clock is late (it is
-then tried again five minutes later); else, from the windows the account last said, the last reset
-of those that are full (Codex, whose words are not read); unknown when neither says it. It is said
-in the machine's zone, its whole date when it is not today (`on 27 Dec 2026, 13:00`).
+they name none; else, from the windows the account last said, the last reset of those that are full
+(Codex, whose words are not read). One that passed (an hour of the day by less than an hour, a date
+by less than a week) is that one, and not known any more: a provider refuses a while after the reset
+it says. One more than 35 days ahead was not read right, and is unknown. It is said in the user's
+zone, its whole date when it is not today (`on 27 Dec 2026, 13:00`): a notification of another
+machine names it, and says the hour of where it rings.
 
 **Every agent of the account waits on it**, sessions, bots and children: the one whose turn it
 stopped, at once; another as soon as something would wake it (a report, a check that ended, a
@@ -715,25 +720,34 @@ message of a bot or of a session, its first message when an agent or a routine s
 not told how its children are. **The user's own message is tried at once**, with all that waits: the
 limit may have been lifted. The waits are stored (`quota_waits`), so a restart keeps them, and a
 root's is said by `agent.quota` and in `agent.list`, `agent.tree` and `agent.show` (`quota`:
-`reset_at`, `resume`). A child stopped is told to its parent, unless the limit is its parent's too.
+`reset_at`, `resume`). A child stopped is told to its parent, once, unless the limit is its parent's too.
 One notification tells the limit (`usage_limit`, which rings as a failure does), not one a session,
-resolved when it is over. A session that waits for a known reset is not inactive (§5.7).
+nor one a try, resolved when it is over; said again within the hour with no session run since, it is
+the same one. A session that waits is not inactive (§5.7).
 
 The limit is over at its reset plus a minute; or before, when a session of the account runs (a tool
-called or a turn ended well, in a turn started since), when the windows of the account are read again
-with none full, or when the user signs in again. While something waits, Codex's are read again every
-15 minutes, with no turn and nothing of the quota; Claude Code says them during a turn only. A
-limit with no known reset ends in these ways alone: nothing is tried by itself.
+called or a turn ended well, in a turn started since, or gone on from a tool's result given since),
+when the windows of the account are read again with none full and one that was full or whose share
+went down (a limit they never showed is not lifted by them), or when the user signs in again; an
+account removed takes its limit with it. While something waits, Codex's are read again every 15
+minutes, with no turn and nothing of the quota; Claude Code says them during a turn only.
+
+**No hold is without an end.** With no known reset, one session, the first stopped of those that may
+go on, tries by itself, after 15 minutes, then every hour (after 5 minutes, then twice as long each
+time, for a reset just passed): it lifts the limit for all if it runs.
 
 **What waits then goes, by default**: the bots first, three at once, the next ones 30 seconds later,
 so that a limit that still holds stops only the first. An agent whose turn was stopped is delivered
 one message, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never
 the user's), with all that was queued, in one turn; another is woken with what was queued. The sweep
 does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
-soon as it can. A wait is taken in one write, so each goes once. "Resume when the quota resets",
+soon as it can. A wait is taken in one write, so each goes once; one whose turn fails before the
+provider answers (the network) waits on, as a passing refusal does. "Resume when the quota resets",
 `resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
-it off, and the session's own choice wins over it (`agent.quota_resume`, for its tree): its wait
-then ends with the limit and nothing is sent; what came meanwhile is read with what wakes it next. A
+it off, for the sessions the limit stopped: one that only held what came is woken by it all the same.
+The session's own choice wins over it (`agent.quota_resume`, for its tree). One not resumed is sent
+nothing when the limit is over, nor started by what came meanwhile, even at Flottille's next start: it
+reads it with what comes next, or when the user writes to it, which lets its tree go on too. A
 wait also ends with a message of the user's, a turn that ran without the limit, and the end of the
 agent. Each machine keeps the limits of the accounts it runs on, by the same code.
 

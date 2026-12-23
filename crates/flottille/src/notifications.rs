@@ -157,6 +157,10 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             {
                 said["words"] = request.words().into();
             }
+            // The hour in its title is this machine's: a client says it in its user's zone.
+            if row.kind == "usage_limit" {
+                said["resets_at"] = crate::quota::reset_told(daemon, row.id).into();
+            }
             let bot = row.session.as_ref().and_then(|id| bots.get(id));
             let (offers, whole) = crate::rings::offered(daemon, row, bot.map(String::as_str));
             said["offers"] = json!(offers);
@@ -441,13 +445,8 @@ fn session_at(daemon: &Daemon, root: String) -> (Option<String>, Option<String>,
 /// What the row of an account's usage limit is about: the limit, since it was first said.
 fn usage_limit_source(data: &Value) -> String {
     let of = |key: &str| data[key].as_str().unwrap_or_default();
-    format!(
-        "usage-limit:{}:{}:{}:{}",
-        of("provider"),
-        of("account"),
-        of("model"),
-        data["since"]
-    )
+    let since = data["since"].as_u64().unwrap_or_default();
+    crate::quota::source(of("provider"), of("account"), of("model"), since)
 }
 
 /// Keeps one row: its number when it is new.

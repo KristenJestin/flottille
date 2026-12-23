@@ -426,7 +426,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 })?;
             }
             user_wrote(daemon, &agent.id);
-            crate::quota::user_wrote(daemon, &agent.id);
             Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
         }
         "agent.answer" => answer(daemon, serde_json::from_value(params)?),
@@ -2038,6 +2037,7 @@ fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
 /// owes the session, once they are stored.
 pub(crate) fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
     crate::subscriptions::user_wrote(daemon, id);
+    crate::quota::user_wrote(daemon, id);
     wake_the_signed_out(daemon, id);
     crate::incidents::user_wrote(daemon, id);
 }

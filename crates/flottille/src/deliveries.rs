@@ -468,7 +468,7 @@ const RING_NOBODY: [&str; 7] = [
 pub const RESUMED: &str = "resumed-";
 
 /// Whether the delivery `id` of `kind` is one queued without a ring, which wakes nobody.
-fn rings_nobody(kind: &str, id: &str) -> bool {
+pub(crate) fn rings_nobody(kind: &str, id: &str) -> bool {
     RING_NOBODY.contains(&kind) || id.starts_with(RESUMED)
 }
 

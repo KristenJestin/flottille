@@ -143,7 +143,7 @@ one row of kind `usage_limit` of the first and resolves it with the second.
 | `since` | When it was first said, ms: the same in both events. |
 | `reset_at` | `provider.limited`: when it resets, ms; `null` when it is not known. |
 | `title`, `says` | `provider.limited`: what the notification says. |
-| `why` | `provider.limit_over`: `the quota reset`, `a session ran`, `its limits were read again` or `signed in again`. |
+| `why` | `provider.limit_over`: `the quota reset`, `a session ran`, `its limits were read again`, `signed in again` or `the account was removed`. |
 
 ### `provider.checking`
 
@@ -1261,7 +1261,7 @@ An agent's wait for its account's usage limit began, changed or ended (`docs/des
 | `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when it is not known. |
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
-| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` or `the quota reset`. |
+| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused) or `the quota reset`. |
 
 #### `agent.compaction_failed`
 
