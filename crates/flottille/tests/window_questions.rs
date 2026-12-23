@@ -2887,6 +2887,140 @@ fn a_new_question_card_arrives_unfolded(cx: &mut TestAppContext) {
     );
 }
 
+/// The keys of the folded questions the daemon keeps for the window.
+fn folds_kept(user: &User) -> Vec<String> {
+    let state = user.call("window.get", json!({})).unwrap()["state"].clone();
+    let keys = state.as_object().unwrap().keys();
+    keys.filter(|key| key.starts_with("ask-folded:"))
+        .cloned()
+        .collect()
+}
+
+/// Opens the session `id` from its row, once its page shows the card of `ask`.
+fn open_again(
+    shell: &Entity<Shell>,
+    id: &str,
+    ask: u64,
+    cx: &mut VisualTestContext,
+) -> Entity<SessionPage> {
+    cx.update(|window, cx| window.click(session_id(id), cx));
+    until(shell, cx, "this page again, its card", |cx| {
+        let page = session_page(shell, cx);
+        page.read_with(cx, |p, _| p.id() == id)
+            && !questions(&page, cx).is_empty()
+            && has(format!("ask-{ask}-question-text"), cx)
+    });
+    settle(cx);
+    session_page(shell, cx)
+}
+
+#[gpui_kit::test]
+fn a_folded_question_is_folded_when_its_page_is_opened_again(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "full", "ask two");
+    // Two others: the window holds the last two pages it showed, this one is made again after them.
+    let others = [(); 2].map(|()| {
+        let started = user.call("agent.run", json!({"project": "app", "message": "hello"}));
+        let id = started.unwrap()["agent"]["id"].as_str().unwrap().to_owned();
+        eventually("its turn", || state_of(&user, &id) == "idle");
+        id
+    });
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    let card = docked_card(&shell, &page, cx);
+    settle(cx);
+    let ask = card.read_with(cx, |card, _| card.seq());
+    click(format!("ask-{ask}-question-0-option-1"), cx);
+    settle(cx);
+    let fold = format!("ask-{ask}-question-fold");
+    for folded in [true, false] {
+        click(fold.clone(), cx);
+        settle(cx);
+        let left = session_page(&shell, cx);
+        for other in &others {
+            cx.update(|window, cx| window.click(session_id(other), cx));
+            until(&shell, cx, "the other page", |cx| {
+                session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
+            });
+            settle(cx);
+        }
+        let page = open_again(&shell, &id, ask, cx);
+        assert_ne!(page, left, "a page made again");
+        let says = match folded {
+            true => "Unfold the question",
+            false => "Fold the question",
+        };
+        assert_eq!(fold_label(ask, cx).as_deref(), Some(says), "as left");
+        let card = docked_card(&shell, &page, cx);
+        let answers = card.read_with(cx, |card, cx| card.answers(cx));
+        assert_eq!(answers[0].choices, ["SQLite"], "what was chosen is kept");
+    }
+}
+
+#[gpui_kit::test]
+fn a_folded_question_is_folded_after_the_window_starts_again(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let user = user();
+    let id = session(&user, "full", "ask twice");
+    let (shell, page, cx) = open_session(&user, &id, first);
+    let ask = docked_card(&shell, &page, cx).read_with(cx, |card, _| card.seq());
+    settle(cx);
+    click(format!("ask-{ask}-question-fold"), cx);
+    settle(cx);
+    eventually("the fold kept", || {
+        folds_kept(&user) == [format!("ask-folded:{id}:{ask}")]
+    });
+
+    let (shell, page, cx) = open_session(&user, &id, second);
+    let card = docked_card(&shell, &page, cx);
+    settle(cx);
+    assert_eq!(fold_label(ask, cx).as_deref(), Some("Unfold the question"));
+    assert!(!in_card(&card, cx), "it takes no focus");
+
+    // Answered, it is forgotten.
+    let at = questions(&page, cx)[0].0;
+    answer(&shell, &page, at, "Drop it.", cx);
+    release(&user);
+    until(&shell, cx, "the fold forgotten", |_| {
+        folds_kept(&user).is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_question_comes_unfolded_beside_a_folded_one(cx: &mut TestAppContext) {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "ask in two steps", "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {"question": QUESTION}}},
+            {"hold": "second"},
+            {"mcp": {"tool": "ask_user", "arguments": {"question": SECOND}}},
+            {"hold": "release"}]}
+    ]}));
+    let id = session(&user, "full", "ask in two steps");
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    let first = docked_card(&shell, &page, cx);
+    settle(cx);
+    let ask = first.read_with(cx, |card, _| card.seq());
+    click(format!("ask-{ask}-question-fold"), cx);
+    settle(cx);
+
+    std::fs::write(user.path("fake/second"), "").unwrap();
+    until(&shell, cx, "the second question beside it", |cx| {
+        page.read_with(cx, |page, cx| page.ask_dock().read(cx).cards().len() == 2)
+    });
+    settle(cx);
+    let folds = page.read_with(cx, |page, cx| {
+        let cards = page.ask_dock().read(cx).cards().to_vec();
+        let folds = cards.iter().map(|card| card.read(cx).is_folded());
+        folds.collect::<Vec<_>>()
+    });
+    assert_eq!(folds, [true, false], "the first folded, the new one not");
+    assert_eq!(fold_label(ask, cx).as_deref(), Some("Unfold the question"));
+    assert_eq!(label("ask-dock-count", cx).as_deref(), Some("1 of 2 asks"));
+    release(&user);
+}
+
 #[gpui_kit::test]
 fn the_line_in_the_conversation_unfolds_a_folded_question_card(cx: &mut TestAppContext) {
     let user = user();

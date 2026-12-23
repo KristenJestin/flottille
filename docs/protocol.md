@@ -1732,7 +1732,10 @@ pictures decoded and written off the runtime's threads.
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`): whether that section of the rail
-  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. Beside
+  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. A key per question whose
+  card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
+  agent that asks: there only while the question waits and is folded (`docs/design.md` §10, the
+  dock), forgotten with its agent. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an

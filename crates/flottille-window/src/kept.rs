@@ -3,7 +3,7 @@
 //! sidebar has folded. They are the user's own: a draft is never logged, never in an event, never
 //! given to an agent, and drawn nowhere but in its composer.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use gpui_kit::{Context, Task, WeakEntity};
@@ -277,6 +277,9 @@ pub struct Folds {
     /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name
     /// (#2251). Read from keys of their own too (`rail-section:<bot>:<section>`).
     pub sections: HashMap<(String, String), bool>,
+    /// The questions whose card the user folded, by the agent that asks and the ask's number
+    /// (#2329). Read from keys of their own too (`ask-folded:<agent>:<ask>`).
+    pub asks: HashSet<(String, u64)>,
 }
 
 /// The key of the window's state that keeps the rail of the bot `bot` (#2124): one per bot, so
@@ -302,6 +305,18 @@ pub fn section_of(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("rail-section:")?
         .rsplit_once(':')
         .filter(|(bot, section)| !bot.is_empty() && !section.is_empty())
+}
+
+/// The key of the window's state that keeps that the card of the ask `ask` of `agent` is folded
+/// (#2329): one per ask, there only while it is, so that two windows never erase each other's.
+pub fn ask_key(agent: &str, ask: u64) -> String {
+    format!("ask-folded:{agent}:{ask}")
+}
+
+/// The agent and the ask `key` keeps, when it is such a key.
+pub fn ask_of(key: &str) -> Option<(&str, u64)> {
+    let (agent, ask) = key.strip_prefix("ask-folded:")?.rsplit_once(':')?;
+    Some((agent, ask.parse().ok()?)).filter(|(agent, _)| !agent.is_empty())
 }
 
 /// What the state keeps a project of a machine's section under.
@@ -342,6 +357,14 @@ impl Folds {
                     let (bot, section) = section_of(key)?;
                     Some(((bot.to_owned(), section.to_owned()), open.as_bool()?))
                 })
+                .collect(),
+            asks: state
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, folded)| **folded == json!(true))
+                .filter_map(|(key, _)| ask_of(key))
+                .map(|(agent, ask)| (agent.to_owned(), ask))
                 .collect(),
             starts: state["sidebar"]["starts"]
                 .as_object()
@@ -407,5 +430,17 @@ mod tests {
         assert_eq!(rail_bot(&key), None);
         assert_eq!(section_of("rail:bot-1"), None);
         assert!(folds.to_json().get("sections").is_none());
+    }
+
+    #[test]
+    fn a_folded_question_is_kept_under_a_key_of_its_own() {
+        let key = ask_key("0a1b", 42);
+        let folds = Folds::of(&json!({"rail:bot-1": true, key.clone(): true,
+            "ask-folded:0a1b:43": false, "ask-folded:0a1b:x": true}));
+        assert_eq!(folds.asks, HashSet::from([("0a1b".to_owned(), 42)]));
+        // Neither key is read as the other: an older window ignores this one.
+        assert_eq!((rail_bot(&key), section_of(&key)), (None, None));
+        assert_eq!(ask_of("rail-section:bot-1:tasks"), None);
+        assert!(folds.to_json().get("asks").is_none());
     }
 }
