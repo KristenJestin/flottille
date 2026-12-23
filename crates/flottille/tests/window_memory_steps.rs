@@ -413,8 +413,12 @@ fn the_digest_is_one_folded_line_that_unfolds_to_what_the_agent_was_given(cx: &m
         &shell,
         cx,
         &format!("row-{at}-notice-text"),
-        "Releases go out on Thursdays",
+        "- Releases go out on Thursdays · memo · ",
     );
+    // A list without the sentences written for the model, and no link of a bot's.
+    let said = label(cx, &format!("row-{at}-notice-text")).unwrap();
+    assert!(!said.contains("From Flottille's memory"), "{said}");
+    assert!(!present(cx, &format!("row-{at}-notice-memory")));
 }
 
 #[gpui_kit::test]

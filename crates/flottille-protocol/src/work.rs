@@ -12,13 +12,13 @@ pub const REPLACED: &str = "replaced";
 pub const COMPACTED: &str = "compacted";
 /// The line of a compaction that failed.
 pub const COMPACTION_FAILED: &str = "compaction failed";
-/// The digest of what the bot remembers, beside its first message.
+/// The digest of the memory the bot was given: its context, which is its work.
 pub const MEMORY: &str = "memory";
 /// The line of an exchange between two bots.
 pub const TALK: &str = "bots";
 
 /// The lines that stay in sight: Flottille's own, never what woke the bot.
-const KEPT: [&str; 10] = [
+const KEPT: [&str; 9] = [
     "failed",
     "ended",
     "resumed",
@@ -27,7 +27,6 @@ const KEPT: [&str; 10] = [
     COMPACTION_FAILED,
     TASK,
     CREATED,
-    MEMORY,
     TALK,
 ];
 
@@ -97,6 +96,7 @@ mod tests {
             Row::Notice("woken by"),
             Row::Notice("routine"),
             Row::Notice("tell-reminder"),
+            Row::Notice(MEMORY),
         ] {
             assert!(is_work(row), "{row:?}");
         }
