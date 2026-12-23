@@ -1,9 +1,13 @@
 //! One window (`docs/cli.md`, `flottille window`): the first window holds a lock beside the
 //! daemon's, in the runtime folder, and listens on a socket there. A later `flottille window`
 //! finds the lock held, says "raise" on that socket and leaves; the first window brings itself
-//! to the front. `open <session>` on the same socket brings it forward on that session
-//! (`flottille open`, the default action of a desktop notification). The kernel lets the lock go when the window's process ends, however it ends, so
+//! to the front. `open <session>` on the same socket brings it forward on that session, and
+//! `open bot:<id>` on that bot's page (`flottille open`, the default action of a desktop
+//! notification). The kernel lets the lock go when the window's process ends, however it ends, so
 //! a window that died blocks nobody, and its socket file is replaced by the next.
+//!
+//! A window of before does not know a bot's page and says nothing of what it is asked: this one
+//! answers `ok` to `open bot:<id>`, and one that does not is asked to come to the front only.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -17,6 +21,10 @@ use flottille_core::paths::{Paths, ensure_private_dir};
 const RAISE: &str = "raise";
 /// What a command says to bring the window forward on a session, then the session's id.
 const OPEN: &str = "open";
+/// What stands before a bot's id after [`OPEN`], as the window names its page.
+const BOT: &str = "bot:";
+/// What the window answers once it took a bot's page.
+const OK: &str = "ok";
 /// What a peer says to the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -24,6 +32,19 @@ pub enum Ask {
     Raise,
     /// Come to the front on this session (its root agent's id).
     Open(String),
+    /// Come to the front on the page of this bot, whichever machine it runs on.
+    Bot(String),
+}
+
+/// What became of a request to show a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The open window shows it.
+    Shown,
+    /// The open window is one of before, which does not know the page: it only came to the front.
+    Raised,
+    /// No window is open.
+    NoWindow,
 }
 
 /// What is read of a peer: a line, and a little more.
@@ -120,11 +141,37 @@ impl Instance {
 /// Asks the open window to come to the front on `session`: whether a window took the request.
 /// Nothing is started: the caller does when none is open.
 pub fn open_session(paths: &Paths, session: &str) -> io::Result<bool> {
+    let Some(mut stream) = connect(paths)? else {
+        return Ok(false);
+    };
+    writeln!(stream, "{OPEN} {session}")?;
+    Ok(true)
+}
+
+/// Asks the open window to come to the front on the page of `bot`. A window of before drops the
+/// request with no answer: it is brought to the front, as it always was.
+pub fn open_bot(paths: &Paths, bot: &str) -> io::Result<Taken> {
+    let Some(mut stream) = connect(paths)? else {
+        return Ok(Taken::NoWindow);
+    };
+    writeln!(stream, "{OPEN} {BOT}{bot}")?;
+    // Peers are read one at a time: another may hold the window for a deadline first.
+    stream.set_read_timeout(Some(3 * DEADLINE))?;
+    let mut answer = [0u8; OK.len()];
+    if stream.read_exact(&mut answer).is_ok() && answer == *OK.as_bytes() {
+        return Ok(Taken::Shown);
+    }
+    let Some(mut stream) = connect(paths)? else {
+        return Ok(Taken::NoWindow);
+    };
+    writeln!(stream, "{RAISE}")?;
+    Ok(Taken::Raised)
+}
+
+/// The open window's socket; `None` when no window is open.
+fn connect(paths: &Paths) -> io::Result<Option<UnixStream>> {
     match UnixStream::connect(paths.window_socket()) {
-        Ok(mut stream) => {
-            writeln!(stream, "{OPEN} {session}")?;
-            Ok(true)
-        }
+        Ok(stream) => Ok(Some(stream)),
         // No socket, or the file of a window that closed.
         Err(error)
             if matches!(
@@ -132,13 +179,14 @@ pub fn open_session(paths: &Paths, session: &str) -> io::Result<bool> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            Ok(false)
+            Ok(None)
         }
         Err(error) => Err(error),
     }
 }
 
-/// What the peer says, if it is "raise" or "open" and a session, ending its line. It is read for
+/// What the peer says, if it is "raise", or "open" and a session or a bot, ending its line; a bot
+/// is answered, so that the peer knows this window shows it. It is read for
 /// a short while and a few bytes only: a local peer that says nothing, trickles bytes or never
 /// ends its line cannot hold the others back, nor make the window keep what it sends.
 fn asked(mut stream: UnixStream) -> Option<Ask> {
@@ -158,12 +206,24 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
     if line == RAISE {
         return Some(Ask::Raise);
     }
-    let session = line.strip_prefix(OPEN)?.strip_prefix(' ')?;
+    let page = line.strip_prefix(OPEN)?.strip_prefix(' ')?;
+    let (bot, id) = match page.strip_prefix(BOT) {
+        Some(id) => (true, id),
+        None => (false, page),
+    };
     // An agent's id: letters, digits and dashes, nothing a page's name could be bent with.
-    let plain = !session.is_empty()
-        && session.len() <= 64
-        && session
+    let plain = !id.is_empty()
+        && id.len() <= 64
+        && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    plain.then(|| Ask::Open(session.to_owned()))
+    if !plain {
+        return None;
+    }
+    if !bot {
+        return Some(Ask::Open(id.to_owned()));
+    }
+    // A peer that left is no reason not to show the page.
+    let _ = writeln!(stream, "{OK}");
+    Some(Ask::Bot(id.to_owned()))
 }

@@ -2537,8 +2537,8 @@ window is closed.
   its icon and its launcher entry those of `docs/releases.md`, "The launcher entry".
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
-  opens its session (`flottille open <agent>`: the open window comes forward on it, or the
-  window starts there). **Allow only on what is read whole**: what the user allows is what they
+  opens its session or its bot's page (`flottille open <id>`: the open window comes forward on
+  it, or the window starts there). **Allow only on what is read whole**: what the user allows is what they
   read, so Allow is offered, on the desktop and in the toast, only when the notification says the
   whole call and every reason the gate held it for, uncut: a run line, a read of a path or of a
   URL, with no other argument, one line of at most 120 characters, at most three reasons (the
@@ -2562,8 +2562,8 @@ window is closed.
   (`system_notifications.rs`), so that another platform's can sit beside it.
 
 The rest of the desktop is the command line only: `flottille status --json` (counts of agents
-running, waiting for the user, failed), `flottille watch` (events), `flottille open <agent>`
-(focus the window on it). Nothing of any desktop lives in this repository, but the generic XDG
+running, waiting for the user, failed), `flottille watch` (events), `flottille open <id>`
+(focus the window on a bot or a session). Nothing of any desktop lives in this repository, but the generic XDG
 entry that puts Flottille in an application launcher with its icon (`docs/releases.md`, "The
 launcher entry"), and the one window a second `flottille window` brings to the front.
 
