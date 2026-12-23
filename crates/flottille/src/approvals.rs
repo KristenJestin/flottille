@@ -843,9 +843,9 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
             Some((placed, arguments)) => (Arc::new(placed), arguments),
             None => (grant, request.arguments.clone()),
         };
+    let masks = mcp::Masks::read(&grant.place).await.ok()?;
     let states = actions::removal_states(daemon, &grant, &arguments).await?;
     let asked = request.digest.as_ref()?;
-    let masks = mcp::Masks::read(&grant.place).await.ok()?;
     // A state named before #2217 left out what is in no repository, which the card named, each
     // file on its own line: the same files are the same state.
     let before = || {
@@ -863,7 +863,7 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
     let card = actions::prepared(daemon, &grant, &request.tool, &arguments)
         .await
         .ok()?;
-    let card = card.masked_with(&mcp::Masks::read(&grant.place).await.ok()?);
+    let card = card.masked_with(&masks);
     Some((card.says, states.digest))
 }
 
@@ -884,14 +884,14 @@ fn does_otherwise(request: &Request, card: &actions::Card) -> bool {
 }
 
 /// Why a call allowed cannot be judged again.
-async fn why_of(outcome: Outcome, grant: &Grant) -> String {
+fn why_of(outcome: Outcome, masks: &mcp::Masks) -> String {
     let (Outcome::Refused(why)
     | Outcome::Invalid(why)
     | Outcome::Failed(why)
     | Outcome::Unknown(why)
     | Outcome::Held(why)
     | Outcome::Done(why)) = outcome;
-    mcp::masked_aside(&why, &grant.place).await
+    masks.text(&why)
 }
 
 /// A call as it is now, made as when it was asked (`mcp::played_through`).
@@ -917,6 +917,10 @@ async fn card_now(
     arguments: &Value,
     why: Option<&str>,
 ) -> Result<Now, String> {
+    // Read first: nothing waits between what is found here and what the caller does of it.
+    let masks = mcp::Masks::read(&grant.place)
+        .await
+        .map_err(|why| format!("{why}."))?;
     let (mut verdict, first) = mcp::judged_off(daemon, grant, tool, arguments).await;
     let mut scope = None;
     if let Some(why) = why {
@@ -929,11 +933,11 @@ async fn card_now(
         }
     }
     if let Verdict::Deny(why) = &verdict {
-        return Err(mcp::masked_aside(why, &grant.place).await);
+        return Err(masks.text(why));
     }
     let mut card = match actions::prepared(daemon, grant, tool, arguments).await {
         Ok(card) => card,
-        Err(refused) => return Err(why_of(refused, grant).await),
+        Err(refused) => return Err(why_of(refused, &masks)),
     };
     if tool == "forge" {
         // One the gate lets through was asked for its exception: its card is made as it was.
@@ -949,13 +953,9 @@ async fn card_now(
             _ => &mut lifted,
         };
         if let Err(refused) = actions::read_before(daemon, grant, arguments, ask, &mut card).await {
-            return Err(why_of(refused, grant).await);
+            return Err(why_of(refused, &masks));
         }
     }
-    // Read last, so that a secret written meanwhile is masked: a card unmasked is never shown.
-    let masks = mcp::Masks::read(&grant.place)
-        .await
-        .map_err(|why| format!("{why}."))?;
     Ok(Now {
         card: card.masked_with(&masks),
         verdict,
@@ -1152,14 +1152,18 @@ async fn performed(
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
     let about = actions::sets_about_for_all(tool, &arguments);
+    // As it is when the user allows it: its card names it alone, so nothing else tells that it was
+    // edited while what follows waits.
+    let task = crate::runs::task_named(daemon, &grant.place, tool, &arguments);
     let (card, verdict, first, scope, masks) = match about {
         // Its card says what the values were, which the user's device changed already.
         true => {
-            let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
-            match mcp::Masks::read(&grant.place).await {
-                Ok(masks) => (None, verdict, first, None, masks),
+            let masks = match mcp::Masks::read(&grant.place).await {
+                Ok(masks) => masks,
                 Err(why) => return not_executed(format!("{why}.")),
-            }
+            };
+            let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
+            (None, verdict, first, None, masks)
         }
         false => match card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await {
             Ok(now) => (Some(now.card), now.verdict, now.first, now.scope, now.masks),
@@ -1222,6 +1226,10 @@ async fn performed(
         let why = format!("{why}; it would now: {}", card.says.join("; "));
         return ask_again(daemon, number, tool, false, why).await;
     }
+    if task != crate::runs::task_named(daemon, &grant.place, tool, &arguments) {
+        let why = "the task it runs changed as the user allowed it".to_owned();
+        return ask_again(daemon, number, tool, true, why).await;
+    }
     if pin.is_some() && pin != request.digest {
         let why = "what it acts on changed since the user allowed it".to_owned();
         return ask_again(daemon, number, tool, true, why).await;
@@ -1235,7 +1243,9 @@ async fn performed(
     // The losses the user discards are the ones they read, up to the removal itself, and so is
     // the state they were read in: a workspace whose state was not read is kept.
     let discarding = match discard {
-        true => match actions::approved_losses(daemon, &grant, &arguments, &request.says).await {
+        true => match actions::approved_losses(daemon, &grant, &arguments, &request.says, &masks)
+            .await
+        {
             Ok(losses) => match &request.digest {
                 Some(digest) => Some((losses, digest.clone())),
                 None => {
@@ -1266,16 +1276,10 @@ async fn performed(
     } else {
         gate::Class::Judge
     };
-    let recording = arguments.clone();
-    let recorded = grant
-        .place
-        .aside(move |place| mcp::record_of(&recording, place));
-    let recorded = match recorded.await {
-        Ok(recorded) => recorded,
-        Err(why) => return not_executed(format!("{why}.")),
-    };
-    // The agent may have ended, or its workspace begun to go, while the call was judged again and
-    // its folder read.
+    let recorded = mcp::record_with(&arguments, &masks);
+    // The agent may have ended, or its workspace begun to go, while the call was judged again.
+    // Nothing waits from the comparison above to the call, which takes all it is to do before it
+    // waits for anything (`runs::request_of`).
     if let Err(why) = still_to_perform(daemon, request) {
         return not_executed(why);
     }

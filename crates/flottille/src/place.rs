@@ -553,13 +553,15 @@ mod tests {
     use super::*;
 
     /// The files whose requests read the user's folders off the runtime's thread
-    /// (`docs/reference/daemon.md`), each with the functions of it that read them: played aside
-    /// (`Place::aside`, `git::held::read_in`), or of an agent's own call, not off it yet (#2259).
+    /// (`docs/reference/daemon.md`), each with the functions of it that read them all the same:
+    /// played aside (`Place::aside`, `git::held::read_in`), of an agent's own call, not off it yet
+    /// (#2259), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
+    /// made by a function of another file they call is not seen, nor what waits after a decision.
     const OFF_THE_THREAD: [(&str, &str, &[&str]); 7] = [
         (
             "agents.rs",
             include_str!("agents.rs"),
-            &["create", "files_here"],
+            &["ready", "files_here", "start_time"],
         ),
         (
             "bots.rs",
@@ -573,7 +575,7 @@ mod tests {
             &[
                 "folder_secrets",
                 "not_runnable",
-                "request",
+                "request_of",
                 "restart",
                 "run_for_user",
                 "service_start",
@@ -581,23 +583,40 @@ mod tests {
             ],
         ),
         ("run_methods.rs", include_str!("run_methods.rs"), &[]),
-        ("services.rs", include_str!("services.rs"), &["reaches"]),
+        (
+            "services.rs",
+            include_str!("services.rs"),
+            &["load", "reaches", "rewrite"],
+        ),
         ("tasks.rs", include_str!("tasks.rs"), &[]),
     ];
 
+    /// Whether the line calls `masked` of `mcp`, by any path: not a method, nor another function
+    /// whose name ends so.
+    fn masks(line: &str) -> bool {
+        line.match_indices("masked(").any(|(at, _)| {
+            let before = &line[..at];
+            !before.ends_with(['_', '.']) && !before.ends_with("fn ")
+        })
+    }
+
     #[test]
     fn the_families_off_the_thread_read_no_folder_on_it() {
-        const READS: [&str; 10] = [
+        const READS: [&str; 14] = [
             ".secret_values()",
-            "mcp::masked(",
             "masked_whole(",
+            "masked_cut(",
+            "record_of(",
             ".is_dir()",
+            ".exists()",
+            "metadata(",
             "canonicalize(",
             ".resolve(",
             "base_for(",
             "project_files(",
             "of.at(",
             "read_dir(",
+            "read_to_string(",
         ];
         for (file, source, aside) in OFF_THE_THREAD {
             let mut function = "";
@@ -611,7 +630,8 @@ mod tests {
                     function = name;
                 }
                 assert!(
-                    !READS.iter().any(|read| line.contains(read)) || aside.contains(&function),
+                    !(masks(line) || READS.iter().any(|read| line.contains(read)))
+                        || aside.contains(&function),
                     "{file}: `{function}` reads a folder of the user's, which may never answer: \
                      play it aside (`Place::aside`), check again what it found, then name it \
                      here:\n{line}"

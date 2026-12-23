@@ -2154,7 +2154,8 @@ impl Masks {
     }
 
     /// Read off the runtime's thread: an error when the place's folder does not answer, and
-    /// nothing is said unmasked then.
+    /// nothing is said unmasked then. Read before what it masks is decided: nothing waits between
+    /// a decision and what it lets through.
     pub async fn read(place: &Place) -> Result<Masks, String> {
         place.aside(Masks::of).await
     }
@@ -5526,16 +5527,21 @@ async fn performed_once(
 /// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
 /// would leave a part too short to be known as one.
 pub fn record_of(args: &Value, place: &Place) -> Value {
-    recorded_within(args, place, ARGUMENT_CHARS)
+    record_with(args, &Masks::of(place))
+}
+
+/// `record_of`, what masks it read already.
+pub fn record_with(args: &Value, masks: &Masks) -> Value {
+    recorded_within(args, masks, ARGUMENT_CHARS)
 }
 
 /// The arguments whole, every text masked: what a request keeps, for the user to read before
 /// they decide (`approval.show`).
 pub fn masked_whole(args: &Value, place: &Place) -> Value {
-    recorded_within(args, place, usize::MAX)
+    recorded_within(args, &Masks::of(place), usize::MAX)
 }
 
-fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
+fn recorded_within(args: &Value, masks: &Masks, chars: usize) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
             Value::String(text) => Value::String(mask(text)),
@@ -5548,8 +5554,8 @@ fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
             other => other.clone(),
         }
     }
-    let env = std::env::vars_os().collect();
-    let mut values = place.secret_values();
+    let Masks { env, values } = masks;
+    let mut values = values.clone();
     // A secured variable of a pipeline's run is the agent's own secret.
     values.extend(
         args["variables"]
@@ -5563,7 +5569,7 @@ fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
             .map(str::to_owned),
     );
     let mut recorded = walk(args, &|text| {
-        cut(&secrets::mask_also(text, &env, &values), chars)
+        cut(&secrets::mask_also(text, env, &values), chars)
     });
     // However short it is.
     let variables = recorded.get_mut("variables").and_then(Value::as_array_mut);

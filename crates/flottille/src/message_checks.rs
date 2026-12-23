@@ -348,7 +348,8 @@ pub async fn push(
             .await
             .map_err(unknown)?;
         let message = object.split_once("\n\n").map_or("", |(_, message)| message);
-        let subject = crate::mcp::masked(message.lines().next().unwrap_or_default(), at.place);
+        let subject = message.lines().next().unwrap_or_default();
+        let subject = secrets::mask_also(subject, &std::env::vars_os().collect(), &values);
         let short = &sha[..12.min(sha.len())];
         run_all(at, &checks, Checked::Pushed, message)
             .await

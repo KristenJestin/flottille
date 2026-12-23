@@ -656,9 +656,21 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
+    // A workspace made for it is one it can be launched in again.
+    let stays = |why: String| match workspace.as_deref().filter(|_| preparing) {
+        Some(made) => refused(format!(
+            "refused: {why}. The workspace {made} was made and stays: launch in it with \
+             workspace, or remove it"
+        )),
+        None => refused(format!("refused: {why}")),
+    };
+    let ready = agents::ready(daemon, &project.name, workspace.as_deref(), preparing)
+        .await
+        .map_err(|f| stays(f.message))?;
+    // Decided and written from here with no wait: the caller's mode is the one it has now.
     let child = agents::create(
         daemon,
-        &project,
+        ready,
         New {
             id: None,
             workspace: workspace.clone(),
@@ -684,8 +696,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             account: None,
         },
     )
-    .await
-    .map_err(|f| refused(format!("refused: {}", f.message)))?;
+    .map_err(|f| stays(f.message))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
     // Before its first message, so that whatever it says goes to its bot's machine.

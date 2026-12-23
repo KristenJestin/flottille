@@ -894,13 +894,14 @@ pub async fn approved_losses(
     grant: &Grant,
     args: &Value,
     card: &[String],
+    masks: &crate::mcp::Masks,
 ) -> Result<Vec<String>, Outcome> {
     let call: WorkspaceCall = arguments("workspace", args.clone())?;
     let removal = removal_losses(daemon, grant, &call).await?;
     let losses = removal.losses.clone();
     let says: Vec<String> = removal_words(removal)
         .iter()
-        .map(|said| crate::mcp::masked(said, &grant.place))
+        .map(|said| masks.text(said))
         .collect();
     match compared(&says) == compared(card) {
         true => Ok(losses),

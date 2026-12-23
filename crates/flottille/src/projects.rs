@@ -159,6 +159,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             // there, and no other request sees this one's file before it is said.
             let mut held = daemon.projects.lock().unwrap();
             announce_edits(daemon, &mut held)?;
+            // Until the removal of one of its name is over, what that one had is being forgotten.
+            refuse_removing(daemon, &project.name)?;
             if let Some(there) = held
                 .known
                 .values()
@@ -393,11 +395,15 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
         )));
     }
     let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
-    daemon.removing_projects.lock().unwrap().remove(&name);
-    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys").
-    if removed.is_ok() {
+    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys"), while it is marked: never
+    // the key of one added again under its name, nor of one whose file came back.
+    if removed
+        .as_ref()
+        .is_ok_and(|removed| !removed["removed"].is_null())
+    {
         crate::feature_keys::forget_project(&daemon, &name).await;
     }
+    daemon.removing_projects.lock().unwrap().remove(&name);
     removed
 }
 
@@ -599,21 +605,22 @@ async fn remove_marked(
         }
         projects.known.remove(name)
     };
+    let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
+    crate::drafts::forget_project(daemon, name, &sessions);
+    crate::notification_settings::forget_project(daemon, name);
+    emit(daemon, "project.removed", json!({"name": name}))?;
     // Not where a workspace of it stays: runs' work is still there.
     if let Some(known) = known.filter(|_| done.kept.is_empty()) {
         let gone: Vec<PathBuf> = [known.folder.clone(), known.workspaces_root]
             .into_iter()
             .chain(gone_workspaces)
             .collect();
-        // Off the runtime's thread, and waited for no longer than a folder is: a project whose
-        // disk is gone is removed all the same. What another project has by then is kept.
+        // Last, once all of it is forgotten: off the runtime's thread, and
+        // waited for no longer than a folder is: a project whose disk is gone is removed all the
+        // same. What another project has by then is kept.
         let changed = move || crate::pushed::work_changed(&[], &gone);
         let _ = git::held::read_in(&known.folder, Class::Read, changed).await;
     }
-    let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
-    crate::drafts::forget_project(daemon, name, &sessions);
-    crate::notification_settings::forget_project(daemon, name);
-    emit(daemon, "project.removed", json!({"name": name}))?;
     Ok(json!({
         "removed": name,
         "stopped": {"agents": done.agents, "runs": done.runs},

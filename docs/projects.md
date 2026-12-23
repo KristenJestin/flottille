@@ -124,7 +124,8 @@ Removing a project cleans up what Flottille made for it and never loses the user
    `project.removed` is emitted.
 
 The project is marked from the start: meanwhile no agent, workspace or command run starts in it
-and its file is not edited, each refused with "project <name> is being removed". The folder and the checkouts of its
+and its file is not edited, and no project is added under its name, each refused with "project <name>
+is being removed". The folder and the checkouts of its
 repositories are never touched: only the worktrees and the branches Flottille made.
 
 **A project whose file is gone.** Its file may disappear while Flottille still holds what it made

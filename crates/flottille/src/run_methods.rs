@@ -360,10 +360,9 @@ async fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
 /// Stops the run, all its process group, and answers once it ended. The agent that started it, if
 /// one did, is told it was the user.
 async fn stop(daemon: &Arc<Daemon>, id: &str) -> Answer {
-    let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
-    if view.run.state == RunState::Running {
-        runs::stop_by_user(daemon, id).await;
-    }
+    runs::view(daemon, id).ok_or_else(|| not_found(id))?;
+    // One that ended may be starting again, which this stops too.
+    runs::stop_by_user(daemon, id).await;
     let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
     Ok(json!({"run": run_json(daemon, &view.run)}))
 }

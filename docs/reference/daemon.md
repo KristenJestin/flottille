@@ -46,17 +46,29 @@ of its project that way (`git::held::read_in`): one that does not answer within 
 git is there, the folder said, until it answers again. A walk of a folder is given as long as git's
 own (30 min), once the folder was seen to answer. A removal whose deletion outlasts that is
 answered so, and the workspace stays held until the thread that deletes it ends (`workspaces::Hold`).
-`agent.*`, `bot.*`, `approval.*`, `run.*`, `service.*`, `task.run` and `project.remove` do the same:
-the instruction files of a new session (its place is looked at again after, `agents::create`), the
-file of a command, the program and the folder of a line, the `.env` files its words are masked with
-(`place::Place::aside`, `mcp::Masks`: unread, nothing is said unmasked, and nothing runs). A process
-is started once its folder was seen to answer (`git::held::answers`), since the spawn waits for the
-child to enter it. Two messages to one agent are delivered as each is read, so one whose command's
-file is slow comes after a plain one sent later, as one with a big picture does. What the agents'
-own tool calls read, `routine.*`, the specs' sessions, the connections, `items.*`, `remote.*`,
-`tunnel.*` and `signin.*` still read them on the thread (#2259). The test
-`the_families_off_the_thread_read_no_folder_on_it` refuses such a read in the files of the first
-ones, outside the functions it names, which are played aside.
+`agent.*`, `bot.*`, `approval.*`, `run.*`, `service.*`, `task.run` and `project.remove` do the same
+for the instruction files of a new session, the file of a command, the program and the folder of a
+line, and the `.env` files a text is masked with (`place::Place::aside`, `mcp::Masks`: unread,
+nothing is said unmasked, and nothing runs).
+
+One rule orders them: **what is read aside is read first; then everything is decided and written with
+no wait left.** What was decided before a wait that cannot be avoided is decided again after it. A
+session is made of `agents::ready`, which reads and gives the project and the place as they are once
+it is read, then `agents::create`, which waits for nothing (its caller's end and mode are those of
+then). An allowed call is masked, then judged, then compared with what the user read, then played,
+and a `run` takes its task's line before it waits for its folder (`runs::request_of`). `runs::start`
+checks, spawns and records in one step. A restart asked to stop meanwhile does not start again.
+
+A process is started once its folder was seen to answer (`git::held::answers`), since the spawn waits
+for the child to enter it. An agent whose folder does not is not ended (`docs/agents.md`, "A failed
+turn"). Two messages to one agent are delivered as each is read, so one whose command's file is slow
+comes after a plain one sent later, as one with a big picture does.
+
+What the agents' own tool calls read, `routine.*`, the specs' sessions, the connections, `items.*`,
+`remote.*`, `tunnel.*` and `signin.*` still read them on the thread (#2259). The test
+`the_families_off_the_thread_read_no_folder_on_it` refuses such a read written in the files of the
+first ones, outside the functions it names; it does not follow a call into another file, nor sees a
+decision made before a wait: that is the review's.
 A new method that touches the system goes off the thread.
 
 ## The named locks

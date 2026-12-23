@@ -17,13 +17,19 @@ use serde_json::{Value, json};
 
 /// How long the daemon waits for a folder here, in ms: long enough to see the others answered.
 const LIMIT: &str = "3000";
+/// The same where the folder answers again in time, something having changed meanwhile.
+const LONG: &str = "20000";
 
 /// A user whose folder `work/app` can be made to never answer (`goes_away`).
 fn user() -> User {
+    user_waiting(LIMIT)
+}
+
+fn user_waiting(limit: &str) -> User {
     let user = User::with_fake_agent();
     let app = user.path("work/app");
     user.with_env("FLOTTILLE_TEST_HUNG_FOLDER", app.to_str().unwrap())
-        .with_env("FLOTTILLE_TEST_PINS_MS", LIMIT)
+        .with_env("FLOTTILLE_TEST_PINS_MS", limit)
 }
 
 /// The project `app` over a throwaway repository, its folder.
@@ -53,8 +59,12 @@ fn eventually(what: &str, mut check: impl FnMut() -> bool) {
 
 /// A session of `app` in its main checkout, idle: its id and its tools.
 fn session(user: &User) -> (String, Mcp) {
+    session_in(user, "auto")
+}
+
+fn session_in(user: &User, mode: &str) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
-    let asked = json!({"project": "app", "message": "hello"});
+    let asked = json!({"project": "app", "message": "hello", "gate_mode": mode});
     let started = user.call("agent.start", asked).unwrap();
     let id = started["agent"]["id"].as_str().unwrap().to_owned();
     let (url, authorization) = server_of(user, opened);
@@ -122,11 +132,67 @@ fn others_are_answered(user: &User) {
 fn held(user: &User, method: &str, params: Value) -> Value {
     let stream = ask(user, method, params);
     others_are_answered(user);
+    answer_on(stream)
+}
+
+fn answer_on(stream: UnixStream) -> Value {
     let wait = Some(Duration::from_secs(20));
     stream.set_read_timeout(wait).unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+/// `method` waits for `file`, which answers again once `meanwhile` is done: its answer.
+fn answered_after(
+    user: &User,
+    file: &Path,
+    method: &str,
+    params: Value,
+    meanwhile: impl FnOnce(),
+) -> Value {
+    let stream = ask(user, method, params);
+    others_are_answered(user);
+    meanwhile();
+    answers_again(file);
+    answer_on(stream)
+}
+
+/// The same for a call of an agent's tool: what it is answered.
+fn called_after(
+    user: &User,
+    mcp: Mcp,
+    file: &Path,
+    (tool, args): (&'static str, Value),
+    meanwhile: impl FnOnce(),
+) -> String {
+    let calling = std::thread::spawn(move || mcp.call(tool, args).text);
+    others_are_answered(user);
+    meanwhile();
+    answers_again(file);
+    // An agent stopped meanwhile may have lost its connection.
+    calling.join().unwrap_or_default()
+}
+
+/// The processes of the fake agent started so far.
+fn starts(user: &User) -> usize {
+    let received = user.received();
+    received.iter().filter(|e| e["started"] == true).count()
+}
+
+fn prompted(user: &User, said: &str) -> bool {
+    user.received_requests("session/prompt")
+        .iter()
+        .any(|request| request["params"]["prompt"].to_string().contains(said))
+}
+
+/// The process of the agent goes: the next message starts another.
+fn let_go(user: &User, agent: &str) {
+    user.call("agent.reload_tools", json!({"agent": agent}))
+        .unwrap();
+    user.watch(&["--after", "0"]).until(|event| {
+        event["name"] == "agent.released" && event["data"]["agent"].as_str() == Some(agent)
+    });
 }
 
 /// What `held` was refused with, which says the folder.
@@ -195,28 +261,48 @@ fn a_message_with_a_command_whose_file_never_answers_holds_no_other_request() {
 }
 
 #[test]
-fn an_agent_whose_folder_never_answers_fails_to_start_and_holds_no_other_request() {
+fn an_agent_whose_folder_does_not_answer_keeps_its_message_and_its_tree_and_goes_on_by_itself() {
     let user = user();
     app(&user);
-    let (agent, _mcp) = session(&user);
-    user.call("agent.reload_tools", json!({"agent": agent}))
-        .unwrap();
-    // Its process goes: the next message starts another.
-    user.watch(&["--after", "0"])
-        .until(|event| event["name"] == "agent.released");
+    let (agent, mcp) = session_in(&user, "full");
+    let brief = json!({"kind": "child", "title": "worker", "brief": "Wait for me."});
+    let launched = mcp.call("agent_launch", brief);
+    assert!(!launched.error, "{}", launched.text);
+    let agents = store(&user).agents().unwrap();
+    let child = agents.iter().find(|child| child.id != agent);
+    let child = child.unwrap().id.clone();
+    idle(&user, &child);
+    idle(&user, &agent);
+    let_go(&user, &agent);
     let hangs = goes_away(&user);
 
-    let sent = held(
-        &user,
-        "agent.send",
-        json!({"agent": agent, "message": "again"}),
-    );
+    let message = json!({"agent": agent, "message": "again"});
+    let sent = held(&user, "agent.send", message);
 
     assert!(sent["error"].is_null(), "{sent}");
-    eventually("its failure", || state(&user, &agent)["state"] == "failed");
-    let why = state(&user, &agent)["state_reason"].to_string();
-    assert!(why.contains("does not answer"), "{why}");
+    let waits = |said: &str| {
+        let now = state(&user, &agent);
+        now["state"] == "idle" && now["state_reason"].to_string().contains(said)
+    };
+    eventually("its wait", || waits("does not answer"));
+    assert!(!prompted(&user, "again"));
+    let of_the_child = state(&user, &child)["state"].clone();
+    assert!(
+        of_the_child != "ended" && of_the_child != "failed",
+        "{of_the_child}"
+    );
+    // Rung while its folder is gone, it waits on.
+    user.call("agent.send", json!({"agent": agent, "message": "and more"}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    eventually("its wait again", || waits("does not answer"));
+
+    // Nobody writes to it: its folder answering is enough.
     answers_again(&hangs);
+    eventually("the message kept", || prompted(&user, "again"));
+    eventually("the one after", || prompted(&user, "and more"));
+    idle(&user, &agent);
+    assert_eq!(state(&user, &agent)["state_reason"], Value::Null);
 }
 
 #[test]
@@ -338,4 +424,288 @@ fn a_project_whose_disk_is_gone_is_removed_and_holds_no_other_request() {
     let listed = user.call("project.list", json!({})).unwrap();
     assert_eq!(listed["projects"], json!([]), "{listed}");
     answers_again(&hangs);
+}
+
+// What changes while a folder is waited for: what was decided before is decided again.
+
+#[test]
+fn a_child_of_an_agent_stopped_while_its_rules_are_read_is_not_started() {
+    let user = user_waiting(LONG);
+    let rules = app(&user).join("CLAUDE.md");
+    let (agent, mcp) = session_in(&user, "full");
+    never_answers(&rules);
+    let launch = json!({"kind": "child", "title": "worker", "brief": "Do it."});
+
+    called_after(&user, mcp, &rules, ("agent_launch", launch), || {
+        user.call("agent.stop", json!({"agent": agent})).unwrap();
+    });
+
+    std::thread::sleep(Duration::from_millis(500));
+    let agents = store(&user).agents().unwrap();
+    let ids: Vec<&str> = agents.iter().map(|agent| agent.id.as_str()).collect();
+    assert_eq!(ids, [agent.as_str()], "a child was left");
+}
+
+#[test]
+fn a_session_led_from_a_tree_that_leaves_full_while_its_rules_are_read_is_not_in_full() {
+    let user = user_waiting(LONG);
+    let rules = app(&user).join("CLAUDE.md");
+    let (agent, mcp) = session_in(&user, "full");
+    never_answers(&rules);
+    let launch = json!({"kind": "led", "title": "Another", "brief": "Do it."});
+
+    let said = called_after(&user, mcp, &rules, ("agent_launch", launch), || {
+        user.call("agent.mode", json!({"agent": agent, "mode": "ask"}))
+            .unwrap();
+    });
+
+    let agents = store(&user).agents().unwrap();
+    let led = agents.iter().find(|led| led.id != agent);
+    let led = led.unwrap_or_else(|| panic!("not started: {said}"));
+    assert_eq!(led.gate_mode.as_str(), "ask");
+}
+
+#[test]
+fn a_session_started_while_its_project_is_edited_has_what_the_project_says_now() {
+    let user = user_waiting(LONG);
+    let rules = app(&user).join("CLAUDE.md");
+    never_answers(&rules);
+    let asked = json!({"project": "app", "message": "hello"});
+
+    let started = answered_after(&user, &rules, "agent.start", asked, || {
+        let file = user.project_file("app");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let skill = "[skills.guide]\ndescription = \"The zebra guide\"\npath = \"docs\"\n";
+        std::fs::write(&file, format!("{text}\n{skill}")).unwrap();
+    });
+
+    let id = started["result"]["agent"]["id"].as_str();
+    let id = id.unwrap_or_else(|| panic!("not started: {started}"));
+    let agent = store(&user).agent(id).unwrap().unwrap();
+    assert!(agent.instructions.contains("The zebra guide"));
+}
+
+#[test]
+fn nothing_starts_in_a_project_removed_while_its_folder_is_read() {
+    let user = user_waiting(LONG);
+    let folder = app(&user);
+    let rules = folder.join("CLAUDE.md");
+    never_answers(&rules);
+    let gone = || {
+        let removed = user.call("project.remove", json!({"name": "app"})).unwrap();
+        assert_eq!(removed["removed"], "app", "{removed}");
+    };
+    let asked = json!({"project": "app", "message": "hello"});
+    let started = answered_after(&user, &rules, "agent.start", asked, gone);
+    assert!(started["result"].is_null(), "{started}");
+    assert!(store(&user).agents().unwrap().is_empty());
+
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let task = json!({"project": "app", "name": "hello", "line": "touch made"});
+    user.call("task.add", task).unwrap();
+    let secrets = folder.join(".env");
+    never_answers(&secrets);
+    let asked = json!({"project": "app", "name": "hello"});
+    let ran = answered_after(&user, &secrets, "task.run", asked, gone);
+    assert!(ran["result"].is_null(), "{ran}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!folder.join("made").exists(), "it ran");
+}
+
+#[test]
+fn a_task_edited_while_an_allowed_run_of_it_waits_is_asked_again() {
+    let user = user_waiting(LONG);
+    let folder = app(&user);
+    let task = json!({"project": "app", "name": "deploy", "line": "touch first",
+        "ask_before_running": true});
+    user.call("task.add", task).unwrap();
+    let (_, mcp) = session(&user);
+    let waits = mcp.call("run", json!({"task": "deploy"})).text;
+    let (_, number) = waits.split_once("request #").expect(&waits);
+    let number: u64 = number.split_once('.').unwrap().0.parse().unwrap();
+    let secrets = folder.join(".env");
+    never_answers(&secrets);
+
+    let allow = json!({"number": number});
+    answered_after(&user, &secrets, "approval.approve", allow, || {
+        // It says the command it was allowed for, not this one.
+        let edited = json!({"project": "app", "name": "deploy", "line": "touch second"});
+        user.call("task.edit", edited).unwrap();
+    });
+
+    eventually("the end of what was allowed", || {
+        let pending = user.call("approval.list", json!({})).unwrap()["waiting"] == 1;
+        let told = store(&user)
+            .delivery(&format!("approval-{number}"))
+            .unwrap();
+        pending || told.is_some()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!folder.join("second").exists(), "a line nobody allowed ran");
+    let waiting = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(waiting["waiting"], 1, "not asked again: {waiting}");
+}
+
+#[test]
+fn a_run_made_ready_while_its_session_leaves_full_is_not_run_as_the_user_s_own() {
+    let user = user_waiting(LONG);
+    let folder = app(&user);
+    // Its address is said by a command, which waits: it is between the mode read and the start.
+    let script = folder.join("address.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntouch asked\nwhile [ ! -e go ]; do sleep 0.05; done\necho http://localhost:1\n",
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&script, mode).unwrap();
+    let task = json!({"project": "app", "name": "web", "line": "touch made",
+        "url": {"command": "./address.sh"}});
+    user.call("task.add", task).unwrap();
+    let (agent, mcp) = session_in(&user, "full");
+
+    let calling = std::thread::spawn(move || mcp.call("run", json!({"task": "web"})).text);
+    eventually("its address asked", || folder.join("asked").exists());
+    user.call("agent.mode", json!({"agent": agent, "mode": "auto"}))
+        .unwrap();
+    std::fs::write(folder.join("go"), "").unwrap();
+
+    let said = calling.join().unwrap();
+    assert!(said.contains("left Full"), "{said}");
+    assert!(!folder.join("made").exists(), "it ran");
+}
+
+#[test]
+fn a_project_is_not_added_under_a_name_whose_removal_goes_on() {
+    let user = user_waiting(LONG);
+    app(&user);
+    let other = user.path("work/other");
+    user.git_init(&other);
+    let again = json!({"folder": other, "name": "app"});
+    let hangs = goes_away(&user);
+
+    let removing = json!({"name": "app"});
+    let removed = answered_after(&user, &hangs, "project.remove", removing, || {
+        let refused = user.call("project.add", again.clone()).unwrap_err();
+        assert!(refused.1.contains("is being removed"), "{refused:?}");
+    });
+
+    assert_eq!(removed["result"]["removed"], "app", "{removed}");
+    user.call("project.add", again).unwrap();
+    let shown = user.call("project.show", json!({"name": "app"})).unwrap();
+    assert_eq!(Path::new(shown["folder"].as_str().unwrap()), other);
+}
+
+#[test]
+fn a_run_stopped_while_its_restart_waits_does_not_start_again() {
+    let user = user_waiting(LONG);
+    let folder = app(&user);
+    let task = json!({"project": "app", "name": "wait", "line": "sleep 300"});
+    user.call("task.add", task).unwrap();
+    let ran = user.call("task.run", json!({"project": "app", "name": "wait"}));
+    let run = json!({"run": ran.unwrap()["run"]});
+    let secrets = folder.join(".env");
+    never_answers(&secrets);
+
+    let again = answered_after(&user, &secrets, "run.restart", run.clone(), || {
+        user.call("run.stop", run.clone()).unwrap();
+    });
+
+    let why = again["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("asked to stop"), "{again}");
+    assert!(store(&user).running_runs().unwrap().is_empty());
+}
+
+#[test]
+fn a_run_stopped_as_its_restart_ends_it_says_that_it_no_longer_runs() {
+    let user = user_waiting(LONG);
+    let folder = app(&user);
+    let script = folder.join("slow.sh");
+    // Its end takes a second: the user's stop comes meanwhile.
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntrap 'touch ending; sleep 1; exit' TERM\ntouch up\nwhile :; do sleep 0.1; done\n",
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&script, mode).unwrap();
+    let task = json!({"project": "app", "name": "slow", "line": "./slow.sh"});
+    user.call("task.add", task).unwrap();
+    let ran = user.call("task.run", json!({"project": "app", "name": "slow"}));
+    let run = json!({"run": ran.unwrap()["run"]});
+    eventually("its start", || folder.join("up").exists());
+
+    let restart = ask(&user, "run.restart", run.clone());
+    eventually("its end", || folder.join("ending").exists());
+    user.call("run.stop", run).unwrap();
+
+    let again = answer_on(restart);
+    let why = again["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("asked to stop"), "{again}");
+    assert!(why.contains("is no longer running"), "{again}");
+    assert!(store(&user).running_runs().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_stopped_while_its_folder_is_waited_for_is_given_no_process() {
+    let user = user_waiting(LONG);
+    app(&user);
+    let (agent, _mcp) = session(&user);
+    let_go(&user, &agent);
+    let before = starts(&user);
+    let hangs = goes_away(&user);
+
+    let message = json!({"agent": agent, "message": "again"});
+    answered_after(&user, &hangs, "agent.send", message, || {
+        user.call("agent.stop", json!({"agent": agent})).unwrap();
+    });
+
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&user), before, "a process for an agent that ended");
+    assert_eq!(state(&user, &agent)["state"], "ended");
+}
+
+#[test]
+fn a_message_whose_agent_ends_while_its_command_is_read_is_refused() {
+    let user = user_waiting(LONG);
+    app(&user);
+    user.call("command.import", json!({"project": "app"}))
+        .unwrap();
+    let (agent, _mcp) = session(&user);
+    let hangs = goes_away(&user);
+
+    let message = json!({"agent": agent, "message": "/greet everyone"});
+    let sent = answered_after(&user, &hangs, "agent.send", message, || {
+        user.call("agent.stop", json!({"agent": agent})).unwrap();
+    });
+
+    assert_eq!(sent["error"]["code"], "refused", "{sent}");
+}
+
+#[test]
+fn a_launch_refused_at_the_limit_says_that_its_workspace_stays() {
+    let user = user();
+    let folder = app(&user);
+    let remote = user.path("remotes/app.git");
+    let remote = remote.to_str().unwrap();
+    user.git(&user.path(""), &["init", "--quiet", "--bare", remote]);
+    user.git(&folder, &["remote", "add", "origin", remote]);
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
+    let rules = folder.join("CLAUDE.md");
+    let (_, mcp) = session_in(&user, "full");
+    never_answers(&rules);
+
+    let launch = json!({"kind": "led", "title": "worker", "brief": "Do it.",
+        "new_workspace": "fresh"});
+    let said = mcp.call("agent_launch", launch).text;
+
+    assert!(said.contains("does not answer"), "{said}");
+    assert!(
+        said.contains("workspace fresh was made and stays"),
+        "{said}"
+    );
+    user.call("workspace.show", json!({"project": "app", "name": "fresh"}))
+        .unwrap();
+    answers_again(&rules);
 }

@@ -37,6 +37,9 @@ pub fn find(holder: Holder) {
 /// was asked, a copy or a project's folder, so that a project moved off a dead disk is asked afresh.
 static SILENT: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
+/// Told each time a folder of [`SILENT`] answers.
+static AGAIN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 /// The environment that keeps git to a repository.
 type Pins = Vec<(&'static str, OsString)>;
 
@@ -96,8 +99,11 @@ async fn answered<T: Send + 'static>(
     let dir = dir.to_owned();
     tokio::spawn(async move {
         let _ = reading.await;
-        let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
-        silent.get_or_insert_default().remove(&dir);
+        {
+            let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+            silent.get_or_insert_default().remove(&dir);
+        }
+        AGAIN.notify_waiters();
     });
     Err(why)
 }
@@ -133,6 +139,24 @@ pub async fn answers(dir: &Path) -> Result<(), String> {
         let _ = std::fs::read_dir(of).map(|mut entries| entries.next().is_some());
     })
     .await
+}
+
+/// Comes back once `dir`, which did not answer, does.
+pub async fn again(dir: &Path) {
+    loop {
+        let told = AGAIN.notified();
+        tokio::pin!(told);
+        // Heard from here: one that answers between the look and the wait is not missed.
+        told.as_mut().enable();
+        let is_silent = {
+            let silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+            silent.as_ref().is_some_and(|silent| silent.contains(dir))
+        };
+        if !is_silent {
+            return;
+        }
+        told.await;
+    }
 }
 
 /// Whether the `.git` of `dir`, a folder that is held, leads to its project.

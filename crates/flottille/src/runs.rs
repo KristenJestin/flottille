@@ -8,7 +8,7 @@
 //! for its end a while, then answers that it keeps going; its output is kept (its end), masked
 //! when shown or stored.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
@@ -83,8 +83,8 @@ pub(crate) const FORGE_CONFIGS: [&str; 3] = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR",
 #[derive(Default)]
 pub struct Live {
     runs: crate::locks::Lock<HashMap<String, Arc<Going>>>,
-    /// The runs a `run.restart` is working on.
-    restarting: crate::locks::Lock<HashSet<String>>,
+    /// The runs a `run.restart` is working on, and whether each was asked to stop since.
+    restarting: crate::locks::Lock<HashMap<String, bool>>,
     /// One start at a time of each task that keeps running, by its owner (an agent, or none for
     /// the user), its project and its name: a second waits while the services it needs start,
     /// then joins the first.
@@ -388,6 +388,17 @@ struct Request {
 }
 
 fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request, Outcome> {
+    request_of(daemon, place, args)?(place)
+}
+
+/// [`request`] in two steps: what the call asks, its task as the project declares it now, taken at
+/// once; then, from what is returned, where it runs in the place, which reads the place's folders.
+/// A task edited between the two changes nothing of the call.
+fn request_of(
+    daemon: &Daemon,
+    place: &Place,
+    args: RunArguments,
+) -> Result<impl FnOnce(&Place) -> Result<Request, Outcome> + Send + use<>, Outcome> {
     let params = args.params.unwrap_or_default();
     let mut extra = Vec::new();
     let (name, line, repository, serve, ready, down, url, needs) = match (args.task, args.line) {
@@ -436,36 +447,38 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
         }
     };
     let words = split_line(&line).map_err(Outcome::Refused)?;
-    let (repository, base) = match place.base_for(repository.as_deref(), Folder::Line) {
-        Ok((repository, base)) => (repository.to_owned(), base.to_owned()),
-        Err(refusal) => return Err(Outcome::Refused(refusal)),
-    };
-    let folder = place.resolve(&base, ".");
-    Ok(Request {
-        name,
-        line,
-        words,
-        args: extra,
-        params,
-        repository,
-        serve,
-        folder,
-        ready,
-        down,
-        url,
-        needs,
+    Ok(move |place: &Place| {
+        let (repository, base) = match place.base_for(repository.as_deref(), Folder::Line) {
+            Ok((repository, base)) => (repository.to_owned(), base.to_owned()),
+            Err(refusal) => return Err(Outcome::Refused(refusal)),
+        };
+        let folder = place.resolve(&base, ".");
+        Ok(Request {
+            name,
+            line,
+            words,
+            args: extra,
+            params,
+            repository,
+            serve,
+            folder,
+            ready,
+            down,
+            url,
+            needs,
+        })
     })
 }
 
-/// [`request`], the place's folders read off the runtime's thread.
+/// [`request`], the place's folders read off the runtime's thread, its task taken before the wait.
 async fn request_aside(
     daemon: &Arc<Daemon>,
     place: &Place,
     args: RunArguments,
 ) -> Result<Request, Outcome> {
-    let of = daemon.clone();
+    let in_place = request_of(daemon, place, args)?;
     place
-        .aside(move |place| request(&of, place, args))
+        .aside(in_place)
         .await
         .unwrap_or_else(|why| Err(Outcome::Failed(why)))
 }
@@ -597,6 +610,20 @@ pub fn reaches(
         .map_or_else(Default::default, |request| {
             (vec![request.folder], request.words, request.name)
         })
+}
+
+/// The task a call to `run` names, as the project declares it now; none for a line, a task that is
+/// not there and any other tool.
+pub fn task_named(
+    daemon: &Daemon,
+    place: &Place,
+    tool: &str,
+    args: &Value,
+) -> Option<flottille_core::project::Task> {
+    let args = serde_json::from_value::<RunArguments>(args.clone()).ok()?;
+    let name = args.task.filter(|_| tool == "run")?;
+    let mut project = projects::load_project(daemon, &place.project).ok()?;
+    project.tasks.remove(&name)
 }
 
 /// The arguments the values of a call to `run` put after its task's line, as the run will have
@@ -980,6 +1007,14 @@ pub async fn run(
     if let Err(why) = crate::git::held::answers(&run.folder).await {
         return Outcome::Failed(why);
     }
+    // Nothing waits any more: what `start` does not look at again is, here.
+    if full && crate::judge::mode(daemon, agent) != GateMode::Full {
+        return Outcome::Refused(
+            "refused: the session left Full while this command was made ready, so it was not run \
+             as the user's own: call again"
+                .into(),
+        );
+    }
     if let Err(why) = start(
         daemon,
         run,
@@ -1132,6 +1167,13 @@ pub async fn run_for_user(
         by_user: false,
     };
     crate::git::held::answers(&run.folder).await?;
+    // The task is run as the user sees it.
+    let now = projects::load_project(daemon, &project.name).map_err(|failure| failure.message)?;
+    if now.tasks.get(name) != Some(task) || now.folder != project.folder {
+        return Err(format!(
+            "task {name} changed while its folder was read: run it again"
+        ));
+    }
     start(
         daemon,
         run,
@@ -1885,6 +1927,10 @@ fn start(
     full: bool,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
+    // Removed while its folder was read. A service, and a bot's own place, are of no project.
+    if !run.project.is_empty() {
+        projects::load_project(daemon, &run.project).map_err(|gone| gone.message)?;
+    }
     // What came before took its time (the judge, the checks, the services): its agent may have
     // been stopped meanwhile, its runs with it, or the removal of its workspace have begun. A line
     // of the user's own is theirs, whatever became of the session.
@@ -2673,6 +2719,15 @@ fn masked_output(going: &Going) -> String {
 
 /// Asks the run to stop, as `by` does, and waits for its end.
 async fn stop(daemon: &Daemon, id: &str, by: StoppedBy) {
+    // One being started again is not: its restart looks here last (`Restarting::stopped`).
+    if let Some(stopped) = daemon.mcp.runs.restarting.lock().unwrap().get_mut(id) {
+        *stopped = true;
+    }
+    stop_going(daemon, id, by).await;
+}
+
+/// [`stop`], for the run's own restart too.
+async fn stop_going(daemon: &Daemon, id: &str, by: StoppedBy) {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     let Some(going) = going else { return };
     *going.stopped_as.lock().unwrap() = Some(by);
@@ -2851,13 +2906,25 @@ struct Restarting<'a> {
 
 impl<'a> Restarting<'a> {
     fn begin(live: &'a Live, id: &str) -> Result<Self, String> {
-        if !live.restarting.lock().unwrap().insert(id.to_owned()) {
+        let mut restarting = live.restarting.lock().unwrap();
+        if restarting.contains_key(id) {
             return Err(format!("run {id} is being restarted"));
         }
+        restarting.insert(id.to_owned(), false);
         Ok(Restarting {
             live,
             id: id.to_owned(),
         })
+    }
+}
+
+impl Restarting<'_> {
+    /// Why it does not start again when it was asked to stop since.
+    fn stopped(&self) -> Result<(), String> {
+        match self.live.restarting.lock().unwrap().get(&self.id) {
+            Some(true) => Err("it was asked to stop meanwhile".to_owned()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -2908,7 +2975,7 @@ async fn restart(
     old: &Run,
     asked: Again<'_>,
 ) -> Result<(Run, Option<String>), String> {
-    let _restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
+    let restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
     // A bot's run may be of no project.
     let project = match old.project.is_empty() && old.agent.is_some() {
@@ -3071,6 +3138,9 @@ async fn restart(
     )
     .await?;
     let id = new_id().map_err(|error| error.to_string())?;
+    // Seen to answer before it is stopped: what is left to wait for then is its own end.
+    crate::git::held::answers(&old.folder).await?;
+    restarting.stopped()?;
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&old.id).cloned();
     let stopped = going.is_some();
     if let Some(going) = &going {
@@ -3079,7 +3149,7 @@ async fn restart(
             Again::Task(_) => StoppedBy::Restart,
             Again::User | Again::Start => StoppedBy::User,
         };
-        stop(daemon, &old.id, by).await;
+        stop_going(daemon, &old.id, by).await;
     }
     let owner = alive.map(|agent| agent.id.clone());
     let run = Run {
@@ -3131,8 +3201,7 @@ async fn restart(
         Some(_) if !old.by_user => guard(daemon, &place, &run).await.map(Some),
         _ => Ok(None),
     };
-    let answers = crate::git::held::answers(&run.folder).await;
-    let guarded = answers.and(guarded);
+    let guarded = restarting.stopped().and(guarded);
     if let Err(why) = guarded.and_then(|guarded| {
         start(
             daemon,
@@ -3173,7 +3242,13 @@ async fn restart(
                 approval::URGENT,
             );
         }
-        return Err(why);
+        return Err(match stopped {
+            true => format!(
+                "{why}; run {}, stopped to start again, is no longer running",
+                old.id
+            ),
+            false => why,
+        });
     }
     keep_params(daemon, &id, &params);
     if let Some(agent) = &owner
