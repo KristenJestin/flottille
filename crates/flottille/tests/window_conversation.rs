@@ -10,6 +10,7 @@ use crate::guard;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -2014,7 +2015,7 @@ fn drawing_a_folded_group_walks_none_of_its_rows(cx: &mut TestAppContext) {
     );
 }
 
-/// The lead's conversation read from its last page, which cuts its long group.
+/// The lead's conversation on its last page alone, which cuts its long group.
 fn past_a_page_read<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
@@ -2033,11 +2034,28 @@ fn past_a_page_read<'a>(
             .last()
             .is_some_and(|e| e["name"] == "agent.turn_ended")
     });
-    let (shell, page, cx) = open_session(user, &lead, cx);
+    // What it shows does not fill the page, which asks for the page before by itself (#2334):
+    // that read fails, so that it stays on its last page until the user asks again.
+    let (down, real) = (Arc::new(AtomicBool::new(true)), user.connector());
+    let connect: Connect = {
+        let down = down.clone();
+        Arc::new(move || {
+            let earlier = std::thread::current().name() == Some("flottille-earlier");
+            match earlier && down.load(Ordering::SeqCst) {
+                true => Err(std::io::Error::other("the daemon is not answering")),
+                false => real(),
+            }
+        })
+    };
+    let (shell, page, cx) = open_session_through(user, &lead, connect, cx);
     until(&shell, cx, "the last page is read", |cx| {
         row_of(&page, cx, |b| is_text(b, "End.")).is_some()
     });
+    until(&shell, cx, "the page before failed", |cx| {
+        has("show-earlier-failed", cx)
+    });
     settle(cx);
+    down.store(false, Ordering::SeqCst);
     assert!(page.read_with(cx, |p, cx| p.conversation().read(cx).has_earlier()));
     (shell, page, cx)
 }
@@ -3662,20 +3680,30 @@ fn opening_a_long_conversation_does_not_load_earlier_events(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn a_short_loaded_part_waits_for_the_user_to_scroll(cx: &mut TestAppContext) {
+fn a_short_loaded_part_reads_the_page_before_by_itself(cx: &mut TestAppContext) {
     let user = user();
-    let (_shell, page, cx) = past_a_page_read(&user, cx);
+    let lead = lead(&user);
+    worked(&user, &lead, "work past a page");
+    eventually("the long turn ends", || {
+        user.call("agent.show", json!({"agent": lead, "before": u64::MAX}))
+            .unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .last()
+            .is_some_and(|e| e["name"] == "agent.turn_ended")
+    });
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    until(&shell, cx, "the start of the conversation", |cx| {
+        row_of(&page, cx, |b| is_text(b, "End.")).is_some()
+            && !page.read_with(cx, |p, cx| p.conversation().read(cx).has_earlier())
+    });
     settle(cx);
-    assert_eq!(
-        pages(&page, cx),
-        1,
-        "everything shown is in sight, still nothing is asked"
-    );
+    assert_eq!(pages(&page, cx), 2, "one page more, and no scroll");
+    assert!(!has("show-earlier", cx));
 }
 
 #[gpui_kit::test]
 fn a_failed_load_shows_show_earlier_with_the_reason(cx: &mut TestAppContext) {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let user = user();
     let lead = lead(&user);
     worked(&user, &lead, "talk at length");
@@ -3737,13 +3765,11 @@ fn a_failed_load_shows_show_earlier_with_the_reason(cx: &mut TestAppContext) {
 fn the_loading_line_unfolds_and_folds_away(cx: &mut TestAppContext) {
     let user = user();
     let (shell, page, cx) = past_a_page_read(&user, cx);
-    let lead = page.read_with(cx, |p, _| p.id().to_owned());
-    settle(cx);
     assert!(has("show-earlier", cx), "the button waits at the top");
     assert!(!has("earlier-loading", cx));
 
-    // The wheel at the top asks the page: the line unfolds as the button folds away.
-    wheel(&lead, 400., cx);
+    // A click asks the page: the line unfolds as the button folds away.
+    cx.update(|window, cx| window.click("show-earlier", cx));
     let mut heights = Vec::new();
     for _ in 0..30 {
         frame(cx);

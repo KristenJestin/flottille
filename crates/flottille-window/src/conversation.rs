@@ -1410,6 +1410,18 @@ impl Conversation {
         })
     }
 
+    /// Whether a page of a bot's events, oldest first, holds something its page shows while its
+    /// work is hidden, Flottille's own lines aside: what it told, a message of the user's, a card.
+    pub fn says_something(events: &[Event]) -> bool {
+        let mut page = Self::new(String::new(), None);
+        page.set_bot();
+        for event in events {
+            page.apply(event);
+        }
+        (0..page.blocks.len())
+            .any(|at| !page.is_work(at) && !matches!(page.blocks[at], Block::Notice { .. }))
+    }
+
     /// Whether the block `at` is work a message can offer to show: not the call that told it, nor
     /// steps that show nothing.
     pub fn is_work_to_see(&self, at: usize) -> bool {

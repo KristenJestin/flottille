@@ -3,7 +3,8 @@
 //! read and empty; a history that cannot be read says so with "Try again"; a long conversation
 //! opens on one page. And those of #1561: "Show earlier" reads only the page before the oldest
 //! event shown, on the link already open, and keeps the rows shown where they are; and of #1602:
-//! each page is read once, and the view holds only what its fold reads. On GPUI's test platform
+//! each page is read once, and the view holds only what its fold reads; and of #2334: a bot's
+//! page never opens empty, the pages before are read until what it shows fills it. On GPUI's test platform
 //! in front of a real daemon whose agent is the fake ACP agent, with a throwaway user. No window
 //! opens on a screen.
 
@@ -263,6 +264,8 @@ fn opening_a_long_conversation_reads_one_page(cx: &mut TestAppContext) {
 enum History {
     Through,
     Held,
+    /// The first read goes through, those after it are held.
+    HeldEarlier,
     Unreadable,
     Empty,
 }
@@ -373,13 +376,13 @@ impl Proxy {
                         continue;
                     }
                     if asked["method"] == "agent.show" && !asked["params"]["before"].is_null() {
-                        proxy.asked.fetch_add(1, Ordering::SeqCst);
+                        let first = proxy.asked.fetch_add(1, Ordering::SeqCst) == 0;
                         let before = asked["params"]["before"].as_u64().unwrap_or_default();
                         proxy.befores.lock().unwrap().push(before);
                         reads.lock().unwrap().insert(asked["id"].to_string());
                         let (mode, changed) = &*proxy.mode;
                         let mut mode = mode.lock().unwrap();
-                        while *mode == History::Held {
+                        while *mode == History::Held || (*mode == History::HeldEarlier && !first) {
                             mode = changed.wait(mode).unwrap();
                         }
                         let answer = match *mode {
@@ -767,7 +770,7 @@ fn a_session_opened_again_shows_what_the_window_holds_at_once(cx: &mut TestAppCo
 /// that each page read backwards holds one of them.
 const HEAVY_CALLS: usize = 32;
 
-/// A message of a few paragraphs, then a call whose output is more than half a page, again and
+/// A message higher than the window, then a call whose output is more than half a page, again and
 /// again: a page read backwards stops at 1 MB, so each holds one message and its call.
 fn heavy() -> Value {
     let output: String = (0..12000)
@@ -775,7 +778,7 @@ fn heavy() -> Value {
         .collect();
     let mut steps = Vec::new();
     for n in 0..HEAVY_CALLS {
-        let text: String = (0..12)
+        let text: String = (0..40)
             .map(|p| format!("Paragraph {p} of message {n}, as the work goes on.\n\n"))
             .collect();
         steps.push(json!({"say": text, "message": format!("m{n}")}));
@@ -1019,4 +1022,218 @@ fn stepping_back_through_thirty_pages_reads_each_once(cx: &mut TestAppContext) {
         proxy.read(),
         pages.len()
     );
+}
+
+/// The bot Ada, the default one, whose history holds what `said` says, oldest first: the name of
+/// each event and its text. Its id.
+fn bot_that_said<'a>(
+    user: &User,
+    show_work: bool,
+    said: impl Iterator<Item = (&'a str, String)>,
+) -> String {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
+                "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    if show_work {
+        user.call("bot.set", json!({"bot": id, "show_work": true}))
+            .unwrap();
+    }
+    let mut store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let store = store.transaction().unwrap();
+    for (n, (name, text)) in said.enumerate() {
+        let data = json!({"agent": id, "text": text, "message_id": format!("said-{n}")});
+        store
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![1_790_000_000_000u64 + n as u64, name, data.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+    }
+    store.commit().unwrap();
+    id
+}
+
+/// `count` messages it told the user.
+fn told(count: usize) -> impl Iterator<Item = (&'static str, String)> {
+    (0..count).map(|n| ("agent.told", format!("Told {n}.")))
+}
+
+/// `count` texts of its own, which are its work.
+fn work(count: usize) -> impl Iterator<Item = (&'static str, String)> {
+    (0..count).map(|n| ("agent.message", format!("Work {n}.")))
+}
+
+/// Where the message `text` is drawn in the conversation of `agent`: how far its bottom is above
+/// the conversation's. `None` while it is not in sight.
+fn above_the_end(
+    shell: &Entity<Shell>,
+    agent: &str,
+    text: &str,
+    cx: &mut VisualTestContext,
+) -> Option<f32> {
+    let page = session_page(shell, cx)?;
+    let at = page.read_with(cx, |page, cx| {
+        page.conversation()
+            .read(cx)
+            .blocks()
+            .iter()
+            .position(|block| matches!(block, Block::Text { text: said } if said == text))
+    })?;
+    cx.update(|window, _| {
+        let area = window.try_find(format!("conversation-{agent}"))?.bounds();
+        let row = window.try_find(format!("row-{at}-text"))?.bounds();
+        (row.top() >= area.top() && row.bottom() <= area.bottom())
+            .then(|| f32::from(area.bottom() - row.bottom()))
+    })
+}
+
+/// One frame of the window, 16 ms after the last, what the links sent taken first.
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// Frames and time for what the page would ask by itself to be asked and drawn.
+fn quiet(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..60 {
+        step(shell, cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn has_earlier(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    session_page(shell, cx)
+        .is_some_and(|page| page.read_with(cx, |p, cx| p.conversation().read(cx).has_earlier()))
+}
+
+#[gpui_kit::test]
+fn a_bot_s_page_opens_on_its_last_messages_when_its_last_events_are_all_work(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let bot = bot_that_said(&user, false, told(1200).chain(work(2500)));
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = window_through(&user, proxy.connect(&user), cx);
+
+    until(&shell, cx, "its last message, in sight", |cx| {
+        above_the_end(&shell, &bot, "Told 1199.", cx).is_some()
+    });
+    quiet(&shell, cx);
+    assert!(above_the_end(&shell, &bot, "Told 1199.", cx).is_some());
+    // Two pages of work, then the one its last messages are in: none more.
+    assert_eq!(proxy.asked(), 3, "{:?}", proxy.befores());
+    assert!(has_earlier(&shell, cx), "the rest waits for a scroll");
+}
+
+#[gpui_kit::test]
+fn a_page_that_opens_reads_no_more_than_it_needs(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_that_said(&user, false, work(3000).chain(told(100)));
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = window_through(&user, proxy.connect(&user), cx);
+    until(&shell, cx, "its last message, in sight", |cx| {
+        above_the_end(&shell, &bot, "Told 99.", cx).is_some()
+    });
+    quiet(&shell, cx);
+    assert_eq!(proxy.asked(), 1, "its last page fills it");
+    assert!(has_earlier(&shell, cx));
+}
+
+#[gpui_kit::test]
+fn the_last_message_stays_at_the_bottom_while_earlier_ones_come(cx: &mut TestAppContext) {
+    let user = user();
+    let last = std::iter::once(("agent.told", "The last one.".to_owned()));
+    let bot = bot_that_said(&user, false, told(300).chain(work(1500)).chain(last));
+    let proxy = Proxy::new(History::HeldEarlier);
+    let (shell, cx) = window_through(&user, proxy.connect(&user), cx);
+    let place = |cx: &mut VisualTestContext| above_the_end(&shell, &bot, "The last one.", cx);
+    until(&shell, cx, "its last message", |cx| place(cx).is_some());
+    until(&shell, cx, "the page before is asked", |_| {
+        proxy.asked() == 2
+    });
+    quiet(&shell, cx);
+
+    let bottom = place(cx).expect("in sight");
+    assert!(bottom < 100., "at the bottom, {bottom} above the end");
+    assert_eq!(
+        label(cx, "earlier-loading-line").as_deref(),
+        Some("Loading earlier…"),
+        "a read that takes time says so"
+    );
+    assert!(!present(cx, "show-earlier"));
+
+    proxy.set(History::Through);
+    let had = rows(&shell, cx);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut after = 0;
+    while after < 40 {
+        step(&shell, cx);
+        let now = place(cx).expect("in sight on every frame");
+        assert!(
+            (now - bottom).abs() <= 1.,
+            "it was {bottom} above the end, it is {now}"
+        );
+        match rows(&shell, cx) > had {
+            true => after += 1,
+            false => std::thread::sleep(Duration::from_millis(5)),
+        }
+        assert!(Instant::now() < deadline, "the page before never came");
+    }
+    assert!(
+        above_the_end(&shell, &bot, "Told 299.", cx).is_some(),
+        "the message before it, above"
+    );
+    assert!(!present(cx, "earlier-loading-line"));
+}
+
+#[gpui_kit::test]
+fn a_page_that_becomes_short_as_its_work_is_hidden_reads_the_page_before(cx: &mut TestAppContext) {
+    let user = user();
+    let last = std::iter::once(("agent.told", "The last one.".to_owned()));
+    let bot = bot_that_said(&user, true, told(300).chain(work(1500)).chain(last));
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = window_through(&user, proxy.connect(&user), cx);
+    let place = |cx: &mut VisualTestContext| above_the_end(&shell, &bot, "The last one.", cx);
+    until(&shell, cx, "its last message", |cx| place(cx).is_some());
+    quiet(&shell, cx);
+    assert_eq!(proxy.asked(), 1, "its work fills it");
+    let bottom = place(cx).unwrap();
+
+    // As the user turns it off: the daemon keeps the choice.
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_menu_id(), cx));
+    quiet(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_work_entry_id(), cx));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while above_the_end(&shell, &bot, "Told 299.", cx).is_none() {
+        step(&shell, cx);
+        let now = place(cx).expect("in sight on every frame");
+        assert!(
+            (now - bottom).abs() <= 1.,
+            "it was {bottom} above the end, it is {now}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "the page before never came");
+    }
 }

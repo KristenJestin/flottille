@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -59,6 +60,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -68,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -90,6 +93,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -524,12 +528,10 @@ fun SessionPage(
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
                     ConversationList(phone, key, page, bot?.showWork == true, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
-                        scope.launch {
-                            try {
-                                phone.older(key.machine, key.agent)
-                            } catch (refused: PhoneException) {
-                                onToast(refused.why)
-                            }
+                        try {
+                            phone.older(key.machine, key.agent)
+                        } catch (refused: PhoneException) {
+                            onToast(refused.why)
                         }
                     })
                 }
@@ -889,6 +891,18 @@ private fun Header(
     }
 }
 
+/** How much more than its height a conversation reads by itself: what the first scroll goes through. */
+private val MARGIN = 120.dp
+
+/** How long a read of earlier messages takes before the page says so. */
+private const val SAID_AFTER = 200L
+
+/** Whether what the list shows does not fill its height and [margin] pixels more, seen from its end. */
+private fun LazyListState.short(margin: Float): Boolean {
+    val first = layoutInfo.visibleItemsInfo.firstOrNull() ?: return false
+    return !canScrollForward && first.index == 0 && first.offset > -margin
+}
+
 @Composable
 private fun ConversationList(
     phone: Phone,
@@ -903,7 +917,7 @@ private fun ConversationList(
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
     onOpenSession: (String, String) -> Unit,
-    onOlder: () -> Unit,
+    onOlder: suspend () -> Unit,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -956,6 +970,61 @@ private fun ConversationList(
             if (following && more && !dragged && count > 0) state.scrollToItem(count - 1, last?.second ?: 0)
         }
     }
+    // One page of earlier messages is asked at a time, and the page says so when it takes time.
+    var asking by remember(key) { mutableStateOf(false) }
+    // How many were answered: one answered within a frame is seen too.
+    var answered by remember(key) { mutableStateOf(0) }
+    var long by remember(key) { mutableStateOf(false) }
+    val older: () -> Unit = {
+        if (!asking) {
+            asking = true
+            scope.launch {
+                try {
+                    onOlder()
+                } finally {
+                    asking = false
+                    answered += 1
+                }
+            }
+        }
+    }
+    LaunchedEffect(asking) {
+        long = false
+        if (asking) {
+            delay(SAID_AFTER)
+            long = true
+        }
+    }
+    // While what it shows does not fill it, the page asks for the messages before by itself, never
+    // twice from the same (#2334).
+    val oldest = page.entries.firstOrNull()?.seq
+    val askedFrom = remember(key) { arrayOf<Any?>(Unit) }
+    var filling by remember(key) { mutableStateOf(true) }
+    val margin = with(LocalDensity.current) { MARGIN.toPx() }
+    LaunchedEffect(key, page.more, oldest, asking, answered) {
+        if (!page.more || asking) return@LaunchedEffect
+        // Once what came is laid out.
+        withFrameNanos { }
+        snapshotFlow { state.short(margin) }.collect { short ->
+            filling = short && askedFrom[0] != oldest
+            if (filling) {
+                askedFrom[0] = oldest
+                older()
+            }
+        }
+    }
+    // Such a page shows its last message at the bottom, and it stays there while earlier ones come
+    // above it: they fade in at their height, where the others unfold.
+    val fromEnd = remember(key) { booleanArrayOf(false) }
+    if (page.more) fromEnd[0] = true
+    val filled = remember(key) { mutableSetOf<String>() }
+    val before = remember(key) { arrayOf(oldest) }
+    val grew = fromEnd[0] && following && before[0] != oldest
+    if (grew) filled += lines.map { "m-${it.key}" }.filter { it !in initial && it !in appeared }
+    SideEffect {
+        before[0] = oldest
+        if (grew) state.requestScrollToItem(rows.size)
+    }
     // What arrived while the user read above: said by an affordance that brings them down.
     val last = lines.lastOrNull()?.key
     var seen by remember(key) { mutableStateOf(last) }
@@ -967,23 +1036,30 @@ private fun ConversationList(
             state = state,
             modifier = Modifier.fillMaxSize().testTag("conversation"),
             contentPadding = PaddingValues(start = Space.Lg, end = Space.Lg, top = Space.Sm, bottom = Space.Lg),
-            verticalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalArrangement = Arrangement.spacedBy(Space.Sm, if (fromEnd[0]) Alignment.Bottom else Alignment.Top),
         ) {
             item(key = "earlier") {
                 AnimatedVisibility(
-                    visible = page.more,
+                    visible = page.more && asking && long,
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
                 ) {
-                    FButton("Earlier messages", onOlder, kind = ButtonKind.Secondary, modifier = Modifier.fillMaxWidth().testTag("earlier"))
+                    Label("Loading earlier…", color = palette.mute, modifier = Modifier.testTag("earlier-loading"))
+                }
+                AnimatedVisibility(
+                    visible = page.more && !asking && !filling,
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                ) {
+                    FButton("Earlier messages", older, kind = ButtonKind.Secondary, modifier = Modifier.fillMaxWidth().testTag("earlier"))
                 }
             }
             items(rows, key = { it.key }) { row ->
                 // Decided once for the row: it never changes shape while it unfolds.
-                val animated = remember { row.key !in initial && row.key !in appeared }
+                val animated = remember { row.key !in initial && row.key !in appeared && row.key !in filled }
                 LaunchedEffect(row.key) { if (animated) appeared += row.key }
                 val move = Modifier.animateItem(
-                    fadeInSpec = null,
+                    fadeInSpec = if (row.key in filled) Motion.spec(Motion.ENTER) else null,
                     placementSpec = Motion.spec(Motion.PANEL),
                     fadeOutSpec = Motion.spec(Motion.HOVER),
                 )
