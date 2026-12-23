@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod bundle;
 pub mod held;
+pub mod nested;
 
 /// How long a call may take.
 #[derive(Clone, Copy)]
@@ -110,6 +111,25 @@ pub async fn run_there<S: AsRef<OsStr>>(
     command.envs(env.iter().copied());
     let command = confined_aside(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
+}
+
+/// The standard output of `git <args>` over a repository that is not trusted, `env` keeping it to a
+/// git folder of Flottille's own ([`nested`]) and `input` on its standard input. Its caller bounds
+/// it in time.
+async fn output_apart(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, OsString)],
+    input: Option<Vec<u8>>,
+) -> Result<String, String> {
+    let mut command = command(dir, args);
+    command.envs(env.iter().map(|(name, value)| (name, value)));
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let command = confined_aside(command, false).await?;
+    let limit = Class::Work.limit();
+    said(bounded(command, dir, args, limit, OUTPUT_LIMIT, input).await?)
 }
 
 /// `command` confined, the user's SSH agent `lent` to it or not, off the runtime's thread.

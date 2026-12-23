@@ -122,7 +122,8 @@ fn is_cut_mark(line: &str) -> bool {
         .is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// What a removal says of a repository standing untracked in the workspace, after its path.
+/// What a removal says of a repository standing in the workspace all of which it takes, after its
+/// path.
 pub const NESTED: &str = "is a repository of its own, which goes whole, its commits with it";
 
 /// The group a line of [`losses`] is of, how it is said there, and the commits it names. One of
@@ -178,6 +179,10 @@ fn loss_said(line: &str) -> (usize, String, &str) {
         }
         if rest.contains(", on no branch") {
             return (2, format!("{path} · {count} on no branch"), commits);
+        }
+        // Those of a repository standing in the workspace, whose branches go with it.
+        if rest == "no remote" {
+            return (2, format!("{path} · {count} on no remote"), commits);
         }
     }
     (2, line.to_owned(), "")
@@ -925,6 +930,16 @@ mod loss_tests {
              77aa012 alone\n    api/tools/kit/ · a repository of its own, its commits with it\n\
              Kept on this machine\n    api · 2 commits on its branch app/login\n      4e1f2a9 \
              one, two, 9b03c1d x\n"
+        );
+    }
+
+    #[test]
+    fn the_commits_of_a_repository_standing_in_the_workspace_are_lost_for_good() {
+        let line = "vendor/kit/ has commits on no remote (2 commits): 4e1f2a9 one: two, 9b03c1d x";
+        assert_eq!(
+            losses_text(&loss_groups(&[line.to_owned()])),
+            "Lost for good\n    vendor/kit/ · 2 commits on no remote\n      4e1f2a9 one: two, \
+             9b03c1d x\n"
         );
     }
 

@@ -681,7 +681,9 @@ file and the repositories standing in it included:
   names, the remote it pushes to) is read where the line runs, and starts no program;
 - it never enters a repository standing in another: `--ignore-submodules=dirty` on each `status`
   and `diff`, and a snapshot leaves those the index links out of its `git add`, then takes the
-  commit each is on. A commit made in one is seen, a file changed in one is not;
+  commit each is on. A commit made in one is seen, a file changed in one is not. A workspace's removal
+  reads one through a git folder of Flottille's own, with its own settings and neither the
+  repository's nor the user's (`docs/workspaces.md`, "What a removal says it would lose");
 - `log.showSignature=false`: it checks no signature where it reads a history;
 - its environment is a list, not the daemon's: the paths (`PATH`, `HOME`, the `XDG_*` folders), the
   language, the user's git settings and name (`GIT_CONFIG_*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`), the

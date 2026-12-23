@@ -6,7 +6,7 @@
 //! run steps are child processes awaited by tokio, copies and links run on the blocking pool.
 
 use std::collections::BTreeMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -3096,6 +3096,9 @@ struct Checked<'a> {
     /// The worktrees (their paths) holding uncommitted work of another machine's agent, laid with
     /// its launch and still as it was laid: no loss, though git counts it as a change.
     laid: Vec<String>,
+    /// The worktrees (their paths) git does not remove unforced for the repositories standing in
+    /// them, each with those: read apart, and holding nothing to lose where nothing is said.
+    holding: Vec<(String, Vec<PathBuf>)>,
 }
 
 /// What removing the workspace `name` of the project would lose, each as a sentence: nothing when
@@ -3300,6 +3303,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     // tracked files changed, then what git does not track (#2217).
     let (mut commits_alone, mut tracked, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
     let standing = standing(workspace).await?;
+    let by = tokio::time::Instant::now() + nested_limit();
+    let mut holding = Vec::new();
+    let all = copies.clone();
     let folders = project_folders(daemon, workspace);
     let outside = {
         let of = workspace.clone();
@@ -3340,7 +3346,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             .await
             .map_err(|error| cannot_check(&worktree.path, &error))?;
         ours.extend(links);
-        // One standing in the copy goes whole, whatever git says of it: ignored, it says nothing.
+        // One standing in the copy is read apart, whatever git says of it: ignored, it says nothing.
         // One around the copy holds none of its losses: they are its own.
         let in_it: Vec<PathBuf> = standing
             .nested
@@ -3348,7 +3354,21 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             .filter(|path| path.starts_with(&dir))
             .cloned()
             .collect();
-        changes.retain(|(_, path)| !inside(&in_it, &dir.join(path)));
+        let own: Vec<PathBuf> = in_it
+            .iter()
+            .filter(|path| holder_of(&all, path) == Some(&dir))
+            .cloned()
+            .collect();
+        let copy = (dir.as_path(), worktree.base.commit.as_str());
+        let (lost, holds) = nested_lost(workspace, &all, &own, Some(copy), by).await;
+        if holds {
+            holding.push((worktree.path.clone(), own));
+        }
+        // What the copy itself tracks there (the commit it links) is its own, unless all goes.
+        changes.retain(|(code, path)| {
+            let file = dir.join(path);
+            !inside(&in_it, &file) || (code != "?? " && !inside(&lost.whole, &file))
+        });
         let snapshot = laid_with
             .iter()
             .find(|(path, _)| *path == worktree.path)
@@ -3379,16 +3399,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         for path in nested {
             commits_alone.push(nested_repository(&within, path));
         }
-        for path in &standing.nested {
-            let copy = made
-                .iter()
-                .filter(|r| path.starts_with(workspace.folder_of(&r.path)))
-                .max_by_key(|r| depth(&r.path));
-            if copy.is_some_and(|copy| copy.path == worktree.path) {
-                commits_alone.push(nested_repository("", &below(workspace, path)));
-            }
-        }
+        commits_alone.extend(lost.commits);
         tracked.extend(not_committed(&within, by_folder(&changed)));
+        tracked.extend(lost.tracked);
+        untracked.extend(lost.untracked);
         if !new.is_empty() {
             let known = match new.iter().any(|path| path.contains('/')) {
                 true => git::output(&dir, &["ls-files", "-z"], Class::Read)
@@ -3488,14 +3502,16 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             }
         }
     }
-    for path in &standing.nested {
-        if !made
-            .iter()
-            .any(|r| path.starts_with(workspace.folder_of(&r.path)))
-        {
-            commits_alone.push(nested_repository("", &below(workspace, path)));
-        }
-    }
+    let beside: Vec<PathBuf> = standing
+        .nested
+        .iter()
+        .filter(|path| holder_of(&all, path).is_none())
+        .cloned()
+        .collect();
+    let (lost, _) = nested_lost(workspace, &all, &beside, None, by).await;
+    commits_alone.extend(lost.commits);
+    tracked.extend(lost.tracked);
+    untracked.extend(lost.untracked);
     if standing.around {
         commits_alone.push(nested_repository("", "./"));
     }
@@ -3506,7 +3522,156 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         unpushed,
         ours,
         laid,
+        holding,
     })
+}
+
+/// How long the repositories standing in a workspace are read for, all together: past it, what one
+/// holds is not known.
+fn nested_limit() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_NESTED_MS", Duration::from_secs(60))
+}
+
+/// The copy of `copies` that `path` is in, the deepest.
+fn holder_of<'a>(copies: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
+    copies
+        .iter()
+        .filter(|copy| path.starts_with(copy))
+        .max_by_key(|copy| copy.components().count())
+}
+
+/// What the repositories standing in a workspace would lose with it, said as its own is.
+#[derive(Default)]
+struct NestedLost {
+    commits: Vec<String>,
+    tracked: Lost,
+    untracked: Lost,
+    /// Those that go whole: what they hold is not known, or is all their own.
+    whole: Vec<PathBuf>,
+}
+
+/// What the repositories `nested`, and those in them, would lose, read until `by`: in `copy` (its
+/// folder, and the commit the workspace started from there), or beside the `copies`. Then whether
+/// git refuses to remove that copy unforced for them.
+async fn nested_lost(
+    workspace: &Workspace,
+    copies: &[PathBuf],
+    nested: &[PathBuf],
+    copy: Option<(&Path, &str)>,
+    by: tokio::time::Instant,
+) -> (NestedLost, bool) {
+    let mut lost = NestedLost::default();
+    let mut holds = !nested.is_empty();
+    // Where the git folders of a copy's submodules are; it goes with the copy.
+    let mut modules = None;
+    if let Some((dir, _)) = copy
+        && let Ok(git) = git::output(dir, &["rev-parse", "--absolute-git-dir"], Class::Read).await
+    {
+        modules = Some(Path::new(git.trim_end_matches('\n')).join("modules"));
+    }
+    let top = copy.map_or(workspace.folder.as_path(), |(dir, _)| dir);
+    let mut holders = VecDeque::from([(top.to_owned(), modules, nested.to_vec())]);
+    while let Some((holder, modules, nested)) = holders.pop_front() {
+        let linking = copy.filter(|(dir, _)| *dir == holder);
+        let mut known = HashSet::new();
+        for path in nested {
+            let (at, from) = (path.clone(), modules.clone());
+            let git = move || git::nested::git_of(&at, from.as_deref());
+            let git = git::held::read_in(&path, Class::Read, git).await;
+            let git = git.ok().flatten();
+            known.extend(git.clone());
+            let said = below(workspace, &path);
+            // Named so that a line of its commits would pass for another; around a copy, whose
+            // files are not its own.
+            let apart = said.contains(": ")
+                || said.contains(" has commits on ")
+                || copies.iter().any(|copy| copy.starts_with(&path));
+            let read = match &git {
+                Some(git) if !apart => {
+                    let read = nested_read(&path, git, linking);
+                    tokio::time::timeout_at(by, read).await.ok()
+                }
+                _ => None,
+            };
+            let Some(Ok((found, inner))) = read else {
+                lost.commits.push(nested_repository("", &said));
+                lost.whole.push(path);
+                continue;
+            };
+            if !found.commits.is_empty() {
+                let commits: Vec<&str> = found.commits.iter().map(String::as_str).collect();
+                lost.commits.push(format!(
+                    "{said} has commits on no remote ({}): {}",
+                    counted(commits.len()),
+                    first_of(&commits)
+                ));
+            }
+            let changed: Vec<&str> = found.changed.iter().map(String::as_str).collect();
+            lost.tracked
+                .extend(not_committed(&said, by_folder(&changed)));
+            let new: Vec<&str> = found
+                .new
+                .iter()
+                .map(String::as_str)
+                .filter(|new| !inside(&inner, &path.join(new)))
+                .collect();
+            let new = by_untracked_folder(&new, &found.tracked);
+            lost.untracked.extend(not_committed(&said, new));
+            holders.push_back((path, git.map(|git| git.join("modules")), inner));
+        }
+        // A submodule taken out of the files leaves its commits there.
+        let Some(modules) = modules else { continue };
+        let left = move || (is_there(&modules), git::nested::left_in(&modules, &known));
+        let left = git::held::read_in(&holder, Class::Read, left).await;
+        let (there, left) = left.unwrap_or((true, vec![".".to_owned()]));
+        holds |= there && linking.is_some();
+        let within = match holder == workspace.folder {
+            true => String::new(),
+            false => below(workspace, &holder),
+        };
+        for name in left {
+            let line = nested_repository(&within, &format!("{name}/"));
+            if !lost.commits.contains(&line) {
+                lost.commits.push(line);
+            }
+        }
+    }
+    (lost, holds)
+}
+
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// What the repository at `path` holds that is nowhere else, and the repositories in it. `linking`
+/// is the copy it is in, and the commit the workspace started from there.
+async fn nested_read(
+    path: &Path,
+    git: &Path,
+    linking: Option<(&Path, &str)>,
+) -> Result<(git::nested::Found, Vec<PathBuf>), String> {
+    let mut linked = None;
+    if let Some((dir, base)) = linking
+        && let Ok(below) = path.strip_prefix(dir)
+    {
+        let below = format!(":(literal){}", below.display());
+        let said = git::output(dir, &["ls-tree", "-z", base, &below], Class::Read).await;
+        linked = said.ok().and_then(|said| {
+            let (commit, _) = said.strip_prefix("160000 commit ")?.split_once('\t')?;
+            Some(commit.to_owned())
+        });
+    }
+    let found = git::nested::read(path, git, linked.as_deref()).await?;
+    let of = path.to_owned();
+    let look = move || standing_in(&of, &[]);
+    let mut inner = git::held::read_in(path, Class::Work, look).await??;
+    // One laid out as a bare repository among its own files is no repository.
+    let tracked: HashSet<&str> = found.tracked.split('\0').collect();
+    inner.retain(|(at, bare)| {
+        let head = at.strip_prefix(path).unwrap_or(at).join("HEAD");
+        !bare || !tracked.contains(&*head.to_string_lossy())
+    });
+    Ok((found, inner.into_iter().map(|(at, _)| at).collect()))
 }
 
 /// The most lines a removal says of the files it would lose, in all its repositories, and the most
@@ -3517,9 +3682,9 @@ const LOSS_COMMITS: usize = 1_000;
 /// Past this many files of a repository, those of a folder are said together.
 const LOSS_NAMES: usize = 20;
 
-/// The repositories standing in the workspace that it did not make, each of which a removal takes
-/// whole: untracked, ignored by the project or linked by it, in a copy or beside them. Looked for in
-/// the folders themselves, since `git status` says neither an ignored one nor a linked one on its
+/// The repositories standing in the workspace that it did not make, each of which a removal takes:
+/// untracked, ignored by the project or linked by it, in a copy or beside them. Looked for in the
+/// folders themselves, since `git status` says neither an ignored one nor a linked one on its
 /// commit. A folder laid out as a bare repository is one too, unless its files are the project's.
 /// Looked for once in what [`looked_once`] plays.
 async fn standing(workspace: &Workspace) -> Result<Standing, Failure> {
@@ -3695,9 +3860,9 @@ fn below(workspace: &Workspace, path: &Path) -> String {
     format!("{}/", path.display())
 }
 
-/// What a removal says of the repository `path`, standing in a workspace. No git runs in
-/// it, here nor for the digest: its settings are whatever made it, an agent's as well, and may name
-/// a program (`gpg.program`, `core.fsmonitor`) that would run as the daemon does.
+/// What a removal says of the repository `path`, standing in a workspace, when all of it goes. No git
+/// runs under its settings, here nor for the digest: they are whatever made it, an agent's as well,
+/// and may name a program (`gpg.program`, `core.fsmonitor`) that would run as the daemon does.
 fn nested_repository(within: &str, path: &str) -> String {
     format!("{within}{path} {}", flottille_protocol::words::NESTED)
 }
@@ -3987,22 +4152,34 @@ async fn as_laid(dir: &Path, snapshot: &str, changes: &[(String, String)]) -> Ve
         .collect()
 }
 
-/// Whether the copy at `dir`, which `checked` found as the snapshot `snapshot` laid it, still is,
-/// read again right before it is removed with `--force`: a file written since is no longer
-/// forced away.
-async fn still_laid(
+/// Whether the copy `worktree`, which `checked` found to lose nothing, still loses nothing, read
+/// again right before it is removed with `--force`: as the snapshot `snapshot` laid it, if one did,
+/// and nothing in the repositories `nested` in it. A file written since is no longer forced away.
+async fn still_kept(
     workspace: &Workspace,
     folders: &[PathBuf],
     made: &[&Worktree],
-    dir: &Path,
-    snapshot: &str,
+    worktree: &Worktree,
+    snapshot: Option<&str>,
+    nested: &[PathBuf],
 ) -> bool {
-    match own_changes(workspace, folders, made, dir).await {
-        Ok((changes, _)) => as_laid(dir, snapshot, &changes)
+    let dir = workspace.folder_of(&worktree.path);
+    let Ok((mut changes, _)) = own_changes(workspace, folders, made, &dir).await else {
+        return false;
+    };
+    let by = tokio::time::Instant::now() + nested_limit();
+    let copy = (dir.as_path(), worktree.base.commit.as_str());
+    let (lost, _) = nested_lost(workspace, &[], nested, Some(copy), by).await;
+    if !(lost.commits.is_empty() && lost.tracked.is_empty() && lost.untracked.is_empty()) {
+        return false;
+    }
+    changes.retain(|(code, path)| code != "?? " || !inside(nested, &dir.join(path)));
+    match snapshot {
+        Some(snapshot) => as_laid(&dir, snapshot, &changes)
             .await
             .into_iter()
             .all(|as_laid| as_laid),
-        Err(_) => false,
+        None => changes.is_empty(),
     }
 }
 
@@ -4029,6 +4206,7 @@ async fn remove_held(
         problems,
         ours,
         laid,
+        holding,
         ..
     } = checked(daemon, workspace).await?;
     // The user discards what they were shown, not what appeared since.
@@ -4072,7 +4250,7 @@ async fn remove_held(
         .await
         .map_err(begun)?;
     taken_apart(
-        hold, workspace, approved, moving, by, teardown, made, ours, laid,
+        hold, workspace, approved, moving, by, teardown, made, ours, laid, holding,
     )
     .await
     .map_err(begun)
@@ -4105,6 +4283,7 @@ async fn taken_apart(
     made: Vec<&Worktree>,
     ours: Vec<PathBuf>,
     laid: Vec<String>,
+    mut holding: Vec<(String, Vec<PathBuf>)>,
 ) -> Answer {
     let daemon = &hold.daemon;
     // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
@@ -4113,7 +4292,9 @@ async fn taken_apart(
     if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
         // The steps may have made one: looked for again.
         look_again();
-        let left = checked(daemon, workspace).await?.problems;
+        let checked = checked(daemon, workspace).await?;
+        let left = checked.problems;
+        holding = checked.holding;
         if !left.is_empty() {
             return Err(Failure::refused(format!(
                 "the workspace {} of project {} is kept, its copies untouched: its teardown left \
@@ -4154,21 +4335,30 @@ async fn taken_apart(
         let main = checkouts.of(&worktree.path);
         let dir = workspace.folder_of(&worktree.path);
         let dir = dir.to_string_lossy();
-        let force: &[&str] = if forced(approved.is_some(), &laid, &worktree.path) {
+        // Git removes no copy a repository stands in, and would run in it to know it is clean.
+        let held = holding.iter().find(|(path, _)| *path == worktree.path);
+        let force: &[&str] = if forced(approved.is_some(), &laid, &worktree.path) || held.is_some()
+        {
             &["--force"]
         } else {
             &[]
         };
-        // Forced for what was laid, not approved: what came since the check is refused.
+        let snapshot = laid_with
+            .iter()
+            .find(|(path, _)| *path == worktree.path)
+            .map(|(_, snapshot)| snapshot.as_str());
+        // Forced for what was laid or stands there, not approved: what came since the check is
+        // refused.
         if approved.is_none()
             && !force.is_empty()
-            && let Some((_, snapshot)) = laid_with.iter().find(|(path, _)| *path == worktree.path)
-            && !still_laid(
+            && (snapshot.is_some() || held.is_some())
+            && !still_kept(
                 workspace,
                 &project_folders(daemon, workspace),
                 &made,
-                &workspace.folder_of(&worktree.path),
+                worktree,
                 snapshot,
+                held.map_or(&[], |(_, nested)| nested),
             )
             .await
         {

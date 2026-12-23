@@ -252,7 +252,7 @@ fn written(said: &Said, checkout: &Path) -> Seen {
 }
 
 /// Whether a folder is at `path`, not a link to one.
-fn is_folder(path: &Path) -> bool {
+pub(super) fn is_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
@@ -330,7 +330,7 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// `path` with no `..`, as it is written.
-fn plain(path: &Path) -> PathBuf {
+pub(super) fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {
@@ -377,7 +377,7 @@ fn led(file: &Path) -> Option<PathBuf> {
 }
 
 /// The path the text of a `.git` file gives.
-fn leads(text: &str) -> Option<&str> {
+pub(super) fn leads(text: &str) -> Option<&str> {
     Some(line(text.strip_prefix("gitdir:")?).trim_start())
 }
 
@@ -392,7 +392,7 @@ fn line(text: &str) -> &str {
 }
 
 /// A small file's text; none for anything else: a pipe put in its place is not waited for.
-fn small(path: &Path) -> Option<String> {
+pub(super) fn small(path: &Path) -> Option<String> {
     const MOST: u64 = 64 * 1024;
     let file = std::fs::OpenOptions::new()
         .read(true)
