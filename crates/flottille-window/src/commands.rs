@@ -860,7 +860,13 @@ impl CommandsSection {
                     .test_support();
                 modal
                     .sentence("Instructions you send to a session by typing /name in its composer.")
-                    .child(div().flex().flex_col().child(body).child(error))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(crate::dialogs::following("command-form", body, window, cx))
+                            .child(error),
+                    )
                     .action(
                         Button::primary(
                             "save-command",

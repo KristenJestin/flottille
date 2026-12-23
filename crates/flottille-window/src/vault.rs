@@ -2046,6 +2046,7 @@ impl VaultSection {
             ))
             .child(binding)
             .test_support();
+        let body = crate::dialogs::following("vault-form", body, window, cx);
         modal
             .sentence(
                 "Agents see its name, what it is for, its URL and its username; never its secret.",

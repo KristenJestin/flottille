@@ -371,6 +371,73 @@ fn the_keys_are_back_after_a_bots_removal_is_cancelled(cx: &mut TestAppContext) 
     );
 }
 
+/// Whether the element `id` has the focus.
+fn on(cx: &mut VisualTestContext, id: &str) -> bool {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.focused())) == Some(true)
+}
+
+/// Presses `key` as the keyboard does, down then up.
+fn press(shell: &Entity<Shell>, key: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.press(key, cx));
+    settle(shell, cx);
+}
+
+/// #2346: a confirmation is answered without the pointer, and never by the key that opened it.
+#[gpui_kit::test]
+fn a_confirmation_is_accepted_from_the_keyboard(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, field, cx) = writing_to_ada(&user, cx);
+    let bots = || user.call("bot.list", json!({})).unwrap()["bots"].clone();
+    open_from_the_menu(&shell, bot_remove_entry_id(), "bot-removal", cx);
+    assert!(!on(cx, "bot-removal-action"), "not on the danger button");
+    press(&shell, "enter", cx);
+    assert!(dialog(cx, "bot-removal"), "Enter removes nothing yet");
+    press(&shell, "tab", cx);
+    assert!(on(cx, "bot-removal-cancel"));
+    press(&shell, "space", cx);
+    the_keys_are_back(&shell, &field, "bot-removal", cx);
+    assert_eq!(bots().as_array().map(Vec::len), Some(1));
+
+    open_from_the_menu(&shell, bot_remove_entry_id(), "bot-removal", cx);
+    press(&shell, "tab", cx);
+    press(&shell, "tab", cx);
+    assert!(on(cx, "bot-removal-action"));
+    press(&shell, "enter", cx);
+    until(&shell, cx, "the bot is removed", |_| {
+        bots().as_array().is_some_and(Vec::is_empty)
+    });
+}
+
+/// #2346: in a window too low for the form, Tab brings what it reaches into sight.
+#[gpui_kit::test]
+fn a_dialog_scrolls_to_the_stop_that_has_the_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, _, cx) = writing_to_ada(&user, cx);
+    click(&shell, cx, new_bot_id());
+    cx.simulate_resize(size(px(1280.), px(500.)));
+    settle(&shell, cx);
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let top = window.find("new-bot-dialog-title").bounds().bottom();
+            window.find("new-bot-name").bounds().top() >= top
+        })
+    };
+    assert!(shown(cx), "opened at its top");
+    // Back from its first stop: Create, Cancel, then the last stop of the form.
+    press(&shell, "shift-tab", cx);
+    assert!(on(cx, "new-bot-create"));
+    press(&shell, "shift-tab", cx);
+    assert!(on(cx, "new-bot-dialog-cancel"));
+    assert!(shown(cx), "its buttons are always in sight");
+    press(&shell, "shift-tab", cx);
+    assert!(!shown(cx), "the form is scrolled to its last stop");
+    for _ in 0..3 {
+        press(&shell, "tab", cx);
+    }
+    assert!(shown(cx), "and back to the first");
+}
+
 #[gpui_kit::test]
 fn the_keys_are_back_after_new_bot_closed_by_escape_and_by_cancel(cx: &mut TestAppContext) {
     let user = user();
