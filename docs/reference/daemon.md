@@ -34,12 +34,18 @@ projects' lock is not held while these requests read a user's folder: `projects:
 `projects::rewrite_checked` look at it first, then take the lock and write only if the project's file
 is still the one they read, else the change is played once more on it, then refused. What confines each git the
 daemon runs reads the user's `ssh` configuration, off the thread too: 30 s at most, on 16
-threads at most. `git::run_in`, which reads for a line an agent asked, still confines on its caller's
-thread.
+threads at most, `git::run_in`, which reads for a line an agent asked, and the lines of a workspace's
+setup and teardown included.
 
 What stays on the runtime's thread (`daemon::on_the_runtime`, and the methods answered by a task of
 their own that act on sessions: `agent.*`, `workspace.*`, `run.*`…) changes the sessions between two
 tasks, and must not overlap with them; between their awaits these still read Flottille's own files.
+A handler of these is never moved off whole: the read is taken out of its step and played aside, and
+what it found is checked again before it is used. `workspace.*` read the folders of a workspace and
+of its project that way (`git::held::read_in`): one that does not answer within 30 s is refused, as
+git is there, the folder said, until it answers again. A walk of a folder is given as long as git's
+own (30 min), once the folder was seen to answer. The other families still read the user's folders on
+the thread (#2259).
 A new method that touches the system goes off the thread.
 
 ## The named locks

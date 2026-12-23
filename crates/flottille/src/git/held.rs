@@ -79,7 +79,7 @@ async fn answered<T: Send + 'static>(
     let silent = || SILENT.lock().unwrap_or_else(PoisonError::into_inner);
     let unanswered = || {
         format!(
-            "{} does not answer, so git was not run there: is it on a disk or a network folder \
+            "{} does not answer, so nothing was done there: is it on a disk or a network folder \
              that is gone?",
             dir.display()
         )
@@ -100,6 +100,39 @@ async fn answered<T: Send + 'static>(
         silent.get_or_insert_default().remove(&dir);
     });
     Err(why)
+}
+
+/// `read`, which asks the folder `dir` of the user's or of a workspace, off the runtime's thread.
+/// One that walks `dir` ([`Class::Work`](super::Class)) is given as long as git's own walk, once
+/// `dir` was seen to answer.
+pub async fn read_in<T: Send + 'static>(
+    dir: &Path,
+    class: super::Class,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let limit = match class {
+        super::Class::Read => limit(),
+        super::Class::Work => {
+            answers(dir).await?;
+            class.limit()
+        }
+    };
+    let of = dir.to_owned();
+    answered(dir, limit, move || {
+        crate::test_time::may_hang(&of);
+        read()
+    })
+    .await
+}
+
+/// Whether `dir` answers, there or not: an error when it does not.
+pub async fn answers(dir: &Path) -> Result<(), String> {
+    let of = dir.to_owned();
+    answered(dir, limit(), move || {
+        crate::test_time::may_hang(&of);
+        let _ = std::fs::read_dir(of).map(|mut entries| entries.next().is_some());
+    })
+    .await
 }
 
 /// Whether the `.git` of `dir`, a folder that is held, leads to its project.

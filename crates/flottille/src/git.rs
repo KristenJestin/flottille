@@ -76,8 +76,8 @@ pub async fn run_there<S: AsRef<OsStr>>(
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
 }
 
-/// `command` confined, the user's SSH agent `lent` to it or not.
-async fn confined_aside(
+/// `command` confined, the user's SSH agent `lent` to it or not, off the runtime's thread.
+pub(crate) async fn confined_aside(
     mut command: tokio::process::Command,
     lent: bool,
 ) -> Result<tokio::process::Command, String> {
@@ -95,8 +95,8 @@ async fn confined_aside(
 /// folder that never answers holds these, never every thread the daemon may have.
 static CONFINING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
-/// `read`, which reads the user's `ssh` configuration, off the runtime's thread, on one of the
-/// `threads` there are for it, given `limit` in all.
+/// `read`, which reads the user's `ssh` configuration to confine a command, off the runtime's
+/// thread, on one of the `threads` there are for it, given `limit` in all.
 async fn of_ssh<T: Send + 'static>(
     threads: &'static tokio::sync::Semaphore,
     limit: Duration,
@@ -112,9 +112,9 @@ async fn of_ssh<T: Send + 'static>(
         .map_err(|error| error.to_string())
     };
     match tokio::time::timeout(limit, reading).await {
-        Ok(read) => read.map_err(|why| format!("git was not confined, so it did not run: {why}")),
+        Ok(read) => read.map_err(|why| format!("it was not confined, so it did not run: {why}")),
         Err(_) => Err(format!(
-            "git did not run: a file of the user's ssh configuration did not answer within {} s",
+            "it did not run: a file of the user's ssh configuration did not answer within {} s",
             limit.as_secs()
         )),
     }
@@ -559,10 +559,11 @@ pub async fn run_in<S: AsRef<OsStr>>(
     env: &BTreeMap<OsString, OsString>,
     input: Option<Vec<u8>>,
 ) -> Result<Output, String> {
-    let mut command = read_in(dir, words, env, input.is_some());
+    // Git starts from it, which its caller's thread waits for.
+    held::answers(dir).await?;
     // It runs the line's own options and its transport (a remote's helper, its ssh command), as
     // the run would: kept from what a run is kept from.
-    crate::landlock::confined(&mut command);
+    let command = confined_aside(read_in(dir, words, env, input.is_some()), false).await?;
     let limit = Class::Read.limit();
     bounded(command, dir, &words[1..], limit, OUTPUT_LIMIT, input).await
 }
@@ -1146,6 +1147,24 @@ pub(crate) mod tests {
             message.ends_with("it wrote more than 1024 bytes"),
             "{message}"
         );
+    }
+
+    /// What confines a git reads the user's `ssh` configuration, which may never answer: a git of
+    /// an agent's line waits for a thread of its own for it, and its caller's goes on.
+    #[tokio::test]
+    async fn a_git_of_an_agent_s_line_is_confined_off_its_caller_s_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = std::env::vars_os().collect();
+        // As a configuration that does not answer holds them.
+        let threads = CONFINING.acquire_many(16).await.unwrap();
+        let words = ["git", "--version"];
+        let mut asked = std::pin::pin!(run_in(dir.path(), &words, &env, None));
+
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut asked).await;
+
+        assert!(early.is_err(), "it was confined on the caller's thread");
+        drop(threads);
+        assert!(asked.await.unwrap().success);
     }
 
     /// A configuration that never answers holds the threads there are for it, and no more: each

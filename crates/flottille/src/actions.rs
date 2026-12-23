@@ -2601,7 +2601,9 @@ async fn workspace_says(
                         )));
                     }
                     let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
-                    let again = numbered_again(&workspace, &checkouts);
+                    let again = crate::workspaces::resuming(&workspace, checkouts, numbered_again)
+                        .await
+                        .map_err(Outcome::Failed)?;
                     let worktrees = workspace.steps.iter().any(|step| {
                         step.action == Action::Worktree && step.state != StepState::Done
                     });
