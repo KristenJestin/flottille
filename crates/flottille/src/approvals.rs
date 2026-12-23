@@ -850,15 +850,38 @@ fn why_of(outcome: Outcome, grant: &Grant) -> String {
     mcp::masked(&why, &grant.place)
 }
 
-/// The card of a call and the gate's verdict on it as they are now, masked, made as when it was
-/// asked (`mcp::played_through`), with what it starts first; or why it is refused.
+/// A call as it is now, made as when it was asked (`mcp::played_through`).
+struct Now {
+    /// Masked.
+    card: actions::Card,
+    /// The gate's, with the exception asked for it, if one still is.
+    verdict: Verdict,
+    /// What it starts first.
+    first: Vec<String>,
+    /// What that exception would cover.
+    scope: Option<String>,
+}
+
+/// The call `tool` as it is now, asked with the exception `why` when it was asked with one; or why
+/// it is refused.
 async fn card_now(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
     arguments: &Value,
-) -> Result<(actions::Card, Verdict, Vec<String>), String> {
+    why: Option<&str>,
+) -> Result<Now, String> {
     let (mut verdict, first) = mcp::judged_off(daemon, grant, tool, arguments).await;
+    let mut scope = None;
+    if let Some(why) = why {
+        let judged = verdict.clone();
+        let asked =
+            crate::exceptions::asked(daemon, grant, tool, arguments, judged, why, true).await;
+        // What held it is gone: it is the call the gate judged, with no exception.
+        if !matches!(&asked.0, Verdict::Deny(why) if crate::exceptions::needless(why)) {
+            (verdict, scope) = asked;
+        }
+    }
     if let Verdict::Deny(why) = &verdict {
         return Err(mcp::masked(why, &grant.place));
     }
@@ -866,7 +889,7 @@ async fn card_now(
         .await
         .map_err(|refused| why_of(refused, grant))?;
     if tool == "forge" {
-        // A call an exception lets through was asked all the same: its card is made as it was.
+        // One the gate lets through was asked for its exception: its card is made as it was.
         let mut lifted = gate::Ask {
             reasons: Vec::new(),
             base: 0,
@@ -882,7 +905,12 @@ async fn card_now(
             .await
             .map_err(|refused| why_of(refused, grant))?;
     }
-    Ok((card.masked(&grant.place), verdict, first))
+    Ok(Now {
+        card: card.masked(&grant.place),
+        verdict,
+        first,
+        scope,
+    })
 }
 
 /// The request `number` as its call would be asked now, made as when it was first asked
@@ -900,18 +928,27 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
         None => (grant, request.arguments.clone()),
     };
     let removes = removes_a_workspace(&request);
+    let excepted = crate::exceptions::granted_by(&request.reasons).map(|(_, why)| why);
     // Read before its card, so that anything written since tells.
     let read = crate::workspaces::looked_once(async {
         let digest = match removes {
             true => actions::removal_digest(daemon, &grant, &arguments).await,
             false => request.digest.clone(),
         };
-        (digest, card_now(daemon, &grant, tool, &arguments).await)
+        let now = card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await;
+        (digest, now)
     });
-    let (digest, card) = read.await;
-    let (card, verdict, _) = card?;
+    let (digest, now) = read.await;
+    let Now {
+        card,
+        verdict,
+        scope,
+        ..
+    } = now?;
     let (mut reasons, base, digest) = match verdict {
         Verdict::Deny(why) => return Err(mcp::masked(&why, &grant.place)),
+        // Nothing its exception lifted holds it any more: it asks none.
+        Verdict::Allow if excepted.is_some() => (Vec::new(), request.base, None),
         Verdict::Allow => (request.reasons.clone(), request.base, digest),
         Verdict::Ask(mut ask) => {
             if removes && actions::removal_loses(&card.says) {
@@ -922,8 +959,10 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
                 .collect();
-            let digest = match ask.pin {
-                Some(pin) if !removes => Some(pin),
+            let digest = match (scope, ask.pin) {
+                (Some(scope), _) => Some(scope),
+                (None, Some(pin)) if !removes => Some(pin),
+                (None, None) if excepted.is_some() => None,
                 _ => digest,
             };
             (reasons, ask.class == gate::Class::Base, digest)
@@ -1050,35 +1089,25 @@ async fn performed(
         Some((placed, arguments)) => (Arc::new(placed), arguments),
         None => (grant, request.arguments.clone()),
     };
-    // An exception the user accepted is the session's from now on, whatever becomes of the call:
-    // its check below finds the call without the rule it lifts.
-    crate::exceptions::grant(
-        daemon,
-        &request.agent,
-        &request.reasons,
-        request.digest.as_deref(),
-        number,
-    );
+    let excepted = crate::exceptions::granted_by(&request.reasons).map(|(_, why)| why);
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
     let about = actions::sets_about_for_all(tool, &arguments);
-    let (card, verdict, first) = match about {
+    let (card, verdict, first, scope) = match about {
         // Its card says what the values were, which the user's device changed already.
         true => {
             let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
-            (None, verdict, first)
+            (None, verdict, first, None)
         }
-        false => match card_now(daemon, &grant, tool, &arguments).await {
-            Ok((card, verdict, first)) => (Some(card), verdict, first),
+        false => match card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await {
+            Ok(now) => (Some(now.card), now.verdict, now.first, now.scope),
             Err(why) => return not_executed(why),
         },
     };
-    // What it would act on now, told apart exactly; what an exception covers is no such pin.
+    // What it would act on now, or what its exception would cover, told apart exactly.
     let pin = match &verdict {
-        Verdict::Ask(ask) if crate::exceptions::granted_by(&request.reasons).is_none() => {
-            ask.pin.clone()
-        }
-        _ => None,
+        Verdict::Ask(ask) if excepted.is_none() => ask.pin.clone(),
+        _ => scope,
     };
     let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
@@ -1094,7 +1123,10 @@ async fn performed(
                 .reasons
                 .iter()
                 .map(|reason| mcp::masked(reason, &grant.place))
-                .filter(|reason| !request.reasons.contains(reason))
+                .filter(|reason| {
+                    let same = |read: &String| crate::exceptions::same_reason(read, reason);
+                    !request.reasons.iter().any(same)
+                })
                 // A setup step the user's answer added asks for what the user just gave, the
                 // step read on the card, which is held to below.
                 .filter(|reason| {
@@ -1178,6 +1210,15 @@ async fn performed(
     // A connection's result may carry images: the answer is a message of the agent's, which
     // carries them as any message does.
     let pinned = gate::pinned(request.digest.as_deref());
+    // An exception the user accepted is the session's once its call is what they read, for the
+    // call to find: it keeps it when the call was carried out.
+    let granted = crate::exceptions::grant(
+        daemon,
+        &request.agent,
+        &request.reasons,
+        request.digest.as_deref(),
+        number,
+    );
     let performing = mcp::with_pictures(mcp::performed(
         daemon,
         &grant,
@@ -1194,6 +1235,11 @@ async fn performed(
         true => mcp::with_said(performing).await.0,
         false => performing.await,
     };
+    if let Some(granted) = granted
+        && !matches!(outcome, Outcome::Done(_))
+    {
+        crate::exceptions::take_back(daemon, granted);
+    }
     // The user allowed the first message of a pair: the leave is the pair's from now on.
     if matches!(outcome, Outcome::Done(_))
         && matches!(tool, "session_send" | "session_read")

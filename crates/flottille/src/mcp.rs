@@ -3730,9 +3730,10 @@ async fn played_through(
                 // An exception's request covers what Flottille read when it was asked.
                 let decided = match &asking {
                     Ok(Some(why)) => {
-                        let (decided, scope) =
-                            crate::exceptions::asked(daemon, grant, tool, &args, decided, why)
-                                .await;
+                        let (decided, scope) = crate::exceptions::asked(
+                            daemon, grant, tool, &args, decided, why, false,
+                        )
+                        .await;
                         digest = digest.or(scope);
                         decided
                     }

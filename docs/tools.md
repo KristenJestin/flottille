@@ -3667,6 +3667,7 @@ say it: a second `approval.requested`, a new notification, and nothing to the ag
 still. The answer is then to the new words: an Allow that names none is refused (a client's of
 before, which may show the old card), a denial is not. It holds for every tool, all that a card
 says being held to, but for About you of all machines, whose device's signature is what is checked,
-and for the services a `run` starts first, which the gate holds it to. A workspace's removal
+and for the services a call or a step of a setup starts first, which any session starts meanwhile
+and the gate judges. A workspace's removal
 refused once its teardown had begun is answered instead, with what stopped it: asked again, its
 steps would run twice.

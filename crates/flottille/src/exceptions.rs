@@ -367,7 +367,8 @@ pub fn lifted(
 /// the user's in every mode, when an exception can lift what holds the call; the call as it is
 /// when the session holds it already; else a refusal, with no ask. The ask says the refused
 /// action as Flottille read it, a merge's pull request and what blocks it from the forge, then
-/// the agent's reason.
+/// the agent's reason. `again`, for a request asked before: one the session holds the exception of
+/// already says it all the same.
 pub async fn asked(
     daemon: &std::sync::Arc<Daemon>,
     grant: &Grant,
@@ -375,6 +376,7 @@ pub async fn asked(
     args: &Value,
     verdict: Verdict,
     why: &str,
+    again: bool,
 ) -> (Verdict, Option<String>) {
     let refused = |why: String| (Verdict::Deny(why), None);
     let guarded = guarded(daemon, &grant.place);
@@ -433,7 +435,7 @@ pub async fn asked(
                 head: Some(head.clone()),
                 blocks: Some(blocks.clone()),
             };
-            if held(daemon, &grant.agent, rule).is_some_and(|held| held.scope == scope) {
+            if !again && held(daemon, &grant.agent, rule).is_some_and(|held| held.scope == scope) {
                 let verdict = ask.map_or(Verdict::Allow, Verdict::Ask);
                 return (verdict, None);
             }
@@ -492,7 +494,7 @@ pub async fn asked(
     };
     // A session holds one exception of a rule: allowed, this one replaces the one it holds.
     let replaces = match held(daemon, &grant.agent, rule) {
-        Some(held) => format!("; it replaces the exception {}", covered(&held.scope)),
+        Some(held) => format!("{REPLACES}{}", covered(&held.scope)),
         None => String::new(),
     };
     // What the call becomes once allowed is on the card too: its check again, once the
@@ -519,6 +521,26 @@ pub async fn asked(
         pin: None,
     };
     (Verdict::Ask(ask), digest)
+}
+
+/// What an ask says of the exception it replaces, before what that one is for.
+const REPLACES: &str = "; it replaces the exception ";
+
+/// Whether an ask refused `why` is refused as one nothing needs any more: what held the call is
+/// gone, and the call is what the gate says of it.
+pub fn needless(why: &str) -> bool {
+    why.contains("needs no exception") || why.contains("no exception is needed")
+}
+
+/// Whether two reasons say the same, whatever exception the session held as each was said.
+pub fn same_reason(one: &str, other: &str) -> bool {
+    let bare = |reason: &str| -> String {
+        match reason.starts_with(ASKS) {
+            true => reason.split(REPLACES).next().unwrap_or_default().to_owned(),
+            false => reason.to_owned(),
+        }
+    };
+    bare(one) == bare(other)
 }
 
 /// What a held exception is for, said on the card of the one that replaces it: `for #12 of
@@ -552,23 +574,65 @@ pub fn granted_by(reasons: &[String]) -> Option<(Rule, String)> {
     Some((rule, why.to_owned()))
 }
 
-/// The user accepted the exception of request `number`: the session holds it from now on, for
-/// what the request covers (`digest`, its scope).
-pub fn grant(daemon: &Daemon, agent: &str, reasons: &[String], digest: Option<&str>, number: u64) {
-    let Some((rule, why)) = granted_by(reasons) else {
+/// An exception just granted, and the one it replaced.
+pub struct Granted {
+    agent: String,
+    rule: Rule,
+    request: u64,
+    replaced: Option<Exception>,
+}
+
+/// The call an exception was `granted` for was not carried out: the session does not keep it, and
+/// holds again the one it replaced. One withdrawn or replaced meanwhile is left as it is.
+pub fn take_back(daemon: &Daemon, granted: Granted) {
+    let Granted {
+        agent,
+        rule,
+        request,
+        replaced,
+    } = granted;
+    if held(daemon, &agent, rule).is_none_or(|held| held.request != request) {
         return;
-    };
+    }
+    let written = daemon.write(|store| match &replaced {
+        Some(was) => store.grant_exception(&agent, rule.name(), &was.why, was.request, &was.scope),
+        None => store.withdraw_exception(&agent, rule.name()),
+    });
+    if let Err(error) = written {
+        eprintln!("flottille daemon: request #{request}: the exception stays: {error}");
+    }
+}
+
+/// The user accepted the exception of request `number`, whose call is about to be made: the
+/// session holds it from now on, for what the request covers (`digest`, its scope). What was
+/// granted, which a call not carried out takes back ([`take_back`]).
+pub fn grant(
+    daemon: &Daemon,
+    agent: &str,
+    reasons: &[String],
+    digest: Option<&str>,
+    number: u64,
+) -> Option<Granted> {
+    let (rule, why) = granted_by(reasons)?;
     let scope: Scope = match digest.map(serde_json::from_str) {
         Some(Ok(scope)) => scope,
         _ => {
             eprintln!("flottille daemon: request #{number}: the exception covers nothing it says");
-            return;
+            return None;
         }
     };
-    if let Err(error) =
-        daemon.write(|store| store.grant_exception(agent, rule.name(), &why, number, &scope))
-    {
-        eprintln!("flottille daemon: request #{number}: the exception cannot be kept: {error}");
+    let replaced = held(daemon, agent, rule);
+    match daemon.write(|store| store.grant_exception(agent, rule.name(), &why, number, &scope)) {
+        Ok(_) => Some(Granted {
+            agent: agent.to_owned(),
+            rule,
+            request: number,
+            replaced,
+        }),
+        Err(error) => {
+            eprintln!("flottille daemon: request #{number}: the exception cannot be kept: {error}");
+            None
+        }
     }
 }
 
