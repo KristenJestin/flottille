@@ -405,15 +405,23 @@ fn lines_of(text: &str) -> Vec<String> {
     lines
 }
 
+/// Whether [`cut_done`] would cut `text`, which it masks first.
+pub fn is_cut(daemon: &Daemon, grant: &Grant, text: &str) -> bool {
+    limit_of(daemon, grant).is_some_and(|limit| text.chars().count() > limit)
+}
+
+fn limit_of(daemon: &Daemon, grant: &Grant) -> Option<usize> {
+    // With the cut off, what goes to another machine is still cut where the server would drop the
+    // rest: kept, the caller's machine reads it whole.
+    limit(&daemon.paths)
+        .or_else(|| crate::across::is_stand_in(&grant.agent).then_some(crate::mcp::RESULT_LIMIT))
+}
+
 /// The result of a tool as the agent is to be shown it: `text` itself when it is under the limit
 /// or the cut is off, else its beginning and its end, with the whole text, masked, kept for the
 /// agent under an id.
 pub fn cut_done(daemon: &Daemon, grant: &Grant, tool: &str, text: String) -> (String, Option<Cut>) {
-    // With the cut off, what goes to another machine is still cut where the server would drop the
-    // rest: kept, the caller's machine reads it whole.
-    let limit = limit(&daemon.paths)
-        .or_else(|| crate::across::is_stand_in(&grant.agent).then_some(crate::mcp::RESULT_LIMIT));
-    let Some(limit) = limit else {
+    let Some(limit) = limit_of(daemon, grant) else {
         return (text, None);
     };
     if text.chars().count() <= limit {

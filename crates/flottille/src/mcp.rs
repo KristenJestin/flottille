@@ -5163,7 +5163,7 @@ pub async fn performed(
     };
     // A long result is masked whole before it is cut, off the runtime's thread.
     let (outcome, cut) = match outcome {
-        Outcome::Done(text) if !reads_a_result => {
+        Outcome::Done(text) if !reads_a_result && crate::results::is_cut(daemon, grant, &text) => {
             let (daemon, of, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
             let cutting = move |_: &Place| crate::results::cut_done(&daemon, &of, &tool, text);
             let (text, cut) = grant.place.aside(cutting).await.unwrap_or_else(|why| {

@@ -408,12 +408,13 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
         crate::feature_keys::forget_project(&daemon, &name).await;
     }
     daemon.removing_projects.lock().unwrap().remove(&name);
-    // All of it is forgotten, and its name is free: what is left waits for its folders, off the
-    // runtime's thread and no longer than a folder is, so that a project whose disk is gone is
-    // removed all the same. What another project has by then is kept.
-    if let Some((folder, gone)) = gone {
-        let changed = move || crate::pushed::work_changed(&[], &gone);
-        let _ = git::held::read_in(&folder, Class::Read, changed).await;
+    // All of it is forgotten, and its name is free. What is left reads its folders, off the
+    // runtime's thread: done at once where they answer, by itself once they do where their disk is
+    // gone, which holds no answer. What another project has by then is kept.
+    if let Some(gone) = gone {
+        let changing =
+            crate::timings::spawn_blocking(move || crate::pushed::work_changed(&[], &gone));
+        let _ = tokio::time::timeout(Duration::from_secs(1), changing).await;
     }
     removed
 }
@@ -468,7 +469,7 @@ async fn remove_marked(
     name: &str,
     discard: Option<&[ShownWorkspace]>,
     filed: bool,
-    gone: &mut Option<(PathBuf, Vec<PathBuf>)>,
+    gone: &mut Option<Vec<PathBuf>>,
 ) -> std::result::Result<Value, Failure> {
     let mut done = Done::default();
     // Read before the agents stop, whose runs end with them: all are said stopped. None starts
@@ -623,8 +624,8 @@ async fn remove_marked(
     emit(daemon, "project.removed", json!({"name": name}))?;
     // Not where a workspace of it stays: runs' work is still there.
     if let Some(known) = known.filter(|_| done.kept.is_empty()) {
-        let folders = [known.folder.clone(), known.workspaces_root].into_iter();
-        *gone = Some((known.folder, folders.chain(gone_workspaces).collect()));
+        let folders = [known.folder, known.workspaces_root].into_iter();
+        *gone = Some(folders.chain(gone_workspaces).collect());
     }
     Ok(json!({
         "removed": name,

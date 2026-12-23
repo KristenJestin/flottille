@@ -1264,7 +1264,7 @@ async fn performed(
                 | Outcome::Unknown(why)
                 | Outcome::Held(why),
             ) => {
-                let why = mcp::masked_aside(&why, &grant.place).await;
+                let why = masks.text(&why);
                 return refused_or_asked_again(daemon, request, why).await;
             }
             Err(Outcome::Done(_)) => None,
@@ -1328,6 +1328,12 @@ async fn performed(
     {
         tree::grant_leave(daemon, &request.agent, session, number);
     }
+    // What the call wrote may be a secret of its place: read again. A removal wrote none, and its
+    // place goes with it, maybe still being deleted: what masked its card masks its answer.
+    let masks = match removes_a_workspace(request) {
+        true => Ok(masks),
+        false => mcp::Masks::read(&grant.place).await,
+    };
     let approved = "was approved by the user";
     let (word, body) = match outcome {
         Outcome::Done(text) => (
@@ -1350,7 +1356,10 @@ async fn performed(
             ),
         ),
         Outcome::Refused(why) => {
-            let why = mcp::masked_aside(&why, &grant.place).await;
+            let why = match &masks {
+                Ok(masks) => masks.text(&why),
+                Err(unread) => format!("what it says cannot be shown: {unread}"),
+            };
             return refused_or_asked_again(daemon, request, why).await;
         }
         Outcome::Invalid(why) | Outcome::Held(why) => {
@@ -1359,7 +1368,7 @@ async fn performed(
         }
     };
     let pictures = if word == "done" { pictures } else { Vec::new() };
-    let body = match mcp::Masks::read(&grant.place).await {
+    let body = match masks {
         Ok(masks) => masks.text(&body),
         Err(why) => format!(
             "Request #{number} ({tool}) {approved}. It ended ({word}), and what it said cannot be \
