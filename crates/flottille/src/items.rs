@@ -186,6 +186,16 @@ const SWEEP_MS: u64 = 60 * 60_000;
 /// How many rounds read again a change that GitHub's page says and its detail does not yet: what
 /// never agrees is then left as it was read.
 const LATE_ROUNDS: u32 = 3;
+/// Where the details of a pull request read with no check, right after its head changed, say that
+/// its checks are awaited: `since` when, and how many `reads` found none.
+const AWAITED: &str = "checks_awaited";
+/// How long after such a head was read its checks are asked for the first time; each read that
+/// finds none waits twice as long as the one before (1, 2, 4 and 8 minutes after the head).
+const AWAITED_FIRST_MS: u64 = 60_000;
+/// How many reads find none before it is taken for a repository without CI, and how long after the
+/// head at most, but for the first: a rhythm slower than this asks once.
+const AWAITED_READS: u64 = 4;
+const AWAITED_MS: u64 = 15 * 60_000;
 /// How long a subscription waits for a round running to store its live read: a tool call answers
 /// promptly, and that round stores a read of its own.
 const LIVE_WAIT: Duration = Duration::from_secs(3);
@@ -669,32 +679,71 @@ fn mine_of(item: &Item, me: &str) -> bool {
     item.author.as_deref() == Some(me) || item.assignees.iter().any(|a| a == me)
 }
 
-/// The checks of an open pull request whose CI still runs, read again: they move without it.
-/// None when there is nothing to read, or when the read failed, which is said once for the pull
-/// request and tried again at the next round.
+/// Says in `new`, just read, whether its checks are awaited: it is open and has none, and its head
+/// is not `old`'s, or `old`'s were awaited already. The forge makes them some time after a push.
+fn await_checks(old: Option<&Item>, new: &mut Item, at: u64) {
+    let awaited = match old {
+        Some(old) if old.details["head_commit"] == new.details["head_commit"] => {
+            old.details.get(AWAITED).cloned()
+        }
+        _ => Some(json!({"since": at, "reads": 0})),
+    };
+    let waits = new.kind == "pull"
+        && new.checks.is_empty()
+        && matches!(new.state.as_str(), "open" | "draft");
+    let Some(details) = new.details.as_object_mut() else {
+        return;
+    };
+    match awaited.filter(|_| waits) {
+        Some(awaited) => details.insert(AWAITED.into(), awaited),
+        None => details.remove(AWAITED),
+    };
+}
+
+/// Whether the awaited checks of `item` are to be asked for at `at`: spaced and bounded, unless
+/// the user asks (`now`), which waits for no spacing.
+fn awaited_due(item: &Item, at: u64, now: bool) -> bool {
+    let awaited = &item.details[AWAITED];
+    let (Some(since), Some(reads)) = (awaited["since"].as_u64(), awaited["reads"].as_u64()) else {
+        return false;
+    };
+    let waited = at.saturating_sub(since);
+    item.checks.is_empty()
+        && reads < AWAITED_READS
+        && (reads == 0 || waited <= AWAITED_MS)
+        && (now || waited >= AWAITED_FIRST_MS << reads)
+}
+
+/// Reads again the checks of an open pull request whose CI still runs, or whose checks are awaited
+/// (`await_checks`), in the round started at `at`: they move without it. Nothing changes when
+/// there is nothing to read, or when the read failed, which is said once for the pull request and
+/// tried again at the next round.
 /// What waits for GitHub's limit is an error: it is read later.
 async fn checks_now(
     daemon: &Daemon,
     reader: &Reader,
-    item: &Item,
-) -> Result<Option<Vec<Check>>, String> {
+    item: &mut Item,
+    (at, now): (u64, bool),
+) -> Result<(), String> {
     let Reader::Pulls(pulls) = reader else {
-        return Ok(None);
+        return Ok(());
     };
     let running = item.checks.iter().any(|c| c.state == "pending");
-    if !running || !matches!(item.state.as_str(), "open" | "draft") {
-        return Ok(None);
+    let awaited = awaited_due(item, at, now);
+    if !(running || awaited) || !matches!(item.state.as_str(), "open" | "draft") {
+        return Ok(());
     }
     let Ok(number) = item.key.parse::<u64>() else {
-        return Ok(None);
+        return Ok(());
     };
     let which = format!("{}\t{}\t{}", item.project, item.repository, item.key);
     match pulls.checks(number, item.updated_at.as_deref()).await {
         Ok(checks) => {
             daemon.items.unread_checks.lock().unwrap().remove(&which);
-            Ok(Some(checks))
+            item.checks = checks;
+            item.seen_at = at;
         }
-        Err(error) if forge::budget::waits(&error) => Err(error),
+        Err(error) if forge::budget::waits(&error) => return Err(error),
         Err(error) => {
             if daemon.items.unread_checks.lock().unwrap().insert(which) {
                 eprintln!(
@@ -703,9 +752,18 @@ async fn checks_now(
                     item.project, item.repository
                 );
             }
-            Ok(None)
         }
     }
+    if awaited && let Some(details) = item.details.as_object_mut() {
+        if !item.checks.is_empty() {
+            details.remove(AWAITED);
+        } else if !now {
+            // A read the user asked for takes none of the daemon's own.
+            let reads = details[AWAITED]["reads"].as_u64().unwrap_or_default();
+            details[AWAITED]["reads"] = json!(reads + 1);
+        }
+    }
+    Ok(())
 }
 
 /// What `page` says changed that is neither stored so nor just `listed`.
@@ -932,7 +990,8 @@ pub fn put_live(daemon: &Arc<Daemon>, mut fetched: Fetched) {
             )
         })
         .unwrap_or_default();
-    item.seen_at = now_ms();
+    let seen_at = now_ms();
+    item.seen_at = seen_at;
     let Some(old) = stored.into_iter().find(|old| old.key == item.key) else {
         let target = match item.kind.as_str() {
             "ticket" => "tracker".to_owned(),
@@ -951,6 +1010,9 @@ pub fn put_live(daemon: &Arc<Daemon>, mut fetched: Fetched) {
         let made_before = fetched
             .created_at
             .is_some_and(|made| made + OVERLAP_MS < first_at);
+        if !made_before {
+            await_checks(None, item, seen_at);
+        }
         let mut events = match made_before || matches!(item.state.as_str(), "merged" | "closed") {
             true => Vec::new(),
             false => events_of(None, &fetched),
@@ -1001,6 +1063,7 @@ pub fn put_live(daemon: &Arc<Daemon>, mut fetched: Fetched) {
             })
             .collect();
     }
+    await_checks(Some(&old), item, seen_at);
     let mut events = events_of(Some(&old), &fetched);
     // What the user was asked, or told, is heard here: the next round compares with this read,
     // and would find nothing new.
@@ -1335,17 +1398,22 @@ async fn read_round(
             && !fetched.detailed
         {
             keep_details(old, &mut fetched.item);
-            match checks_now(daemon, &reader, &fetched.item).await {
-                Ok(Some(checks)) => fetched.item.checks = checks,
-                Ok(None) => {}
-                Err(why) => unread = Some(why),
-            }
+        }
+        let made_before = fetched
+            .created_at
+            .zip(cursor.first_at)
+            .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
+        // Of a first round, or of one listed late, nothing says that it was just pushed to.
+        if !first && (old.is_some() || !made_before) {
+            await_checks(old, &mut fetched.item, started);
+        }
+        if old.is_some()
+            && !fetched.detailed
+            && let Err(why) = checks_now(daemon, &reader, &mut fetched.item, (started, now)).await
+        {
+            unread = Some(why);
         }
         if !first {
-            let made_before = fetched
-                .created_at
-                .zip(cursor.first_at)
-                .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
             let mut found: Vec<_> = events_of(old, &fetched)
                 .into_iter()
                 .filter(|(name, _)| !(*name == "item.opened" && made_before))
@@ -1391,28 +1459,20 @@ async fn read_round(
             return Ok(None);
         }
     }
-    // What was not listed: the checks of an open pull request whose CI still runs, which move
-    // without it, and whether it is the user's, once the forge says who the user is.
+    // What was not listed: the checks of an open pull request whose CI still runs or is awaited,
+    // which move without it, and whether it is the user's, once the forge says who the user is.
     for old in stored {
         if listed_keys.contains(&(old.repository.clone(), old.key.clone())) {
             continue;
         }
         let mut item = old.clone();
-        let mut changed = false;
         if let Some(me) = &me {
             item.mine = mine_of(old, me);
-            changed = item.mine != old.mine;
         }
-        match checks_now(daemon, &reader, old).await {
-            Ok(Some(checks)) => {
-                item.checks = checks;
-                item.seen_at = started;
-                changed = true;
-            }
-            Ok(None) => {}
-            Err(why) => unread = Some(why),
+        if let Err(why) = checks_now(daemon, &reader, &mut item, (started, now)).await {
+            unread = Some(why);
         }
-        if !changed {
+        if item == *old {
             continue;
         }
         let fetched = Fetched {
@@ -1622,19 +1682,22 @@ fn events_of(old: Option<&Item>, new: &Fetched) -> Vec<(&'static str, Value)> {
             events.push(("item.approved", data));
         }
     }
-    // The checks ended: none runs now, and one was running, or the pull request's head moved.
+    // The checks ended: none runs now, and one was running, or the pull request's head moved, or
+    // it was read in full when it had none, its run starting and ending since.
     let running = |checks: &[Check]| checks.iter().any(|c| c.state == "pending");
     let moved = old.details["head_commit"] != item.details["head_commit"];
+    let had_none = old.checks.is_empty() && old.details.get("comments").is_some();
     if item.kind == "pull"
         && !item.checks.is_empty()
         && !running(&item.checks)
-        && (running(&old.checks) || moved)
+        && (running(&old.checks) || moved || had_none)
     {
         let ended: Vec<Value> = item
             .checks
             .iter()
             .filter(|check| {
                 moved
+                    || had_none
                     || old
                         .checks
                         .iter()
@@ -2127,6 +2190,72 @@ mod tests {
             events[0].1["ended"],
             json!([{"name": "test", "state": "failing"}])
         );
+    }
+
+    #[test]
+    fn checks_that_started_and_ended_since_none_was_read_end() {
+        let mut old = stored("open");
+        old.checks.clear();
+        let mut new = stored("open");
+        new.checks[0].state = "passing".into();
+        let events = events_of(Some(&old), &fetched(new.clone()));
+        assert_eq!(names(&events), ["item.checks"]);
+        assert_eq!(
+            events[0].1["ended"],
+            json!([{"name": "test", "state": "passing"}])
+        );
+        // Never read in full, whether it had some is not known.
+        old.details.as_object_mut().unwrap().remove("comments");
+        assert!(!names(&events_of(Some(&old), &fetched(new))).contains(&"item.checks".to_owned()));
+    }
+
+    #[test]
+    fn checks_are_awaited_only_for_an_open_pull_whose_head_just_changed() {
+        let mut old = stored("open");
+        old.checks[0].state = "passing".into();
+        let mut pushed = old.clone();
+        pushed.details["head_commit"] = json!("def5678");
+        pushed.checks.clear();
+        await_checks(Some(&old), &mut pushed, 1000);
+        assert_eq!(pushed.details[AWAITED], json!({"since": 1000, "reads": 0}));
+        // Read again at the same head, they are awaited since the same time.
+        let mut again = pushed.clone();
+        again.details.as_object_mut().unwrap().remove(AWAITED);
+        await_checks(Some(&pushed), &mut again, 9000);
+        assert_eq!(again.details[AWAITED]["since"], 1000);
+        // Not once some are there, nor once it is merged, nor when its head did not change.
+        let mut started = pushed.clone();
+        started.checks = stored("open").checks;
+        await_checks(Some(&pushed), &mut started, 9000);
+        assert_eq!(started.details.get(AWAITED), None);
+        let mut merged = pushed.clone();
+        merged.state = "merged".into();
+        await_checks(Some(&pushed), &mut merged, 9000);
+        assert_eq!(merged.details.get(AWAITED), None);
+        let mut quiet = old.clone();
+        quiet.checks.clear();
+        await_checks(Some(&quiet.clone()), &mut quiet, 9000);
+        assert_eq!(quiet.details.get(AWAITED), None);
+    }
+
+    #[test]
+    fn awaited_checks_are_asked_for_less_and_less_often_then_no_more() {
+        let due = |reads: u64, minutes: u64, now: bool| {
+            let mut item = stored("open");
+            item.checks.clear();
+            item.details[AWAITED] = json!({"since": 1000, "reads": reads});
+            awaited_due(&item, 1000 + minutes * 60_000, now)
+        };
+        for (reads, minutes) in [(0, 1), (1, 2), (2, 4), (3, 8)] {
+            assert!(!due(reads, minutes - 1, false), "{reads}");
+            assert!(due(reads, minutes, false), "{reads}");
+            // The user's own read waits for no spacing.
+            assert!(due(reads, 0, true), "{reads}");
+        }
+        assert!(!due(4, 14, false) && !due(4, 14, true));
+        // Too late but for the first, which a slow rhythm makes late.
+        assert!(!due(1, 16, false));
+        assert!(due(0, 60, false));
     }
 
     #[test]

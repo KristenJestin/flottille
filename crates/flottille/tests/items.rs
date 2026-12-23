@@ -1714,3 +1714,233 @@ fn a_merged_pull_request_stored_without_its_date_is_not_read_again() {
         "the whole list again: {calls:?}"
     );
 }
+
+/// Another head than [`pull`]'s: what a push leaves.
+const PUSHED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// `api`'s pull request #1 on GitHub, pushed to (`PUSHED`) or not, with `checks`.
+fn pushed_pull(pushed: bool, checks: Value) -> Value {
+    let mut pull = pull(1, "Add the login", "OPEN", if pushed { NEW } else { OLD });
+    if pushed {
+        pull["headRefOid"] = json!(PUSHED);
+    }
+    pull["statusCheckRollup"] = checks;
+    json!({"pulls": {"acme/api": {"feature-1": pull}}})
+}
+
+/// The one check of a pull request of GitHub, in the state given.
+fn check_run(status: &str, conclusion: &str) -> Value {
+    json!([{"__typename": "CheckRun", "name": "test", "status": status,
+        "conclusion": conclusion}])
+}
+
+/// `api`'s pull request #1 on Bitbucket Cloud, pushed to or not, with `checks`.
+fn pushed_bitbucket_pull(pushed: bool, checks: Value) -> Value {
+    let (commit, updated) = match pushed {
+        true => ("abcdef2", "2999-01-01T00:00:00+00:00"),
+        false => ("abcdef1", "2020-01-01T00:00:00+00:00"),
+    };
+    let repository = json!({"full_name": "acme/api"});
+    json!({
+        "contexts": [{"name": "cloud", "host": "bitbucket.org", "active": true}],
+        "api": {
+            "/repositories/acme/api/pullrequests": {"values": [{
+                "id": 1, "title": "Add the login", "state": "OPEN",
+                "author": {"display_name": "Alice"},
+                "source": {"branch": {"name": "login"}, "commit": {"hash": commit},
+                    "repository": repository},
+                "destination": {"branch": {"name": "main"}, "repository": repository},
+                "links": {"html": {"href": "https://bitbucket.org/acme/api/pull-requests/1"}},
+                "comment_count": 0, "updated_on": updated
+            }]},
+            "/repositories/acme/api/pullrequests/1": {"participants": []},
+            "/repositories/acme/api/pullrequests/1/comments": {"values": []},
+            "/repositories/acme/api/pullrequests/1/diffstat": {"values": []}
+        },
+        "checks": {"acme/api": {"1": checks}}
+    })
+}
+
+fn bitbucket() -> Value {
+    json!({"kind": "bitbucket-cloud", "repository": "acme/api"})
+}
+
+/// The daemon's own next round, `ms` later, once it ended.
+fn next_round(user: &User, ms: u64) {
+    let round_at = || {
+        user.call("items.list", json!({"project": "app"})).unwrap()["sources"][0]["round_at"]
+            .as_u64()
+    };
+    let before = round_at();
+    advance(user, ms);
+    eventually("the next round", || round_at() != before);
+}
+
+/// The next round of a daemon no window is connected to.
+fn five_minutes(user: &User) {
+    next_round(user, 5 * 60_000 + 1000);
+}
+
+/// What the events `item.checks` say: the mark, and the checks that ended.
+fn ends(user: &User) -> Vec<(Value, Value)> {
+    item_events(user)
+        .iter()
+        .filter(|e| e["name"] == "item.checks")
+        .map(|e| (e["data"]["checks"].clone(), e["data"]["ended"].clone()))
+        .collect()
+}
+
+#[test]
+fn a_run_that_starts_after_the_push_was_read_is_told_when_it_ends() {
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    user.gh_script(pushed_pull(false, check_run("COMPLETED", "SUCCESS")));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    // The round reads the push before its run exists.
+    user.gh_script(pushed_pull(true, json!([])));
+    five_minutes(&user);
+    assert_eq!(list(&user, json!({}))[0]["details"]["head_commit"], PUSHED);
+    assert_eq!(list(&user, json!({}))[0]["checks"], json!([]));
+
+    user.gh_script(pushed_pull(true, check_run("IN_PROGRESS", "")));
+    five_minutes(&user);
+    assert_eq!(
+        list(&user, json!({}))[0]["checks"][0]["state"],
+        "pending",
+        "the run that started is seen"
+    );
+    assert_eq!(ends(&user), []);
+    user.gh_script(pushed_pull(true, check_run("COMPLETED", "FAILURE")));
+    five_minutes(&user);
+    five_minutes(&user);
+
+    assert_eq!(
+        ends(&user),
+        [(
+            json!("failing"),
+            json!([{"name": "test", "state": "failing"}])
+        )]
+    );
+}
+
+#[test]
+fn a_run_that_starts_and_ends_between_two_rounds_after_the_push_was_read_is_told() {
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    user.gh_script(pushed_pull(false, check_run("COMPLETED", "SUCCESS")));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    user.gh_script(pushed_pull(true, json!([])));
+    five_minutes(&user);
+    user.gh_script(pushed_pull(true, check_run("COMPLETED", "SUCCESS")));
+    five_minutes(&user);
+    five_minutes(&user);
+
+    assert_eq!(
+        ends(&user),
+        [(
+            json!("passing"),
+            json!([{"name": "test", "state": "passing"}])
+        )]
+    );
+}
+
+#[test]
+fn a_bitbucket_run_that_starts_after_the_push_was_read_is_told_when_it_ends() {
+    let user = user();
+    project(&user, "git@bitbucket.org:acme/api.git");
+    let build = |state: &str| json!([{"state": state, "name": "build"}]);
+    user.bkt_script(pushed_bitbucket_pull(false, build("SUCCESSFUL")));
+    declare(&user, bitbucket(), Value::Null);
+    refresh(&user);
+    user.bkt_script(pushed_bitbucket_pull(true, json!([])));
+    five_minutes(&user);
+    assert_eq!(list(&user, json!({}))[0]["checks"], json!([]));
+    user.bkt_script(pushed_bitbucket_pull(true, build("INPROGRESS")));
+    five_minutes(&user);
+    assert_eq!(ends(&user), []);
+    user.bkt_script(pushed_bitbucket_pull(true, build("SUCCESSFUL")));
+    five_minutes(&user);
+    five_minutes(&user);
+
+    assert_eq!(
+        ends(&user),
+        [(
+            json!("passing"),
+            json!([{"name": "build", "state": "passing"}])
+        )]
+    );
+}
+
+/// A round every minute with no window: the most reads a push may be given.
+fn every_minute(user: &User) {
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(
+        user.path("config/flottille/daemon.toml"),
+        "[items]\nminutes = 1\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_repository_without_ci_is_not_asked_for_ever() {
+    let user = user();
+    every_minute(&user);
+    project(&user, "git@github.com:acme/api.git");
+    user.gh_script(pushed_pull(false, json!([])));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    let count = |what: &str| {
+        calls(user.gh_received())
+            .iter()
+            .filter(|c| c.contains(what))
+            .count()
+    };
+    // One stored at the first round is not waited for: nothing says it was just pushed to.
+    for _ in 0..3 {
+        next_round(&user, 61_000);
+    }
+    assert_eq!((count("/check-runs"), count("pr view 1 ")), (0, 1));
+
+    user.gh_script(pushed_pull(true, json!([])));
+    for _ in 0..14 {
+        next_round(&user, 61_000);
+    }
+
+    // Asked 1, 2, 4 and 8 minutes after the push was read, then never again: four conditional
+    // requests of its runs and as many of its statuses, those unchanged being free, and one more
+    // read of the pull request at the first.
+    let asked = (
+        count(&format!("commits/{PUSHED}/check-runs")),
+        count(&format!("commits/{PUSHED}/status")),
+        count("pr view 1 "),
+    );
+    assert_eq!(asked, (4, 4, 3), "{:?}", calls(user.gh_received()));
+    assert_eq!(ends(&user), []);
+}
+
+#[test]
+fn a_bitbucket_repository_without_ci_is_not_asked_for_ever() {
+    let user = user();
+    every_minute(&user);
+    project(&user, "git@bitbucket.org:acme/api.git");
+    user.bkt_script(pushed_bitbucket_pull(false, json!([])));
+    declare(&user, bitbucket(), Value::Null);
+    refresh(&user);
+    let count = || {
+        calls(user.bkt_received())
+            .iter()
+            .filter(|c| c.starts_with("pr checks 1"))
+            .count()
+    };
+    let before = count();
+    user.bkt_script(pushed_bitbucket_pull(true, json!([])));
+    for _ in 0..14 {
+        next_round(&user, 61_000);
+    }
+
+    // Read with the push, then four times alone.
+    assert_eq!(count() - before, 5, "{:?}", calls(user.bkt_received()));
+    assert_eq!(ends(&user), []);
+}

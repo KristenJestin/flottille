@@ -1044,12 +1044,13 @@ pull request merged or closed by the same round.
 
 #### `item.checks`
 
-A pull request's checks ended: none runs now, and one was running, or its head commit moved.
+A pull request's checks ended: none runs now, and one was running, or its head commit moved, or it
+had none when it was last read.
 
 | Field | |
 |---|---|
 | `checks` | `passing` or `failing`, as one mark. |
-| `ended` | The checks that ended, `{name, state}`: those that were running, or all of them after a push. |
+| `ended` | The checks that ended, `{name, state}`: those that were running, or all of them after a push or when it had none. |
 
 #### `item.merged`, `item.closed`
 
