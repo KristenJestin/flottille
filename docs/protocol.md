@@ -103,8 +103,8 @@ Sent only on a connection that subscribed with `events.watch`. The event's field
 
 A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
 `bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
-`subscription.list`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
-counted whole (one at least), and says `more` when it left some out (`agent.trees` and
+`subscription.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+counted whole (one at least), and says `more` when it left some out (`agent.trees`, `agent.messages` and
 `agent.show` page on from there): the same for every client, so that an answer read from another
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
 the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
@@ -367,6 +367,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.list` | read |
 | `agent.show` | read |
 | `agent.read` | read |
+| `agent.messages` | read |
 | `agent.status` | read |
 | `agent.tree` | read |
 | `agent.trees` | read |
@@ -3230,6 +3231,38 @@ on the next lines; `name` is the agent as another is told of it (its title and i
 `after` is the number to read on after, and `more` whether the page stopped before the end of what
 is stored. `agent_status` with `action: conversation`, of the agents' tools, gives the same page to a parent.
 
+#### `agent.messages`
+
+`{"agent", "last"?, "before"?}`. The last messages of a conversation as data, oldest first, for a
+client that shows a short one: `{"agent", "messages", "more"}`. `agent` is a session's, a
+sub-agent's or a bot's id, or a bot's name; the answer gives its id. `last` is how many (20 when
+left out, 1000 at most), as many as fit in one answer ("What one answer holds"), and `before` asks
+for the last ones before that event: the `seq` of the first message of a page gives the page before
+it, `more` saying whether there is one. A message is what the window's page of the conversation
+shows as one, **Show its work** off for a bot, by the same code:
+
+```json
+{"seq": 41, "at": 1798020000000, "from": "agent", "kind": "message", "text": "The export is **merged**."}
+```
+
+- `seq` is the number of its event (of its first piece, for a reply streamed in pieces), `at` when
+  it came, in milliseconds. One event may hold several messages, which share its `seq` and are
+  always in the same page, so a page may hold a few more than `last`.
+- `from` is `user`, `agent` (the one whose conversation it is), or the name of the bot, the session
+  or the parent agent that wrote to it, `agent` then holding that one's id when it is known.
+- `kind` is `message`; `question`, one the agent asked the user, with `questions` as `agent.asked`
+  has them; or `answer`, the one the user gave from its card, `asked` being that question's `seq`.
+- `text` is whole, in Markdown, masked as it is stored (only a message too long for one answer
+  alone is cut). The user's is what they typed: `commands` names the commands it used, `quotes` the
+  passages it quoted and `images` its pictures (`agent.image` gives each back), each only when there
+  are some.
+
+A bot's are what it told (`tell`), what it asked, and what the user wrote; a session's, the messages
+it received and all its agent wrote, the reply under way as far as it is. Neither has the steps,
+the thoughts, the reports, Flottille's own lines, nor what the agent wrote to another session. The
+events that say a new one are `agent.told`, `agent.asked` and `agent.prompted`, and `agent.message`
+for a session's reply, whole at `agent.turn_ended`.
+
 #### `agent.status`
 
 `{"agent"}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
@@ -4049,7 +4082,7 @@ result:
 
 There is no `bot.stop` and no `bot.start`: a bot is always on, and only `bot.remove` ends it. The
 `agent.*` methods of a session's page (`agent.show`, `agent.image`, `agent.file`, `agent.read`,
-`agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
+`agent.messages`, `agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
 its conversation by the bot's id; the others answer `not-found`: a bot is no session.
 
 #### `bot.create`
