@@ -1125,7 +1125,7 @@ async fn remove_unless_work_came(
     if workspace.repositories.iter().any(|r| r.laid.is_none()) {
         return Err("it is not made only of code that came".to_owned());
     }
-    let digest = crate::workspaces::digest(workspace)
+    let digest = crate::workspaces::digest(daemon, workspace)
         .await
         .map_err(|failure| failure.message)?;
     between().await;

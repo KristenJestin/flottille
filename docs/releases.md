@@ -422,10 +422,12 @@ archive:
 - **A container image**, for both architectures under one name, `ghcr.io/<owner>/<repository>-hub`
   (the repository's own path, lowercased), tagged with the release's version (`0.4.0-beta.3`) and
   `latest` when that release is the latest. A job of its own pushes it once the release is
-  published; it loads the image the build made and runs nothing of the branch. An alpha has no
-  image (they would pile up). The image is `crates/flottille-hub/Dockerfile`: the binary and nothing
-  else (`FROM scratch`), run as an unprivileged user, its state in `/var/lib/flottille-hub`. It
-  carries the label `org.opencontainers.image.source` (the repository's own URL, given to the
+  published; it sends the image the build made and runs nothing of the branch. It sends it with
+  `skopeo`, not `docker push`, which fails ("unknown blob") when the registry does not list at once
+  a layer it just took, and tries three times. A push that still fails is red and says that the
+  release itself is out: the job is run again. An alpha has no image (they would pile up). The image
+  is `crates/flottille-hub/Dockerfile`: the binary and nothing else (`FROM scratch`), run
+  as an unprivileged user, its state in `/var/lib/flottille-hub`. It carries the label `org.opencontainers.image.source` (the repository's own URL, given to the
   build), which links the package to the repository. GHCR makes a new package **private**: it is
   switched to public once, in the package's settings, after the first release that pushes it.
 

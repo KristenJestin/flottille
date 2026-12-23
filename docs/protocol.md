@@ -2160,7 +2160,7 @@ A workspace is one worktree per repository, on one branch, prepared by the proje
 ```
 
 `state` is `preparing`, `failed` or `ready`. `variables` are the project's as they were at
-creation, not yet filled. A base's `fetched_now` is false when the workspace was created offline or from a local branch;
+creation, not yet filled. `project_folder` is the project's folder at creation, whatever it became. A base's `fetched_now` is false when the workspace was created offline or from a local branch;
 `note` is there when it started from the repository's own branch rather than the remote's, and
 says why in one line (`no remote origin: started from the local main`, `origin could not be
 fetched (…): started from origin/develop as last fetched`, `…: started from the local main`);

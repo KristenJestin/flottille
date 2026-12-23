@@ -385,6 +385,7 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
         .map(ThreadId::text)
         .unwrap_or_default();
     let checkout = match place_checkouts(daemon, place)
+        .await
         .and_then(|all| chosen(all, asked.repository.as_deref(), action, true))
     {
         Ok(mut checkouts) => checkouts.remove(0),
