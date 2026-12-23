@@ -1410,6 +1410,15 @@ impl Conversation {
         })
     }
 
+    /// Whether the block `at` is work a message can offer to show: not the call that told it, nor
+    /// steps that show nothing.
+    pub fn is_work_to_see(&self, at: usize) -> bool {
+        let block = &self.blocks[at];
+        let tells =
+            matches!(block, Block::Steps { calls } if calls.iter().all(|call| call.name == "tell"));
+        self.is_work(at) && !tells && !is_hidden(block)
+    }
+
     /// Whether the block `at` is a message the bot told the user (`agent.told`).
     pub fn is_told(&self, at: usize) -> bool {
         matches!(self.blocks.get(at), Some(Block::Text { .. }))

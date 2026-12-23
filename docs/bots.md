@@ -963,16 +963,18 @@ what waits for it waits there; it comes back by itself with its machine.
   work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
   `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
   unfolds and folds away at once.
-- **Its work in one line** (#2124), with Show its work off: between two of its messages, a stretch
-  of its work is one quiet line, `Worked 2 min · woken by «Fix the login», which failed ›` (how
-  long since what woke it, to what it told next, else to its last row of work, never the user's
-  message that comes later; `Worked a moment` under a second; what woke it: one of its agents or
-  a session it leads, a watch's event, its timer, another session's message, a routine, a task
-  that does not move), and a
-  click unfolds that stretch alone in place, its chevron turning, and folds it again. A line
-  stands where something woke it: its work answering the user's own message, cards between, has
-  none. With Show its work on, the lines fold away and
-  every stretch is there.
+- **No line of its work stands between its messages** (#2325), with Show its work off: they follow
+  each other as in any chat, whatever woke it.
+- **Time separates its messages**, as people do: where at least 30 minutes passed since the message
+  before (its or the user's), or the day changed, a small quiet time stands between the two,
+  centred, alone: `09:12` today, `Yesterday 18:40`, `Monday 14:05` within the week,
+  `12 December 14:05` before, in the machine's own hour format (its locale's, `9:12 AM`). Two
+  messages close in time have the usual gap alone. The times stay with Show its work on.
+- **Its work is one gesture away**: a message it told has, beside its time and Copy (under the
+  pointer, or once the Tab key reaches it), **See its work**, which unfolds above it all it did
+  since the message before (its or the user's), what woke it read as with Show its work on, and
+  **Hide its work**, which folds it again. A message that nothing but its own `tell` led to offers
+  none. Work that led to no message is seen with Show its work only.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
