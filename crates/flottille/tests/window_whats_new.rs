@@ -8,7 +8,11 @@
 
 use crate::common;
 
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::{Shutdown, TcpListener};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -103,13 +107,21 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_through(user, Arc::new(user.connector()), cx)
+}
+
+/// [`window`], reaching its daemon by `connect`.
+fn window_through<'a>(
+    user: &User,
+    connect: flottille_window::link::Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2400.)));
     (shell, cx)
@@ -423,6 +435,116 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     );
     assert!(!visible(cx, "whats-new-change-0"));
     assert!(visible(cx, "whats-new-again"));
+}
+
+/// Stands between the window and its daemon, and keeps the answer to `whatsnew.seen` until it is
+/// let go.
+#[derive(Default)]
+struct Kept {
+    /// The answer came, and waits.
+    came: AtomicBool,
+    let_go: AtomicBool,
+    /// The window has it.
+    given: AtomicBool,
+}
+
+impl Kept {
+    /// A connection to `daemon` that goes through this.
+    fn through(self: &Arc<Self>, daemon: UnixStream) -> std::io::Result<UnixStream> {
+        let (window, ours) = UnixStream::pair()?;
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (asks, mut to_daemon) = (BufReader::new(ours.try_clone()?), daemon.try_clone()?);
+        let asked = seen.clone();
+        std::thread::spawn(move || {
+            for line in asks.lines().map_while(Result::ok) {
+                let said: Value = serde_json::from_str(&line).unwrap_or_default();
+                if said["method"] == "whatsnew.seen" {
+                    asked.lock().unwrap().push(said["id"].clone());
+                }
+                if writeln!(to_daemon, "{line}").is_err() {
+                    break;
+                }
+            }
+            to_daemon.shutdown(Shutdown::Both).ok();
+        });
+        let (this, mut to_window) = (self.clone(), ours);
+        std::thread::spawn(move || {
+            for line in BufReader::new(daemon).lines().map_while(Result::ok) {
+                let said: Value = serde_json::from_str(&line).unwrap_or_default();
+                let held = !said["id"].is_null() && seen.lock().unwrap().contains(&said["id"]);
+                if held {
+                    this.came.store(true, Ordering::SeqCst);
+                    while !this.let_go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if writeln!(to_window, "{line}").is_err() {
+                    break;
+                }
+                if held {
+                    this.given.store(true, Ordering::SeqCst);
+                }
+            }
+            to_window.shutdown(Shutdown::Both).ok();
+        });
+        Ok(window)
+    }
+}
+
+/// #2346: What's new opened while its notes are read. The answer to its opening was made before
+/// the reading failed and comes after: the page still says that it failed.
+#[gpui_kit::test]
+fn an_answer_older_than_the_failure_does_not_take_it_back(cx: &mut TestAppContext) {
+    // The releases: a server that says nothing, then hangs up.
+    let releases = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = releases.local_addr().unwrap();
+    let hang_up = Arc::new(AtomicBool::new(false));
+    let hung = hang_up.clone();
+    std::thread::spawn(move || {
+        for asked in releases.incoming() {
+            while !hung.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(asked);
+        }
+    });
+    let user = User::new()
+        .with_update_check()
+        .with_env("FLOTTILLE_RELEASES", &format!("http://{address}/repos/o/r"));
+    kept(&user, Some(SINCE), false, Value::Null);
+    let answer = Arc::new(Kept::default());
+    let (between, connector) = (answer.clone(), user.connector());
+    let (shell, cx) = window_through(&user, Arc::new(move || between.through(connector()?)), cx);
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    settle(cx);
+    click(cx, "update");
+    until(&shell, cx, "the panel has What's new", |cx| {
+        visible(cx, "update-whats-new")
+    });
+    click(cx, "update-whats-new");
+    until(&shell, cx, "it is told as seen", |_| {
+        answer.came.load(Ordering::SeqCst)
+    });
+    assert!(!visible(cx, "whats-new-failed"), "still reading");
+
+    hang_up.store(true, Ordering::SeqCst);
+    until(&shell, cx, "the page says it failed", |cx| {
+        visible(cx, "whats-new-failed") && visible(cx, "whats-new-again")
+    });
+    answer.let_go.store(true, Ordering::SeqCst);
+    until(&shell, cx, "the answer comes", |_| {
+        answer.given.load(Ordering::SeqCst)
+    });
+    // Taken by the window, and what it would fold away gone.
+    let rounds = std::cell::Cell::new(0);
+    until(&shell, cx, "the window took it", |_| {
+        rounds.set(rounds.get() + 1);
+        rounds.get() > 40
+    });
+    assert!(
+        visible(cx, "whats-new-failed") && visible(cx, "whats-new-again"),
+        "it still says so"
+    );
 }
 
 /// What's new opened on `notes`, settled.
