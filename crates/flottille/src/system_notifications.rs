@@ -42,11 +42,8 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// What a notification says to the desktop.
 pub struct Outgoing {
     pub summary: String,
-    /// Plain text: escaped for a server that reads markup.
+    /// Plain words, to every server: no bold, no italics.
     pub body: String,
-    /// The body in markup (`<b>`, `<i>`, the rest escaped), for a server that reads it
-    /// (`body-markup`); `None` when the body has nothing to mark.
-    pub marked: Option<String>,
     /// A picture of what it is about (a bot's face), as a file: shown where the server shows one.
     pub image: Option<std::path::PathBuf>,
     /// Allow: a request whose whole call the body says.
@@ -86,8 +83,8 @@ struct Link {
     connection: zbus::Connection,
     /// Whether the server supports actions.
     actions: bool,
-    /// Whether the server reads markup in a body (`body-markup`): bold and italics drawn, and
-    /// `<` or `&` read as markup.
+    /// Whether the server says it reads markup in a body (`body-markup`): a tag or an entity
+    /// in it is escaped.
     markup: bool,
     /// Whether the server plays sounds (`sound`).
     sounds: bool,
@@ -170,7 +167,7 @@ impl Desktop {
             let link = link.as_ref()?;
             (link.connection.clone(), link.actions, link.markup)
         };
-        let body = body_for(outgoing, markup);
+        let body = body_for(&outgoing.body, markup);
         let mut offered: Vec<&str> = Vec::new();
         if actions {
             if outgoing.allows {
@@ -259,13 +256,12 @@ impl Desktop {
     }
 }
 
-/// The body a server is given: its markup where it reads markup (the plain body escaped when
-/// there is none), the plain body where it does not.
-fn body_for(outgoing: &Outgoing, markup: bool) -> String {
-    match (markup, &outgoing.marked) {
-        (true, Some(marked)) => marked.clone(),
-        (true, None) => flottille_core::notification::escaped(&outgoing.body),
-        (false, _) => outgoing.body.clone(),
+/// The body a server is given: as it is, but for what a server that says it reads markup would
+/// take for a tag or an entity.
+fn body_for(body: &str, markup: bool) -> String {
+    match markup {
+        true => flottille_core::notification::escaped(body),
+        false => body.to_owned(),
     }
 }
 
@@ -385,31 +381,13 @@ async fn open(hears: &Hears) -> Result<Link, String> {
 mod tests {
     use super::*;
 
-    fn outgoing(body: &str, marked: Option<&str>) -> Outgoing {
-        Outgoing {
-            summary: "Ada".into(),
-            body: body.into(),
-            marked: marked.map(str::to_owned),
-            image: None,
-            allows: false,
-            denies: false,
-            stays: false,
-            sounds: false,
-            passes: false,
-        }
-    }
-
     #[test]
-    fn a_server_with_body_markup_is_given_the_markup_and_one_without_the_plain_text() {
-        let told = outgoing("Fix the bug now", Some("<b>Fix</b> the <i>bug</i> now"));
-        assert_eq!(body_for(&told, true), "<b>Fix</b> the <i>bug</i> now");
-        assert_eq!(body_for(&told, false), "Fix the bug now");
-    }
-
-    #[test]
-    fn a_plain_body_is_escaped_for_a_server_that_reads_markup() {
-        let plain = outgoing("Run a < b && c", None);
-        assert_eq!(body_for(&plain, true), "Run a &lt; b &amp;&amp; c");
-        assert_eq!(body_for(&plain, false), "Run a < b && c");
+    fn only_what_a_server_with_body_markup_would_read_as_markup_is_escaped() {
+        let body = "app\nRun a < b && grep <b> &lt;\n3 new while quiet";
+        assert_eq!(
+            body_for(body, true),
+            "app\nRun a < b && grep &lt;b> &amp;lt;\n3 new while quiet"
+        );
+        assert_eq!(body_for(body, false), body);
     }
 }
