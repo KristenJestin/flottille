@@ -938,7 +938,7 @@ async fn start_one(
             }
             let (line, folder) = (prepared.line.clone(), prepared.folder.clone());
             let has_ready = prepared.has_ready();
-            match runs::start_service(daemon, name, prepared) {
+            match runs::start_service(daemon, name, prepared).await {
                 Ok(id) => {
                     daemon.services.set(
                         name,

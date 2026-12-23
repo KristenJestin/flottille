@@ -344,6 +344,16 @@ impl Place {
         values
     }
 
+    /// `read`, which asks the place's folder, off the runtime's thread: an error when it does not
+    /// answer. What it read is checked again before it is used where a session may have moved.
+    pub async fn aside<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Place) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let of = self.clone();
+        crate::git::held::read_in(&self.root, crate::git::Class::Read, move || read(&of)).await
+    }
+
     /// How a path inside the place is shown.
     pub fn shown(&self, path: &Path) -> String {
         let real_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
@@ -541,6 +551,74 @@ fn leads_elsewhere(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files whose requests read the user's folders off the runtime's thread
+    /// (`docs/reference/daemon.md`), each with the functions of it that read them: played aside
+    /// (`Place::aside`, `git::held::read_in`), or of an agent's own call, not off it yet (#2259).
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 7] = [
+        (
+            "agents.rs",
+            include_str!("agents.rs"),
+            &["create", "files_here"],
+        ),
+        (
+            "bots.rs",
+            include_str!("bots.rs"),
+            &["create_tool", "notebook", "real", "sessions"],
+        ),
+        ("approvals.rs", include_str!("approvals.rs"), &["ask"]),
+        (
+            "runs.rs",
+            include_str!("runs.rs"),
+            &[
+                "folder_secrets",
+                "not_runnable",
+                "request",
+                "restart",
+                "run_for_user",
+                "service_start",
+                "start_user_line",
+            ],
+        ),
+        ("run_methods.rs", include_str!("run_methods.rs"), &[]),
+        ("services.rs", include_str!("services.rs"), &["reaches"]),
+        ("tasks.rs", include_str!("tasks.rs"), &[]),
+    ];
+
+    #[test]
+    fn the_families_off_the_thread_read_no_folder_on_it() {
+        const READS: [&str; 10] = [
+            ".secret_values()",
+            "mcp::masked(",
+            "masked_whole(",
+            ".is_dir()",
+            "canonicalize(",
+            ".resolve(",
+            "base_for(",
+            "project_files(",
+            "of.at(",
+            "read_dir(",
+        ];
+        for (file, source, aside) in OFF_THE_THREAD {
+            let mut function = "";
+            let lines = source
+                .lines()
+                .take_while(|line| !line.ends_with("mod tests {"));
+            for line in lines.filter(|line| !line.trim_start().starts_with("//")) {
+                if let Some((_, named)) = line.split_once("fn ")
+                    && let Some((name, _)) = named.split_once(['(', '<'])
+                {
+                    function = name;
+                }
+                assert!(
+                    !READS.iter().any(|read| line.contains(read)) || aside.contains(&function),
+                    "{file}: `{function}` reads a folder of the user's, which may never answer: \
+                     play it aside (`Place::aside`), check again what it found, then name it \
+                     here:\n{line}"
+                );
+            }
+        }
+    }
 
     fn place(root: &Path) -> Place {
         Place {

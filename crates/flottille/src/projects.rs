@@ -577,34 +577,38 @@ async fn remove_marked(
         return Err(done.partway(name, &failed.join("; ")));
     }
 
-    let mut projects = daemon.projects.lock().unwrap();
-    if filed {
-        if !projects.registry.remove(name)? {
-            return Err(done.partway(name, "its file is gone already"));
+    let known = {
+        let mut projects = daemon.projects.lock().unwrap();
+        if filed {
+            if !projects.registry.remove(name)? {
+                return Err(done.partway(name, "its file is gone already"));
+            }
+        } else if projects.registry.file(name).exists() {
+            // A project whose file was gone at the start has no file to delete. One that came back
+            // during the wait (a `project add`, a file put back) is the user's new project: what was
+            // asked is done, the project and its file stay.
+            drop(projects);
+            return Ok(json!({
+                "removed": null,
+                "project_kept": format!(
+                    "its file came back during the removal, so the project {name} and its file stay"
+                ),
+                "stopped": {"agents": done.agents, "runs": done.runs},
+                "workspaces": {"removed": done.removed, "kept": done.kept},
+            }));
         }
-    } else if projects.registry.file(name).exists() {
-        // A project whose file was gone at the start has no file to delete. One that came back
-        // during the wait (a `project add`, a file put back) is the user's new project: what was
-        // asked is done, the project and its file stay.
-        drop(projects);
-        return Ok(json!({
-            "removed": null,
-            "project_kept": format!(
-                "its file came back during the removal, so the project {name} and its file stay"
-            ),
-            "stopped": {"agents": done.agents, "runs": done.runs},
-            "workspaces": {"removed": done.removed, "kept": done.kept},
-        }));
-    }
-    let known = projects.known.remove(name);
-    drop(projects);
+        projects.known.remove(name)
+    };
     // Not where a workspace of it stays: runs' work is still there.
     if let Some(known) = known.filter(|_| done.kept.is_empty()) {
-        let gone: Vec<PathBuf> = [known.folder, known.workspaces_root]
+        let gone: Vec<PathBuf> = [known.folder.clone(), known.workspaces_root]
             .into_iter()
             .chain(gone_workspaces)
             .collect();
-        crate::pushed::work_changed(&[], &gone);
+        // Off the runtime's thread, and waited for no longer than a folder is: a project whose
+        // disk is gone is removed all the same. What another project has by then is kept.
+        let changed = move || crate::pushed::work_changed(&[], &gone);
+        let _ = git::held::read_in(&known.folder, Class::Read, changed).await;
     }
     let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
     crate::drafts::forget_project(daemon, name, &sessions);

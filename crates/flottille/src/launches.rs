@@ -1339,6 +1339,7 @@ async fn with_agent(
             account: asked.account.clone(),
         },
     )
+    .await
     .map_err(|failure| failure.message)?;
     launch.agent = Some(agent.id.clone());
     // What the bot held here for its task since its last session was stopped is this one's.

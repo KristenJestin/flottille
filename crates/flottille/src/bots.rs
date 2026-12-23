@@ -674,6 +674,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched: None,
             account: None,
         },
+        Vec::new(),
     )?;
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);

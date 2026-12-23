@@ -351,7 +351,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 &agent.project,
                 agent.workspace.as_deref(),
                 &asked.message,
-            )?;
+            )
+            .await?;
+            // It may have ended while the command's file was read.
+            refuse_final(&find(daemon, &agent.id)?)?;
             // Decoding and scaling a big picture takes a good while for a 4K screenshot: it
             // runs where it holds no thread of the runtime. The pasted texts and the files are written
             // there too.
@@ -1190,6 +1193,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
         asked.workspace.as_deref(),
         &asked.message,
     )
+    .await
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
     say_where(&mut message, &written);
     let agent = create(
@@ -1213,6 +1217,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             account: None,
         },
     )
+    .await
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
     // The digest of its project's memory goes just before it, in the same prompt.
     crate::memory::digest::give(daemon, &agent).await;
@@ -1280,15 +1285,60 @@ pub struct Launched {
 }
 
 /// Writes a new agent, its instructions and tools frozen in it; nothing is sent to it yet.
-pub fn create(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, Failure> {
-    let agent = made(daemon, project, new)?;
+///
+/// The instruction files of its place are read off the runtime's thread, then all that may refuse
+/// it is checked again: its place, which may have moved or begun to go meanwhile, included.
+pub async fn create(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, Failure> {
+    let unread = |why| Failure::new("unavailable", why);
+    let mut starts = starts_in(daemon, project, &new)?;
+    let files = loop {
+        // What a workspace does not have is read in the project's own folder, maybe on another
+        // disk: each is waited for as itself.
+        if starts.folder != project.folder {
+            let project = crate::git::held::answers(&project.folder);
+            project.await.map_err(unread)?;
+        }
+        let (folder, repositories) = (project.folder.clone(), starts.repositories.clone());
+        let read = move || roles::project_files(&folder, &repositories);
+        let files = crate::git::held::read_in(&starts.folder, crate::git::Class::Read, read)
+            .await
+            .map_err(unread)?;
+        let now = starts_in(daemon, project, &new)?;
+        if now == starts {
+            break files;
+        }
+        starts = now;
+    };
+    let agent = made(daemon, project, new, files)?;
     write_new(daemon, &agent)?;
     Ok(agent)
 }
 
-/// A new agent, its instructions and tools frozen in it, not written yet: what may refuse it is
-/// checked.
-pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, Failure> {
+/// The instruction files of the place `new` starts in, read on the caller's thread: for the
+/// sessions a routine and the specs start, which are not off it yet (#2259).
+pub fn files_here(
+    daemon: &Daemon,
+    project: &Project,
+    new: &New,
+) -> Result<Vec<roles::File>, Failure> {
+    let starts = starts_in(daemon, project, new)?;
+    Ok(roles::project_files(&project.folder, &starts.repositories))
+}
+
+/// Where a new agent starts.
+#[derive(PartialEq)]
+struct Starts {
+    /// The place, in words.
+    place: String,
+    folder: std::path::PathBuf,
+    /// Each repository: its path in the project, its folder in the place, its folder in the
+    /// project.
+    repositories: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
+    branch: String,
+}
+
+/// Where `new` starts, or why it does not start there now.
+fn starts_in(daemon: &Daemon, project: &Project, new: &New) -> Result<Starts, Failure> {
     crate::projects::refuse_removing(daemon, &project.name)?;
     let (place, folder, repositories, branch) = match &new.workspace {
         // An extension's agent that reads a place of the extension's own (a pull request's copy).
@@ -1365,6 +1415,29 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             )
         }
     };
+    Ok(Starts {
+        place,
+        folder,
+        repositories,
+        branch,
+    })
+}
+
+/// A new agent, its instructions and tools frozen in it, not written yet: what may refuse it is
+/// checked. `files`, the instruction files of its place: none for an agent an extension launches
+/// nor for a bot.
+pub fn made(
+    daemon: &Arc<Daemon>,
+    project: &Project,
+    new: New,
+    files: Vec<roles::File>,
+) -> Result<Agent, Failure> {
+    let Starts {
+        place,
+        folder,
+        branch,
+        ..
+    } = starts_in(daemon, project, &new)?;
     // Refused now rather than failed later: the user can act on it before anything is written.
     let (provider, chosen) = providers::choose(
         daemon,
@@ -1399,16 +1472,13 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     // left out, and the extension gives what it must read (a review's, the files of the base
     // branch). What the user wrote for the project's agents reaches it as any other.
     let rules = crate::rules::effective(&daemon.paths, project);
-    let (files, skills) = match &new.launched {
-        Some(_) => (Vec::new(), Vec::new()),
-        None => (
-            roles::project_files(&project.folder, &repositories),
-            project
-                .skills
-                .iter()
-                .map(|(name, skill)| (name.clone(), skill.description.clone()))
-                .collect(),
-        ),
+    let skills = match &new.launched {
+        Some(_) => Vec::new(),
+        None => project
+            .skills
+            .iter()
+            .map(|(name, skill)| (name.clone(), skill.description.clone()))
+            .collect(),
     };
     // A session a bot launched works for the bot, which keeps About you: it talks to the user.
     let for_bot = new
@@ -2083,6 +2153,8 @@ async fn process(
     crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
+    // The spawn waits for the child to enter its folder: it is seen to answer first.
+    crate::git::held::answers(&agent.folder).await?;
     // A session made by an older version, or before its project gained a forge or a tracker,
     // starts on the tools its role has now: a new process is a new connection, which lists
     // them.

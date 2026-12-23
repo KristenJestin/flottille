@@ -75,7 +75,7 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
     }
     let done = match tool {
         "agent_launch" => launch(daemon, &caller, args).await,
-        "agent_send" => send(daemon, &caller, args),
+        "agent_send" => send(daemon, &caller, args).await,
         "agent_status" => status(daemon, &caller, args),
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
@@ -684,6 +684,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             account: None,
         },
     )
+    .await
     .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
@@ -982,6 +983,7 @@ pub fn launch_for_extension(
             }),
             account: None,
         },
+        Vec::new(),
     )?;
     before(&child).map_err(Failure::refused)?;
     agents::write_new(daemon, &child)?;
@@ -1183,16 +1185,20 @@ struct Send {
     effort: Option<String>,
 }
 
-fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
+async fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: Send = arguments("agent_send", args)?;
-    let child = child_of(daemon, caller, &asked.agent_id)?;
-    if child.state.is_final() {
-        return Err(refused(format!(
-            "refused: {} has {}: launch a new child whose brief names what it left",
-            named(&child),
-            child.state.as_str()
-        )));
-    }
+    let to = || -> Result<Agent, Outcome> {
+        let child = child_of(daemon, caller, &asked.agent_id)?;
+        if child.state.is_final() {
+            return Err(refused(format!(
+                "refused: {} has {}: launch a new child whose brief names what it left",
+                named(&child),
+                child.state.as_str()
+            )));
+        }
+        Ok(child)
+    };
+    let child = to()?;
     if asked.message.trim().is_empty() {
         return Err(refused("refused: the message is empty"));
     }
@@ -1203,7 +1209,10 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         child.workspace.as_deref(),
         &asked.message,
     )
+    .await
     .map_err(|failure| refused(format!("refused: {}", failure.message)))?;
+    // It may have ended while the command's file was read.
+    let child = to()?;
     // Checked before anything is sent: a refused change sends no message.
     let changed = asked.model.is_some() || asked.effort.is_some();
     let mut dropped = String::new();

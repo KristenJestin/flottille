@@ -287,8 +287,11 @@ pub async fn push(
         true => "the project's branch format reads each branch a push makes",
         false => "the project's message checks read each commit a push sends",
     };
+    let values = at.place.aside(Place::secret_values).await;
+    let values =
+        values.map_err(|why| format!("refused: {reader} before it goes, and {why}; {nothing}"))?;
     let unknown = |why: String| {
-        let why = secrets::mask_also(&why, env, &at.place.secret_values());
+        let why = secrets::mask_also(&why, env, &values);
         format!("refused: {reader} before it goes, and {why}; {nothing}")
     };
     let at_push = gate::git_globals(&words[1..]).0 + 1;
@@ -817,7 +820,7 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
         fill,
         limit,
     } = check;
-    let shown = crate::mcp::masked(line, at.place);
+    let shown = crate::mcp::masked_aside(line, at.place).await;
     let not_run = |why: String| {
         format!(
             "refused: {named} `{shown}`{of} could not run ({why}); a check that does not run \
@@ -837,6 +840,9 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
         true => at.folder.join(&words[0]),
         false => PathBuf::from(&words[0]),
     };
+    // The spawn waits for the child to enter its folder: it is seen to answer first.
+    let answers = crate::git::held::answers(at.folder).await;
+    answers.map_err(not_run)?;
     let mut command = tokio::process::Command::new(&program);
     command
         .args(&words[1..])
@@ -876,7 +882,13 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
     };
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));
-    let said = secrets::mask_also(&ansi::strip(&said), &env, &at.place.secret_values());
+    let values = at.place.aside(Place::secret_values).await;
+    let values = values.map_err(|why| {
+        format!(
+            "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. {why}"
+        )
+    })?;
+    let said = secrets::mask_also(&ansi::strip(&said), &env, &values);
     Err(format!(
         "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. Its \
          output:\n{}",

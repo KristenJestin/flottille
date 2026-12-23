@@ -772,31 +772,28 @@ fn session(
         .read(|store| store.routine_last_result(&routine.id, run.id))
         .map_err(|error| error.to_string())?;
     let message = told(routine, last.as_ref(), trigger);
-    let mut agent = agents::made(
-        daemon,
-        &project,
-        agents::New {
-            id: None,
-            workspace: None,
-            preparing: false,
-            role,
-            parent: None,
-            title: Some(routine.name.clone()),
-            brief: message.clone(),
-            provider: routine.provider.clone(),
-            model: routine.model.clone(),
-            effort: routine.effort.clone(),
-            gate_mode: Some(match run.mode.as_str() {
-                routine::ASK => GateMode::Ask,
-                _ => GateMode::Auto,
-            }),
-            launched_by: None,
-            led: false,
-            launched: None,
-            account: None,
-        },
-    )
-    .map_err(|f| f.message)?;
+    let new = agents::New {
+        id: None,
+        workspace: None,
+        preparing: false,
+        role,
+        parent: None,
+        title: Some(routine.name.clone()),
+        brief: message.clone(),
+        provider: routine.provider.clone(),
+        model: routine.model.clone(),
+        effort: routine.effort.clone(),
+        gate_mode: Some(match run.mode.as_str() {
+            routine::ASK => GateMode::Ask,
+            _ => GateMode::Auto,
+        }),
+        launched_by: None,
+        led: false,
+        launched: None,
+        account: None,
+    };
+    let files = agents::files_here(daemon, &project, &new).map_err(|f| f.message)?;
+    let mut agent = agents::made(daemon, &project, new, files).map_err(|f| f.message)?;
     // The routine's own until the user writes to it: no row of the user's sessions.
     agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.

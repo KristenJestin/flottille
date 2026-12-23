@@ -317,6 +317,13 @@ fn pinned_for(read_only: &[(PathBuf, (u64, u64))]) -> Vec<PathBuf> {
 /// the commands started from now on. Only for what the user asked of the daemon, with the folders
 /// they named: never for a file that changed by itself, which a run may have written.
 pub fn work_changed(added: &[PathBuf], removed: &[PathBuf]) {
+    // Resolved before the lock is taken: a folder that never answers holds this change alone.
+    let real = |path: &PathBuf| {
+        crate::test_time::may_hang(path);
+        path.canonicalize().unwrap_or_else(|_| path.clone())
+    };
+    let added: Vec<PathBuf> = added.iter().map(real).collect();
+    let removed: Vec<(&PathBuf, PathBuf)> = removed.iter().map(|path| (path, real(path))).collect();
     let _finding = FINDING.lock().unwrap_or_else(PoisonError::into_inner);
     // Not what another project still has: two may have their workspaces in one folder.
     let still = match (removed.is_empty(), WORK.get()) {
@@ -325,11 +332,11 @@ pub fn work_changed(added: &[PathBuf], removed: &[PathBuf]) {
     };
     let gone: Vec<PathBuf> = removed
         .iter()
-        .filter(|folder| !still.contains(folder))
-        .cloned()
+        .filter(|(folder, _)| !still.contains(folder))
+        .map(|(_, real)| real.clone())
         .collect();
     if let Some(now) = found() {
-        let again = Arc::new(found_again(&now, added, &gone));
+        let again = Arc::new(found_again(&now, &added, &gone));
         *FOUND.write().unwrap_or_else(PoisonError::into_inner) = Some(again);
     }
 }

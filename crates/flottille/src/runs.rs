@@ -34,7 +34,7 @@ use crate::agents::{signal_group, start_time};
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::gate::{self, Verdict};
-use crate::mcp::{Outcome, arguments, masked};
+use crate::mcp::{Outcome, arguments};
 use crate::place::{Folder, Place, Resolved};
 use crate::projects;
 use crate::ready::{self, Probe};
@@ -457,6 +457,19 @@ fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request
     })
 }
 
+/// [`request`], the place's folders read off the runtime's thread.
+async fn request_aside(
+    daemon: &Arc<Daemon>,
+    place: &Place,
+    args: RunArguments,
+) -> Result<Request, Outcome> {
+    let of = daemon.clone();
+    place
+        .aside(move |place| request(&of, place, args))
+        .await
+        .unwrap_or_else(|why| Err(Outcome::Failed(why)))
+}
+
 fn params_with_a_line() -> String {
     "refused: params are the values of a task's parameters: give them with task, not with a line"
         .into()
@@ -654,7 +667,7 @@ pub async fn run(
         down,
         url,
         needs,
-    } = match request(daemon, place, args) {
+    } = match request_aside(daemon, place, args).await {
         Ok(request) => request,
         Err(refusal) => return refusal,
     };
@@ -905,7 +918,10 @@ pub async fn run(
         true => unrecursed(&pushed_words),
         false => pushed_words,
     };
-    let secret_values = place.secret_values();
+    let secret_values = match place.aside(Place::secret_values).await {
+        Ok(values) => values,
+        Err(why) => return Outcome::Failed(why),
+    };
     let Readied {
         url,
         url_error,
@@ -936,7 +952,7 @@ pub async fn run(
         agent: Some(agent.to_owned()),
         name,
         // What is stored, sent in `run.started` and shown is masked like a call's arguments.
-        line: masked(&line, place),
+        line: line_masked(&line, &secret_values),
         folder: folder.path,
         state: RunState::Running,
         exit_code: None,
@@ -961,6 +977,9 @@ pub async fn run(
         },
         false => None,
     };
+    if let Err(why) = crate::git::held::answers(&run.folder).await {
+        return Outcome::Failed(why);
+    }
     if let Err(why) = start(
         daemon,
         run,
@@ -1064,10 +1083,14 @@ pub async fn run_for_user(
         .await
         .map_err(|why| format!("task {name} cannot run: {why}"))?;
     let words = [split_line(&task.line)?, args.clone()].concat();
-    let (repository, base) = place.base_for(task.repository.as_deref(), Folder::Task)?;
-    let folder = place.resolve(base, ".");
-    let env = environment(daemon, &place, repository)?;
-    let secret_values = place.secret_values();
+    let asked = task.repository.clone();
+    let read = place.aside(move |place| {
+        let (repository, base) = place.base_for(asked.as_deref(), Folder::Task)?;
+        let folder = place.resolve(base, ".");
+        Ok::<_, String>((repository.to_owned(), folder, place.secret_values()))
+    });
+    let (repository, folder, secret_values) = read.await??;
+    let env = environment(daemon, &place, &repository)?;
     let Readied {
         url,
         url_error,
@@ -1078,7 +1101,7 @@ pub async fn run_for_user(
         task.ready.as_deref(),
         task.down.as_deref(),
         task.url.as_deref(),
-        &names(&place, repository),
+        &names(&place, &repository),
         &env,
         &folder.path,
         &secret_values,
@@ -1089,7 +1112,10 @@ pub async fn run_for_user(
         id: id.clone(),
         agent: None,
         name: Some(name.to_owned()),
-        line: masked(&flottille_core::params::shown(&task.line, &args), &place),
+        line: line_masked(
+            &flottille_core::params::shown(&task.line, &args),
+            &secret_values,
+        ),
         folder: folder.path,
         state: RunState::Running,
         exit_code: None,
@@ -1105,6 +1131,7 @@ pub async fn run_for_user(
         workspace: place.workspace.clone(),
         by_user: false,
     };
+    crate::git::held::answers(&run.folder).await?;
     start(
         daemon,
         run,
@@ -1179,7 +1206,26 @@ pub enum NotStarted {
 /// Reads `line`, a command of a message of `agent`, for the user: its words as their shell gives
 /// them (`flottille_core::user_line`), where it runs, and why it does not when it does not. All
 /// that can be known before it starts is said here, before the user answers.
-pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
+///
+/// Its folder is read off the runtime's thread, and where it runs is looked at again after.
+pub async fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
+    let read = user_line(daemon, agent, line)?;
+    if read.refused.is_some() {
+        return Ok(read);
+    }
+    let (place, folder, words) = (read.place, read.folder.clone(), read.words);
+    let looked = move || not_runnable(&place, &folder, &words);
+    let refused = crate::git::held::read_in(&read.folder, crate::git::Class::Read, looked).await?;
+    let mut now = user_line(daemon, agent, line)?;
+    if now.folder != read.folder {
+        return Err("its place changed while it was read: ask again".into());
+    }
+    now.refused = now.refused.or(refused);
+    Ok(now)
+}
+
+/// [`read_user_line`] without what its folder says: nothing of it is read.
+fn user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
     // A caller of another machine stood in for here is no agent of this machine's.
     let agent = daemon
         .read(|store| store.agent(agent))
@@ -1199,7 +1245,7 @@ pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLi
             } else if crate::workspaces::being_removed(daemon, &agent.id, "run").is_some() {
                 Some("Its workspace is being removed: ask again once it is.".to_owned())
             } else {
-                not_runnable(&place, &folder, &words)
+                None
             };
             (words, refused)
         }
@@ -1288,7 +1334,8 @@ pub async fn run_line_for_user(
     line: &str,
     confirmed: &Confirmed,
 ) -> Result<Run, NotStarted> {
-    let read = read_user_line(daemon, agent, line).map_err(NotStarted::Refused)?;
+    let read = read_user_line(daemon, agent, line).await;
+    let read = read.map_err(NotStarted::Refused)?;
     if !read.is(confirmed) {
         return Err(NotStarted::Changed);
     }
@@ -1303,7 +1350,10 @@ pub async fn run_line_for_user(
 /// Starts a line as it was read, in the very folder that was read: one gone since fails it.
 async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> Result<Run, String> {
     let place = read.place;
-    let folder = place.at(&read.folder);
+    let (at, of) = (read.folder.clone(), place.clone());
+    let looked = move || (of.at(&at), of.secret_values());
+    let looked = crate::git::held::read_in(&read.folder, crate::git::Class::Read, looked);
+    let (folder, secret_values) = looked.await?;
     let mut env = own_environment(&place, ".")?;
     copy_settings(&daemon.paths.data, &folder, &mut env).await;
     let id = new_id().map_err(|error| error.to_string())?;
@@ -1312,7 +1362,10 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         agent: Some(agent.to_owned()),
         name: None,
         // As it was read, not as it was written: a comment or a line continued is no part of it.
-        line: masked(&flottille_core::user_line::written(&read.words), &place),
+        line: line_masked(
+            &flottille_core::user_line::written(&read.words),
+            &secret_values,
+        ),
         folder: folder.path,
         state: RunState::Running,
         exit_code: None,
@@ -1328,6 +1381,7 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         workspace: None,
         by_user: true,
     };
+    crate::git::held::answers(&run.folder).await?;
     start(
         daemon,
         run,
@@ -1335,7 +1389,7 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         env,
         None,
         None,
-        place.secret_values(),
+        secret_values,
         // No call waits for it: its end is delivered.
         Phase::Detached,
         Readying {
@@ -1368,6 +1422,12 @@ fn notify_when_ready(daemon: &Daemon, going: &Going) {
             going.run.id
         );
     }
+}
+
+/// A run's line as it is stored and shown: masked as a call's arguments are, of `values`, those of
+/// its place's secret files.
+fn line_masked(line: &str, values: &[String]) -> String {
+    secrets::mask_also(line, &std::env::vars_os().collect(), values)
 }
 
 /// The values of a run's parameters, which a restart gives again.
@@ -1805,6 +1865,10 @@ fn configure(env: &mut BTreeMap<OsString, OsString>, key: &str, value: &str) {
 /// environment of a push the gate let through (`fn lifted`); its probes run in the sandbox with
 /// `env` either way. A run of a session in `full` is the user's own, as in their terminal: no
 /// namespace, no Landlock, its `env` the daemon's (`own_environment`).
+///
+/// The spawn waits for the child to enter its folder, which the caller has just seen to answer
+/// (`held::answers`): what may refuse the run is checked here, in one step with its spawn and its
+/// record.
 #[allow(clippy::too_many_arguments)]
 fn start(
     daemon: &Arc<Daemon>,
@@ -2878,18 +2942,24 @@ async fn restart(
             None => return Err("the bot that ran it is gone".into()),
         },
     };
-    if matches!(asked, Again::Start) && !old.folder.is_dir() {
+    // The folder it ran in, then the place's: each may be on a disk of its own.
+    let real = |folder: &Path| std::fs::canonicalize(folder).ok();
+    let folder = old.folder.clone();
+    let looked = move || (folder.is_dir(), real(&folder));
+    let looked = crate::git::held::read_in(&old.folder, crate::git::Class::Read, looked);
+    let (is_there, ran_in) = looked.await?;
+    if matches!(asked, Again::Start) && !is_there {
         return Err(format!("its folder {} is gone", old.folder.display()));
     }
     let notice = old.agent.as_ref().filter(|_| alive.is_none()).map(|agent| {
         format!("agent {agent} has ended: the command now runs as yours, with no agent to tell")
     });
-    let here = |folder: &Path| std::fs::canonicalize(folder).ok();
-    let repository = place
-        .repositories
-        .iter()
-        .find(|(_, folder)| here(folder) == here(&old.folder))
-        .map(|(path, _)| path.clone());
+    let looked = place.aside(move |place| {
+        let mut repositories = place.repositories.iter();
+        let here = repositories.find(|(_, folder)| real(folder) == ran_in);
+        here.map(|(path, _)| path.clone())
+    });
+    let repository = looked.await?;
     // The values its task's parameters were given, given again.
     let params: Map<String, Value> = daemon
         .read(|store| store.run_params(&old.id))
@@ -2907,7 +2977,7 @@ async fn restart(
                 why: None,
                 params: Some(params.clone()),
             };
-            match request(daemon, &place, args) {
+            match request_aside(daemon, &place, args).await {
                 Ok(r) => (
                     r.name,
                     flottille_core::params::shown(&r.line, &r.args),
@@ -2982,7 +3052,7 @@ async fn restart(
         true => own_environment(&place, &repository)?,
         false => environment(daemon, &place, &repository)?,
     };
-    let secret_values = place.secret_values();
+    let secret_values = place.aside(Place::secret_values).await?;
     let Readied {
         url,
         url_error,
@@ -3015,7 +3085,7 @@ async fn restart(
         id: id.clone(),
         agent: owner.clone(),
         name,
-        line: masked(&line, &place),
+        line: line_masked(&line, &secret_values),
         // Where it ran: a repository of the place, or a folder the task's line named.
         folder: old.folder.clone(),
         state: RunState::Running,
@@ -3060,6 +3130,8 @@ async fn restart(
         Some(_) if !old.by_user => guard(daemon, &place, &run).await.map(Some),
         _ => Ok(None),
     };
+    let answers = crate::git::held::answers(&run.folder).await;
+    let guarded = answers.and(guarded);
     if let Err(why) = guarded.and_then(|guarded| {
         start(
             daemon,
@@ -3943,28 +4015,37 @@ pub(crate) fn service_address(service: &flottille_core::service::Service) -> Opt
     }
 }
 
+/// The values of the secret files at the top of `folder`.
+fn folder_secrets(folder: &Path) -> Vec<String> {
+    let mut values = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(secrets::secret_file)
+            && let Ok(text) = std::fs::read_to_string(entry.path())
+        {
+            values.extend(secrets::file_values(&text));
+        }
+    }
+    values
+}
+
 pub(crate) async fn service_start(
     daemon: &Daemon,
     service: &flottille_core::service::Service,
     folder: std::path::PathBuf,
 ) -> Result<ServiceStart, String> {
     let words = split_line(&service.line)?;
-    if !folder.is_dir() {
+    let of = folder.clone();
+    let read = crate::git::held::read_in(&folder, crate::git::Class::Read, move || {
+        of.is_dir().then(|| folder_secrets(&of))
+    });
+    let Some(secret_values) = read.await? else {
         return Err(format!("its folder {} is not a folder", folder.display()));
-    }
+    };
     let mut env = variables::environment(std::env::vars_os(), &[]);
     let empty = daemon.paths.state.join("empty");
     flottille_core::paths::ensure_private_dir(&empty).map_err(|e| e.to_string())?;
     defend(&mut env, &empty);
     env.remove(&OsString::from("XDG_RUNTIME_DIR"));
-    let mut secret_values = Vec::new();
-    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-        if entry.file_name().to_str().is_some_and(secrets::secret_file)
-            && let Ok(text) = std::fs::read_to_string(entry.path())
-        {
-            secret_values.extend(secrets::file_values(&text));
-        }
-    }
     let names = Names {
         workspace: String::new(),
         workspace_path: String::new(),
@@ -4028,7 +4109,7 @@ impl ServiceStart {
 
 /// Starts the service's run: the daemon's, of no agent and no project (`""`), named after the
 /// service. Its id.
-pub(crate) fn start_service(
+pub(crate) async fn start_service(
     daemon: &Arc<Daemon>,
     name: &str,
     start: ServiceStart,
@@ -4054,6 +4135,7 @@ pub(crate) fn start_service(
         workspace: None,
         by_user: false,
     };
+    crate::git::held::answers(&run.folder).await?;
     self::start(
         daemon,
         run,

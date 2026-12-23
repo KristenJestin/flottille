@@ -83,7 +83,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "run.output" => output(&daemon, serde_json::from_value(params)?),
         "run.check" => {
             let Line { agent, line } = serde_json::from_value(params)?;
-            check(&daemon, &agent, &line)
+            check(&daemon, &agent, &line).await
         }
         "run.start" => {
             let Start { agent, line, read } = serde_json::from_value(params)?;
@@ -343,8 +343,9 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 
 /// What a command of a message would run, where, and why it would not: read by the very code that
 /// starts it.
-fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
-    let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
+async fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
+    let read = runs::read_user_line(daemon, agent, line).await;
+    let read = read.map_err(Failure::refused)?;
     let folder = read.folder_shown();
     Ok(json!({
         "words": read.words,

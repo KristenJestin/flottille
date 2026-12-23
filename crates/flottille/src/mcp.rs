@@ -2133,6 +2133,41 @@ pub fn masked(text: &str, place: &Place) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
 }
 
+/// What masks the texts of a place, its secret files read once: `masked`, for several texts, and
+/// for one that must not read them on the runtime's thread.
+pub struct Masks {
+    env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    values: Vec<String>,
+}
+
+impl Masks {
+    pub fn of(place: &Place) -> Masks {
+        Masks {
+            env: std::env::vars_os().collect(),
+            values: place.secret_values(),
+        }
+    }
+
+    /// Read off the runtime's thread: an error when the place's folder does not answer, and
+    /// nothing is said unmasked then.
+    pub async fn read(place: &Place) -> Result<Masks, String> {
+        place.aside(Masks::of).await
+    }
+
+    pub fn text(&self, text: &str) -> String {
+        secrets::mask_also(text, &self.env, &self.values)
+    }
+}
+
+/// `masked`, its secret files read off the runtime's thread: why it cannot be said, in its place,
+/// when they do not answer.
+pub async fn masked_aside(text: &str, place: &Place) -> String {
+    match Masks::read(place).await {
+        Ok(masks) => masks.text(text),
+        Err(why) => format!("what it says cannot be shown, as its secrets cannot be read: {why}"),
+    }
+}
+
 /// `text` masked as `masked` does, then cut as `cut` does. The only order: a cut made first
 /// would leave a part of a secret too short to be known as one.
 pub fn masked_cut(text: &str, place: &Place, limit: usize) -> String {
@@ -5078,6 +5113,7 @@ pub async fn performed(
     grant: &Arc<Grant>,
     tool: &str,
     args: Value,
+    recorded: Value,
     request: u64,
     class: gate::Class,
     pinned: &[String],
@@ -5085,7 +5121,6 @@ pub async fn performed(
     discarding: Option<(Vec<String>, String)>,
 ) -> Outcome {
     let started = Instant::now();
-    let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let cancelled = CancellationToken::new();
     let outcome = match discarding {
@@ -5108,7 +5143,19 @@ pub async fn performed(
             .await
         }
     };
-    let (outcome, cut) = cut_long(daemon, grant, tool, reads_a_result, outcome);
+    // A long result is masked whole before it is cut, off the runtime's thread.
+    let (outcome, cut) = match outcome {
+        Outcome::Done(text) if !reads_a_result => {
+            let (daemon, of, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
+            let cutting = move |_: &Place| crate::results::cut_done(&daemon, &of, &tool, text);
+            let (text, cut) = grant.place.aside(cutting).await.unwrap_or_else(|why| {
+                let said = format!("It was done, and what it said cannot be shown: {why}");
+                (said, None)
+            });
+            (Outcome::Done(text), cut)
+        }
+        outcome => (outcome, None),
+    };
     let verdict = Some("allow");
     record(
         daemon,
