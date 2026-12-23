@@ -449,7 +449,7 @@ pub struct Daemon {
     pub removing_workspaces: Lock<HashSet<i64>>,
     /// Those of `removing_workspaces` whose removal waits for a disk that is not mounted: a removal
     /// asked again takes one from here, and ends the wait.
-    pub waiting_removals: Lock<HashMap<i64, workspaces::Hold>>,
+    pub waiting_removals: Lock<HashMap<i64, workspaces::Waiting>>,
     /// When it started, in milliseconds since the Unix epoch: a removal asked before it may be
     /// said in the words of an older Flottille.
     pub started_at: u64,
@@ -1224,6 +1224,7 @@ async fn serve(
     // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
     // and the MCP server serves those bots alone.
     daemon.stopping.send_replace(true);
+    workspaces::stop_waiting(&daemon);
     agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;

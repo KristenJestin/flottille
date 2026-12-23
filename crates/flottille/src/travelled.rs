@@ -1865,7 +1865,10 @@ async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), Str
     let looked = made.looked.ok_or("it was not looked at")?;
     let objects = objects_of(&of, &made.repositories);
     let put = git::held::read_in(root, Class::Work, move || {
-        if let Some(put) = crate::workspaces::written_since(&of, looked.at, &objects, &[])? {
+        if let Some(mounted) = crate::workspaces::mounted(&of)? {
+            return Ok(Some(mounted));
+        }
+        if let Some(put) = crate::workspaces::written_since(&of, looked.at, &objects)? {
             return Ok(Some(put));
         }
         let mut names = BTreeSet::new();

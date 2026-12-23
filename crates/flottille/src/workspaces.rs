@@ -2923,7 +2923,7 @@ pub fn held(daemon: &Daemon, workspace: &Workspace) -> Failure {
     if waits(daemon, workspace.id) {
         return Failure::refused(format!(
             "the removal of the workspace {} of project {} waits for its disk, which is not \
-             mounted: remove it again to forget it without its disk",
+             mounted: the user may mount it, or remove the workspace again to forget it without its disk",
             workspace.name, workspace.project
         ));
     }
@@ -3063,17 +3063,13 @@ async fn its_disk(
     let disk: Option<Disk> = serde_json::from_value(removal["disk"].clone()).unwrap_or_default();
     let mut hold = Some(hold);
     loop {
-        let (folder, disk) = (workspace.folder.clone(), disk.clone());
-        let look = move || presence(&folder, disk.as_ref());
-        let looked = git::held::read_in(&workspace.folder, Class::Read, look).await;
-        let looked = looked.and_then(|looked| looked);
+        let looked = looked_for(workspace, disk.clone()).await;
         if looked != Ok(Presence::Away) {
             let waited = || {
-                daemon
-                    .waiting_removals
-                    .lock()
-                    .unwrap()
+                let mut waiting = daemon.waiting_removals.lock().unwrap();
+                waiting
                     .remove(&workspace.id)
+                    .map(|waiting: Waiting| waiting.hold)
             };
             let hold = hold.or_else(waited)?;
             return Some((hold, looked.map(|_| ()).map_err(Failure::refused)));
@@ -3099,8 +3095,14 @@ async fn its_disk(
                     eprintln!("flottille daemon: that a removal waits is not kept: {error}");
                 }
                 // Before it is told: it may be asked again at once.
+                let disk = disk.clone();
                 let mut waiting = daemon.waiting_removals.lock().unwrap();
-                waiting.insert(workspace.id, held);
+                // Emptied at the stop, once for all (`stop_waiting`).
+                if daemon.is_stopping() {
+                    drop(waiting);
+                    return None;
+                }
+                waiting.insert(workspace.id, Waiting { hold: held, disk });
                 drop(waiting);
                 if !told {
                     let agent = removal["agent"].as_str();
@@ -3112,6 +3114,27 @@ async fn its_disk(
         }
         tokio::time::sleep(crate::sweep::EVERY).await;
     }
+}
+
+/// Whether the folder of `workspace` is there, on its `disk`.
+async fn looked_for(workspace: &Workspace, disk: Option<Disk>) -> Result<Presence, String> {
+    let folder = workspace.folder.clone();
+    let look = move || presence(&folder, disk.as_ref());
+    git::held::read_in(&workspace.folder, Class::Read, look).await?
+}
+
+/// A removal that waits for the disk of its workspace, among `Daemon::waiting_removals`.
+pub struct Waiting {
+    hold: Hold,
+    disk: Option<Disk>,
+}
+
+/// At the daemon's stop, the removals that wait let their workspaces go: they wait again at its
+/// next start.
+pub(crate) fn stop_waiting(daemon: &Daemon) {
+    let waiting = std::mem::take(&mut *daemon.waiting_removals.lock().unwrap());
+    // Each takes other locks as it goes.
+    drop(waiting);
 }
 
 /// Whether the removal of the workspace waits for its disk.
@@ -3131,14 +3154,13 @@ async fn finish_deletion(
 ) -> Answer {
     let since = removal["since"].as_u64().unwrap_or_default();
     let own: Option<Disk> = serde_json::from_value(removal["own"].clone()).unwrap_or_default();
-    let mounts: Vec<PathBuf> =
-        serde_json::from_value(removal["mounts"].clone()).unwrap_or_default();
     let teardown = removal["teardown"].as_array().cloned().unwrap_or_default();
     let folder = workspace.folder.clone();
     let deleting = Arc::new(AtomicBool::new(false));
     let begun = deleting.clone();
     let delete = move || {
-        if let Some(file) = written_since(&folder, since, &[], &mounts)? {
+        unmounted(&folder)?;
+        if let Some(file) = written_since(&folder, since, &[])? {
             return Err(format!(
                 "{} was put there since the removal began",
                 file.display()
@@ -3305,48 +3327,50 @@ pub(crate) fn presence(folder: &Path, disk: Option<&Disk>) -> Result<Presence, S
     }
 }
 
+/// What is mounted at `folder` or in it, whenever it was: another disk, or a folder of this one,
+/// which a deletion never goes through.
+pub(crate) fn mounted(folder: &Path) -> Result<Option<PathBuf>, String> {
+    let real = match folder.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        real => real.map_err(|error| unreadable(folder, &error))?,
+    };
+    let point = crate::pushed::mounted_in(&real)?.into_iter().next();
+    Ok(point.map(|point| match point.strip_prefix(&real) {
+        Ok(inside) if inside.as_os_str().is_empty() => folder.to_owned(),
+        Ok(inside) => folder.join(inside),
+        Err(_) => point,
+    }))
+}
+
+/// Refused while something is mounted in `folder`.
+fn unmounted(folder: &Path) -> Result<(), String> {
+    match mounted(folder)? {
+        None => Ok(()),
+        Some(point) => Err(format!(
+            "a disk or a folder is mounted at {}, which is never deleted: unmount it first",
+            point.display()
+        )),
+    }
+}
+
 /// The first of `at` and what it holds that was put there at `since` or later, never through a
-/// link; another disk mounted there was, whatever its dates, but for one that was before
-/// (`mounts`). A file moved, copied or unpacked there
-/// may keep an old date, never an old change of its inode, which no program sets. Nor does a folder
-/// moved there: only its inode changed, when one the deletion took something from was modified too.
-/// The folders `but` are not looked at.
+/// link. A file moved, copied or unpacked there may keep an old date, never an old change of its
+/// inode, which no program sets. Nor does a folder moved there: only its inode changed, when one
+/// the deletion took something from was modified too. The folders `but` are not looked at.
 pub(crate) fn written_since(
     at: &Path,
     since: u64,
     but: &[PathBuf],
-    mounts: &[PathBuf],
-) -> Result<Option<PathBuf>, String> {
-    let disk = Disk::of(at).map_err(|error| format!("cannot read {}: {error}", at.display()))?;
-    disk.map_or(Ok(None), |disk| {
-        put_since(at, since, but, mounts, disk.device)
-    })
-}
-
-/// [`written_since`], below a folder of the disk `device`.
-fn put_since(
-    at: &Path,
-    since: u64,
-    but: &[PathBuf],
-    mounts: &[PathBuf],
-    device: u64,
 ) -> Result<Option<PathBuf>, String> {
     use std::os::unix::fs::MetadataExt as _;
+    if but.iter().any(|but| but == at) {
+        return Ok(None);
+    }
     let failed = |error: std::io::Error| format!("cannot read {}: {error}", at.display());
     let meta = match std::fs::symlink_metadata(at) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         meta => meta.map_err(failed)?,
     };
-    // A subvolume has a number of its own too, and is no mount: its dates tell it.
-    if meta.is_dir() && meta.dev() != device {
-        let real = at.canonicalize().map_err(failed)?;
-        if !mounts.contains(&real) && crate::pushed::mounted_in(&real)?.contains(&real) {
-            return Ok(Some(at.to_owned()));
-        }
-    }
-    if but.iter().any(|but| but == at) {
-        return Ok(None);
-    }
     let past = |seconds: i64, nanoseconds: i64| {
         seconds * 1000 + nanoseconds / 1_000_000 >= since.min(i64::MAX as u64) as i64
     };
@@ -3361,8 +3385,7 @@ fn put_since(
     }
     if meta.is_dir() {
         for entry in std::fs::read_dir(at).map_err(failed)? {
-            let entry = entry.map_err(failed)?.path();
-            if let Some(put) = put_since(&entry, since, but, mounts, meta.dev())? {
+            if let Some(put) = written_since(&entry.map_err(failed)?.path(), since, but)? {
                 return Ok(Some(put));
             }
         }
@@ -3441,9 +3464,12 @@ fn waits_for_its_disk(
     );
     eprintln!("flottille daemon: {why}");
     let mut body = format!(
-        "The removal of the workspace {} of project {}, which a restart cut, waits: {why}. \
-         Nothing starts in the workspace meanwhile. The user is told too.",
-        workspace.name, workspace.project
+        "The removal of the workspace {} of project {}, which a restart cut, waits for its disk, which \
+         is not mounted ({}). There is nothing for you to do: the user is told, and it goes on by \
+         itself once the disk is back. Nothing starts in the workspace meanwhile.",
+        workspace.name,
+        workspace.project,
+        workspace.folder.display()
     );
     if let Some(moved) = moved {
         body.push_str(&format!(
@@ -3529,12 +3555,34 @@ async fn removed(
     steps: Option<&[String]>,
 ) -> Answer {
     let workspace = find(&daemon, &asked)?;
+    let waiting = |waiting: &Waiting| waiting.disk.clone();
     let waiting = daemon
         .waiting_removals
         .lock()
         .unwrap()
-        .remove(&workspace.id);
-    if let Some(_hold) = waiting {
+        .get(&workspace.id)
+        .map(waiting);
+    if let Some(disk) = waiting {
+        // The disk may be back since the last look: then its files go, as was asked.
+        let away = looked_for(&workspace, disk)
+            .await
+            .map_err(Failure::refused)?
+            == Presence::Away;
+        let waited = match away {
+            true => daemon
+                .waiting_removals
+                .lock()
+                .unwrap()
+                .remove(&workspace.id),
+            false => None,
+        };
+        let Some(_held) = waited else {
+            return Err(Failure::refused(format!(
+                "the disk of the workspace {} of project {} is mounted again: its removal goes \
+                 on, with nothing more to ask",
+                workspace.name, workspace.project
+            )));
+        };
         let forgotten = forgotten_without_its_disk(&daemon, &workspace, moving).await;
         if forgotten.is_err() {
             given_up(&daemon, &workspace);
@@ -4913,21 +4961,14 @@ async fn taken_apart(
     let at = workspace.folder.clone();
     let read = move || {
         let failed = |error: std::io::Error| unreadable(&at, &error);
-        let mounts: Vec<String> = match at.canonicalize() {
-            // One that cannot be named here is found put there: nothing is deleted then.
-            Ok(real) => crate::pushed::mounted_in(&real)?
-                .iter()
-                .filter_map(|mount| mount.to_str().map(str::to_owned))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        // Git would go through it as it removes a copy.
+        unmounted(&at)?;
         Ok::<_, String>((
             Disk::of(&at).map_err(failed)?,
             Disk::at(&at).map_err(failed)?,
-            mounts,
         ))
     };
-    let (disk, own, mounts) = git::held::read_in(&workspace.folder, Class::Read, read)
+    let (disk, own) = git::held::read_in(&workspace.folder, Class::Read, read)
         .await
         .and_then(|read| read)
         .map_err(Failure::refused)?;
@@ -4937,7 +4978,6 @@ async fn taken_apart(
     let removal = json!({
         "disk": disk,
         "own": own,
-        "mounts": mounts,
         "since": approved.map_or(since, |_| file_time()),
         "agent": by.map(|by| by.agent),
         "moves": moving.is_some(),
@@ -5061,6 +5101,7 @@ async fn taken_apart(
 
 /// Deletes the folder of a workspace.
 fn delete_folder(folder: &Path) -> Result<(), String> {
+    unmounted(folder)?;
     match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             Err(format!("cannot remove {}: {error}", folder.display()))
@@ -6060,15 +6101,21 @@ mod tests {
         }
         let dated = again(disk.inode, Some(1));
         assert!(!dated.is_folder(&again(disk.inode, Some(2))));
+    }
 
-        // A disk mounted there: put there since, unless it was before.
-        let mounted = PathBuf::from("/dev/shm");
-        let put = |mounts: &[PathBuf]| written_since(&mounted, u64::MAX, &[], mounts);
-        assert_eq!(put(&[]), Ok(Some(mounted.clone())));
-        assert_ne!(
-            put(std::slice::from_ref(&mounted)),
-            Ok(Some(mounted.clone()))
-        );
+    #[test]
+    fn a_disk_mounted_in_a_folder_is_found_whenever_it_was() {
+        let point = PathBuf::from("/dev/shm");
+        assert_eq!(mounted(&point), Ok(Some(point.clone())));
+        // By the path that was asked, below a link too.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(mounted(dir.path()), Ok(None));
+        assert_eq!(mounted(&dir.path().join("gone")), Ok(None));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/dev", &link).unwrap();
+        let found = mounted(&link).unwrap().unwrap();
+        assert!(found.starts_with(&link), "{found:?}");
+        assert!(unmounted(&point).unwrap_err().contains("/dev/shm"));
     }
 
     #[test]

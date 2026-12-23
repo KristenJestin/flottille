@@ -320,8 +320,10 @@ works in `main` from then on. **Removing it again ends the wait**, from the comm
 an agent, and so does removing its project: the workspace is forgotten as if its folder were gone, its branches are
 kept, and the answer says where its files stay if the disk comes back. A disk is known by its number or, that
 one changing with each mount, by the parent folder itself (its inode, and its creation date where the
-disk gives one). A folder there that is not the one the removal began with is kept, and said. A disk
-mounted in the folder since counts as something put there. A command run that
+disk gives one). A folder there that is not the one the removal began with is kept, and said. While
+something is mounted in the workspace's folder, whenever it was, no removal deletes anything of it: it is refused,
+naming the mount. A removal asked again when the disk is back since the last look forgets nothing: it says that
+the removal goes on. A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:
 

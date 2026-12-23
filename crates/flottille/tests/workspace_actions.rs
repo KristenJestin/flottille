@@ -1687,12 +1687,15 @@ fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
     let told = away.told(&user);
     assert_eq!(told.len(), 1);
     let body = &told[0].body;
-    assert!(body.contains("disk that is not mounted"), "{body}");
+    assert!(body.contains("disk, which is not mounted"), "{body}");
     assert!(!body.contains("did not finish"), "{body}");
+    // An agent mounts no disk: the way out is said to the user.
+    assert!(body.contains("nothing for you to do"), "{body}");
+    assert!(!body.contains("again"), "{body}");
     assert!(workspace(&user, "login").is_ok());
     let login = json!({"project": "app", "name": "login"});
     let (_, why) = user.call("workspace.prepare", login).unwrap_err();
-    assert!(why.contains("remove it again"), "{why}");
+    assert!(why.contains("remove the workspace again"), "{why}");
 
     away.back();
 
@@ -1774,6 +1777,49 @@ fn removing_it_again_from_the_command_line_ends_the_wait() {
     assert!(workspace(&user, "login").is_err());
     assert_eq!(agent(&user, &away.agent)["workspace"], Value::Null);
     away.stays(&user);
+}
+
+#[test]
+fn ending_a_wait_leaves_the_other_worktrees_on_that_disk_whole() {
+    let user = hanging_deletion();
+    // The user's own, beside the workspaces: a file is staged there.
+    let mine = user.path("data/flottille/workspaces/app/mine");
+    let add = [
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "mine",
+        mine.to_str().unwrap(),
+    ];
+    user.git(&user.path("work/app"), &add);
+    std::fs::write(mine.join("staged.txt"), "staged\n").unwrap();
+    user.git(&mine, &["add", "staged.txt"]);
+    let away = Away::of(&user);
+
+    let login = json!({"project": "app", "name": "login"});
+    user.call("workspace.remove", login).unwrap();
+
+    away.stays(&user);
+    let status = user.git_output(&mine, &["status", "--porcelain"]);
+    assert!(status.contains("A  staged.txt"), "{status}");
+}
+
+#[test]
+fn a_removal_asked_again_once_the_disk_is_back_goes_on() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+    away.back();
+
+    // Before the next look of the wait: the disk is there, nothing is forgotten without it.
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.remove", login).unwrap_err();
+
+    assert!(why.contains("goes on"), "{why}");
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!away.folder.exists());
 }
 
 #[test]
