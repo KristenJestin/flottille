@@ -22,6 +22,7 @@ use flottille_core::command::split_line;
 use flottille_core::project::{Down, Ready, TaskUrl};
 use flottille_core::run::{Readiness, Run, RunState};
 use flottille_core::secrets;
+use flottille_core::service::Service;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use serde::Deserialize;
@@ -600,6 +601,43 @@ pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
         .map_or_else(Vec::new, |request| request.args)
 }
 
+/// The task a call to `run` names, as it would run now.
+pub struct NamedTask {
+    pub name: String,
+    /// The words it starts, its values after its line.
+    pub words: Vec<String>,
+    pub folder: Resolved,
+    /// Its line, its needs and the rest, as a service says them.
+    pub service: Service,
+    /// The tasks it restarts once it succeeds.
+    pub restarts: Vec<String>,
+}
+
+/// The task a call to `run` names. `None` for a line, and for a call that does not fit.
+pub fn named(daemon: &Daemon, place: &Place, args: &Value) -> Option<NamedTask> {
+    let args = serde_json::from_value::<RunArguments>(args.clone()).ok()?;
+    let request = request(daemon, place, args).ok()?;
+    let service = Service {
+        folder: None,
+        line: flottille_core::params::shown(&request.line, &request.args),
+        needs: request.needs,
+        ready: request.ready,
+        url: request.url,
+        ask_before_running: false,
+    };
+    let words = [request.words, request.args].concat();
+    let name = request.name?;
+    let project = projects::load_project(daemon, &place.project).ok()?;
+    let restarts = project.tasks.get(&name)?.restarts().to_vec();
+    Some(NamedTask {
+        name,
+        words,
+        folder: request.folder,
+        service,
+        restarts,
+    })
+}
+
 /// The services a call to `run` would start first: those its task needs; none for a call that does
 /// not fit.
 pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
@@ -610,7 +648,9 @@ pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
 }
 
 /// `approved` when the user or the judge let the call through: it may then run outside the place.
-/// `judged`, the services the gate judged it to start first (`services::start_needed`).
+/// `judged`, the services the gate judged it to start first (`services::start_needed`). `read`, what
+/// the task it names ran as the user or the judge read it (`services::pin`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     daemon: &Arc<Daemon>,
     agent: &str,
@@ -618,8 +658,10 @@ pub async fn run(
     args: Value,
     approved: bool,
     judged: &[String],
+    read: &[String],
     cancelled: CancellationToken,
 ) -> Outcome {
+    let call = args.clone();
     let args: RunArguments = match arguments("run", args) {
         Ok(args) => args,
         Err(refusal) => return refusal,
@@ -748,6 +790,16 @@ pub async fn run(
         () = cancelled.cancelled() => {
             return Outcome::Failed("the call was stopped before it ended".into());
         }
+    }
+    // What it needs is read from its file now, and may have changed while it waited and was checked.
+    if !read.is_empty()
+        && crate::services::named(daemon, place, "run", &call)
+            .is_none_or(|(_, now)| !crate::services::same(read, &now))
+    {
+        return Outcome::Refused(format!(
+            "refused: {} changed since it was allowed, so nothing ran: call again",
+            crate::actions::names("run", &call)
+        ));
     }
     let needed = tokio::select! {
         needed = crate::services::start_needed(daemon, &needs, Some(judged)) => needed,
@@ -1214,6 +1266,23 @@ pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLi
     })
 }
 
+/// Whether a character of a line does not show, or turns the text around it.
+fn unseen(c: char) -> bool {
+    flottille_link::hidden(c)
+        || (c.is_control() && !matches!(c, '\n' | '\t'))
+        || (c.is_whitespace() && !c.is_ascii())
+}
+
+/// What a card says of a line someone else wrote, each `unseen` character by its number.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match unseen(c) {
+            true => format!("[U+{:04X}]", u32::from(c)),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
 /// The words of a line of the user's, or why it is not read.
 fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
     if line.contains(secrets::MASK) {
@@ -1223,11 +1292,6 @@ fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
         ));
     }
     // What the user reads must be what is there: nothing invisible, nothing that turns the text.
-    let unseen = |c: char| {
-        flottille_link::hidden(c)
-            || (c.is_control() && !matches!(c, '\n' | '\t'))
-            || (c.is_whitespace() && !c.is_ascii())
-    };
     if let Some(c) = line.chars().find(|c| unseen(*c)) {
         return Err(format!(
             "It holds a character that does not show (U+{:04X}): what you read is not what would \
