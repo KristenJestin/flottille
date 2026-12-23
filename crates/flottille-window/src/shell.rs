@@ -5323,6 +5323,10 @@ impl Shell {
                     page.update(cx, |page, cx| {
                         page.question_answered(seq, refused, window, cx)
                     });
+                } else if let Some(why) = refused {
+                    // Answered from its toast, its page not open.
+                    let toast = gpui_design_system::Toast::failure("The question was not answered");
+                    gpui_design_system::toast(toast.detail(why), cx);
                 }
             }
             Outcome::Replied {
@@ -8247,8 +8251,8 @@ impl Shell {
 
     /// The daemon rang a notification in this window, which is focused and does not show its
     /// session: the same title and text as the system's would have had, in a toast of the kit.
-    /// A request has Deny, and Allow (primary) only when the toast says the whole call and why it
-    /// was held; a click opens the session; it folds away after a few seconds unless hovered, and
+    /// Its buttons are those the daemon offers: Allow (primary) and Deny on a request, a question's
+    /// choices; what is written is, in the page a click opens. A click opens the session; it folds away after a few seconds unless hovered, and
     /// at once when the notification is answered or read. One of another machine is drawn the same,
     /// and answered there.
     fn rang(&mut self, rang: Rang, window: &Window, cx: &mut Context<Self>) {
@@ -8299,10 +8303,36 @@ impl Shell {
                         .ok();
                 }
             };
-            if rang.whole.is_some() {
+            if rang.offers.allow {
                 toast = toast.primary_action("Allow", answer(Answer::Once));
             }
-            toast = toast.quiet_action("Deny", answer(Answer::Deny));
+            if rang.offers.deny {
+                toast = toast.quiet_action("Deny", answer(Answer::Deny));
+            }
+        }
+        if let (Some(seq), Some(session)) = (rang.question, rang.session.as_deref()) {
+            let session = own_id(session, machine.as_deref());
+            for choice in &rang.offers.choices {
+                let (shell, session) = (cx.entity().downgrade(), session.to_owned());
+                let (choice, machine) = (choice.clone(), machine.clone());
+                let label = choice.clone();
+                toast = toast.action(label, move |_: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    shell
+                        .update(cx, |shell, cx| {
+                            let command = Command::AnswerQuestion {
+                                session: session.clone(),
+                                seq,
+                                answers: vec![flottille_core::question::Answer {
+                                    choices: vec![choice.clone()],
+                                    text: String::new(),
+                                }],
+                            };
+                            shell.answer_toast(machine.clone(), command, cx)
+                        })
+                        .ok();
+                });
+            }
         }
         if let Some(session) = rang.session {
             let shell = cx.entity().downgrade();
@@ -8319,15 +8349,15 @@ impl Shell {
         gpui_design_system::toast(toast, cx);
     }
 
-    /// Answers a request from its toast, on the machine it waits on (`None`: this one).
+    /// Answers a request or a question from its toast, on the machine it waits on (`None`: this one).
     fn answer_toast(&mut self, machine: Option<String>, command: Command, cx: &mut Context<Self>) {
         if self.can_reach(machine.as_deref(), cx) {
             self.reach_of(machine).0.send(command);
             return;
         }
         gpui_design_system::toast(
-            gpui_design_system::Toast::failure("The request was not answered").detail(format!(
-                "{} cannot be reached yet: the bell still holds the request.",
+            gpui_design_system::Toast::failure("It was not answered").detail(format!(
+                "{} cannot be reached yet: the bell still holds it.",
                 machine.unwrap_or_default()
             )),
             cx,
