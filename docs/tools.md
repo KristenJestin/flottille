@@ -3644,6 +3644,10 @@ answered at once, not as an error; a root is answered:
 > did. Continue with work that does not depend on it, or end your turn saying you wait. The answer
 > will be handed to you when the user gives it.
 
+The removal of a workspace that would lose something is told what, too: the first lines of its
+card, as the user reads them there, then how many more there are, and that the agent commits and
+pushes what is worth keeping, then asks again, or tells the user why it can go.
+
 and a child, whose request goes to its parent:
 
 > Waiting for approval, request #n: your parent decides whether it goes on to the user. This

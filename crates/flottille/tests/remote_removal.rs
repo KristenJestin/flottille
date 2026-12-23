@@ -410,6 +410,12 @@ fn in_full_a_removal_from_another_machine_that_would_lose_work_is_held() {
     let asked = request(&server, number);
     assert!(asked["says"].to_string().contains("draft.txt"), "{asked:#}");
     assert!(there.exists());
+    // The agent is told what its user's card names, by the code of that machine.
+    let text = done(&answer);
+    assert!(
+        text.contains("Lost for good\n  Not committed\n    draft.txt\n"),
+        "{text}"
+    );
 }
 
 #[test]
