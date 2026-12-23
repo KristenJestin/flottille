@@ -171,21 +171,22 @@ fn named(token: &str) -> Option<(String, Option<u32>)> {
         return None;
     }
     let (token, line) = with_line(token);
-    let path = match token.strip_prefix("file://") {
-        Some(address) => {
-            let address = address.strip_prefix("localhost").unwrap_or(address);
-            if !address.starts_with('/') {
-                return None;
-            }
-            decoded(address)?
-        }
-        None => token.to_owned(),
+    let path = match token.starts_with("file://") {
+        true => of_address(token)?,
+        false => token.to_owned(),
     };
     let named = match path.strip_prefix("~/") {
         Some(rest) => !rest.is_empty(),
         None => path.starts_with('/') && !path.starts_with("//") && path.len() > 1,
     };
     named.then_some((path, line))
+}
+
+/// The path a `file://` address of this machine names, its `%xx` decoded.
+pub fn of_address(address: &str) -> Option<String> {
+    let address = address.strip_prefix("file://")?;
+    let address = address.strip_prefix("localhost").unwrap_or(address);
+    address.starts_with('/').then(|| decoded(address))?
 }
 
 /// The path a Markdown link's destination names, its line and its anchor: an address's `%xx`
