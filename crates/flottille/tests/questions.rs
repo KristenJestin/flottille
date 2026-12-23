@@ -1141,14 +1141,50 @@ fn an_answer_given_back_by_a_failed_turn_then_taken_back_leaves_its_question_wai
     assert_waits_again(&user, &id, seq);
 
     answer("Blue", &id, seq);
-    // Its login was gone: what waits goes once the user writes to it.
-    send(&user, &id, "Signed in.");
     eventually("the agent took the second", || {
         prompts(&user).iter().any(|p| p.contains("Blue"))
     });
     eventually("no longer open", || {
         agent(&user, |a| a["id"] == id)["waiting_on_answer"] == false
     });
+}
+
+#[test]
+fn an_answer_from_the_card_wakes_a_session_that_was_signed_out() {
+    let user = User::with_fake_agent();
+    let (id, _) = root(
+        &user,
+        json!({"turns": [
+            {"when": "go", "do": [ask("Colour?"), {"say": "Asked."}]},
+            {"when": "Check the logs.", "error": "Not logged in · Please run /login", "times": 1}
+        ]}),
+    );
+    send(&user, &id, "go");
+    eventually("the ask", || open_seqs(&user, &id).len() == 1);
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    let seq = open_seqs(&user, &id)[0];
+    // Its login expires on a message that does not answer the question.
+    seen(&user, &id, "Check the logs.", &[]);
+    let line = || agent(&user, |a| a["id"] == id)["state_reason"].clone();
+    eventually("the login line", || {
+        line()
+            .as_str()
+            .is_some_and(|line| line.contains("sign in again"))
+    });
+    assert_eq!(open_seqs(&user, &id), [seq], "the question still waits");
+
+    // Signed in again, the user only answers the card.
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": seq, "answers": [{"text": "Blue"}]}),
+    )
+    .unwrap();
+
+    eventually("the agent took the answer", || {
+        prompts(&user).iter().any(|p| p.contains("Blue"))
+    });
+    eventually("no longer open", || open_seqs(&user, &id).is_empty());
+    assert_eq!(line(), Value::Null, "the login line goes");
 }
 
 #[test]

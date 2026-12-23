@@ -180,8 +180,7 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         asked.question,
         &crate::commands::Message::plain(&message),
     )?;
-    crate::subscriptions::user_wrote(daemon, &agent.id);
-    crate::incidents::user_wrote(daemon, &agent.id);
+    user_wrote(daemon, &agent.id);
     // Its pilot was woken with the question and may answer it too: it is told at its next wake.
     if to == "pilot" {
         crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
@@ -396,7 +395,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 written.discard();
                 Failure::new("unavailable", "the message could not be stored")
             })?;
-            crate::subscriptions::user_wrote(daemon, &agent.id);
             // A routine's run the user writes to is theirs from now on (#1893).
             if agent.routine.is_some() {
                 daemon.write_all(|store| {
@@ -409,9 +407,8 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     ))
                 })?;
             }
-            wake_the_signed_out(daemon, &agent.id);
+            user_wrote(daemon, &agent.id);
             crate::quota::user_wrote(daemon, &agent.id);
-            crate::incidents::user_wrote(daemon, &agent.id);
             Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
         }
         "agent.answer" => answer(daemon, serde_json::from_value(params)?),
@@ -431,7 +428,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: AgentUnqueue = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
             refuse_any_child(daemon, &agent, "sends a message now")?;
-            deliveries::send_now(daemon, &agent.id, &asked.delivery)
+            let sent = deliveries::send_now(daemon, &agent.id, &asked.delivery)?;
+            wake_the_signed_out(daemon, &agent.id);
+            Ok(sent)
         }
         "agent.image" => {
             let asked: AgentImage = serde_json::from_value(params)?;
@@ -1995,7 +1994,8 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
 }
 
 /// Whether the agent's login is gone (`turn_failures`): what is queued for it waits, started on
-/// nothing, until the user writes to it or to its root (`wake_the_signed_out`). A process would
+/// nothing, until the user writes to it, answers it or writes to its root
+/// (`wake_the_signed_out`). A process would
 /// only fail the same way, and a parent writing back at once would loop.
 fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
     daemon
@@ -2009,6 +2009,14 @@ fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
                     .as_deref()
                     .is_some_and(crate::turn_failures::is_login)
         })
+}
+
+/// The user gave `id` their words, a message or the answer to a question: what every way to do so
+/// owes the session, once they are stored.
+fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
+    crate::subscriptions::user_wrote(daemon, id);
+    wake_the_signed_out(daemon, id);
+    crate::incidents::user_wrote(daemon, id);
 }
 
 /// The user wrote to `root`: they may have signed in again. It and the agents of its tree that
