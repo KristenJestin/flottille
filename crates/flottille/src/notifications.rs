@@ -57,6 +57,7 @@ const EVENTS: &[&str] = &[
     "incident.resolved",
     "forge.limited",
     "forge.limit_over",
+    "workspace.removal_failed",
 ];
 
 #[derive(Default, Deserialize)]
@@ -770,6 +771,19 @@ fn note(
             None,
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
+        )?,
+        // The agent that asked for it is told by a delivery.
+        "workspace.removal_failed" if agent.is_none() => add(
+            daemon,
+            event,
+            "failure",
+            format!("event:{}", event.seq),
+            None,
+            format!(
+                "The workspace {} is not removed",
+                data["workspace"].as_str().unwrap_or_default()
+            ),
+            notification::first_line(data["why"].as_str().unwrap_or_default()),
         )?,
         // One notice an agent at most: another reason takes the place of the one before.
         crate::across::MODE_WAITING => {

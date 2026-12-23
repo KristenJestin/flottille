@@ -305,7 +305,12 @@ before anything is touched. From its start to its end the removal holds the work
 starts in it (`workspace login of project app is being removed: wait until it is done`), nor a
 preparation. A folder still being deleted after 30 min is said (`the removal of the workspace login of
 project app has begun and goes on: …`), and the workspace is held until that ends: the removal is then
-finished with nothing more to ask, the workspace forgotten and its agent in `main`. A command run that
+finished with nothing more to ask, the workspace forgotten and its agent in `main`. When that end
+fails, the workspace stays listed and can be removed again, and the agent that asked is told (a
+`workspace-removal` delivery), or the user when none did or it has ended (a notification). A removal a
+daemon that stops cuts once files go is finished when it starts again, the workspace held from its
+start: but when a file was written in it since the removal was checked, nothing more is deleted, and
+it is told the same way. A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:
 

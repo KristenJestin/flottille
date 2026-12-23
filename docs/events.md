@@ -997,6 +997,17 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 | `project`, `workspace` | |
 | `teardown` | Each teardown step chosen, `{label, outcome, output?}`: `done`, `skipped` (the workspace has none of its repositories), or `failed` with the end of its output, the removal having gone on (`docs/projects.md`, "The teardown"). Absent when none ran. |
 
+### `workspace.removal_failed`
+
+The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
+finish: the workspace is still listed, and its removal may be asked again.
+
+| Field | |
+|---|---|
+| `project`, `workspace` | |
+| `agent` | The agent that asked for it, told by a delivery; `null` when the user asked, or when that agent has ended: the user is told by a notification. |
+| `why` | One line, in words. |
+
 ### The events of an item
 
 What a round of the items found changed on a pull request or a ticket ([`items.md`](items.md)).

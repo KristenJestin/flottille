@@ -2925,7 +2925,7 @@ pub fn held(daemon: &Daemon, workspace: &Workspace) -> Failure {
 }
 
 /// At the daemon's start, the workspaces left preparing go on, in the background. A failed one
-/// waits for the user.
+/// waits for the user. A removal cut once it had begun to delete files is finished.
 pub fn resume_at_start(daemon: &Arc<Daemon>) {
     let workspaces = match daemon.read(|store| store.workspaces(None)) {
         Ok(workspaces) => workspaces,
@@ -2934,7 +2934,15 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
             return;
         }
     };
+    let mut removals = daemon.read(Store::removals).unwrap_or_else(|error| {
+        eprintln!("flottille daemon: reading the removals: {error}");
+        HashMap::new()
+    });
     for workspace in workspaces {
+        if let Some(removal) = removals.remove(&workspace.id) {
+            finish_removal(daemon, workspace, &removal);
+            continue;
+        }
         if workspace.state() != State::Preparing {
             continue;
         }
@@ -2951,6 +2959,148 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 }
 
 // Removal.
+
+/// The time by the clock the files are dated with, in milliseconds.
+fn file_time() -> u64 {
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// Finishes `removal`, that of `workspace`, which a daemon that stopped cut: held from now on, as
+/// any removal holds it. What was written there since it was checked is the user's, and stops it.
+fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
+    let agent = removal["agent"].as_str().map(str::to_owned);
+    let moves = agent.clone().filter(|_| removal["moves"] == true);
+    let teardown = removal["teardown"].as_array().cloned().unwrap_or_default();
+    let since = removal["since"].as_u64().unwrap_or_default();
+    daemon.preparing.lock().unwrap().insert(workspace.id);
+    daemon
+        .removing_workspaces
+        .lock()
+        .unwrap()
+        .insert(workspace.id);
+    let hold = Hold {
+        workspace: workspace.id,
+        _agent: moves
+            .as_deref()
+            .map(|agent| Removing::new(daemon, agent, &workspace.name)),
+        daemon: daemon.clone(),
+    };
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        let end = async {
+            let moving = match moves {
+                Some(agent) => {
+                    let project = projects::load_project(&daemon, &workspace.project)?;
+                    let main = Place::main(&project, project.folder.clone());
+                    Some(Moving { agent, main })
+                }
+                None => None,
+            };
+            let folder = workspace.folder.clone();
+            crate::timings::spawn_blocking(move || {
+                if let Some(file) = written_since(&folder, since)? {
+                    return Err(format!(
+                        "{} was written since the removal began",
+                        file.display()
+                    ));
+                }
+                delete_folder(&folder)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|deleted| deleted)
+            .map_err(Failure::refused)?;
+            let checkouts = checkouts_now(&daemon, &workspace).await;
+            prune(&workspace, &checkouts).await?;
+            gone_for_good(&daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
+        };
+        let ended = end.await;
+        // Let go before it is told: it may be asked again at once.
+        drop(hold);
+        if let Err(failure) = ended {
+            not_finished(&daemon, &workspace, agent.as_deref(), &failure.message);
+        }
+    });
+}
+
+/// The first file under `folder` written at `since` or later, never through a link.
+fn written_since(folder: &Path, since: u64) -> Result<Option<PathBuf>, String> {
+    let failed = |error: std::io::Error| format!("cannot read {}: {error}", folder.display());
+    let entries = match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        entries => entries.map_err(failed)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let meta = entry.metadata().map_err(failed)?;
+        if meta.is_dir() {
+            if let Some(file) = written_since(&entry.path(), since)? {
+                return Ok(Some(file));
+            }
+            continue;
+        }
+        let written = meta.modified().map_err(failed)?;
+        let written = written.duration_since(std::time::UNIX_EPOCH);
+        if written.is_ok_and(|written| written.as_millis() as u64 >= since) {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// The removal of `workspace` stopped: a daemon that starts does not go on with it. Unless this one
+/// is stopping, which is what stopped it.
+fn given_up(daemon: &Daemon, workspace: &Workspace) {
+    if daemon.is_stopping() {
+        return;
+    }
+    let kept = daemon.write(|store| store.set_removal(workspace.id, None).map(|()| ((), None)));
+    if let Err(error) = kept {
+        eprintln!(
+            "flottille daemon: the removal of the workspace {} of project {} is not forgotten: \
+             {error}",
+            workspace.name, workspace.project
+        );
+    }
+}
+
+/// A removal whose end came after its answer, or after a restart, and failed: it goes on no more,
+/// and `agent`, which asked for it, is told, or the user when none did or it has ended.
+fn not_finished(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&str>, why: &str) {
+    let (name, project) = (&workspace.name, &workspace.project);
+    let said = format!("The removal of the workspace {name} of project {project} did not finish");
+    eprintln!("flottille daemon: {said}: {why}");
+    if daemon.is_stopping() {
+        return;
+    }
+    given_up(daemon, workspace);
+    let told = agent.filter(|agent| {
+        daemon
+            .read(|store| store.agent(agent))
+            .ok()
+            .flatten()
+            .is_some_and(|agent| !agent.state.is_final())
+    });
+    let _ = daemon.emit(
+        "workspace.removal_failed",
+        json!({"project": project, "workspace": name, "agent": told, "why": why}),
+    );
+    if let Some(agent) = told {
+        crate::deliveries::deliver(
+            daemon,
+            agent,
+            "workspace-removal",
+            None,
+            &format!(
+                "{said}: {why}. The workspace is still listed, what was deleted of it is gone: \
+                 once that is settled, ask for its removal again."
+            ),
+            flottille_core::approval::BETWEEN_TURNS,
+        );
+    }
+}
 
 async fn remove(daemon: Arc<Daemon>, asked: WorkspaceRemove) -> Answer {
     let WorkspaceRemove {
@@ -4024,6 +4174,7 @@ async fn remove_held(
 ) -> Answer {
     let daemon = &hold.daemon;
     refuse_in_use(daemon, workspace, by)?;
+    let since = file_time();
     let Checked {
         made,
         problems,
@@ -4071,12 +4222,21 @@ async fn remove_held(
     let teardown = tear_down(daemon, workspace, chosen, discarding)
         .await
         .map_err(begun)?;
-    taken_apart(
-        hold, workspace, approved, moving, by, teardown, made, ours, laid,
+    let apart = taken_apart(
+        hold, workspace, approved, moving, by, teardown, made, ours, laid, since,
     )
-    .await
-    .map_err(begun)
+    .await;
+    // One that still deletes its folder goes on, after a restart too.
+    if let Err(failure) = &apart
+        && failure.data.as_ref().is_none_or(|data| *data != GOES_ON)
+    {
+        given_up(daemon, workspace);
+    }
+    apart.map_err(begun)
 }
+
+/// The data of the failure of a removal that goes on after its answer.
+const GOES_ON: &str = "goes on";
 
 /// What an agent is told of a removal that stopped once it had begun: the request that allowed it
 /// is not asked again, since what was done would be done twice.
@@ -4105,6 +4265,7 @@ async fn taken_apart(
     made: Vec<&Worktree>,
     ours: Vec<PathBuf>,
     laid: Vec<String>,
+    mut since: u64,
 ) -> Answer {
     let daemon = &hold.daemon;
     // A step that wrote in the workspace would stop `git worktree remove` halfway: what it left
@@ -4113,6 +4274,7 @@ async fn taken_apart(
     if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
         // The steps may have made one: looked for again.
         look_again();
+        since = file_time();
         let left = checked(daemon, workspace).await?.problems;
         if !left.is_empty() {
             return Err(Failure::refused(format!(
@@ -4147,6 +4309,20 @@ async fn taken_apart(
     let laid_with = crate::travel::laid(daemon, workspace);
     // Read while the copies are there to say it.
     let checkouts = checkouts_now(daemon, workspace).await;
+    // From here on files go: a daemon that stops meanwhile finishes it when it starts again
+    // (`finish_removal`), but for what was written `since` it was checked. What the user said to
+    // discard is all that is there now.
+    let removal = json!({
+        "since": approved.map_or(since, |_| file_time()),
+        "agent": by.map(|by| by.agent),
+        "moves": moving.is_some(),
+        "teardown": teardown,
+    });
+    daemon.write(|store| {
+        store
+            .set_removal(workspace.id, Some(&removal))
+            .map(|()| ((), None))
+    })?;
     // The deepest first: the others may stand inside the root one.
     let mut order = made.clone();
     order.sort_by_key(|r| std::cmp::Reverse(depth(&r.path)));
@@ -4193,14 +4369,7 @@ async fn taken_apart(
                 ))
             })?;
     }
-    for worktree in &workspace.repositories {
-        let main = checkouts.of(&worktree.path);
-        git::output(&main, &["worktree", "prune"], Class::Work)
-            .await
-            .map_err(|error| {
-                Failure::refused(format!("cannot prune {}: {error}", worktree.path))
-            })?;
-    }
+    prune(workspace, &checkouts).await?;
     let folder = workspace.folder.clone();
     // Links are removed as links, never followed.
     let deleting = Arc::new(AtomicBool::new(false));
@@ -4212,16 +4381,7 @@ async fn taken_apart(
         begun.store(true, Ordering::SeqCst);
         // A folder of its own, which a test makes hang while the looks before it answer.
         crate::test_time::may_hang(&folder.with_extension("deleted"));
-        let removed = match std::fs::remove_dir_all(&folder) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(format!("cannot remove {}: {error}", folder.display()))
-            }
-            _ if std::fs::symlink_metadata(&folder).is_ok() => Err(format!(
-                "{} is still there after its removal",
-                folder.display()
-            )),
-            _ => Ok(()),
-        };
+        let removed = delete_folder(&folder);
         let _ = told.send(removed.clone());
         removed
     };
@@ -4241,28 +4401,55 @@ async fn taken_apart(
                 workspace.folder.display()
             );
             let (hold, workspace, moving) = (hold.clone(), workspace.clone(), moving.cloned());
+            let agent = by.map(|by| by.agent.to_owned());
             tokio::spawn(async move {
+                let daemon = hold.daemon.clone();
                 let end = async {
                     ended
                         .await
                         .unwrap_or_else(|_| Err("its deletion stopped".to_owned()))
                         .map_err(Failure::refused)?;
-                    let daemon = &hold.daemon;
-                    gone_for_good(daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
+                    gone_for_good(&daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
                 };
-                if let Err(failure) = end.await {
-                    eprintln!(
-                        "flottille daemon: the removal of the workspace {} of project {} is not \
-                         finished: {}",
-                        workspace.name, workspace.project, failure.message
-                    );
+                let ended = end.await;
+                // Let go before it is told: it may be asked again at once.
+                drop(hold);
+                if let Err(failure) = ended {
+                    not_finished(&daemon, &workspace, agent.as_deref(), &failure.message);
                 }
             });
-            return Err(Failure::refused(said));
+            return Err(Failure::refused(said).with_data(json!(GOES_ON)));
         }
         Err(silent) => return Err(Failure::refused(silent)),
     }
     gone_for_good(daemon, workspace, moving, teardown, &checkouts).await
+}
+
+/// Deletes the folder of a workspace.
+fn delete_folder(folder: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {error}", folder.display()))
+        }
+        _ if std::fs::symlink_metadata(folder).is_ok() => Err(format!(
+            "{} is still there after its removal",
+            folder.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Has git forget, in each repository of the workspace, the copies that are gone.
+async fn prune(workspace: &Workspace, checkouts: &Checkouts) -> Result<(), Failure> {
+    for worktree in &workspace.repositories {
+        let main = checkouts.of(&worktree.path);
+        git::output(&main, &["worktree", "prune"], Class::Work)
+            .await
+            .map_err(|error| {
+                Failure::refused(format!("cannot prune {}: {error}", worktree.path))
+            })?;
+    }
+    Ok(())
 }
 
 /// The end of a removal, once the workspace's folder is deleted: the workspace is forgotten, the

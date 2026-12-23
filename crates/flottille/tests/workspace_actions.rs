@@ -1477,6 +1477,142 @@ fn a_deletion_past_its_limit_finishes_the_removal_once_it_ends() {
     });
 }
 
+/// The daemon of `user` killed, as by a crash.
+fn killed(user: &User) {
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    eventually("the daemon gone", || {
+        // SAFETY: as above; signal 0 only asks whether it is there.
+        let there = unsafe { libc::kill(daemon as i32, 0) } == 0;
+        let state = std::fs::read_to_string(format!("/proc/{daemon}/stat")).unwrap_or_default();
+        !there || state.contains(") Z ")
+    });
+}
+
+/// The workspace `login`, half deleted, whose agent removes it, and the daemon is killed: the
+/// agent, and the workspace's folder.
+fn cut_removal(user: &User) -> (String, PathBuf) {
+    let (id, mcp) = root_in_login(user);
+    let folder = PathBuf::from(agent(user, &id)["folder"].as_str().unwrap());
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    let body = answer(user, "approve", removal).body;
+    assert!(body.contains("nothing more to ask"), "{body}");
+    killed(user);
+    // What it hung on is gone when it starts again.
+    deletion_ends(user);
+    (id, folder)
+}
+
+#[test]
+fn a_removal_cut_by_a_restart_is_finished() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    // Its folder half gone: what was there before the removal, not deleted yet.
+    std::fs::create_dir_all(folder.join("target")).unwrap();
+    let old = std::fs::File::create(folder.join("target/old.o")).unwrap();
+    let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+    old.set_modified(before).unwrap();
+
+    user.status();
+
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!folder.exists());
+    let moved = agent(&user, &id);
+    assert_eq!(moved["workspace"], Value::Null, "{moved:#}");
+    assert_eq!(moved["folder"], user.path("work/app").to_str().unwrap());
+    eventually("its branch deleted", || {
+        user.git_output(&user.path("work/app"), &["branch", "--list", "*login*"])
+            .is_empty()
+    });
+}
+
+/// The agent `id` is told, with `why`, that a removal did not finish.
+fn told_unfinished(user: &User, id: &str, why: &str) {
+    let told = || {
+        store(user)
+            .last_deliveries_of(id, "workspace-removal", 9)
+            .unwrap()
+    };
+    eventually("the agent told", || !told().is_empty());
+    let body = &told()[0].body;
+    assert!(body.contains("did not finish"), "{body}");
+    assert!(body.contains(why), "{body}");
+}
+
+#[test]
+fn a_removal_cut_by_a_restart_keeps_what_was_written_since() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), "mine\n").unwrap();
+
+    user.status();
+
+    told_unfinished(&user, &id, "mine.txt was written since the removal began");
+    assert!(folder.join("mine.txt").exists());
+    assert!(workspace(&user, "login").is_ok());
+}
+
+/// The deletion that hangs ends on a folder it cannot delete.
+fn deletion_fails(user: &User) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let locked = user.path("data/flottille/workspaces/app/login/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x"), "x\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    deletion_ends(user);
+}
+
+/// The test's folder can be deleted again.
+fn unlocked(user: &User) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let locked = user.path("data/flottille/workspaces/app/login/locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_late_removal_that_fails_is_told() {
+    let user = hanging_deletion();
+    let (id, mcp) = root_in_login(&user);
+    let removal = held(mcp.call("workspace", json!({"action": "remove"})));
+    answer(&user, "approve", removal);
+
+    deletion_fails(&user);
+
+    told_unfinished(&user, &id, "cannot remove");
+    unlocked(&user);
+    // It is let go: its removal may be asked again.
+    assert!(workspace(&user, "login").is_ok());
+    assert!(store(&user).removals().unwrap().is_empty());
+}
+
+#[test]
+fn a_late_removal_the_user_asked_that_fails_is_told_to_them() {
+    let user = hanging_deletion();
+    let (_, said) = user
+        .call(
+            "workspace.remove",
+            json!({"project": "app", "name": "login"}),
+        )
+        .unwrap_err();
+    assert!(said.contains("nothing more to ask"), "{said}");
+
+    deletion_fails(&user);
+
+    let told = || {
+        user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["title"] == "The workspace login is not removed")
+    };
+    eventually("the user told", told);
+    unlocked(&user);
+}
+
 #[test]
 fn a_command_ending_before_the_answer_does_not_refuse_the_removal() {
     let user = user();
