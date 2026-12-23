@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Extension, Kind, Methods, Pick, Place, Scope, Setting, To, Tool};
+use crate::cut_writes::Undone;
 use crate::daemon::Daemon;
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
@@ -556,6 +557,27 @@ enum TicketWrite {
     Changed,
     /// The tracker refused, or its program is missing: nothing (or not all) was written.
     Failed,
+    /// Its write was cut off, and nobody knows whether it was done (`cut_writes`). Clients are told
+    /// `failed`, the word the released ones know, with `unknown` beside it.
+    Unknown,
+}
+
+impl TicketWrite {
+    fn said(self) -> TicketWrite {
+        match self {
+            TicketWrite::Unknown => TicketWrite::Failed,
+            other => other,
+        }
+    }
+}
+
+impl From<&Undone> for TicketWrite {
+    fn from(why: &Undone) -> TicketWrite {
+        match why.is_unknown() {
+            true => TicketWrite::Unknown,
+            false => TicketWrite::Failed,
+        }
+    }
 }
 
 /// A spec as the store keeps it.
@@ -717,7 +739,8 @@ impl Spec {
 
     fn ticket_write_json(&self) -> Value {
         match &self.ticket_write {
-            Some((state, said)) => json!({"state": state, "problem": said}),
+            Some((state, said)) => json!({"state": state.said(), "problem": said,
+                "unknown": *state == TicketWrite::Unknown}),
             None => Value::Null,
         }
     }
@@ -2301,7 +2324,8 @@ fn record_write(
         let spec = spec_of(&space, id)?.expect("the spec just written");
         let event = space.append_event(
             "spec.changed",
-            json!({"spec": id, "project": spec.project, "what": "ticket", "ticket_write": write.0}),
+            json!({"spec": id, "project": spec.project, "what": "ticket",
+                "ticket_write": write.0.said(), "unknown": write.0 == TicketWrite::Unknown}),
         )?;
         space.commit()?;
         Ok((spec, event))
@@ -2355,7 +2379,7 @@ async fn write_to_tickets(
                     let said = format!("written to {ticket}, created with the spec");
                     (TicketWrite::Written, said, Some(ticket), reads)
                 }
-                Err(why) => (TicketWrite::Failed, why, None, Vec::new()),
+                Err(why) => (TicketWrite::from(&why), why.text(), None, Vec::new()),
             },
         );
     }
@@ -2426,8 +2450,9 @@ async fn write_to_tickets(
                         .join(", ")
                 ),
             };
-            let said = format!("{ticket}{done}: {why}");
-            return Ok((TicketWrite::Failed, said, None, written));
+            let state = TicketWrite::from(&why);
+            let said = format!("{ticket}{done}: {}", why.text());
+            return Ok((state, said, None, written));
         }
         written.push((ticket.clone(), held(&project, key, &printed).await));
     }
@@ -2549,10 +2574,10 @@ async fn departures(daemon: Arc<Daemon>, asked: Departures) -> std::result::Resu
             .map_err(|why| {
                 Failure::new(
                     "unavailable",
-                    match crate::cut_writes::is_unknown(&why) {
-                        true => why,
-                        false => format!("the departures were not posted on {ticket}: {why}"),
-                    },
+                    why.failed_as(|why| {
+                        format!("the departures were not posted on {ticket}: {why}")
+                    })
+                    .text(),
                 )
             })?;
         daemon.write(|store| {

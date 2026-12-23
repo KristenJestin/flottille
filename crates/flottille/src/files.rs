@@ -1795,6 +1795,7 @@ mod tests {
             | Outcome::Refused(text)
             | Outcome::Invalid(text)
             | Outcome::Failed(text)
+            | Outcome::Unknown(text)
             | Outcome::Held(text) => text,
         }
     }
@@ -2387,6 +2388,7 @@ mod at_once {
             | Outcome::Refused(text)
             | Outcome::Invalid(text)
             | Outcome::Failed(text)
+            | Outcome::Unknown(text)
             | Outcome::Held(text) => text,
         }
     }

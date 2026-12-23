@@ -92,6 +92,44 @@ pub(crate) fn comment_id_in(said: &str) -> Option<String> {
     said.split_whitespace().find_map(comment_id)
 }
 
+/// The comments recorded on one item before a write, so that none of them is taken for the one a cut
+/// write made (`cut_writes`).
+pub(crate) struct Recorded {
+    ids: std::collections::HashSet<String>,
+    /// Those whose forge gave no id: the hash of their words, and when they were posted.
+    unnamed: Vec<(String, u64)>,
+}
+
+impl Recorded {
+    pub(crate) fn of(
+        daemon: &Daemon,
+        (project, source, repository, key): (&str, &str, &str, &str),
+    ) -> Recorded {
+        let (mut ids, mut unnamed) = (std::collections::HashSet::new(), Vec::new());
+        for post in Known::of(daemon, project, source, repository, key).0 {
+            match (post.kind.as_str(), post.comment_id, post.fingerprint) {
+                ("comment", Some(id), _) => drop(ids.insert(id)),
+                ("comment", None, Some(print)) => unnamed.push((print, post.posted_at)),
+                _ => {}
+            }
+        }
+        Recorded { ids, unnamed }
+    }
+
+    pub(crate) fn holds(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| self.ids.contains(id))
+    }
+
+    /// How many comments of these words were posted since, whose id is not known.
+    pub(crate) fn unnamed_since(&self, text: &str, since: u64) -> usize {
+        let print = fingerprint(text);
+        self.unnamed
+            .iter()
+            .filter(|(held, at)| *held == print && *at >= since)
+            .count()
+    }
+}
+
 /// A comment as a read gives it, to be told from the record.
 pub(crate) struct Heard<'a> {
     pub(crate) id: Option<&'a str>,

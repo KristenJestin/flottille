@@ -1077,6 +1077,42 @@ fn the_ready_toast_follows_what_became_of_the_ticket(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn a_ticket_nobody_knows_to_be_written_is_not_said_unwritten(cx: &mut TestAppContext) {
+    let user = user().with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "4500");
+    project(&user);
+    turn(&user, true, None);
+    let spec = user
+        .call(
+            "spec.new",
+            json!({"project": "app", "title": "Cut off", "mode": "ticket"}),
+        )
+        .unwrap()["spec"]
+        .as_u64()
+        .unwrap();
+    complete(&user, spec);
+    let mut script: Value =
+        serde_json::from_str(&std::fs::read_to_string(user.path("gh/script.json")).unwrap())
+            .unwrap();
+    script["cut"] = json!({"issue create": {}});
+    user.gh_script(script);
+    let (shell, cx) = window(&user, cx);
+    open_spec(&shell, cx, spec);
+    settle(cx);
+    click(cx, "spec-ready");
+
+    until(&shell, cx, "the toast says it is not known", |cx| {
+        toasts(&shell, cx).iter().any(|(_, title, said)| {
+            title == "The ticket may not be written" && said.contains("it is not known whether")
+        })
+    });
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .all(|(_, title, said)| !title.contains("not written") && !said.contains("Not written")),
+    );
+}
+
 /// A spec of ticket #5, complete and made Ready.
 fn ready_spec(user: &User) -> u64 {
     let spec = user

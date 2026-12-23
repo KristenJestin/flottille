@@ -950,7 +950,10 @@ pub fn launch_for_extension(
                     "the project {} runs its cap of {} children: wait for one of them to end",
                     project.name, project.max_children
                 ),
-                Outcome::Done(text) | Outcome::Failed(text) | Outcome::Held(text) => text,
+                Outcome::Done(text)
+                | Outcome::Failed(text)
+                | Outcome::Unknown(text)
+                | Outcome::Held(text) => text,
             },
         )
     })?;
@@ -1382,6 +1385,7 @@ pub fn needs_leave(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<bool,
             Outcome::Refused(why)
             | Outcome::Invalid(why)
             | Outcome::Failed(why)
+            | Outcome::Unknown(why)
             | Outcome::Held(why)
             | Outcome::Done(why),
         ) => Err(why),

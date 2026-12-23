@@ -1407,8 +1407,9 @@ list of `{"id", "text"}` (`C1`…), `decisions` of `{"id", "question", "decision
 number), "text", "options", "recommended", "reason", "state" (`open` or `answered`), "decision"
 (the `D` it became, `null` while open)}`; `writer` the agent id of the session that writes it,
 `null` for a spec no session was started for; `ticket_write` what became of its last write to its
-ticket (mode `ticket`), `{"state": "written" | "changed" | "failed", "problem"}` (what it says:
-where it was written, which ticket changed, why it failed), `null` before a Ready wrote or since a
+ticket (mode `ticket`), `{"state": "written" | "changed" | "failed", "problem", "unknown"}` (what it says:
+where it was written, which ticket changed, why it failed; `unknown` is `true` beside `failed` for a
+write that was cut off and may have been done), `null` before a Ready wrote or since a
 Back to draft; `departures` an internal spec's draft comment of where it departs from its tickets,
 and `departures_posted_at` when the user posted it, `null` before; `amendments` those its
 development sessions proposed, as `spec.amendments` gives them. A `C` or a `D` an accepted

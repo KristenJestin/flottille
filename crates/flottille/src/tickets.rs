@@ -26,7 +26,7 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Unwritten, settled};
+use crate::cut_writes::{self, Back, Before, Candidate, Undone, Unwritten, settled};
 use crate::daemon::Daemon;
 use crate::forge::{self, Checkout, Forge, Gh, masked, masked_cut};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -2745,7 +2745,7 @@ async fn create(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outc
                 said.trim()
             ))
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -2872,6 +2872,14 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         args.extend(["--reason", reason]);
     }
     let slug = forge.slug();
+    let (repository, item) = events::item_of(project, key).unwrap_or_default();
+    let record = (
+        project.name.as_str(),
+        "github",
+        repository.as_str(),
+        item.as_str(),
+    );
+    let recorded = crate::posts::Recorded::of(daemon, record);
     let since = cut_writes::since();
     let written = forge::gh_write(&args)
         .await
@@ -2881,7 +2889,12 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         let done = match action {
             "comment" => {
                 let body = body.unwrap_or_default();
-                return forge::read_back::comment(&forge, on, body, since).await;
+                let before = Before {
+                    recorded: &recorded,
+                    since,
+                    posted: 0,
+                };
+                return forge::read_back::comment(&forge, on, body, before).await;
             }
             "edit" => {
                 let milestone = match asked.remove_milestone {
@@ -2915,20 +2928,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
     let look = "read it with tickets show, fresh,";
     match settled(written, (&what, look), read).await {
         Ok((id, note)) => {
-            let (repository, item) = events::item_of(project, key).unwrap_or_default();
-            let on = (
-                project.name.as_str(),
-                "github",
-                repository.as_str(),
-                item.as_str(),
-            );
             match (action, body) {
                 ("comment", Some(body)) => {
                     if id.is_some() || !asked.by_id_only {
-                        crate::posts::record_comment(daemon, on, id, body);
+                        crate::posts::record_comment(daemon, record, id, body);
                     }
                 }
-                ("edit", Some(body)) => crate::posts::record_body(daemon, on, body),
+                ("edit", Some(body)) => crate::posts::record_body(daemon, record, body),
                 _ => {}
             }
             let done = match action {
@@ -2942,7 +2948,7 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             };
             Outcome::Done(note + &done)
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -2953,9 +2959,9 @@ async fn written_for_user(
     daemon: &Daemon,
     project: &Project,
     args: Value,
-) -> Result<String, String> {
+) -> Result<String, Undone> {
     if let Some(refusal) = unwritable(project, keyed(daemon, project), &args) {
-        return Err(refusal);
+        return Err(refusal.into());
     }
     let mut asked: TicketsCall = serde_json::from_value(args).map_err(|error| error.to_string())?;
     asked.by_id_only = true;
@@ -2968,10 +2974,11 @@ async fn written_for_user(
     };
     match outcome {
         Outcome::Done(said) => Ok(said),
+        Outcome::Unknown(why) => Err(Undone::Unknown(why)),
         Outcome::Refused(why)
         | Outcome::Invalid(why)
         | Outcome::Failed(why)
-        | Outcome::Held(why) => Err(why),
+        | Outcome::Held(why) => Err(Undone::Failed(why)),
     }
 }
 
@@ -2981,7 +2988,7 @@ pub(crate) async fn edit_description(
     project: &Project,
     key: &Key,
     body: &str,
-) -> Result<(), String> {
+) -> Result<(), Undone> {
     let args = json!({"action": "edit", "ticket": key.text(), "body": body});
     written_for_user(daemon, project, args).await.map(drop)
 }
@@ -2992,7 +2999,7 @@ pub(crate) async fn post_comment(
     project: &Project,
     key: &Key,
     body: &str,
-) -> Result<(), String> {
+) -> Result<(), Undone> {
     let args = json!({"action": "comment", "ticket": key.text(), "body": body});
     written_for_user(daemon, project, args).await.map(drop)
 }
@@ -3003,18 +3010,17 @@ pub(crate) async fn create_ticket(
     project: &Project,
     title: &str,
     body: &str,
-) -> Result<Key, String> {
+) -> Result<Key, Undone> {
     let args = json!({"action": "create", "title": title, "body": body});
     let said = written_for_user(daemon, project, args)
         .await
-        .map_err(|why| match cut_writes::is_unknown(&why) {
-            true => why,
-            false => format!("no ticket was created: {why}"),
-        })?;
+        .map_err(|why| why.failed_as(|why| format!("no ticket was created: {why}")))?;
     // Both trackers' answers end with the new ticket's link, whose last part is its key.
     let last = said.trim().rsplit('/').next().unwrap_or_default();
     accepted(project, last).map_err(|_| {
-        "a ticket was opened but its key could not be read: link it with `spec link`".to_owned()
+        Undone::Failed(
+            "a ticket was opened but its key could not be read: link it with `spec link`".into(),
+        )
     })
 }
 
@@ -3026,22 +3032,8 @@ async fn acli_run(args: &[&str]) -> Result<String, String> {
 
 /// `acli_run` for a call that writes: one that was cut is told from one Jira refused.
 async fn acli_write(args: &[&str]) -> Result<String, Unwritten> {
-    let what = format!("acli {}", args[..3].join(" "));
-    let refused = |why: String| Err(Unwritten::Refused(why));
-    match acli(args).await {
-        Ok((true, stdout, _)) => Ok(stdout),
-        Ok((false, stdout, stderr)) => {
-            let said = stderr
-                .lines()
-                .chain(stdout.lines())
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("");
-            refused(format!("{what} failed: {}", masked_cut(said, 300)))
-        }
-        Err(Gh::Missing) => refused("Flottille cannot find acli".into()),
-        Err(Gh::Failed(why)) => refused(format!("{what}: {why}")),
-        Err(Gh::Cut(why)) => Err(Unwritten::Cut(format!("{what}: {why}"))),
-    }
+    let shown = format!("acli {}", args[..3].join(" "));
+    cut_writes::answered(&shown, acli(args).await, "Flottille cannot find acli")
 }
 
 /// The work item titled `title` the signed-in user created in `project` since, for a creation that
@@ -3067,14 +3059,14 @@ async fn created_since(
     let mut found = Vec::new();
     for key in titled.filter_map(|item| item["key"].as_str()) {
         let item = viewed(key, site, "*navigable").await?;
-        let created = item["fields"]["created"].as_str().and_then(jira_ms);
-        if created.is_none_or(|at| at >= since) {
-            let said = json!({"key": key}).to_string();
-            found.push((masked(&format!("https://{site}/browse/{key}")), said));
-        }
+        found.push(Candidate {
+            name: masked(&format!("https://{site}/browse/{key}")),
+            at: item["fields"]["created"].as_str().and_then(jira_ms),
+            made: json!({"key": key}).to_string(),
+        });
     }
     let none = "no work item of that title created since was found";
-    Ok(Back::only(found, none))
+    Ok(Back::since(found, (since, 0), none))
 }
 
 /// A time as Jira writes it, in milliseconds since 1970.
@@ -3142,27 +3134,28 @@ async fn work_item_as_asked(
     Ok(Back::as_asked(&parts))
 }
 
-/// The comment of `text` posted since on the work item `key`, for one that was cut: its id.
+/// The comment of `text` on the work item `key` that was not there `before`, for one that was cut:
+/// its id.
 async fn work_item_commented(
-    site: &str,
-    key: &str,
+    (site, key): (&str, &str),
     text: &str,
-    since: u64,
+    before: Before<'_>,
 ) -> Result<Back<Option<String>>, String> {
     let item = viewed(key, site, "comment").await?;
     let print = crate::posts::fingerprint(text);
     let found = work_item_comments(&item["fields"])
         .into_iter()
-        .filter(|comment| {
-            let at = comment.at.as_deref().and_then(jira_ms);
-            at.is_none_or(|at| at >= since) && crate::posts::fingerprint(&comment.body) == print
-        })
-        .map(|comment| {
-            let id = comment.id.clone().unwrap_or_default();
-            (format!("the comment {id}"), comment.id)
+        .filter(|comment| crate::posts::fingerprint(&comment.body) == print)
+        .filter(|comment| !before.recorded.holds(comment.id.as_deref()))
+        .map(|comment| Candidate {
+            name: format!("the comment {}", comment.id.as_deref().unwrap_or("?")),
+            at: comment.at.as_deref().and_then(jira_ms),
+            made: comment.id,
         })
         .collect();
-    Ok(Back::only(found, "it is not among the comments read back"))
+    let known = before.posted + before.recorded.unnamed_since(text, before.since);
+    let none = "it is not among the comments read back";
+    Ok(Back::since(found, (before.since, known), none))
 }
 
 /// A text for `acli` as Atlassian Document Format, in a file of its own: the agent's Markdown
@@ -3383,8 +3376,9 @@ async fn create_work_item(
     let look = look_for(title, project);
     let (said, note) = match settled(written, ("the ticket was created", &look), read).await {
         Ok(made) => made,
-        Err(why) if !refused => return Outcome::Failed(why),
+        Err(why) if !refused => return why.into(),
         Err(why) => {
+            let why = why.text();
             let explained = match kind {
                 Some(kind) => refused_for_its_type(site, project, kind, why.clone()).await,
                 None => why.clone(),
@@ -3456,15 +3450,16 @@ async fn create_work_item(
                 if unsure.len() == 1 { "was" } else { "were" }
             ),
         };
-        return Outcome::Failed(format!(
-            "{} (acli said: {})",
-            cut_writes::unknown(
-                &format!("it was opened in {project}"),
-                &format!("acli answered without the key of the new work item{unsure}{not_done}"),
-                &format!("look at {project}"),
+        return cut_writes::unknown(
+            &format!("it was opened in {project}"),
+            &format!(
+                "acli answered without the key of the new work item{unsure}{not_done} (acli said: \
+                 {})",
+                masked(said.trim())
             ),
-            masked(said.trim())
-        ));
+            &format!("look at {project}"),
+        )
+        .into();
     };
     let key = masked(key);
     if let Some(body) = body {
@@ -3477,7 +3472,7 @@ async fn create_work_item(
     let cut = !note.is_empty();
     const NOT_ASKED: &str = "it was not asked, the creation having been cut";
     if cut && mentioning.is_some() {
-        described = Err(NOT_ASKED.to_owned());
+        described = Err(Undone::Failed(NOT_ASKED.to_owned()));
     } else if let Some((jira, document)) = &mentioning {
         described = jira
             .put(
@@ -3549,8 +3544,8 @@ async fn create_work_item(
             let what = format!("it was assigned to {}", assignee_said(who));
             match settled(assigned, (&what, "look at its assignee"), read).await {
                 Ok(_) => placed.push_str(&format!(", assigned to {}", assignee_said(who))),
-                Err(why) if cut_writes::is_unknown(&why) => after = format!("; {why}"),
-                Err(why) => {
+                Err(Undone::Unknown(why)) => after = format!("; {why}"),
+                Err(Undone::Failed(why)) => {
                     placed.push_str(", without its assignee");
                     after = format!(
                         "; acli did not assign it to {}: {why}; it exists with no assignee: \
@@ -3570,8 +3565,12 @@ async fn create_work_item(
     );
     match described {
         Ok(()) => Outcome::Done(opened),
-        Err(why) => Outcome::Failed(format!(
+        // The work item is there, whatever became of its description.
+        Err(Undone::Failed(why)) => Outcome::Done(format!(
             "{opened}; but its description, with the mentions, was not set: {why}: set it with edit"
+        )),
+        Err(Undone::Unknown(why)) => Outcome::Done(format!(
+            "{opened}; its description, with the mentions: {why}"
         )),
     }
 }
@@ -3663,7 +3662,7 @@ async fn write_work_item(
                 Ok(Some(text)) if edited.is_none() => crate::posts::record_body(daemon, on, &text),
                 Ok(Some(_)) => {}
                 Ok(None) => {}
-                Err(refusal) => return Outcome::Failed(refusal),
+                Err(why) => return why.into(),
             }
             fielded = true;
         }
@@ -3701,6 +3700,7 @@ async fn write_work_item(
     if action == "edit" {
         args.push("--yes");
     }
+    let recorded = crate::posts::Recorded::of(daemon, on);
     let since = cut_writes::since();
     // `edit` is a bulk command: what it printed says whether it was refused.
     let written = acli_write(&args).await.map(|said| (said, None));
@@ -3708,7 +3708,12 @@ async fn write_work_item(
         let made = |id| (String::new(), id);
         if action == "comment" {
             let posted = crate::adf::round_trip(body.unwrap_or_default());
-            let back = work_item_commented(site, key, &posted, since).await?;
+            let before = Before {
+                recorded: &recorded,
+                since,
+                posted: 0,
+            };
+            let back = work_item_commented((site, key), &posted, before).await?;
             return Ok(back.map(made));
         }
         let sent = match (described, &edited, body) {
@@ -3765,11 +3770,11 @@ async fn write_work_item(
             }
             Outcome::Done(format!("{note}{key} was changed."))
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     };
     match outcome {
-        Outcome::Failed(why) if fielded && cut_writes::is_unknown(&why) => {
-            Outcome::Failed(format!("{why}; {set} before: they are changed"))
+        Outcome::Unknown(why) if fielded => {
+            Outcome::Unknown(format!("{why}; {set} before: they are changed"))
         }
         // What the API set stays set: said, so that the work item is not taken for untouched.
         Outcome::Failed(why) if fielded => Outcome::Failed(format!(
@@ -3856,7 +3861,7 @@ async fn edited_through_api(
     site: &str,
     key: &str,
     mut fields: serde_json::Map<String, Value>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Undone> {
     let (jira, _, _) = worklogs::signed_in(
         daemon,
         project,
@@ -3935,6 +3940,7 @@ pub async fn description_says(
         Err(
             Outcome::Refused(why)
             | Outcome::Failed(why)
+            | Outcome::Unknown(why)
             | Outcome::Invalid(why)
             | Outcome::Held(why),
         ) => return Err(why),
@@ -4159,7 +4165,16 @@ async fn transition(site: &str, key: &str, asked: &TicketsCall) -> Outcome {
             _ => format!("{key} was moved to {now}."),
         })
     };
-    let refusal = match acli(&args).await {
+    let ran = match acli(&args).await {
+        // Its answer was lost on the way: no refusal of Jira's.
+        Ok((false, stdout, stderr)) if cut_writes::lost(&stderr) || cut_writes::lost(&stdout) => {
+            let said = stderr.lines().chain(stdout.lines());
+            let said = said.map(str::trim).find(|line| !line.is_empty());
+            Err(Gh::Cut(masked_cut(said.unwrap_or_default(), 300)))
+        }
+        ran => ran,
+    };
+    let refusal = match ran {
         Ok((true, ..)) => None,
         Ok((false, stdout, stderr)) => {
             let said = stderr
@@ -4191,7 +4206,7 @@ async fn transition(site: &str, key: &str, asked: &TicketsCall) -> Outcome {
             let what = format!("{key} was moved to {target}");
             return match settled(cut, (&what, "look at its status"), read).await {
                 Ok((now, _)) => done(&now),
-                Err(why) => Outcome::Failed(why),
+                Err(why) => why.into(),
             };
         }
     };
@@ -4222,11 +4237,12 @@ async fn transition(site: &str, key: &str, asked: &TicketsCall) -> Outcome {
             "{key} was not moved to {target}: it is in {} (acli answered without an error)",
             now.name
         )),
-        Err(read) => Outcome::Failed(cut_writes::unknown(
+        Err(read) => cut_writes::unknown(
             &format!("{key} was moved to {target}"),
             &format!("acli answered without an error, but it could not be read back ({read})"),
             "look at its status",
-        )),
+        )
+        .into(),
     }
 }
 
@@ -4416,7 +4432,7 @@ async fn status(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &K
         Ok(((), note)) => Outcome::Done(format!(
             "{note}#{number} of {slug} is now {now} on {board}."
         )),
-        Err(why) => Outcome::Failed(scoped(why)),
+        Err(why) => why.failed_as(scoped).into(),
     }
 }
 

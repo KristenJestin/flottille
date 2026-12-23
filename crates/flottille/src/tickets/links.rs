@@ -502,7 +502,7 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
             Ok(((), note)) => {
                 Outcome::Done(format!("{note}The link was removed: {sentence} ({back})."))
             }
-            Err(why) => Outcome::Failed(why),
+            Err(why) => why.into(),
         };
     }
     // acli's `--out` is the item the outward wording points at: on a real site `--out A --in B
@@ -534,7 +534,7 @@ async fn jira_link(site: &str, (ticket, kind, other): (&str, &str, &str), unlink
     let what = format!("the link was made: {sentence}");
     match settled(written, (&what, look), read).await {
         Ok(((), note)) => Outcome::Done(format!("{note}The link was made: {sentence} ({back}).")),
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -623,7 +623,7 @@ async fn github_link(
         Ok(((), note)) => {
             Outcome::Done(format!("{note}The link was {done} in {slug}: {sentence}."))
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -804,7 +804,7 @@ pub(super) async fn comment(
                         crate::posts::drop_comment(daemon, on, &id);
                         Outcome::Done(note + &done("deleted"))
                     }
-                    Err(why) => Outcome::Failed(why),
+                    Err(why) => why.into(),
                 };
             }
             let body = body.expect("a body: the call was checked");
@@ -837,7 +837,7 @@ pub(super) async fn comment(
                     crate::posts::replace_comment(daemon, on, &id, &posted);
                     Outcome::Done(note + &done("changed"))
                 }
-                Err(why) => Outcome::Failed(why),
+                Err(why) => why.into(),
             }
         }
         (Some(ProjectTracker::Github { .. }), Key::Issue(_)) => {
@@ -859,7 +859,7 @@ pub(super) async fn comment(
                         crate::posts::drop_comment(daemon, on, &id);
                         Outcome::Done(note + &done("deleted"))
                     }
-                    Err(why) => Outcome::Failed(why),
+                    Err(why) => why.into(),
                 };
             }
             let body = body.expect("a body: the call was checked");
@@ -880,7 +880,7 @@ pub(super) async fn comment(
                     crate::posts::replace_comment(daemon, on, &id, body);
                     Outcome::Done(note + &done("changed"))
                 }
-                Err(why) => Outcome::Failed(why),
+                Err(why) => why.into(),
             }
         }
         _ => Outcome::Refused("refused: the ticket is not of the project's tracker".into()),

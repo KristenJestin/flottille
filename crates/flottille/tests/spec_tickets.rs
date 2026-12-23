@@ -791,16 +791,24 @@ fn a_spec_s_ticket_created_by_a_cut_call_is_linked_or_said_unknown() {
         let spec = made["spec"].as_u64().unwrap();
         complete(&user, spec);
         user.call_within("spec.ready", json!({"spec": spec}), Duration::from_secs(30))
+            .map(|ready| {
+                let shown = user.run(&["spec", "show", &spec.to_string()]);
+                (ready, String::from_utf8_lossy(&shown.stdout).into_owned())
+            })
             .unwrap()
     };
 
-    let written = ready(json!({"items": {"ABC-9": made}, "mine_search": [made]}));
+    let (written, _) = ready(json!({"items": {"ABC-9": made}}));
     assert_eq!(written["ticket_write"]["state"], "written", "{written}");
     assert!(written.to_string().contains("ABC-9"), "{written}");
 
     // Not found: never that no ticket was created.
-    let unknown = ready(json!({}));
+    let (unknown, shown) = ready(json!({}));
     assert_eq!(unknown["ticket_write"]["state"], "failed", "{unknown}");
+    assert_eq!(unknown["ticket_write"]["unknown"], true, "{unknown}");
+    // The command line says it as it is, not as a ticket that was not written.
+    assert!(shown.contains("Ticket: it is not known whether"), "{shown}");
+    assert!(!shown.contains("Not written"), "{shown}");
     let problem = unknown["ticket_write"]["problem"].as_str().unwrap();
     assert!(problem.contains("it is not known whether"), "{problem}");
     assert!(!problem.contains("no ticket was created"), "{problem}");

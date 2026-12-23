@@ -406,7 +406,7 @@ pub(super) async fn create(project: &Project, asked: &TicketsCall) -> Outcome {
                 url.map_or(String::new(), |url| format!(": {url}"))
             ))
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -482,10 +482,12 @@ pub(super) async fn edit(project: &Project, asked: &TicketsCall) -> Outcome {
                 _ => "changed",
             }
         )),
-        Err(why) => Outcome::Failed(why.unread(
-            &format!("the milestone {} of {slug} was changed", milestone.named()),
-            "look at tickets milestones",
-        )),
+        Err(why) => why
+            .unread(
+                &format!("the milestone {} of {slug} was changed", milestone.named()),
+                "look at tickets milestones",
+            )
+            .into(),
     }
 }
 

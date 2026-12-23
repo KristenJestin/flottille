@@ -9,11 +9,9 @@ use std::time::Duration;
 
 use flottille_core::store::now_ms;
 
-use crate::forge::{self, masked};
-
-/// How an unknown outcome is said, wherever it comes from: what tells it from a failure once it is
-/// a sentence.
-const UNKNOWN: &str = "it is not known whether";
+use crate::forge::{self, Gh, budget, masked, masked_cut};
+use crate::mcp::Outcome;
+use crate::posts::Recorded;
 
 /// How much earlier than the call a thing it made may be dated: a forge's times are cut to the
 /// second, and its clock is not the daemon's.
@@ -28,11 +26,11 @@ pub(crate) enum Unwritten {
 }
 
 impl Unwritten {
-    /// The sentence of a write that nothing reads back: a refusal as it is; a cut one as unknown,
+    /// The answer of a write that nothing reads back: a refusal as it is; a cut one as unknown,
     /// `what` being what may be (`the run was started`) and `look` what to look at.
-    pub(crate) fn unread(self, what: &str, look: &str) -> String {
+    pub(crate) fn unread(self, what: &str, look: &str) -> Undone {
         match self {
-            Unwritten::Refused(why) => why,
+            Unwritten::Refused(why) => Undone::Failed(why),
             Unwritten::Cut(cut) => unknown(what, &cut, look),
         }
     }
@@ -60,15 +58,144 @@ impl From<String> for Unwritten {
     }
 }
 
-/// `it is not known whether <what>: <why>; <look> before asking for it again`.
-pub(crate) fn unknown(what: &str, why: &str, look: &str) -> String {
-    format!("{UNKNOWN} {what}: {why}; {look} before asking for it again")
+/// How a write that is not done, or not known to be, is answered: its whole sentence.
+#[derive(Debug)]
+pub(crate) enum Undone {
+    /// It was refused, or read back as not done.
+    Failed(String),
+    /// Nobody knows (`Outcome::Unknown`).
+    Unknown(String),
 }
 
-/// Whether `why`, a write that is not known to be done, is an unknown outcome: whoever says it adds
-/// neither that it failed nor that nothing was done.
-pub(crate) fn is_unknown(why: &str) -> bool {
-    why.contains(UNKNOWN)
+impl Undone {
+    pub(crate) fn text(self) -> String {
+        match self {
+            Undone::Failed(why) | Undone::Unknown(why) => why,
+        }
+    }
+
+    pub(crate) fn is_unknown(&self) -> bool {
+        matches!(self, Undone::Unknown(_))
+    }
+
+    /// The same, a failure said by `say`: an unknown outcome's sentence stands alone.
+    pub(crate) fn failed_as(self, say: impl FnOnce(String) -> String) -> Undone {
+        match self {
+            Undone::Failed(why) => Undone::Failed(say(why)),
+            unknown => unknown,
+        }
+    }
+}
+
+impl From<String> for Undone {
+    fn from(why: String) -> Undone {
+        Undone::Failed(why)
+    }
+}
+
+impl From<Undone> for Outcome {
+    fn from(undone: Undone) -> Outcome {
+        match undone {
+            Undone::Failed(why) => Outcome::Failed(why),
+            Undone::Unknown(why) => Outcome::Unknown(why),
+        }
+    }
+}
+
+/// `it is not known whether <what>: <why>; <look> before asking for it again`.
+pub(crate) fn unknown(what: &str, why: &str, look: &str) -> Undone {
+    Undone::Unknown(format!(
+        "it is not known whether {what}: {why}; {look} before asking for it again"
+    ))
+}
+
+/// What a write through a command line printed, or why it has no answer: the one reading of `gh`,
+/// `bkt` and `acli`. `shown` is the call as it is said (`gh pr create`), `missing` what is said when
+/// the program is not there.
+pub(crate) fn answered(
+    shown: &str,
+    ran: Result<(bool, String, String), Gh>,
+    missing: &str,
+) -> Result<String, Unwritten> {
+    match ran {
+        Ok((true, stdout, _)) => Ok(stdout),
+        Ok((false, stdout, stderr)) => {
+            let said = stderr
+                .lines()
+                .chain(stdout.lines())
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or_default();
+            let why = format!("{shown} failed: {}", masked_cut(said, 300));
+            Err(match lost(&stderr) || lost(&stdout) {
+                true => Unwritten::Cut(why),
+                false => Unwritten::Refused(why),
+            })
+        }
+        Err(Gh::Missing) => Err(Unwritten::Refused(missing.to_owned())),
+        Err(Gh::Failed(why)) if budget::waits(&why) => Err(Unwritten::Refused(why)),
+        Err(Gh::Failed(why)) => Err(Unwritten::Refused(format!("{shown}: {why}"))),
+        Err(Gh::Cut(why)) => Err(Unwritten::Cut(format!("{shown}: {why}"))),
+    }
+}
+
+/// The statuses that say nothing of what the service did with a request it was given: its own
+/// failure, or a gateway's before it.
+const LOST: [(u16, &str); 4] = [
+    (500, "internal server error"),
+    (502, "bad gateway"),
+    (503, "service unavailable"),
+    (504, "gateway time"),
+];
+
+pub(crate) fn lost_status(status: u16) -> bool {
+    LOST.iter().any(|(lost, _)| *lost == status)
+}
+
+/// Whether a program's error says the request was sent and its answer lost: a gateway's error, a
+/// connection that broke, a time-out of its own. One that never connected sent nothing.
+pub(crate) fn lost(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    let holds = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    if holds(&[
+        "dial tcp",
+        "tls handshake",
+        "no such host",
+        "connection refused",
+    ]) {
+        return false;
+    }
+    LOST.iter().any(|(status, reason)| {
+        said.contains(&format!("http {status}")) || said.contains(&format!("{status} {reason}"))
+    }) || holds(&[
+        "unexpected eof",
+        ": eof",
+        "connection reset",
+        "broken pipe",
+        "i/o timeout",
+        "timeout awaiting",
+        "client.timeout",
+        "deadline exceeded",
+        "timed out",
+    ])
+}
+
+/// What was there when a write was asked, which is never taken for what it made.
+pub(crate) struct Before<'a> {
+    /// What Flottille recorded as posted on the item.
+    pub(crate) recorded: &'a Recorded,
+    /// The earliest time of a thing the write makes (`since`).
+    pub(crate) since: u64,
+    /// How many the same call had already posted, alike in every way.
+    pub(crate) posted: usize,
+}
+
+/// A thing read back that may be the one a cut write made.
+pub(crate) struct Candidate<T> {
+    /// How it is named when it is not chosen.
+    pub(crate) name: String,
+    /// When it was made, in milliseconds, when what was read says it.
+    pub(crate) at: Option<u64>,
+    pub(crate) made: T,
 }
 
 /// What reading a cut write back says.
@@ -90,20 +217,35 @@ impl<T> Back<T> {
         }
     }
 
-    /// The one thing of `found` (each with its name), or `none` when there is none. Several are
-    /// all named and none is chosen.
-    pub(crate) fn only(mut found: Vec<(String, T)>, none: &str) -> Back<T> {
-        match found.len() {
-            0 => Back::Unseen(none.to_owned()),
-            1 => Back::Made(found.remove(0).1),
-            count => Back::Unseen(format!(
-                "{count} may be the one it made: {}",
-                found
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+    /// The one of `found` made at `since` or later, or `none` when there is none. The oldest
+    /// `known` of them were there before the write. Several left are all named and none is chosen;
+    /// one with no date is never taken, and is named.
+    pub(crate) fn since(
+        found: Vec<Candidate<T>>,
+        (since, known): (u64, usize),
+        none: &str,
+    ) -> Back<T> {
+        let (mut dated, undated): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|one| one.at.is_some());
+        dated.retain(|one| one.at.is_some_and(|at| at >= since));
+        dated.sort_by_key(|one| one.at);
+        dated.drain(..known.min(dated.len()));
+        let named = |all: &[Candidate<T>]| {
+            all.iter()
+                .map(|one| one.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match (dated.len(), undated.is_empty()) {
+            (0, true) => Back::Unseen(none.to_owned()),
+            (0, false) => Back::Unseen(format!(
+                "{none}; when these were made could not be read: {}",
+                named(&undated)
             )),
+            (1, _) => Back::Made(dated.remove(0).made),
+            (count, _) => {
+                Back::Unseen(format!("{count} may be the one it made: {}", named(&dated)))
+            }
         }
     }
 }
@@ -143,15 +285,15 @@ pub(crate) async fn settled<T>(
     written: Result<T, Unwritten>,
     (what, look): (&str, &str),
     read: impl Future<Output = Result<Back<T>, String>>,
-) -> Result<(T, String), String> {
+) -> Result<(T, String), Undone> {
     let cut = match written {
         Ok(made) => return Ok((made, String::new())),
-        Err(Unwritten::Refused(why)) => return Err(why),
+        Err(Unwritten::Refused(why)) => return Err(Undone::Failed(why)),
         Err(Unwritten::Cut(cut)) => cut,
     };
     let seen = match within(read).await {
         Ok(Back::Made(made)) => return Ok((made, format!("{cut}, but, read back, it is done. "))),
-        Ok(Back::Not(said)) => return Err(format!("{said} ({cut})")),
+        Ok(Back::Not(said)) => return Err(Undone::Failed(format!("{said} ({cut})"))),
         Ok(Back::Unseen(seen)) => seen,
         Err(why) => format!("it could not be read back ({why})"),
     };
@@ -197,9 +339,54 @@ mod tests {
 
     const ASK: (&str, &str) = ("the ticket was created", "look for it");
 
-    async fn cut(read: Result<Back<u8>, String>) -> Result<(u8, String), String> {
+    async fn cut(read: Result<Back<u8>, String>) -> Result<(u8, String), Undone> {
         let written = Err(Unwritten::Cut("gh issue create: no answer in 30 s".into()));
         settled(written, ASK, async { read }).await
+    }
+
+    fn one(number: u8, at: Option<u64>) -> Candidate<u8> {
+        Candidate {
+            name: format!("#{number}"),
+            at,
+            made: number,
+        }
+    }
+
+    #[test]
+    fn what_was_there_before_the_call_is_never_taken_for_what_it_made() {
+        // Older than the call, then one the same call had posted, then the one it made.
+        let found = || vec![one(3, Some(9)), one(1, Some(2)), one(2, Some(7))];
+        assert!(matches!(
+            Back::since(found(), (5, 1), "none"),
+            Back::Made(3)
+        ));
+        assert!(matches!(
+            Back::since(found(), (5, 2), "none"),
+            Back::Unseen(_)
+        ));
+        let Back::Unseen(said) = Back::since(vec![one(4, None)], (5, 0), "none") else {
+            panic!("one with no date is not taken");
+        };
+        assert!(said.contains("#4"), "{said}");
+    }
+
+    #[test]
+    fn an_answer_lost_on_its_way_is_told_from_a_refusal() {
+        for said in [
+            "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+            "Error: 503 Service Unavailable",
+            "Post \"https://api.github.com/graphql\": unexpected EOF",
+            "read tcp 192.0.2.1:5->192.0.2.2:443: read: connection reset by peer",
+        ] {
+            assert!(lost(said), "{said}");
+        }
+        for said in [
+            "HTTP 422: Validation Failed",
+            "Error: 400 Bad Request: the title says 502 words",
+            "Post \"https://api.github.com/graphql\": dial tcp: i/o timeout",
+        ] {
+            assert!(!lost(said), "{said}");
+        }
     }
 
     #[tokio::test]
@@ -212,11 +399,17 @@ mod tests {
         );
         for read in [
             Ok(Back::Unseen("none was found".into())),
-            Ok(Back::only(vec![("#1".into(), 1), ("#2".into(), 2)], "none")),
+            Ok(Back::since(
+                vec![one(1, Some(9)), one(2, Some(9))],
+                (5, 0),
+                "none",
+            )),
+            Ok(Back::since(vec![one(1, None)], (5, 0), "none")),
             Err("HTTP 502".to_owned()),
         ] {
-            let said = cut(read).await.unwrap_err();
-            assert!(is_unknown(&said), "{said}");
+            let undone = cut(read).await.unwrap_err();
+            assert!(undone.is_unknown(), "{undone:?}");
+            let said = undone.text();
             assert!(
                 said.ends_with("look for it before asking for it again"),
                 "{said}"
@@ -228,9 +421,9 @@ mod tests {
     async fn a_refusal_is_said_at_once_and_reads_nothing() {
         let refused = Err::<u8, _>(Unwritten::Refused("gh issue create failed: no".into()));
         let read = async { Err("nothing is read back".to_owned()) };
-        let said = settled(refused, ASK, read).await.unwrap_err();
-        assert_eq!(said, "gh issue create failed: no");
-        assert!(!is_unknown(&said));
+        let undone = settled(refused, ASK, read).await.unwrap_err();
+        assert!(!undone.is_unknown());
+        assert_eq!(undone.text(), "gh issue create failed: no");
     }
 
     #[test]

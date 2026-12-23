@@ -5,13 +5,21 @@
 use serde_json::Value;
 
 use super::{Forge, gh_json, masked, me};
-use crate::cut_writes::{Back, same_list, same_text};
+use crate::cut_writes::{Back, Before, Candidate, same_list, same_text};
 
-/// Whether the forge dates a thing at `since` or later; one it gives no date is taken.
-fn made_since(at: &Value, since: u64) -> bool {
-    at.as_str()
-        .and_then(crate::session_read::form)
-        .is_none_or(|at| at >= since)
+/// When GitHub says it was, in milliseconds.
+fn time(at: &Value) -> Option<u64> {
+    at.as_str().and_then(crate::session_read::form)
+}
+
+/// What is named by its link, which is also what was made.
+fn linked(thing: &Value) -> Candidate<String> {
+    let link = masked(text(&thing["url"]));
+    Candidate {
+        name: link.clone(),
+        at: time(&thing["createdAt"]),
+        made: link,
+    }
 }
 
 fn all(list: &Value) -> impl Iterator<Item = &Value> {
@@ -46,11 +54,11 @@ pub(super) async fn pull(
     .await?;
     let found = all(&listed)
         .filter(|pull| pull["isCrossRepository"] != true && pull["baseRefName"] == base)
-        .filter(|pull| made_since(&pull["createdAt"], since))
-        .map(|pull| (masked(text(&pull["url"])), masked(text(&pull["url"]))))
+        .map(linked)
         .collect();
-    Ok(Back::only(
+    Ok(Back::since(
         found,
+        (since, 0),
         "no pull request of the branch opened since was found",
     ))
 }
@@ -75,36 +83,41 @@ pub(crate) async fn issue(forge: &Forge, title: &str, since: u64) -> Result<Back
     .await?;
     let found = all(&listed)
         .filter(|issue| same_text(text(&issue["title"]), title))
-        .filter(|issue| made_since(&issue["createdAt"], since))
-        .map(|issue| (masked(text(&issue["url"])), masked(text(&issue["url"]))))
+        .map(linked)
         .collect();
-    Ok(Back::only(
+    Ok(Back::since(
         found,
+        (since, 0),
         "no issue of that title opened since was found",
     ))
 }
 
-/// The user's comment of `body` posted since on the pull request or the issue `number` (`kind`,
-/// `pr` or `issue`): the id its link holds.
+/// The user's comment of `body` on the pull request or the issue `number` (`kind`, `pr` or
+/// `issue`) that was not there `before`: the id its link holds.
 pub(crate) async fn comment(
     forge: &Forge,
     (kind, number): (&str, &str),
     body: &str,
-    since: u64,
+    before: Before<'_>,
 ) -> Result<Back<Option<String>>, String> {
     let repo = forge.gh_repository();
     let viewed = gh_json(&[kind, "view", number, "-R", &repo, "--json", "comments"]).await?;
     let found = all(&viewed["comments"])
         .filter(|comment| comment["viewerDidAuthor"] != false)
-        .filter(|comment| made_since(&comment["createdAt"], since))
         .filter(|comment| same_text(text(&comment["body"]), body))
         .map(|comment| {
             let link = masked(text(&comment["url"]));
-            let id = crate::posts::comment_id(&link);
-            (link, id)
+            Candidate {
+                made: crate::posts::comment_id(&link),
+                at: time(&comment["createdAt"]),
+                name: link,
+            }
         })
+        .filter(|comment| !before.recorded.holds(comment.made.as_deref()))
         .collect();
-    Ok(Back::only(found, "it is not among the comments read back"))
+    let known = before.posted + before.recorded.unnamed_since(body, before.since);
+    let none = "it is not among the comments read back";
+    Ok(Back::since(found, (before.since, known), none))
 }
 
 /// The user's review of the pull request `number` submitted since, in `state` (`APPROVED`…).
@@ -118,15 +131,53 @@ pub(super) async fn review(
     let viewed = gh_json(&["pr", "view", number, "-R", &repo, "--json", "reviews"]).await?;
     let me = me(forge).await;
     let found = all(&viewed["reviews"])
-        .filter(|review| review["state"] == state && made_since(&review["submittedAt"], since))
+        .filter(|review| review["state"] == state)
         .filter(|review| {
             me.as_ref()
                 .is_none_or(|me| masked(text(&review["author"]["login"])) == *me)
         })
         .filter(|review| same_text(text(&review["body"]), body))
-        .map(|review| (format!("a review of {}", text(&review["submittedAt"])), ()))
+        .map(|review| Candidate {
+            name: format!("a review {}", text(&review["submittedAt"])),
+            at: time(&review["submittedAt"]),
+            made: (),
+        })
         .collect();
-    Ok(Back::only(found, "it is not among the reviews read back"))
+    let none = "it is not among the reviews read back";
+    Ok(Back::since(found, (since, 0), none))
+}
+
+/// Who merged the pull request `number`, once it is read back as merged.
+pub(super) enum MergedBy {
+    /// The user, since the call began: it is the call's.
+    Us,
+    /// Someone else, or before, or it is not said: who, when it is.
+    Another(Option<String>),
+}
+
+/// The pull request `number` read back after a merge that was cut: who merged it, or the state it is
+/// in.
+pub(super) async fn merged(
+    forge: &Forge,
+    number: &str,
+    since: u64,
+) -> Result<Result<MergedBy, String>, String> {
+    let repo = forge.gh_repository();
+    let fields = "state,mergedBy,mergedAt";
+    let viewed = gh_json(&["pr", "view", number, "-R", &repo, "--json", fields]).await?;
+    match text(&viewed["state"]) {
+        "MERGED" => {}
+        "" => return Err("gh pr view said no state".into()),
+        state => return Ok(Err(masked(&state.to_ascii_lowercase()))),
+    }
+    let by = viewed["mergedBy"]["login"].as_str().map(masked);
+    let ours = by.is_some()
+        && time(&viewed["mergedAt"]).is_some_and(|at| at >= since)
+        && me(forge).await == by;
+    Ok(Ok(match ours {
+        true => MergedBy::Us,
+        false => MergedBy::Another(by),
+    }))
 }
 
 /// The state of the pull request or the issue `number`, now: `open`, `closed` or `merged`.

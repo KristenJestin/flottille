@@ -27,7 +27,7 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Unwritten, settled};
+use crate::cut_writes::{self, Back, Before, Unwritten, settled};
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -1661,7 +1661,9 @@ pub async fn merge_read(
     let mut asked: ForgeCall = match arguments("forge", args.clone()) {
         Ok(asked) => asked,
         Err(Outcome::Done(why) | Outcome::Refused(why) | Outcome::Invalid(why))
-        | Err(Outcome::Failed(why) | Outcome::Held(why)) => return Err(why),
+        | Err(Outcome::Failed(why) | Outcome::Unknown(why) | Outcome::Held(why)) => {
+            return Err(why);
+        }
     };
     asked.excepted = Excepted::Read;
     match forge_write(daemon, place, asked).await {
@@ -1669,6 +1671,7 @@ pub async fn merge_read(
         Outcome::Refused(why)
         | Outcome::Invalid(why)
         | Outcome::Failed(why)
+        | Outcome::Unknown(why)
         | Outcome::Held(why) => Err(why),
     }
 }
@@ -3338,6 +3341,13 @@ async fn forge_note(
         true => Some(started::Before::read(&forge, asked.number.unwrap_or_default()).await),
         false => None,
     };
+    let on = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        number.as_str(),
+    );
+    let recorded = crate::posts::Recorded::of(daemon, on);
     let since = cut_writes::since();
     // The id of the comment, where the forge answers one: `gh` prints its link, `bkt` none.
     let done = match (&forge, action) {
@@ -3371,20 +3381,24 @@ async fn forge_note(
     let read = Box::pin(async {
         let id = asked.number.unwrap_or_default();
         let on = ("pr", number.as_str());
+        let before = Before {
+            recorded: &recorded,
+            since,
+            posted: 0,
+        };
+        let said = body.unwrap_or_default();
         let list = |names: &Option<Vec<String>>| names.clone().unwrap_or_default();
         let (labels_add, labels_remove) = (list(&asked.labels_add), list(&asked.labels_remove));
         let (people_add, people_remove) =
             (list(&asked.reviewers_add), list(&asked.reviewers_remove));
         match (&forge, action) {
             (Forge::Bitbucket { .. }, "comment") => {
-                bitbucket::commented(&forge, id, body.unwrap_or_default(), since).await
+                bitbucket::commented(&forge, id, (said, None), before).await
             }
             (Forge::Bitbucket { .. }, _) => bitbucket::edited(&forge, id, &asked, title, body)
                 .await
                 .map(|back| back.map(|()| None)),
-            (Forge::GitHub { .. }, "comment") => {
-                read_back::comment(&forge, on, body.unwrap_or_default(), since).await
-            }
+            (Forge::GitHub { .. }, "comment") => read_back::comment(&forge, on, said, before).await,
             (Forge::GitHub { .. }, _) => {
                 let edit = read_back::Edit {
                     title,
@@ -3413,14 +3427,8 @@ async fn forge_note(
     };
     let (id, note) = match settled(done, (&what, &look), read).await {
         Ok(done) => done,
-        Err(why) => return Outcome::Failed(why),
+        Err(why) => return why.into(),
     };
-    let on = (
-        place.project.as_str(),
-        forge.kind(),
-        checkout.path.as_str(),
-        number.as_str(),
-    );
     match (action, body) {
         ("comment", Some(body)) => {
             crate::posts::record_comment(daemon, on, id, body);
@@ -3774,6 +3782,14 @@ async fn forge_close(
         true => Some(started::Before::read(&forge, number).await),
         false => None,
     };
+    let on = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        numbered.as_str(),
+    );
+    let recorded = crate::posts::Recorded::of(daemon, on);
+    let since = cut_writes::since();
     let done = if bitbucket {
         bitbucket::decline(&forge, &numbered, comment, delete).await
     } else {
@@ -3800,19 +3816,38 @@ async fn forge_close(
             let gone = stacked::has_branch(&forge, &seen.branch).await.ok();
             parts.push(("its branch's deletion", gone.map(|there| !there)));
         }
-        Ok(Back::as_asked(&parts))
+        let mut id = None;
+        if let Some(comment) = comment {
+            let before = Before {
+                recorded: &recorded,
+                since,
+                posted: 0,
+            };
+            let on = ("pr", numbered.as_str());
+            let posted = match bitbucket {
+                true => bitbucket::commented(&forge, number, (comment, None), before).await,
+                false => read_back::comment(&forge, on, comment, before).await,
+            };
+            parts.push((
+                "its comment",
+                match posted {
+                    Ok(Back::Made(posted)) => {
+                        id = posted;
+                        Some(true)
+                    }
+                    Ok(_) => Some(false),
+                    Err(_) => None,
+                },
+            ));
+        }
+        Ok(Back::as_asked(&parts).map(|()| id))
     });
     let what = format!("the pull request #{number} of {slug} was {other}");
-    let ((), note) = match settled(done, (&what, "read it with forge show"), read).await {
+    let done = done.map(|()| None);
+    let (id, note) = match settled(done, (&what, "read it with forge show"), read).await {
         Ok(done) => done,
-        Err(why) => return Outcome::Failed(why),
+        Err(why) => return why.into(),
     };
-    let on = (
-        place.project.as_str(),
-        forge.kind(),
-        checkout.path.as_str(),
-        numbered.as_str(),
-    );
     let what = match action {
         "close" => crate::who::CLOSED,
         _ => "state:open",
@@ -3821,7 +3856,7 @@ async fn forge_close(
     // Neither `gh pr close` nor `bkt pr decline` says the id of the comment it posted: the record
     // keeps its text.
     if let Some(comment) = comment {
-        crate::posts::record_comment(daemon, on, None, comment);
+        crate::posts::record_comment(daemon, on, id, comment);
     }
     let verb = match (action, bitbucket) {
         ("close", true) => "declined",
@@ -4017,6 +4052,7 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         Outcome::Done(said) => Outcome::Done(format!("{said} {rebased}")),
         Outcome::Refused(why) => Outcome::Refused(format!("{why}. {rebased}")),
         Outcome::Failed(why) => Outcome::Failed(format!("{why}. {rebased}")),
+        Outcome::Unknown(why) => Outcome::Unknown(format!("{why}. {rebased}")),
         other => other,
     }
 }
@@ -4364,7 +4400,7 @@ async fn forge_written(
                     }
                     Outcome::Done(settle(&(told + &reviewers_said)))
                 }
-                Err(why) => Outcome::Failed(why),
+                Err(why) => why.into(),
             }
         }
         "merge" => {
@@ -4466,32 +4502,39 @@ async fn forge_written(
             if let Some((subject, body)) = &message {
                 args.extend(["--subject", subject, "--body", body]);
             }
-            let written = gh_write(&args).await.map(|_| None);
+            let since = cut_writes::since();
+            let written = gh_write(&args).await.map(|_| Merged::Here(None));
             let refused = matches!(written, Err(Unwritten::Refused(_)));
             let read = Box::pin(async {
-                match read_back::state(&forge, ("pr", &number)).await?.as_str() {
-                    "merged" => {}
-                    state => {
+                match read_back::merged(&forge, &number, since).await? {
+                    Ok(read_back::MergedBy::Us) => {}
+                    Ok(read_back::MergedBy::Another(by)) => {
+                        return Ok(Back::Made(Merged::Elsewhere(by)));
+                    }
+                    Err(state) => {
                         let still = if state == "open" { "still " } else { "" };
                         return Ok(Back::Unseen(format!("read back, it is {still}{state}")));
                     }
                 }
                 // `gh` deletes the branch once the merge is done: it may have been cut between.
                 let Branch::Delete = kept else {
-                    return Ok(Back::Made(None));
+                    return Ok(Back::Made(Merged::Here(None)));
                 };
                 let of = masked(branch);
-                Ok(Back::Made(
+                Ok(Back::Made(Merged::Here(
                     match stacked::has_branch(&forge, branch).await {
                         Ok(false) => None,
                         Ok(true) => Some(format!("; its branch {of} is still there")),
                         Err(_) => Some(format!("; whether its branch {of} is gone was not read")),
                     },
-                ))
+                )))
             });
             let what = format!("the pull request #{number} of {branch} in {slug} was merged");
             match settled(written, (&what, "read it with forge show"), read).await {
-                Ok((branch_said, note)) => {
+                Ok((Merged::Elsewhere(by), _)) => {
+                    Outcome::Done(settle(&merged_elsewhere(&number, branch, &slug, by)))
+                }
+                Ok((Merged::Here(branch_said), note)) => {
                     crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
                     // `gh` was told to leave it, but the repository's own setting may not.
                     let said = match &kept {
@@ -4507,8 +4550,9 @@ async fn forge_written(
                          {base} in {slug}{said}."
                     )))
                 }
-                Err(why) if !refused => Outcome::Failed(why),
+                Err(why) if !refused => why.into(),
                 Err(why) => {
+                    let why = why.text();
                     // Refused by the forge: when the repository forbids the method, say which
                     // ones it allows rather than GitHub's own sentence.
                     let fields = "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed";
@@ -4582,7 +4626,7 @@ async fn forge_written(
                 let id = run["databaseId"].as_u64().unwrap_or(0).to_string();
                 if let Err(why) = gh_write(&["run", "rerun", &id, "-R", &repo, "--failed"]).await {
                     let what = format!("the failed jobs of the run {id} were started again");
-                    return Outcome::Failed(why.unread(&what, "look at forge runs"));
+                    return why.unread(&what, "look at forge runs").into();
                 }
                 done.push(format!(
                     "{} ({id})",
@@ -4596,6 +4640,27 @@ async fn forge_written(
         }
         action => Outcome::Refused(format!("refused: forge {action} writes nothing here")),
     }
+}
+
+/// What a merge came to, once the pull request is merged.
+enum Merged {
+    /// By this call: what is to be said of its branch, when it was read back.
+    Here(Option<String>),
+    /// Read back as merged, by someone else or by nobody the forge names.
+    Elsewhere(Option<String>),
+}
+
+/// The answer of a merge that was cut, of a pull request read back as merged and not known to be by
+/// this call: it is merged, and nothing more is claimed.
+fn merged_elsewhere(number: &str, branch: &str, slug: &str, by: Option<String>) -> String {
+    let by = match by {
+        Some(by) => format!("by {by}"),
+        None => "the forge does not say by whom".to_owned(),
+    };
+    format!(
+        "The pull request #{number} of {branch} in {slug} is merged, {by}: this call was cut before \
+         it was answered, and may not be what merged it."
+    )
 }
 
 /// Whether the repository itself deletes the head branch of a pull request once merged
@@ -4639,19 +4704,9 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
 
 /// `gh_text` for a call that writes: one that was cut is told from one GitHub refused.
 pub(crate) async fn gh_write(args: &[&str]) -> Result<String, Unwritten> {
-    let shown = args[..2].join(" ");
-    let refused = |why: String| Err(Unwritten::Refused(why));
-    match gh(args).await {
-        Ok((true, stdout, _)) => Ok(masked(&stdout)),
-        Ok((false, _, stderr)) => {
-            let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            refused(format!("gh {shown} failed: {}", masked_cut(said, 300)))
-        }
-        Err(Gh::Missing) => refused("Flottille cannot find gh".into()),
-        Err(Gh::Failed(why)) if budget::waits(&why) => refused(why),
-        Err(Gh::Failed(why)) => refused(format!("gh {shown}: {why}")),
-        Err(Gh::Cut(why)) => Err(Unwritten::Cut(format!("gh {shown}: {why}"))),
-    }
+    let shown = format!("gh {}", args[..2].join(" "));
+    let said = cut_writes::answered(&shown, gh(args).await, "Flottille cannot find gh")?;
+    Ok(masked(&said))
 }
 
 /// `gh_write`'s answer as JSON. One that is none says as little of what was done as no answer.

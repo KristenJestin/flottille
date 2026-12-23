@@ -83,6 +83,7 @@ fn refusal(outcome: Outcome) -> String {
     match outcome {
         Outcome::Refused(why)
         | Outcome::Failed(why)
+        | Outcome::Unknown(why)
         | Outcome::Invalid(why)
         | Outcome::Done(why) => why,
         Outcome::Held(_) => String::new(),

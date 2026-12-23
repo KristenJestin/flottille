@@ -614,7 +614,8 @@ repository started from: its rule's, or the `base` the workspace was made with,
   list is present and holds strategies that no method reaches. **After any error of `bkt pr
   merge`, and when it does not answer within the time of the forge's calls (30 s: `the merge did not
   answer within N s`), the pull request's page is read back before anything else is said**: when it
-  says `merged`, the answer is that it was merged. Bitbucket Cloud merges in the background (`202
+  says `merged`, the answer is that it was merged when Bitbucket had taken this merge or its page says
+  that you made it since, else that it is merged and nothing more ("A write cut off"). Bitbucket Cloud merges in the background (`202
   Accepted` and a task), which `bkt` may not read (`cannot unmarshal string into Go value of type
   bbcloud.mergeTaskStatus`, v0.37.0), may stop following (`may still be running`, `completion is
   unknown`) or says is queued with exit code 0 (`Merge queued for pull request #N`, v0.43.1). After
@@ -885,8 +886,9 @@ project whose repository declares a forge, in `main` as in a workspace. Until #1
 ### A write cut off
 
 One rule for **every write to a forge or a tracker** (`crates/flottille/src/cut_writes.rs`, #2354),
-through `gh`, `bkt`, `acli` or Jira's REST API: a call that gives no answer in 30 s, or whose
-program is killed, says nothing of what it did. It is **an unknown outcome, never a failure**, and
+through `gh`, `bkt`, `acli` or Jira's REST API: a call that gives no answer in 30 s, whose program is
+killed, or whose answer was lost on the way (HTTP 500, 502, 503 or 504, an end of file, a reset, a
+time-out the program says itself) says nothing of what it did. It is **an unknown outcome, never a failure**, and
 Flottille never sends it again by itself: it only reads.
 
 - **It is read back**, and when the thing is there the answer is the same as if the program had
@@ -896,23 +898,30 @@ Flottille never sends it again by itself: it only reads.
   |---|---|
   | a pull request opened | the pull requests of the branch into that base, opened since the call began |
   | a ticket created | those the signed-in user created since, of that title (`gh issue list --author @me`; Jira: `project = "P" AND creator = currentUser() AND created >= "-1m"`, then each one's `created`) |
-  | a comment, a reply | the last comments: that text, since the call began, by the signed-in user where the forge says who they are (GitHub, Bitbucket Cloud) |
+  | a comment, a reply | the last comments: that text, on that line of the diff, since the call began, by the signed-in user where the forge says who they are (GitHub, Bitbucket Cloud), and none that Flottille had recorded or the same review had posted |
   | an edit | each part that was asked (title, text, labels, people, base, draft, milestone): done when every one is as asked |
-  | a merge, a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it |
+  | a merge | the state, and who merged it and when: by the signed-in user since the call began, it is this merge; else the answer is that it `is merged`, by whom when the forge says it, and nothing more is claimed nor recorded |
+  | a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it; for a closing comment, whether it is there |
   | a review | GitHub: the user's reviews since; Bitbucket: each comment, then the user's verdict on the page (Cloud) |
   | a link, a thread resolved, a comment changed or deleted, a milestone created | the thing itself |
 
 - **Not there, or not readable**: `it is not known whether <what>: <why>; <what to look at> before
   asking for it again`. It names what was read (`as asked: its title; not as asked: its labels`). Two
-  that match are both named, and none is chosen. A write that Flottille does not read back (a
+  that match are both named, and none is chosen; one whose date cannot be read is named, never taken. A
+  write that Flottille does not read back (a
   pipeline started, run again or stopped, a milestone changed, what goes through Jira's REST API)
   says the same.
-- **No answer says that nothing was done unless it was read.** The answer to an allowed request
-  says `was approved by the user, but how it ended is not certain: …`, never `but nothing was done`,
-  and a call answered at once has no `the call failed`.
+- **No answer says that nothing was done unless it was read.** It is an outcome of its own
+  (`Outcome::Unknown`), whose sentence stands alone: the answer to an allowed request says `was
+  approved by the user, but how it ended is not certain: …`, never `but nothing was done`, and a call
+  answered at once has no `the call failed`. The events and the protocol keep the word released
+  clients know, `failed`, with `unknown: true` beside it.
 - **A refusal of the program stays a refusal**, said at once with its words: nothing is read back.
-- **Within a minute**: 30 s for the write, 20 s for the whole read-back. A write of several steps
-  stops at the one that was cut, and says what it had done and what it did not ask.
+  So is a call that never connected, which sent nothing.
+- **The write and its read-back take a minute at most**: 30 s for the write, 20 s for the whole
+  read-back. What was checked before it, and what follows a thing that was found (its subscription,
+  the checks it started), may take longer. A write of several steps stops at the one that was cut,
+  and says what is done and what was not asked.
 
 What dates a thing is the forge's clock, taken as the machine's to 5 s: with a clock further ahead,
 what was made is not found, and is said not known.

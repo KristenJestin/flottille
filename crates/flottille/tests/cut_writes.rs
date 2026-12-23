@@ -150,7 +150,7 @@ fn unknown(answer: &Answer) {
     for said in [UNKNOWN, CUT, "before asking for it again"] {
         assert!(answer.text.contains(said), "{said}: {}", answer.text);
     }
-    for never in ["nothing was", "no ticket was", "refused"] {
+    for never in ["nothing was", "no ticket was", "refused", "the call failed"] {
         assert!(!answer.text.contains(never), "{never}: {}", answer.text);
     }
 }
@@ -202,8 +202,8 @@ fn a_ticket_created_by_a_program_that_never_answers_is_found() {
     let mcp = on_jira(&user);
     let made = work_item("ABC-7", TITLE, "$now_jira");
     let old = work_item("ABC-3", TITLE, "2026-01-05T09:00:00.000+0000");
-    user.acli_script(json!({"items": {"ABC-3": old}, "mine_search": [old],
-        "cut": {"jira workitem create": {"items": {"ABC-7": made}, "mine_search": [made, old]}}}));
+    user.acli_script(json!({"items": {"ABC-3": old},
+        "cut": {"jira workitem create": {"items": {"ABC-7": made}}}}));
 
     let answer = write(
         &user,
@@ -310,7 +310,8 @@ fn a_cut_comment_and_a_cut_merge_say_what_is_known() {
     assert!(answer.text.contains("is still open"), "{}", answer.text);
     gh_with_a_pull(
         &user,
-        json!({"pr merge": {"pulls": {"acme/app": {"app/login": {"state": "MERGED"}}}}}),
+        json!({"pr merge": {"pulls": {"acme/app": {"app/login": {"state": "MERGED",
+            "mergedBy": {"login": "someone"}, "mergedAt": "$now"}}}}}),
     );
     found(
         &write(&user, &mcp, "forge", merge),
@@ -430,4 +431,321 @@ fn a_cut_edit_is_done_when_what_it_asked_is_read_back() {
         ),
         "ABC-7 was changed.",
     );
+}
+
+/// Bitbucket Cloud's comments of #12, `/user` and the rest of its script, `cut` its writes cut.
+fn cloud_script(comments: Value, cut: Value) -> Value {
+    json!({"pulls": {"acme/app": [cloud_pull("2026-01-05T09:00:00Z")]},
+        "api": {"/repositories/acme/app/pullrequests/12/comments": {"values": comments},
+            "/repositories/acme/app/pullrequests/12": {"id": 12, "state": "OPEN",
+                "source": {"commit": {"hash": "0123456789abcdef0123456789abcdef01234567"}},
+                "participants": []},
+            "/user": {"display_name": "Casey Example"}},
+        "cut": cut})
+}
+
+/// A comment of Bitbucket Cloud on the line `line` of `src/a.rs`, made now.
+fn line_comment(id: u64, line: u64) -> Value {
+    json!({"id": id, "user": {"display_name": "Casey Example"}, "content": {"raw": "Same words."},
+        "inline": {"path": "src/a.rs", "to": line}, "created_on": "$now"})
+}
+
+/// The start of the call that posts "Same words." on that line, as the fake is given it.
+fn line_call(line: &str) -> String {
+    format!(
+        "pr comment 12 --context cloud --workspace acme --repo app --text Same words. --file \
+         src/a.rs --to-line {line}"
+    )
+}
+
+#[test]
+fn a_review_comment_never_posted_is_not_answered_as_done() {
+    let user = user();
+    let mcp = on_bitbucket(&user);
+    let path = "/repositories/acme/app/pullrequests/12/comments";
+    let review = |second: u64| {
+        json!({"action": "review", "repository": ".", "number": 12, "verdict": "comment",
+            "body": "Two things.", "comments": [
+                {"path": "src/a.rs", "line": 3, "body": "Same words."},
+                {"path": "src/a.rs", "line": second, "body": "Same words."}]})
+    };
+
+    // The first line comment is there, the second was cut and never posted.
+    let only_first = json!({"api": {path: {"values": [line_comment(1, 3)]}}});
+    user.bkt_script(cloud_script(
+        json!([]),
+        json!({line_call("20"): only_first}),
+    ));
+    unknown(&write(&user, &mcp, "forge", review(20)));
+
+    // It was posted: found on its own line.
+    let user = self::user();
+    let mcp = on_bitbucket(&user);
+    let both = json!({"api": {path: {"values": [line_comment(2, 20), line_comment(1, 3)]}}});
+    user.bkt_script(cloud_script(json!([]), json!({line_call("20"): both})));
+    found(&write(&user, &mcp, "forge", review(20)), "The review");
+}
+
+#[test]
+fn a_comment_flottille_recorded_is_not_taken_for_the_cut_one() {
+    let user = user();
+    let mcp = on_github(&user);
+    let comment = json!({"action": "comment", "repository": ".", "number": 12,
+        "body": "Ready to be read."});
+    let link = |id: u64| {
+        json!({"author": {"login": "someone"}, "viewerDidAuthor": true,
+            "body": "Ready to be read.", "createdAt": "$now",
+            "url": format!("https://github.com/acme/app/pull/12#issuecomment-{id}")})
+    };
+    // Posted, and recorded by the id its link gives (1).
+    gh_with_a_pull(&user, json!({}));
+    assert!(!write(&user, &mcp, "forge", comment.clone()).error);
+
+    // The same words again, cut: the one that is there is the first.
+    gh_with_a_pull(
+        &user,
+        json!({"pr comment": {"pulls": {"acme/app": {"app/login": {"comments": [link(1)]}}}}}),
+    );
+    unknown(&write(&user, &mcp, "forge", comment.clone()));
+
+    // An older one of the user's own hand is not it either; the new one is.
+    let mut old = link(4);
+    old["createdAt"] = json!("2026-01-05T09:00:00Z");
+    let comments = json!([old, link(1), link(5)]);
+    gh_with_a_pull(
+        &user,
+        json!({"pr comment": {"pulls": {"acme/app": {"app/login": {"comments": comments}}}}}),
+    );
+    found(
+        &write(&user, &mcp, "forge", comment),
+        "The comment was posted on pull request #12",
+    );
+}
+
+#[test]
+fn a_review_stopped_after_a_comment_that_was_found_says_what_is_posted_and_what_is_not() {
+    let user = user();
+    let mcp = on_bitbucket(&user);
+    let path = "/repositories/acme/app/pullrequests/12/comments";
+    let body = json!({"id": 9, "user": {"display_name": "Casey Example"},
+        "content": {"raw": "Good to go."}, "created_on": "$now"});
+    user.bkt_script(cloud_script(
+        json!([]),
+        json!({"pr comment": {"api": {path: {"values": [body]}}}}),
+    ));
+
+    let answer = write(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "review", "repository": ".", "number": 12, "verdict": "approve",
+            "body": "Good to go."}),
+    );
+
+    found(
+        &answer,
+        "what is posted of the review: the review's comment",
+    );
+    assert!(
+        answer.text.contains("not sent: the approval"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(count(user.bkt_received(), "pr approve"), 0);
+}
+
+#[test]
+fn a_thing_whose_date_cannot_be_read_is_named_and_not_taken() {
+    let user = user();
+    let mcp = on_github(&user);
+    let mut undated = issue(7, TITLE, "");
+    undated.as_object_mut().unwrap().remove("createdAt");
+    user.gh_script(json!({"issues": {"acme/app": {}},
+        "cut": {"issue create": {"issues": {"acme/app": {"7": undated}}}}}));
+
+    let answer = write(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "create", "title": TITLE}),
+    );
+
+    unknown(&answer);
+    assert!(answer.text.contains("acme/app/issues/7"), "{}", answer.text);
+}
+
+#[test]
+fn a_cut_close_says_what_became_of_its_comment() {
+    let user = user();
+    let mcp = on_github(&user);
+    let close = json!({"action": "close", "repository": ".", "number": 12,
+        "comment": "Done elsewhere."});
+    // Closed, and its comment is not there.
+    let closed = json!({"state": "CLOSED"});
+    gh_with_a_pull(
+        &user,
+        json!({"pr close": {"pulls": {"acme/app": {"app/login": closed}}}}),
+    );
+    let answer = write(&user, &mcp, "forge", close.clone());
+    unknown(&answer);
+    assert!(
+        answer.text.contains("as asked: its state")
+            && answer.text.contains("not as asked: its comment"),
+        "{}",
+        answer.text
+    );
+    // Both are.
+    let closed = json!({"state": "CLOSED", "comments": [{"author": {"login": "someone"},
+        "viewerDidAuthor": true, "body": "Done elsewhere.", "createdAt": "$now",
+        "url": "https://github.com/acme/app/pull/12#issuecomment-9"}]});
+    gh_with_a_pull(
+        &user,
+        json!({"pr close": {"pulls": {"acme/app": {"app/login": closed}}}}),
+    );
+    found(
+        &write(&user, &mcp, "forge", close),
+        "The pull request #12 of acme/app was closed",
+    );
+}
+
+#[test]
+fn a_gateway_s_error_is_a_cut_and_a_refusal_stays_one() {
+    let user = user();
+    let mcp = on_github(&user);
+    let create = json!({"action": "create", "title": TITLE});
+    user.gh_script(
+        json!({"issues": {"acme/app": {}}, "gateway": {"issue create":
+        {"issues": {"acme/app": {"7": issue(7, TITLE, "$now")}}}}}),
+    );
+    found(
+        &write(&user, &mcp, "tickets", create.clone()),
+        "https://github.com/acme/app/issues/7",
+    );
+
+    user.gh_script(json!({"issues": {"acme/app": {}}, "gateway": {"issue create": {}}}));
+    let answer = write(&user, &mcp, "tickets", create.clone());
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains(UNKNOWN), "{}", answer.text);
+    assert!(answer.text.contains("HTTP 504"), "{}", answer.text);
+
+    user.gh_script(json!({"fail": {"acme/app": "HTTP 422: Validation Failed"}}));
+    let answer = write(&user, &mcp, "tickets", create);
+    assert!(answer.error, "{}", answer.text);
+    assert!(!answer.text.contains(UNKNOWN), "{}", answer.text);
+    assert!(answer.text.contains("nothing was done"), "{}", answer.text);
+}
+
+#[test]
+fn a_merge_someone_else_made_is_not_claimed() {
+    let user = user();
+    let mcp = on_github(&user);
+    gh_with_a_pull(
+        &user,
+        json!({"pr merge": {"pulls": {"acme/app": {"app/login": {"state": "MERGED",
+            "mergedBy": {"login": "maya"}, "mergedAt": "$now"}}}}}),
+    );
+
+    let answer = write(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "merge", "repository": "."}),
+    );
+
+    found(&answer, "is merged, by maya");
+    assert!(!answer.text.contains("squash"), "{}", answer.text);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let posts = store.posts("app", "github", ".", "12").unwrap();
+    assert!(posts.iter().all(|post| post.kind != "change"), "{posts:?}");
+}
+
+#[test]
+fn an_older_pull_request_of_the_branch_is_not_the_one_a_cut_call_opened() {
+    let user = user();
+    let mcp = on_github(&user);
+    let old = pull(json!({"createdAt": "2026-01-05T09:00:00Z"}));
+    user.gh_script(json!({"pulls": {"acme/app": {"app/login": old}}, "cut": {"pr create": {}}}));
+
+    unknown(&write(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "create", "repository": ".", "title": "Add the login page",
+            "body": "What it does"}),
+    ));
+}
+
+#[test]
+fn a_direct_call_that_is_cut_is_not_said_to_have_failed_and_its_event_says_unknown() {
+    let user = user();
+    let mcp = on_github(&user);
+    // In Full, the call goes through no request.
+    let agents = user.call("agent.list", json!({})).unwrap();
+    let id = agents["agents"][0]["id"].as_str().unwrap().to_owned();
+    let output = user.run(&["agent", "mode", &id, "full"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    gh_with_a_pull(&user, json!({"pr comment": {}}));
+
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "comment", "repository": ".", "number": 12, "body": "Ready."}),
+    );
+
+    unknown(&answer);
+    assert!(answer.text.starts_with(UNKNOWN), "{}", answer.text);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let events = store.events_named(&["agent.tool_served"], 0).unwrap();
+    let served = events.last().unwrap();
+    assert_eq!(served.data["outcome"], "failed", "{:?}", served.data);
+    assert_eq!(served.data["unknown"], true, "{:?}", served.data);
+}
+
+#[test]
+fn a_request_whose_end_is_not_known_is_kept_as_failed_with_unknown_beside() {
+    let user = user();
+    let mcp = on_github(&user);
+    gh_with_a_pull(&user, json!({"pr comment": {}}));
+
+    unknown(&write(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "comment", "repository": ".", "number": 12, "body": "Ready."}),
+    ));
+
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let events = store.events_named(&["approval.settled"], 0).unwrap();
+    let settled = events.last().unwrap();
+    assert_eq!(settled.data["outcome"], "failed", "{:?}", settled.data);
+    assert_eq!(settled.data["unknown"], true, "{:?}", settled.data);
+}
+
+#[test]
+fn a_cut_resolve_of_a_thread_is_read_back() {
+    let user = user();
+    let mcp = on_bitbucket(&user);
+    let comments = "/repositories/acme/app/pullrequests/12/comments";
+    let resolve = json!({"action": "resolve", "repository": ".", "number": 12, "thread": "1",
+        "resolved": true});
+    let call = format!("api {comments}/1/resolve");
+    let mut resolved = line_comment(1, 3);
+    resolved["resolution"] = json!({"type": "comment_resolution"});
+    user.bkt_script(cloud_script(
+        json!([line_comment(1, 3)]),
+        json!({&call: {"api": {comments: {"values": [resolved]}}}}),
+    ));
+    found(
+        &write(&user, &mcp, "forge", resolve.clone()),
+        "is now resolved",
+    );
+
+    user.bkt_script(cloud_script(
+        json!([line_comment(1, 3)]),
+        json!({&call: {}}),
+    ));
+    unknown(&write(&user, &mcp, "forge", resolve));
 }

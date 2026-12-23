@@ -15,7 +15,7 @@ use super::{
     Comment, Forge, ForgeCall, NO_FORGE, bitbucket, chosen, declared_forge, gh_json, gh_write_json,
     is_bot, masked, place_checkouts, signed_in,
 };
-use crate::cut_writes::{self, Back, Unwritten, same_text, settled};
+use crate::cut_writes::{self, Back, Candidate, Unwritten, same_text, settled};
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
 use crate::place::Place;
@@ -424,7 +424,7 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
             ));
         }
         Err(Refusal::Refused(why)) => return Outcome::Refused(why),
-        Err(Refusal::Failed(why) | Refusal::Cut(why)) => return Outcome::Failed(why),
+        Err(Refusal::Undone(why)) => return Outcome::Failed(why.of_a_read()),
     };
     if let ("resolve", Some(resolved)) = (action, asked.resolved)
         && found.resolved == Some(resolved)
@@ -436,6 +436,14 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
         ));
     }
     let body = asked.body.as_deref().unwrap_or_default();
+    let key = number.to_string();
+    let record = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        key.as_str(),
+    );
+    let recorded = crate::posts::Recorded::of(daemon, record);
     let since = cut_writes::since();
     let done = match (&forge, action) {
         (Forge::GitHub { .. }, "resolve") => {
@@ -454,8 +462,7 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
     let written = match done {
         Ok(id) => Ok(id),
         Err(Refusal::Refused(why)) => return Outcome::Refused(why),
-        Err(Refusal::Failed(why)) => Err(Unwritten::Refused(why)),
-        Err(Refusal::Cut(cut)) => Err(Unwritten::Cut(cut)),
+        Err(Refusal::Undone(why)) => Err(why),
     };
     let read = Box::pin(async {
         // GitHub gives one thread without its comments, all of them with.
@@ -466,9 +473,8 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
             }
             _ => match thread_of(&forge, number, &thread).await {
                 Ok(now) => now.ok(),
-                Err(Refusal::Refused(why) | Refusal::Failed(why) | Refusal::Cut(why)) => {
-                    return Err(why);
-                }
+                Err(Refusal::Refused(why)) => return Err(why),
+                Err(Refusal::Undone(why)) => return Err(why.of_a_read()),
             },
         };
         let Some(now) = now else {
@@ -485,10 +491,16 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
         let found = now
             .comments
             .into_iter()
-            .filter(|c| c.at.is_none_or(|at| at >= since) && same_text(&c.body, &sent))
-            .map(|c| (c.id.clone().unwrap_or_else(|| "a comment".into()), c.id))
+            .filter(|c| same_text(&c.body, &sent) && !recorded.holds(c.id.as_deref()))
+            .map(|c| Candidate {
+                name: format!("the comment {}", c.id.as_deref().unwrap_or("?")),
+                at: c.at,
+                made: c.id,
+            })
             .collect();
-        Ok(Back::only(found, "it is not among the thread's comments"))
+        let known = recorded.unnamed_since(body, since);
+        let none = "it is not among the thread's comments";
+        Ok(Back::since(found, (since, known), none))
     });
     let what = match (action, asked.resolved) {
         ("resolve", Some(resolved)) => format!(
@@ -500,7 +512,7 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
     let look = "read it with forge show, detail full,";
     let (id, note) = match settled(written, (&what, look), read).await {
         Ok(done) => done,
-        Err(why) => return Outcome::Failed(why),
+        Err(why) => return why.into(),
     };
     let on = format!(" on {}", found.place());
     match (action, asked.resolved) {
@@ -509,13 +521,6 @@ pub(super) async fn call(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Ou
             resolved_word(resolved)
         )),
         _ => {
-            let key = number.to_string();
-            let record = (
-                place.project.as_str(),
-                forge.kind(),
-                checkout.path.as_str(),
-                key.as_str(),
-            );
             crate::posts::record_comment(daemon, record, id, body);
             Outcome::Done(format!(
                 "{note}The reply was posted in the review thread {thread}{on} of the {of}."
@@ -533,7 +538,7 @@ async fn thread_of(
     thread: &str,
 ) -> Result<Result<Thread, bool>, Refusal> {
     if matches!(forge, Forge::GitHub { .. }) {
-        signed_in().await.map_err(Refusal::Failed)?;
+        signed_in().await?;
         let found = github_thread_of(forge, number, thread).await?;
         return Ok(found.ok_or(false));
     }
@@ -555,26 +560,21 @@ fn resolved_word(resolved: bool) -> &'static str {
     }
 }
 
-/// Why a write was not done: the forge cannot do it (nothing was asked), or it failed; or it was
-/// cut, and what it did is not known.
+/// Why a write was not done: the forge cannot do it (nothing was asked), or it has no answer.
 enum Refusal {
     Refused(String),
-    Failed(String),
-    Cut(String),
+    Undone(Unwritten),
 }
 
 impl From<Unwritten> for Refusal {
     fn from(why: Unwritten) -> Refusal {
-        match why {
-            Unwritten::Refused(why) => Refusal::Failed(why),
-            Unwritten::Cut(cut) => Refusal::Cut(cut),
-        }
+        Refusal::Undone(why)
     }
 }
 
 impl From<String> for Refusal {
     fn from(why: String) -> Refusal {
-        Refusal::Failed(why)
+        Refusal::Undone(Unwritten::Refused(why))
     }
 }
 
@@ -648,7 +648,9 @@ async fn bitbucket_reply(
     body: &str,
 ) -> Result<Option<String>, Refusal> {
     let context = bitbucket::Contexts::default().of(forge).await?;
-    let parent: u64 = thread.parse().map_err(|_| Refusal::Failed(thread.into()))?;
+    let parent: u64 = thread
+        .parse()
+        .map_err(|_| Refusal::from(thread.to_owned()))?;
     let body = super::markdown::for_bitbucket(body);
     let input = match bitbucket::cloud(forge) {
         true => json!({"content": {"raw": body}, "parent": {"id": parent}}),
@@ -694,7 +696,7 @@ async fn bitbucket_resolve(
     loop {
         let comment = bitbucket::json(&["api", &path, "--context", &context]).await?;
         let Some(version) = comment["version"].as_u64() else {
-            return Err(Refusal::Failed(format!(
+            return Err(Refusal::from(format!(
                 "Bitbucket Data Center's answer for the comment {thread} says no version, which \
                  a change needs: nothing was changed"
             )));
@@ -732,7 +734,7 @@ async fn bitbucket_resolve(
                     .is_some_and(|(_, said)| said.contains("409")) =>
             {
                 if !std::mem::take(&mut again) {
-                    return Err(Refusal::Failed(format!(
+                    return Err(Refusal::from(format!(
                         "the comment changed meanwhile: try again; nothing was changed ({why})"
                     )));
                 }

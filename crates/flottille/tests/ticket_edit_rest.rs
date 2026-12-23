@@ -491,6 +491,26 @@ fn a_site_that_hangs_up_after_the_request_is_not_said_to_have_written_nothing() 
 }
 
 #[test]
+fn time_logged_on_a_site_that_hangs_up_after_the_request_is_not_said_to_be_nothing() {
+    let jira = Jira::replying(Reply::HangUp);
+    let (user, mcp) = signed_in(&jira);
+
+    let said = written(
+        &user,
+        &mcp,
+        json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h",
+            "started": "2026-11-06T09:00:00Z"}),
+    );
+
+    assert_eq!(jira.received().len(), 1);
+    assert!(
+        said.contains("it is not known whether the time was logged"),
+        "{said}"
+    );
+    assert!(!said.contains("nothing was"), "{said}");
+}
+
+#[test]
 fn a_site_that_never_answers_is_said_not_confirmed() {
     // The daemon gives up on the site after three seconds, not thirty.
     let jira = Jira::replying(Reply::Silent(Duration::from_secs(10)));
@@ -503,6 +523,30 @@ fn a_site_that_never_answers_is_said_not_confirmed() {
     let said = allow_within(&user, number, Duration::from_secs(60));
 
     not_confirmed(&said);
+}
+
+#[test]
+fn a_site_that_is_not_reached_is_a_refusal_and_a_gateway_s_status_is_not() {
+    // Nobody listens there: nothing was sent.
+    let gone = Jira {
+        base: {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        },
+        received: Arc::default(),
+    };
+    let edit =
+        json!({"action": "edit", "ticket": "ABC-1", "fields": {"priority": {"name": "High"}}});
+    let (user, mcp) = signed_in(&gone);
+    let said = written(&user, &mcp, edit.clone());
+    assert!(said.contains("could not connect"), "{said}");
+    assert!(said.contains("nothing was written"), "{said}");
+
+    let jira = Jira::start("503 Service Unavailable", "");
+    let (user, mcp) = signed_in(&jira);
+    let said = written(&user, &mcp, edit);
+    not_confirmed(&said);
+    assert!(said.contains("503"), "{said}");
 }
 
 #[test]

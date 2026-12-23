@@ -223,7 +223,10 @@ fn checked(
     };
     let named = named.as_str();
     let resolved = cx.read_path(named).map_err(|outcome| match outcome {
-        Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) => why,
+        Outcome::Refused(why)
+        | Outcome::Invalid(why)
+        | Outcome::Failed(why)
+        | Outcome::Unknown(why) => why,
         _ => format!("{named}: it cannot be shown"),
     })?;
     found(resolved)
