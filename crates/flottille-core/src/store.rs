@@ -59,6 +59,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod documents;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
@@ -2061,6 +2062,38 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- What finishes the removal of the project a left folder was of (#2326), as JSON, kept before
     -- it is renamed. NULL for a folder left by a version before it.
     ALTER TABLE left_folders ADD COLUMN made TEXT;
+"#,
+    ),
+    (
+        "documents",
+        r#"
+    -- What a bot or a session hands its user (`docs/documents.md`), kept once it is closed.
+    -- `author`: its name then; `project`: the session's, empty for a bot's; `known`: the text as
+    -- the agent last knew it; `choices`: the passages both wrote, as JSON.
+    CREATE TABLE documents (
+        id         TEXT PRIMARY KEY,
+        agent      TEXT NOT NULL,
+        author     TEXT,
+        project    TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        known      TEXT NOT NULL,
+        choices    TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX documents_of_agent ON documents (agent);
+    -- Each version whole. `writer`: `agent` or `user`; `given`: what the agent handed, when the merge
+    -- made another text of it.
+    CREATE TABLE document_versions (
+        document TEXT NOT NULL,
+        number   INTEGER NOT NULL,
+        writer   TEXT NOT NULL,
+        said     TEXT NOT NULL,
+        text     TEXT NOT NULL,
+        given    TEXT,
+        at       INTEGER NOT NULL,
+        PRIMARY KEY (document, number)
+    ) STRICT;
 "#,
     ),
 ];
