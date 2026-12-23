@@ -95,8 +95,12 @@ class BotFaceTest {
         for ((bot, said) in listOf(
             ada.copy(state = "working", expression = "busy") to "Busy",
             ada.copy(state = "working", expression = "thinking") to "Thinking",
-            // At rest while a session it launched works: busy, as its machine says.
-            ada.copy(state = "at_rest", expression = "busy") to "Busy",
+            // What the phone has no face of its own for yet: one it knows, never none.
+            ada.copy(state = "at_rest", expression = "waiting") to "Busy",
+            ada.copy(state = "at_rest", expression = "unread") to "Awake",
+            ada.copy(state = "at_rest", expression = "asleep") to "Asleep",
+            ada.copy(state = "at_rest", expression = "error") to "Error",
+            ada.copy(state = "at_rest", expression = "blocked") to "Blocked",
             ada.copy(state = "working", waiting = 1, expression = "asking") to "Asking",
             ada.copy(state = "offline", expression = "offline") to "Offline",
             ada.copy(expression = "unknown") to "Loading",

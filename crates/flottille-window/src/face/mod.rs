@@ -1,26 +1,24 @@
 //! [`Face`]: round eyes on a chosen head, whose expression follows a state.
 //!
-//! The design is the prototype's (`docs/research/face.html`, "The model"), and so are its
-//! numbers: ten heads, filled with the caller's colour, any of which morphs into any other; round,
-//! near-black eyes, an expression moving only the lids, the size and the place of the eyes, and a
-//! mouth as an option (`.mouth(true)`, the prototype v8's: each expression's own, with its own
-//! motion, morphing into the next as the eyes do); a white glint in each eye from 22 px, a second from 40 px; blinks; a flat face. A
-//! change from any expression to any other starts from what is on screen, with anticipation and
-//! overshoot; loading is the wave, with its shimmer, and never leaves the head.
+//! The design is the prototype's (`docs/research/face.html`), and so are its numbers: ten heads,
+//! filled with the caller's colour, any of which morphs into any other; round, near-black eyes, an
+//! expression moving only the lids, the size and the place of the eyes, and a mouth as an option
+//! (`.mouth(true)`: each expression's own, morphing into the next as the eyes do); a white glint
+//! in each eye from 22 px, a second from 40 px; blinks; a flat face. A change from any expression
+//! to any other starts from what is on screen, with anticipation and overshoot. A face says its
+//! state by its expression and its moves alone: nothing is drawn beside it nor on it.
 //!
-//! A face asks for frames only while something moves. An alive face (`.alive()`, a page's
-//! header) has an idle life, seeded by its id, that never loops visibly, and so draws every
-//! frame; a still face (a row of a list) only blinks and changes, and draws no frame at rest:
-//! a timer wakes it for its next blink, or for a glance of its head now and then (the fume of a
-//! blocked face, a slow breath of an asleep one). A list of faces in one view is drawn again whenever one of them moves: a face
-//! whose pose did not change keeps its built drawing, and only paints it, so twenty rows at rest
-//! cost twenty fills a blink, not twenty faces built. With reduced motion, the expressions are
-//! stills, and a change jumps to the next, as everything in the window does.
+//! A face lives by acts (`acts.rs`): short scores drawn by chance from its seed, which is its id,
+//! with nothing moving between two of them. It asks for frames only while something moves, and a
+//! timer wakes it for its next event (a blink, an act); one out of sight asks for none. A list of
+//! faces in one view is drawn again whenever one of them moves: a face whose pose did not change
+//! keeps its built drawing, and only paints it. With reduced motion, the expressions are stills,
+//! and a change jumps to the next, as everything in the window does.
 //!
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
-//! outline grown with round joins, a glint fitted to what the lids leave of its eye and the
-//! shimmer cut to the head.
+//! outline grown with round joins, a glint fitted to what the lids leave of its eye.
 
+mod acts;
 mod geometry;
 mod life;
 mod model;
@@ -97,78 +95,96 @@ impl Head {
 /// What a face says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expression {
-    /// At rest: the eyes closed, breathing.
-    Asleep,
-    /// Working, looking up and aside.
-    Thinking,
-    /// Working, reading along lines.
-    Busy,
-    /// A question waits: wide eyes, the head tilted.
-    Asking,
-    /// Asleep, grey and dim, with no blinks.
-    Offline,
-    /// The eyes bobbing in turn, a shimmer crossing the head.
-    Loading,
-    /// Happy eyes, after a hop.
-    Done,
-    /// Sad eyes, after a shake.
-    Error,
-    /// Angry lids, the eyes pressed down, the head trembling.
-    Blocked,
-    /// At rest and awake: open eyes looking ahead, calm blinks, a glance now and then.
+    /// At rest: lids at ease, the corners of its mouth just lifted.
     Awake,
+    /// At rest for a while: the eyes closed, breathing now and then.
+    Asleep,
+    /// In its turn: it talks to itself.
+    Busy,
+    /// What it launched works: it watches something go by.
+    Waiting,
+    /// A message of it was not seen: it cannot keep still, then it is tired.
+    Unread,
+    /// Something waits for the user: wide eyes, the head tilted.
+    Asking,
+    /// Something broke: sad eyes, after a shake.
+    Error,
+    /// Its usage limit is reached: a frown, a huff now and then.
+    Blocked,
+    /// Getting ready: the eyes at two heights, hopping one after the other.
+    Loading,
+    /// Asleep, grey and dim, quite still.
+    Offline,
+    /// Something went well: happy eyes, after a hop. A reaction, never a state.
+    Done,
 }
 
 impl Expression {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::Awake,
         Self::Asleep,
-        Self::Thinking,
         Self::Busy,
+        Self::Waiting,
+        Self::Unread,
         Self::Asking,
-        Self::Offline,
-        Self::Loading,
-        Self::Done,
         Self::Error,
         Self::Blocked,
-        Self::Awake,
+        Self::Loading,
+        Self::Offline,
+        Self::Done,
     ];
 
     /// The expression's name, in lower case.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Awake => "awake",
             Self::Asleep => "asleep",
-            Self::Thinking => "thinking",
             Self::Busy => "busy",
+            Self::Waiting => "waiting",
+            Self::Unread => "unread",
             Self::Asking => "asking",
-            Self::Offline => "offline",
-            Self::Loading => "loading",
-            Self::Done => "done",
             Self::Error => "error",
             Self::Blocked => "blocked",
-            Self::Awake => "awake",
+            Self::Loading => "loading",
+            Self::Offline => "offline",
+            Self::Done => "done",
         }
     }
 
-    /// The expression of this name ([`Expression::name`]).
+    /// The expression of this name ([`Expression::name`]). A machine of before 0.7.4 says
+    /// `thinking` of a turn that thinks: a turn is busy.
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|e| e.name() == name)
+        match name {
+            "thinking" => Some(Self::Busy),
+            _ => Self::ALL.into_iter().find(|e| e.name() == name),
+        }
     }
 
     /// What the face says, read aloud.
     fn label(self) -> &'static str {
         match self {
+            Self::Awake => "Awake",
             Self::Asleep => "Asleep",
-            Self::Thinking => "Thinking",
             Self::Busy => "Busy",
+            Self::Waiting => "Waiting for its sessions",
+            Self::Unread => "Has a message for you",
             Self::Asking => "Asking a question",
-            Self::Offline => "Offline",
-            Self::Loading => "Loading",
-            Self::Done => "Done",
             Self::Error => "Error",
             Self::Blocked => "Blocked",
-            Self::Awake => "Awake",
+            Self::Loading => "Loading",
+            Self::Offline => "Offline",
+            Self::Done => "Done",
         }
     }
+}
+
+/// Something of a bot's that went well ([`Expression::Done`]) or wrong ([`Expression::Error`]):
+/// its face plays it once, over its state. `nth` tells it from the one before: a face first drawn
+/// after it does not play it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub kind: Expression,
+    pub nth: u64,
 }
 
 /// The sizes of a face, each with its own tuning.
@@ -219,8 +235,8 @@ impl FaceSize {
     }
 }
 
-/// A face: `Face::new(id, head, colour, expression)`, 22 px unless `.size(..)` says otherwise,
-/// still unless `.alive()`. Build it on every frame with the expression of the moment: it is its
+/// A face: `Face::new(id, head, colour, expression)`, 22 px unless `.size(..)` says otherwise.
+/// Build it on every frame with the expression of the moment: it is its
 /// own state, and a first expression is simply there. A new head or colour eases in.
 ///
 /// `id` is the stable identity of what the face stands for, never a place in a list: the face's
@@ -231,8 +247,8 @@ impl FaceSize {
 /// how far its change is under `<id>`, its blink under `<id>-blink`, its head's tilt in degrees
 /// under `<id>-tilt`, its mouth's opacity under `<id>-mouth` (0 without one), its head's morph and
 /// the colour of its head under `<id>-head`, how many
-/// drawings it built under `<id>-builds`, and its head, by its place in [`Head::ALL`], under
-/// `<id>-shape`.
+/// drawings it built under `<id>-builds`, its head, by its place in [`Head::ALL`], under
+/// `<id>-shape`, and what it shows, by its place in [`Expression::ALL`], under `<id>-shows`.
 #[derive(Clone, IntoElement, PartialEq)]
 pub struct Face {
     id: ElementId,
@@ -240,8 +256,9 @@ pub struct Face {
     colour: Hsla,
     expression: Expression,
     size: FaceSize,
-    alive: bool,
     mouth: bool,
+    since: Option<u64>,
+    reaction: Option<Reaction>,
 }
 
 impl Face {
@@ -252,8 +269,9 @@ impl Face {
             colour,
             expression,
             size: FaceSize::Small,
-            alive: false,
             mouth: false,
+            since: None,
+            reaction: None,
         }
     }
 
@@ -269,10 +287,16 @@ impl Face {
         self
     }
 
-    /// An idle life on top of the expression: glances, breathing, sways. It draws every frame:
-    /// for a face that is looked at (a page's header), not one of a list.
-    pub fn alive(mut self) -> Self {
-        self.alive = true;
+    /// Since when its expression is what it is, in ms after the epoch: an unread message's face is
+    /// tired ten minutes after the message came, whenever the face was first drawn.
+    pub fn since(mut self, since: Option<u64>) -> Self {
+        self.since = since;
+        self
+    }
+
+    /// The last thing that went well or wrong, played once as it comes.
+    pub fn reaction(mut self, reaction: Option<Reaction>) -> Self {
+        self.reaction = reaction;
         self
     }
 
@@ -335,11 +359,17 @@ struct FaceState {
     /// What its blinks and life are drawn from: its whole id path.
     seed: u32,
     life: Life,
+    /// Since when its expression is said to be what it is, as said and on its own clock.
+    since: (Expression, Option<u64>, f64),
+    /// The last reaction it was given.
+    reacted: Option<u64>,
+    /// When it was due to be drawn again: seen long after, it was out of sight meanwhile.
+    due: f64,
     /// The drawing on screen and what it was built from: built again only when that changed.
     drawn: Option<(Sketch, Arc<Drawing>)>,
     /// How many drawings it built, for the tests.
     builds: u32,
-    /// The timer that wakes a still face for its next event, and when it is due.
+    /// The timer that wakes it for its next event, and when it is due.
     wake: Option<(f64, Task<()>)>,
 }
 
@@ -367,13 +397,8 @@ impl RenderOnce for Face {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let (expression, head, size, alive, mouth) = (
-            self.expression,
-            self.head,
-            self.size,
-            self.alive,
-            self.mouth,
-        );
+        let (expression, head, size, mouth) = (self.expression, self.head, self.size, self.mouth);
+        let (since, reaction) = (self.since, self.reaction);
         let rgb = rgb_of(self.colour);
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let state = window.use_keyed_state(key.clone(), cx, move |window, _| {
@@ -387,6 +412,10 @@ impl RenderOnce for Face {
                 epoch: now,
                 seed,
                 life,
+                since: (expression, None, 0.0),
+                // What came before it was drawn is not played again.
+                reacted: reaction.map(|reaction| reaction.nth),
+                due: 0.0,
                 drawn: None,
                 builds: 0,
                 wake: None,
@@ -398,11 +427,28 @@ impl RenderOnce for Face {
             if face.life.size() != size {
                 face.life = Life::new(face.seed, expression, head, rgb, size);
                 face.life.set_mouth(mouth, t, true);
+                face.life.wake(t);
                 face.drawn = None;
+            }
+            // What it missed out of sight is not played at once when it is seen again.
+            if t > face.due + AWAY {
+                face.life.wake(t);
+            }
+            if (face.since.0, face.since.1) != (expression, since) {
+                let age = since.map_or(0.0, |since| {
+                    flottille_core::store::now_ms().saturating_sub(since) as f64 / 1000.0
+                });
+                face.since = (expression, since, t - age);
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
             // still at once.
-            face.life.set(expression, t, alive && !reduce, reduce);
+            face.life.settle(t, reduce);
+            face.life.say(expression, face.since.2, t, reduce);
+            if let Some(Reaction { kind, nth }) = reaction
+                && face.reacted.replace(nth) != Some(nth)
+            {
+                face.life.react(kind, t, reduce);
+            }
             face.life.set_head(head, t, reduce);
             face.life.set_colour(rgb, t, reduce);
             face.life.set_mouth(mouth, t, reduce);
@@ -410,7 +456,7 @@ impl RenderOnce for Face {
             // Every face of a list is drawn again whenever its view is (one face's blink, a
             // row's hover): its outlines are built again only when what they are built from
             // moved.
-            let sketch = face.life.sketch(t, reduce, alive && !reduce);
+            let sketch = face.life.sketch(t, reduce);
             let drawing = match &face.drawn {
                 Some((drawn, drawing)) if *drawn == sketch => drawing.clone(),
                 _ => {
@@ -436,19 +482,21 @@ impl RenderOnce for Face {
                     colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
                     builds: face.builds,
                     shape: Head::ALL.iter().position(|h| *h == head).unwrap_or(0),
+                    shows: Expression::ALL
+                        .iter()
+                        .position(|e| *e == face.life.shows())
+                        .unwrap_or(0),
                 },
             );
-            let moving = !reduce && face.life.moving(t, alive);
-            let next = (!reduce && !moving)
-                .then(|| face.life.next_event())
-                .flatten();
+            let moving = !reduce && face.life.moving(t);
+            let next = (!moving).then(|| face.life.next_event(t, reduce)).flatten();
+            face.due = if moving {
+                t
+            } else {
+                next.unwrap_or(f64::INFINITY)
+            };
             (drawing, t, moving, next)
         });
-
-        if moving {
-            window.request_animation_frame();
-        }
-        wake_for_event(&state, next, t, window, cx);
 
         let alpha = f64::from(self.colour.a);
         div()
@@ -458,7 +506,14 @@ impl RenderOnce for Face {
             .size(px(size.side()))
             .child(
                 canvas(
-                    |_, _, _| (),
+                    // One out of sight asks for nothing: what brings it back draws it again.
+                    move |bounds, window, cx| {
+                        let seen = window.content_mask().bounds.intersects(&bounds);
+                        if moving && seen {
+                            window.request_animation_frame();
+                        }
+                        wake_for_event(&state, next.filter(|_| seen), t, window, cx);
+                    },
                     move |bounds, (), window, _| {
                         paint(bounds, &drawing, alpha, window);
                     },
@@ -469,9 +524,11 @@ impl RenderOnce for Face {
     }
 }
 
-/// A still face at rest draws no frame: a timer redraws it when its next event (a blink, a
-/// glance, a fume) is due. A timer that has fired is forgotten, so a face it woke before its
-/// event (a rounding early) sets another, and nothing depends on the timer being exact.
+/// How long after it was due a face is seen again to have been out of sight.
+const AWAY: f64 = 1.0;
+
+/// A face at rest draws no frame: a timer redraws it when its next event (a blink, an act) is
+/// due. A timer that has fired is forgotten, so a face it woke before its event (a rounding early) sets another, and nothing depends on the timer being exact.
 fn wake_for_event(
     state: &gpui_kit::Entity<FaceState>,
     next: Option<f64>,
@@ -529,29 +586,25 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
                 px(((y - top) * unit) as f32),
             )
     };
-    let fill = |points: &[model::P], colour: Hsla, window: &mut Window| {
+    let fill = |outlines: &[&[model::P]], colour: Hsla, window: &mut Window| {
         let mut path = PathBuilder::fill();
-        path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
+        for points in outlines {
+            path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
+        }
         if let Ok(path) = path.build() {
             window.paint_path(path, colour);
         }
     };
     let white = [255.0; 3];
-    fill(&drawing.head, hsla_of(drawing.rgb, alpha), window);
-    for (slice, share) in &drawing.shimmer {
-        fill(slice, hsla_of(white, share * alpha), window);
-    }
+    fill(&drawing.ground(), hsla_of(drawing.rgb, alpha), window);
     for eye in &drawing.eyes {
-        fill(eye, hsla_of(EYE_INK, alpha), window);
+        fill(&[eye], hsla_of(EYE_INK, alpha), window);
     }
     for (glint, share, _) in &drawing.glints {
-        fill(glint, hsla_of(white, share * alpha), window);
+        fill(&[glint], hsla_of(white, share * alpha), window);
     }
     if !drawing.mouth.is_empty() {
-        fill(
-            &drawing.mouth,
-            hsla_of(EYE_INK, drawing.mouth_alpha * alpha),
-            window,
-        );
+        let (ink, share) = drawing.mouth_ink();
+        fill(&[&drawing.mouth], hsla_of(ink, share * alpha), window);
     }
 }

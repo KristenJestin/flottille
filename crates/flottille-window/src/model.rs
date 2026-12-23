@@ -74,6 +74,8 @@ pub struct Bot {
     /// `None` for a bot of a machine of before, which says none: its face is then given by its
     /// state and what the bell counts of it ([`crate::bots::face_of`]).
     pub expression: Option<String>,
+    /// When the message its face says is not seen came, in ms after the epoch.
+    pub unread_since: Option<u64>,
     pub mode: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
     /// covers. A light list of another machine says none, read with `bot.show` when its settings
@@ -159,6 +161,7 @@ impl Bot {
             look,
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             expression: text("expression"),
+            unread_since: value["unread_since"].as_u64(),
             mode: text("mode").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,

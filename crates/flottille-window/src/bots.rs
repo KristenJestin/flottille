@@ -26,7 +26,8 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line, spaced, stack};
-use crate::face::{Expression, Face, FaceSize, Head};
+use crate::face::{Expression, Face, FaceSize, Head, Reaction};
+use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus, Launched};
 use crate::shell::Shell;
@@ -100,9 +101,7 @@ pub fn face_expression(said: &str) -> Expression {
 pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
     match &bot.expression {
         Some(said) => face_expression(said),
-        None => face_expression(flottille_core::bot::face_expression(
-            &bot.state, waiting, false, false,
-        )),
+        None => face_expression(flottille_core::bot::face_expression(&bot.state, waiting)),
     }
 }
 
@@ -131,6 +130,33 @@ fn listens_now(id: &str, cx: &App) -> bool {
         .is_some_and(|said| said.0.contains(id))
 }
 
+/// What the face of each bot last played, by its machine and its id: every face of it plays it,
+/// wherever it is drawn.
+#[derive(Default)]
+struct Reactions(HashMap<(Option<String>, String), Reaction>);
+
+impl gpui_kit::Global for Reactions {}
+
+/// Something of a bot's went well or wrong: every face of it plays it once, now.
+pub(crate) fn say_reaction(said: BotReaction, cx: &mut App) {
+    let kind = match said.error {
+        true => Expression::Error,
+        false => Expression::Done,
+    };
+    let reaction = Reaction {
+        kind,
+        nth: said.nth,
+    };
+    let played = &mut cx.default_global::<Reactions>().0;
+    played.insert((said.machine, said.bot), reaction);
+    cx.refresh_windows();
+}
+
+fn reaction_of(bot: &Bot, cx: &App) -> Option<Reaction> {
+    let played = &cx.try_global::<Reactions>()?.0;
+    played.get(&(bot.machine.clone(), bot.id.clone())).copied()
+}
+
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
     Head::ALL
@@ -149,11 +175,10 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
     }
 }
 
-/// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
-/// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
-/// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is
-/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before), or busy while it
-/// listens at rest ([`say_listening`]).
+/// The bot's face, when its look is one: `id` its element (`docs/bots.md`, "Its face"); a view of
+/// its own, so that what it moves redraws it alone where GPUI can ([`Face::view`]). Its expression
+/// is the one its daemon says, wherever it is ([`face_of`], `waiting` the bell's count for a bot of
+/// a machine of before), or busy while it listens at rest ([`say_listening`]).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -171,12 +196,18 @@ pub fn face(
         return None;
     };
     let expression = match face_of(bot, waiting) {
-        Expression::Awake if listens_now(&bot.id, cx) => Expression::Busy,
+        Expression::Awake | Expression::Asleep | Expression::Waiting | Expression::Unread
+            if listens_now(&bot.id, cx) =>
+        {
+            Expression::Busy
+        }
         said => said,
     };
     let face = Face::new(id, face_head(head), face_shade(colour), expression)
         .size(size)
         .mouth(*mouth)
+        .since(bot.unread_since)
+        .reaction(reaction_of(bot, cx))
         .view(window, cx);
     Some(face)
 }
@@ -368,8 +399,8 @@ pub fn same_pictures(
             .all(|(id, picture)| b.get(id).is_some_and(|other| other.id() == picture.id()))
 }
 
-/// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
+/// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, at the
+/// avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
 pub fn avatar(
     bot: &Bot,
     size: f32,
@@ -907,7 +938,7 @@ impl Render for BotsSection {
                 window,
                 cx,
             );
-            // A face is drawn at the row's size, still: it only blinks, glances and changes.
+            // A face is drawn at the row's size.
             let leading = face(
                 &bot,
                 row_face_id(&bot.id),
@@ -1405,7 +1436,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
                 SharedString::from(format!("{scope}-face-preview")),
                 Head::ALL[choice.face - 1],
                 face_shade(&choice.colour_said()),
-                Expression::Thinking,
+                Expression::Awake,
             )
             .size(FaceSize::Large)
             .mouth(choice.mouth)
@@ -1471,7 +1502,7 @@ fn face_tiles<T: Looks>(
                 SharedString::from(format!("{id}-face")),
                 head,
                 colour,
-                Expression::Thinking,
+                Expression::Awake,
             )
             .size(FaceSize::Medium)
             .mouth(choice.mouth)

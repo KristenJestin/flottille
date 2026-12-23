@@ -106,17 +106,23 @@ private fun lookColour(colour: String): Color? =
 
 /**
  * What a bot's face shows: the expression its machine says (`expression` of a bot, `docs/bots.md`,
- * "Its face"), the one answer of every client; loading for a name the phone does not know.
+ * "Its face"), the one answer of every client. A bot that waits for its sessions is busy here, and
+ * one with a message not seen awake: the phone has no face of its own for them yet. Loading for a
+ * name it does not know.
  */
 internal fun faceExpression(said: String): Expression =
-    Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
+    when (said) {
+        "waiting" -> Expression.Busy
+        "unread" -> Expression.Awake
+        else -> Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
+    }
 
 /**
  * [faceExpression], while a message the user sent waits to be read: a bot awake listens with the
  * expression of a turn, busy, from the moment it is sent, as the window's (#2118).
  */
 internal fun faceExpression(said: String, listening: Boolean): Expression =
-    if (listening && said == "awake") Expression.Busy else faceExpression(said)
+    if (listening && said in listOf("awake", "asleep", "unread")) Expression.Busy else faceExpression(said)
 
 /**
  * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still

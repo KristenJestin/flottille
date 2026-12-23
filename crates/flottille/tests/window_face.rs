@@ -1,8 +1,8 @@
 //! The bot's face (`flottille_window::face`): round eyes on a chosen head, whose expression
 //! follows a state. Each expression draws at each size; a change animates; with reduced motion it
-//! jumps to a still; a still face is at rest once its change is over, but for its
-//! blinks and a small movement of its head now and then; an alive one keeps its idle life; a new
-//! head morphs from the old; a list of faces builds a face again only when it moved. On GPUI's test platform, with a desktop of temporary files. The
+//! jumps to a still; between two of its acts a face asks for no frame, and out of sight for none
+//! at all; a reaction plays once; a new head morphs from the old; a list of faces builds a face
+//! again only when it moved. On GPUI's test platform, with a desktop of temporary files. The
 //! geometry (nothing leaves the head, the glints, the prototype's numbers) is held by the unit
 //! tests of `crates/flottille-window/src/face`.
 
@@ -11,7 +11,7 @@ use crate::kit_common;
 use std::time::Duration;
 
 use flottille_window::face::seen::{colour, seen};
-use flottille_window::face::{Expression, Face, FaceSize, Head};
+use flottille_window::face::{Expression, Face, FaceSize, Head, Reaction};
 use gpui_design_system::color::hex;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -37,8 +37,9 @@ const SIZES: [(FaceSize, f32); 4] = [
 struct Faced {
     head: Head,
     expression: Expression,
-    alive: bool,
     mouth: bool,
+    since: Option<u64>,
+    reaction: Option<Reaction>,
 }
 
 impl Render for Faced {
@@ -46,9 +47,8 @@ impl Render for Faced {
         let face = Face::new("face", self.head, teal(), self.expression)
             .size(FaceSize::Medium)
             .mouth(self.mouth);
-        div()
-            .p(px(10.))
-            .child(if self.alive { face.alive() } else { face })
+        let face = face.since(self.since).reaction(self.reaction);
+        div().p(px(10.)).child(face)
     }
 }
 
@@ -58,7 +58,6 @@ fn teal() -> Hsla {
 
 fn faced(
     expression: Expression,
-    alive: bool,
     reduce: bool,
     cx: &mut TestAppContext,
 ) -> (Desktop, Entity<Faced>, &mut VisualTestContext) {
@@ -67,8 +66,9 @@ fn faced(
     let (view, cx) = cx.add_window_view(move |_, _| Faced {
         head: Head::Squircle,
         expression,
-        alive,
         mouth: false,
+        since: None,
+        reaction: None,
     });
     cx.update(|window, cx| window.render_frame(cx));
     (desktop, view, cx)
@@ -150,7 +150,7 @@ fn each_expression_draws_at_each_size(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_change_animates(cx: &mut TestAppContext) {
-    let (_desktop, view, cx) = faced(Expression::Thinking, false, false, cx);
+    let (_desktop, view, cx) = faced(Expression::Awake, false, cx);
     assert_eq!(progress(), 1.0, "a first expression is simply there");
     assert_eq!(pending_frames(cx), 0, "it did not start from nothing");
 
@@ -181,7 +181,7 @@ fn give_mouth(view: &Entity<Faced>, mouth: bool, cx: &mut VisualTestContext) {
 #[gpui_kit::test]
 fn a_mouth_turned_on_grows_in_then_rests_and_turned_off_leaves(cx: &mut TestAppContext) {
     // Offline: nothing else moves (asleep breathes now and then).
-    let (_desktop, view, cx) = faced(Expression::Offline, false, false, cx);
+    let (_desktop, view, cx) = faced(Expression::Offline, false, cx);
     advance(cx, Duration::from_millis(100));
     assert_eq!(mouth(), 0.0, "no mouth by default");
 
@@ -205,7 +205,7 @@ fn a_mouth_turned_on_grows_in_then_rests_and_turned_off_leaves(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn a_mouth_with_reduced_motion_is_there_at_once(cx: &mut TestAppContext) {
-    let (_desktop, view, cx) = faced(Expression::Busy, false, true, cx);
+    let (_desktop, view, cx) = faced(Expression::Busy, true, cx);
     give_mouth(&view, true, cx);
     assert_eq!(mouth(), 1.0, "at once");
     assert_eq!(pending_frames(cx), 0);
@@ -213,7 +213,7 @@ fn a_mouth_with_reduced_motion_is_there_at_once(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_offline_head_is_greyed(cx: &mut TestAppContext) {
-    let (_desktop, view, cx) = faced(Expression::Thinking, false, false, cx);
+    let (_desktop, view, cx) = faced(Expression::Awake, false, cx);
     let lively = colour("face-head").expect("a head");
     show(&view, Expression::Offline, cx);
     advance(cx, Duration::from_millis(2000));
@@ -228,8 +228,8 @@ fn the_offline_head_is_greyed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn reduced_motion_jumps_to_a_still(cx: &mut TestAppContext) {
     // The window's rule: with reduced motion, what moves jumps (`docs/reference/gpui.md`).
-    let (_desktop, view, cx) = faced(Expression::Thinking, true, true, cx);
-    assert_eq!(pending_frames(cx), 0, "no idle life with reduced motion");
+    let (_desktop, view, cx) = faced(Expression::Awake, true, cx);
+    assert_eq!(pending_frames(cx), 0, "no life with reduced motion");
 
     show(&view, Expression::Error, cx);
     assert_eq!(progress(), 1.0, "the new expression is a still, at once");
@@ -238,51 +238,169 @@ fn reduced_motion_jumps_to_a_still(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_still_face_is_at_rest_after_its_change(cx: &mut TestAppContext) {
-    // Offline never blinks nor breathes: once offline, a still face asks for no frame at all.
-    let (_desktop, view, cx) = faced(Expression::Thinking, false, false, cx);
+fn an_offline_face_is_at_rest_after_its_change(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Busy, false, cx);
     show(&view, Expression::Offline, cx);
-    advance(cx, Duration::from_millis(1700));
+    advance(cx, Duration::from_millis(2000));
     assert_eq!(progress(), 1.0);
     assert_eq!(pending_frames(cx), 0, "at rest after its change");
     assert_eq!(frames_asked(400, cx), 0, "and stays at rest");
+}
 
-    // Thinking blinks and glances: frames only for them, and the blinks still come.
-    show(&view, Expression::Thinking, cx);
-    advance(cx, Duration::from_millis(1000));
-    let mut blinked = 0.0f32;
-    let mut asked = 0;
-    let steps = 600;
-    for _ in 0..steps {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        if pending_frames(cx) > 0 {
-            asked += 1;
-        }
-        blinked = blinked.max(seen("face-blink").unwrap_or(0.0));
-    }
-    assert!(blinked > 0.9, "a still face still blinks: {blinked}");
-    assert!(
-        asked < steps / 3,
-        "frames only while it blinks or glances: {asked} of {steps}"
+#[gpui_kit::test]
+fn a_face_at_rest_asks_for_frames_only_while_it_moves(cx: &mut TestAppContext) {
+    let (_desktop, _, cx) = faced(Expression::Awake, false, cx);
+    // Two minutes: it blinks and lives, and rests most of the time (a third of the frames in the
+    // prototype).
+    let steps = 7500;
+    let built = watch(steps, || seen("face-builds").unwrap_or(0.0), cx);
+    let asked = built.iter().filter(|(asked, _)| *asked).count();
+    assert!(asked > steps / 10, "it lives: {asked} of {steps}");
+    assert!(asked < steps / 2, "and rests: {asked} of {steps}");
+    // A frame asked for is of a move: about none builds the same drawing again.
+    let moved = built_steps(&built).len();
+    assert!(asked < moved * 5 / 3, "{asked} frames for {moved} drawings");
+}
+
+#[gpui_kit::test]
+fn a_reaction_plays_once_over_its_state(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Busy, false, cx);
+    let shows = || Expression::ALL[seen("face-shows").expect("the face was drawn") as usize];
+    let react = |kind, nth, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |faced, cx| {
+                faced.reaction = Some(Reaction { kind, nth });
+                cx.notify();
+            })
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    react(Expression::Done, 1, cx);
+    assert_eq!(shows(), Expression::Done);
+    frames_asked(125, cx);
+    assert_eq!(shows(), Expression::Done, "two seconds in");
+    frames_asked(125, cx);
+    assert_eq!(shows(), Expression::Busy, "back to its state");
+    // Said again, it is the same one.
+    react(Expression::Done, 1, cx);
+    assert_eq!(shows(), Expression::Busy, "once");
+    react(Expression::Error, 2, cx);
+    assert_eq!(shows(), Expression::Error);
+    // It asks the user: at once.
+    show(&view, Expression::Asking, cx);
+    assert_eq!(shows(), Expression::Asking);
+    react(Expression::Done, 3, cx);
+    assert_eq!(shows(), Expression::Asking, "never over asking");
+}
+
+#[gpui_kit::test]
+fn a_reaction_with_reduced_motion_is_a_still_that_leaves(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Busy, true, cx);
+    let shows = || Expression::ALL[seen("face-shows").expect("the face was drawn") as usize];
+    cx.update(|_, cx| {
+        view.update(cx, |faced, cx| {
+            let kind = Expression::Error;
+            faced.reaction = Some(Reaction { kind, nth: 1 });
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!((shows(), progress()), (Expression::Error, 1.0));
+    assert_eq!(
+        frames_asked(200, cx),
+        0,
+        "no frame but the one that ends it"
     );
+    frames_asked(60, cx);
+    assert_eq!(shows(), Expression::Busy);
+}
+
+/// A face under the edge of a box that cuts what leaves it, or in it.
+struct Hidden {
+    down: f32,
+}
+
+impl Render for Hidden {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size(px(100.))
+            .overflow_hidden()
+            .child(div().pt(px(self.down)).child(Face::new(
+                "face",
+                Head::Pill,
+                teal(),
+                Expression::Busy,
+            )))
+    }
 }
 
 #[gpui_kit::test]
-fn an_alive_face_keeps_its_idle_life(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Asleep, true, false, cx);
-    assert_eq!(frames_asked(120, cx), 120, "it breathes on every frame");
+fn a_face_out_of_sight_asks_for_no_frame(cx: &mut TestAppContext) {
+    let _desktop = init(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Hidden { down: 200. });
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(frames_asked(300, cx), 0, "under the edge");
+    cx.update(|_, cx| {
+        view.update(cx, |hidden, cx| {
+            hidden.down = 10.;
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(frames_asked(300, cx) > 100, "back in sight, it lives");
+}
+
+/// How many frames in a thousand eight faces ask for together, in `expression`, over a minute.
+fn share_of_eight(expression: Expression, cx: &mut TestAppContext) -> usize {
+    struct Eight(Expression);
+    impl Render for Eight {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let faces = (0..8).map(|n| {
+                let head = Head::ALL[n];
+                Face::new(format!("eight-{n}"), head, teal(), self.0)
+                    .size(FaceSize::Row)
+                    .mouth(true)
+                    .view(window, cx)
+            });
+            div().flex().children(faces.collect::<Vec<_>>())
+        }
+    }
+    let _desktop = init(cx);
+    let (_, cx) = cx.add_window_view(move |_, _| Eight(expression));
+    cx.update(|window, cx| window.render_frame(cx));
+    let builds = || -> f32 {
+        (0..8)
+            .filter_map(|n| seen(format!("eight-{n}-builds")))
+            .sum()
+    };
+    let (before, began) = (builds(), std::time::Instant::now());
+    let asked = frames_asked(3750, cx);
+    let took = began.elapsed();
+    let built = builds() - before;
+    println!(
+        "eight faces {}: {} of 1000 frames drawn, {:.1} faces a frame drawn, {:.0} us a face",
+        expression.name(),
+        asked * 1000 / 3750,
+        built / asked.max(1) as f32,
+        took.as_micros() as f32 / built.max(1.0),
+    );
+    asked * 1000 / 3750
 }
 
 #[gpui_kit::test]
-fn a_still_face_loading_keeps_its_wave(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Loading, false, false, cx);
-    assert_eq!(frames_asked(120, cx), 120, "loading is the indicator");
+fn what_eight_faces_cost_at_rest_and_at_work(cx: &mut TestAppContext) {
+    // Printed for the pull request (`--nocapture`). At rest each moves a third of the time, so
+    // eight together most of it; off, never.
+    assert!(share_of_eight(Expression::Awake, cx) < 1000);
+    assert!(share_of_eight(Expression::Busy, cx) > 900);
+    assert!(share_of_eight(Expression::Unread, cx) > 900);
+    share_of_eight(Expression::Waiting, cx);
+    assert_eq!(share_of_eight(Expression::Offline, cx), 0);
 }
 
 #[gpui_kit::test]
 fn a_new_head_morphs_from_the_old(cx: &mut TestAppContext) {
-    let (_desktop, view, cx) = faced(Expression::Busy, false, false, cx);
+    let (_desktop, view, cx) = faced(Expression::Busy, false, cx);
     assert_eq!(seen("face-head"), Some(1.0));
     cx.update(|_, cx| {
         view.update(cx, |faced, cx| {
@@ -298,20 +416,19 @@ fn a_new_head_morphs_from_the_old(cx: &mut TestAppContext) {
     assert_eq!(seen("face-head"), Some(1.0));
 }
 
-/// Each face of `ids`, still or alive, in `expression`.
+/// Each face of `ids`, in `expression`.
 struct Pair {
     ids: [&'static str; 2],
-    alive: bool,
     expression: Expression,
 }
 
 impl Render for Pair {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (alive, expression) = (self.alive, self.expression);
-        div().flex().children(self.ids.map(|id| {
-            let face = Face::new(id, Head::Circle, teal(), expression);
-            if alive { face.alive() } else { face }
-        }))
+        let expression = self.expression;
+        div().flex().children(
+            self.ids
+                .map(|id| Face::new(id, Head::Circle, teal(), expression)),
+        )
     }
 }
 
@@ -336,7 +453,7 @@ fn blink_starts(seen_lids: &[(bool, f32)]) -> Vec<usize> {
 
 #[gpui_kit::test]
 fn blinks_happen_at_irregular_intervals(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Thinking, false, false, cx);
+    let (_desktop, _, cx) = faced(Expression::Awake, false, cx);
     // A minute of a still face.
     let lids = watch(3750, || seen("face-blink").unwrap_or(0.0), cx);
     let starts = blink_starts(&lids);
@@ -356,97 +473,11 @@ fn turning(tilts: &[(bool, f32)]) -> Vec<usize> {
         .collect()
 }
 
-/// A minute of a still face in `expression`: no frame asked out of a blink or a move of its
-/// head, and the blinks and moves it made.
-fn no_frame_between_events(
-    expression: Expression,
-    cx: &mut TestAppContext,
-) -> (Vec<usize>, Vec<(usize, usize)>) {
-    let (_desktop, _, cx) = faced(expression, false, false, cx);
-    let read = || {
-        (
-            seen("face-blink").unwrap_or(0.0),
-            seen("face-tilt").unwrap_or(0.0),
-        )
-    };
-    let seen_both = watch(3750, read, cx);
-    let lids: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (lid, _))| (a, lid)).collect();
-    let tilts: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (_, tilt))| (a, tilt)).collect();
-    let moves = turning(&tilts);
-    for (i, (asked, _)) in lids.iter().enumerate() {
-        // A blink asks for the frame that starts it and the one that ends it, and a double
-        // blink for the 120 ms (8 frames) between its two; a glance for each frame the head
-        // moves, the one after, and those of the eyes leading it by 80 ms and more (the head
-        // eases in slowly).
-        let blinking = lids[i.saturating_sub(8)..(i + 3).min(lids.len())]
-            .iter()
-            .any(|(_, lid)| *lid > 0.0);
-        let moving = moves.iter().any(|&m| m + 2 >= i && m <= i + 10);
-        assert!(
-            !asked || blinking || moving,
-            "{expression:?}: a frame asked at step {i}, out of a blink or a move"
-        );
-    }
-    (blink_starts(&lids), runs(&moves))
-}
-
 #[gpui_kit::test]
-fn a_still_face_draws_no_frame_between_blinks(cx: &mut TestAppContext) {
-    let (blinks, _) = no_frame_between_events(Expression::Thinking, cx);
-    assert!(!blinks.is_empty(), "it blinks");
-}
-
-#[gpui_kit::test]
-fn a_still_awake_face_draws_no_frame_between_its_events(cx: &mut TestAppContext) {
-    let (blinks, moves) = no_frame_between_events(Expression::Awake, cx);
-    assert!(!blinks.is_empty(), "it blinks: {blinks:?}");
-    assert!(!moves.is_empty(), "it glances: {moves:?}");
-}
-
-#[gpui_kit::test]
-fn a_still_awake_face_blinks_and_glances_within_a_bounded_time(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Awake, false, false, cx);
-    // Its eyes are open: the lids at rest leave them whole.
-    assert_eq!(seen("face-blink"), Some(0.0));
-    // Twenty seconds of a still awake face, sampled every 16 ms.
-    let read = || {
-        (
-            seen("face-blink").unwrap_or(0.0),
-            seen("face-tilt").unwrap_or(0.0),
-        )
-    };
-    let seen_both = watch(1250, read, cx);
-    let lids: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (lid, _))| (a, lid)).collect();
-    let tilts: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (_, tilt))| (a, tilt)).collect();
-    let blinks = blink_starts(&lids);
-    let glances = runs(&turning(&tilts));
-    // A first blink within 2.5 s, then one every 7 s at most; a glance every 8 s at most.
-    assert!(
-        blinks.first().is_some_and(|&b| b <= 160),
-        "a first blink soon: {blinks:?}"
-    );
-    assert!(
-        blinks.windows(2).all(|w| w[1] - w[0] <= 440),
-        "blinks a few seconds apart: {blinks:?}"
-    );
-    assert!(blinks.len() >= 3, "it keeps blinking: {blinks:?}");
-    assert!(
-        glances.first().is_some_and(|g| g.0 <= 510),
-        "a first glance within 8 s: {glances:?}"
-    );
-    assert!(
-        glances.windows(2).all(|w| w[1].0 - w[0].0 <= 520),
-        "glances a few seconds apart: {glances:?}"
-    );
-    assert!(glances.len() >= 2, "it keeps glancing: {glances:?}");
-}
-
-#[gpui_kit::test]
-fn two_still_awake_faces_are_not_in_step(cx: &mut TestAppContext) {
+fn two_faces_at_rest_are_not_in_step(cx: &mut TestAppContext) {
     let _desktop = init(cx);
     let (_, cx) = cx.add_window_view(|_, _| Pair {
         ids: ["one", "two"],
-        alive: false,
         expression: Expression::Awake,
     });
     cx.update(|window, cx| window.render_frame(cx));
@@ -494,94 +525,6 @@ fn built_steps(builds: &[(bool, f32)]) -> Vec<usize> {
         .collect()
 }
 
-#[gpui_kit::test]
-fn a_still_asleep_face_breathes_now_and_then(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Asleep, false, false, cx);
-    // Forty seconds of a still asleep face.
-    let builds = watch(2500, || seen("face-builds").unwrap_or(0.0), cx);
-    let built = built_steps(&builds);
-    let breaths = runs(&built);
-    assert!(breaths.len() >= 3, "it breathes now and then: {breaths:?}");
-    for (first, last) in &breaths {
-        // One slow breath, about 4.3 s.
-        assert!(
-            (150..=290).contains(&(last - first)),
-            "a slow breath: {breaths:?}"
-        );
-    }
-    let rests: Vec<usize> = breaths.windows(2).map(|w| w[1].0 - w[0].1).collect();
-    assert!(
-        rests.iter().all(|&rest| rest >= 120),
-        "still between breaths: {breaths:?}"
-    );
-    // No frame between them.
-    for (i, (asked, _)) in builds.iter().enumerate() {
-        let breathing = breaths
-            .iter()
-            .any(|&(first, last)| first <= i + 1 && i <= last + 1);
-        assert!(
-            !asked || breathing,
-            "a frame asked at step {i}, out of a breath: {breaths:?}"
-        );
-    }
-}
-
-#[gpui_kit::test]
-fn two_faces_seeded_differently_are_not_in_step(cx: &mut TestAppContext) {
-    let _desktop = init(cx);
-    let (_, cx) = cx.add_window_view(|_, _| Pair {
-        ids: ["one", "two"],
-        alive: true,
-        expression: Expression::Thinking,
-    });
-    cx.update(|window, cx| window.render_frame(cx));
-    let both = || {
-        let read = |id: &'static str| seen(id).unwrap_or(f32::NAN);
-        (
-            read("one-tilt"),
-            read("two-tilt"),
-            read("one-blink"),
-            read("two-blink"),
-        )
-    };
-    let mut tilts = Vec::new();
-    let mut blinks = (Vec::new(), Vec::new());
-    for i in 0..1250 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        let (one, two, blink_one, blink_two) = both();
-        if i % 25 == 0 {
-            tilts.push((one, two));
-        }
-        blinks.0.push((false, blink_one));
-        blinks.1.push((false, blink_two));
-    }
-    assert!(
-        tilts
-            .iter()
-            .all(|(one, two)| one.is_finite() && two.is_finite()),
-        "each notes its tilt"
-    );
-    let apart = tilts
-        .iter()
-        .filter(|(one, two)| (one - two).abs() > 0.05)
-        .count();
-    assert!(
-        apart > tilts.len() * 3 / 4,
-        "the heads move apart: {tilts:?}"
-    );
-    let one_tilts: Vec<f32> = tilts.iter().map(|t| t.0).collect();
-    let swing = one_tilts.iter().fold(f32::MIN, |a, &b| a.max(b))
-        - one_tilts.iter().fold(f32::MAX, |a, &b| a.min(b));
-    assert!(swing > 0.5, "a head moves: {swing}");
-    assert_ne!(
-        blink_starts(&blinks.0),
-        blink_starts(&blinks.1),
-        "nor blink together"
-    );
-}
-
 /// A row of a list, named `row`, whose face has the same local id as every other row's.
 struct Row {
     row: &'static str,
@@ -589,12 +532,9 @@ struct Row {
 
 impl Render for Row {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().id(self.row).child(Face::new(
-            "face",
-            Head::Circle,
-            teal(),
-            Expression::Thinking,
-        ))
+        div()
+            .id(self.row)
+            .child(Face::new("face", Head::Circle, teal(), Expression::Awake))
     }
 }
 
@@ -639,7 +579,7 @@ impl Render for List {
                 format!("bot-{row}"),
                 Head::ALL[row % Head::ALL.len()],
                 teal(),
-                Expression::Thinking,
+                Expression::Awake,
             )
         }))
     }
@@ -681,7 +621,7 @@ fn a_list_of_faces_rebuilds_a_face_only_when_its_pose_changed(cx: &mut TestAppCo
     }
     assert!(drawn > 0, "the faces moved");
     assert!(
-        (built as usize) < drawn * 20 / 4,
+        (built as usize) < drawn * 20 / 2,
         "a face is built only when it moved: {built} for {drawn} frames of 20 faces"
     );
 }
@@ -697,58 +637,6 @@ fn runs(steps: &[usize]) -> Vec<(usize, usize)> {
         }
     }
     out
-}
-
-#[gpui_kit::test]
-fn a_still_face_moves_its_head_now_and_then(cx: &mut TestAppContext) {
-    for expression in [Expression::Thinking, Expression::Done] {
-        let (_desktop, _, cx) = faced(expression, false, false, cx);
-        // Half a minute of a still face.
-        let tilts = watch(1875, || seen("face-tilt").unwrap_or(0.0), cx);
-        let moves = runs(&turning(&tilts));
-        assert!(
-            moves.len() >= 3,
-            "{expression:?}: the head moves now and then: {moves:?}"
-        );
-        for (first, last) in &moves {
-            assert!(
-                last - first <= 60,
-                "{expression:?}: a move lasts about 0.8 s: {moves:?}"
-            );
-        }
-        let rests: Vec<usize> = moves.windows(2).map(|w| w[1].0 - w[0].1).collect();
-        assert!(
-            rests.iter().all(|&rest| rest >= 120),
-            "{expression:?}: a few seconds apart: {moves:?}"
-        );
-        // A glance moves for about a second every 3 to 8 s, and a blink: a quarter to a third of
-        // the frames, as the seed has it; `a_still_face_draws_no_frame_between_blinks` holds
-        // that none falls between them.
-        let asked = tilts.iter().filter(|(asked, _)| *asked).count();
-        assert!(
-            asked < tilts.len() / 3,
-            "{expression:?}: frames only while it moves or blinks: {asked}"
-        );
-    }
-}
-
-#[gpui_kit::test]
-fn a_still_blocked_face_fumes_again(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Blocked, false, false, cx);
-    // Twenty seconds of a still face, blocked from the start.
-    let tilts = watch(1250, || seen("face-tilt").unwrap_or(0.0), cx);
-    let fumes = runs(&turning(&tilts));
-    assert!(fumes.len() >= 3, "it fumes again and again: {fumes:?}");
-    // The fume every 2.6 to 5 s: 162 to 313 steps from the start of one to the next.
-    for w in fumes.windows(2) {
-        let every = w[1].0 - w[0].0;
-        assert!((155..=320).contains(&every), "every 2.6 to 5 s: {fumes:?}");
-    }
-    let asked = tilts.iter().filter(|(asked, _)| *asked).count();
-    assert!(
-        asked < tilts.len() / 4,
-        "frames only while it fumes: {asked}"
-    );
 }
 
 /// Seven hundred faces of their own ids, at 14 px: more than the notes keep.

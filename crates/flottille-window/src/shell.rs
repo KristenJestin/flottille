@@ -5052,20 +5052,26 @@ impl Shell {
                 let its = |bot: &&mut crate::model::Bot| {
                     bot.id == face.bot
                         && bot.machine == face.machine
-                        && bot.expression.as_deref() != Some(face.expression.as_str())
+                        && (bot.expression.as_deref(), bot.unread_since)
+                            != (Some(face.expression.as_str()), face.unread_since)
+                };
+                let set = |bot: &mut crate::model::Bot| {
+                    bot.expression = Some(face.expression.clone());
+                    bot.unread_since = face.unread_since;
                 };
                 // In the last read too, which the next news of the machines shows again: it would
                 // else put back the face of before, for a page opened then to show (#2317).
                 if let Some(bot) = (self.read.as_mut()).and_then(|r| r.bots.iter_mut().find(its)) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                 }
                 if let Some(bot) = self.snapshot.bots.iter_mut().find(its) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                     self.sync_bots(window, cx);
                     // The bell's groups draw their bots' faces.
                     self.ring(cx);
                 }
             }
+            Update::BotReaction(reaction) => crate::bots::say_reaction(reaction, cx),
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));

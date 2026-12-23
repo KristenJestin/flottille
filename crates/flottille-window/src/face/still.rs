@@ -1,6 +1,6 @@
 //! [`Still`]: a face's resting frame for another program (`flottille bot face`, #2060), an SVG or a
 //! PNG. It is the frame the window draws with reduced motion, built by the same [`Life`] and
-//! painted as [`super::paint`] paints it (the head, the shimmer, the eyes, the glints, the mouth,
+//! painted as [`super::paint`] paints it (the head, the eyes, the glints, the mouth,
 //! filled even-odd as GPUI fills a path): no second drawing of the face.
 
 use std::fmt::Write as _;
@@ -15,13 +15,15 @@ pub struct Still {
     /// The side it is drawn at, in pixels.
     pub side: u32,
     pub head: Vec<P>,
+    /// What is cut out of the head: the eyes and the mouth of a face that lets what is behind it
+    /// show (`Drawing::ground`).
+    cut: Vec<Vec<P>>,
     pub eyes: [Vec<P>; 2],
     /// Each glint, and the share of its white shown.
     pub glints: Vec<(Vec<P>, f64)>,
-    /// The loading's shimmer, which a still face has not: kept as the window paints it.
-    pub shimmer: Vec<(Vec<P>, f64)>,
     /// Empty without a mouth.
     pub mouth: Vec<P>,
+    mouth_ink: [u8; 3],
     mouth_alpha: f64,
     rgb: [u8; 3],
     alpha: f64,
@@ -41,26 +43,25 @@ impl Still {
         let size = FaceSize::of_side(side as f32);
         let mut life = Life::new(seed_of("still"), expression, head, rgb, size);
         life.set_mouth(mouth, 0.0, true);
-        let sketch = life.sketch(0.0, true, false);
+        let sketch = life.sketch(0.0, true);
         let d = life.build(&sketch);
         let placed = |points: &[P]| points.iter().map(|&p| d.place(p)).collect::<Vec<_>>();
+        let (mouth_ink, mouth_alpha) = d.mouth_ink();
         Self {
             side,
             head: placed(&d.head),
+            cut: d.ground()[1..].iter().map(|cut| placed(cut)).collect(),
             eyes: [placed(&d.eyes[0]), placed(&d.eyes[1])],
             glints: d
                 .glints
                 .iter()
                 .map(|(points, share, _)| (placed(points), *share))
                 .collect(),
-            shimmer: d
-                .shimmer
-                .iter()
-                .map(|(points, share)| (placed(points), *share))
-                .collect(),
             mouth: placed(&d.mouth),
-            mouth_alpha: d.mouth_alpha,
-            rgb: rgb.map(|v| v.round() as u8),
+            mouth_ink: mouth_ink.map(|v| v.round() as u8),
+            mouth_alpha,
+            // The head's as it is drawn: greyed while it is off.
+            rgb: d.rgb.map(|v| v.round() as u8),
             alpha: d.alpha,
         }
     }
@@ -128,24 +129,17 @@ impl Still {
         if self.alpha > 0.0 {
             let ink = EYE_INK.map(|v| v as u8);
             let white = [255; 3];
-            path(&mut out, "head", &self.head, self.rgb, self.alpha);
-            for (i, (slice, share)) in self.shimmer.iter().enumerate() {
-                path(
-                    &mut out,
-                    &format!("shimmer-{i}"),
-                    slice,
-                    white,
-                    share * self.alpha,
-                );
-            }
+            let mut head = vec![&self.head];
+            head.extend(&self.cut);
+            path(&mut out, "head", &head, self.rgb, self.alpha);
             for (i, eye) in self.eyes.iter().enumerate() {
-                path(&mut out, &format!("eye-{i}"), eye, ink, self.alpha);
+                path(&mut out, &format!("eye-{i}"), &[eye], ink, self.alpha);
             }
             for (i, (glint, share)) in self.glints.iter().enumerate() {
                 path(
                     &mut out,
                     &format!("glint-{i}"),
-                    glint,
+                    &[glint],
                     white,
                     share * self.alpha,
                 );
@@ -154,8 +148,8 @@ impl Still {
                 path(
                     &mut out,
                     "mouth",
-                    &self.mouth,
-                    ink,
+                    &[&self.mouth],
+                    self.mouth_ink,
                     self.mouth_alpha * self.alpha,
                 );
             }
@@ -179,15 +173,21 @@ impl Still {
 }
 
 /// A filled outline: `<path id d fill fill-opacity/>`, its points to a ten-thousandth of a unit.
-fn path(out: &mut String, id: &str, points: &[P], rgb: [u8; 3], opacity: f64) {
-    if points.len() < 3 {
+fn path(out: &mut String, id: &str, outlines: &[&Vec<P>], rgb: [u8; 3], opacity: f64) {
+    if outlines[0].len() < 3 {
         return;
     }
     let [r, g, b] = rgb;
     write!(out, "<path id=\"{id}\" d=\"").unwrap();
-    for (i, [x, y]) in points.iter().enumerate() {
-        let command = if i == 0 { "M" } else { " L" };
-        write!(out, "{command}{x:.4} {y:.4}").unwrap();
+    for (n, points) in outlines.iter().enumerate() {
+        for (i, [x, y]) in points.iter().enumerate() {
+            let command = match (n, i) {
+                (0, 0) => "M",
+                (_, 0) => " Z M",
+                _ => " L",
+            };
+            write!(out, "{command}{x:.4} {y:.4}").unwrap();
+        }
     }
     writeln!(
         out,
@@ -221,7 +221,7 @@ mod tests {
     fn the_svg_draws_the_frame_the_window_draws_with_reduced_motion() {
         for (head, expression, side, mouth) in [
             (Head::Dome, Expression::Awake, 22, false),
-            (Head::Cloud, Expression::Thinking, 128, true),
+            (Head::Cloud, Expression::Waiting, 128, true),
             (Head::Bean, Expression::Asking, 40, true),
             (Head::Eared, Expression::Offline, 16, false),
         ] {
@@ -229,7 +229,7 @@ mod tests {
             // As `Face`'s render does it with reduced motion: a still sketch, built.
             let mut life = Life::new(7, expression, head, rgb, FaceSize::of_side(side as f32));
             life.set_mouth(mouth, 0.0, true);
-            let sketch = life.sketch(0.0, true, false);
+            let sketch = life.sketch(0.0, true);
             let window = life.build(&sketch);
             let svg = Still::new(head, [57, 197, 187], expression, side, mouth).svg();
 
@@ -243,7 +243,11 @@ mod tests {
                 outlines.push(("mouth".into(), &window.mouth));
             }
             for (id, drawn) in outlines {
-                let ours = points_of(&svg, &id);
+                let mut ours = points_of(&svg, &id);
+                if id == "head" {
+                    // Then what is cut out of it.
+                    ours.truncate(drawn.len());
+                }
                 assert_eq!(ours.len(), drawn.len(), "{head:?} {expression:?}: {id}");
                 for (a, p) in ours.iter().zip(drawn) {
                     let b = window.place(*p);
@@ -259,6 +263,23 @@ mod tests {
                 "{head:?} {expression:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_offline_still_is_grey_and_dim_with_its_features_cut_out_of_it() {
+        let off = Still::named("dome", "teal", "offline", 40, true).unwrap();
+        let [r, g, b] = off.rgb.map(i32::from);
+        assert!((r - g).abs() < 20 && (g - b).abs() < 20, "{:?}", off.rgb);
+        assert_eq!(off.cut.len(), 3, "the eyes and the mouth");
+        let svg = off.svg();
+        let head = svg
+            .lines()
+            .find(|line| line.contains("id=\"head\""))
+            .unwrap();
+        assert_eq!(head.matches('M').count(), 4, "{head}");
+        assert!(head.contains("fill-opacity=\"0.5000\""), "{head}");
+        let awake = Still::named("dome", "teal", "awake", 40, true).unwrap();
+        assert!(awake.cut.is_empty());
     }
 
     #[test]
