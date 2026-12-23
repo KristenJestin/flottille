@@ -1308,6 +1308,8 @@ fn a_failed_batch_is_tried_again_at_the_next_batch() {
 fn the_notes_of_a_turn_a_daemon_stop_cut_are_filed_at_its_next_start() {
     let user = user(json!({"turns": [
         drops(1),
+        // The resume quotes the words of the turn that was cut: it is answered before them.
+        {"when": "your last turn was cut", "do": [{"say": "ok"}]},
         {"when": "NOTE-THEN-HOLD", "do": [note("Half done"), {"hold": "never"}]}
     ]}));
     project(&user, "app");
@@ -1678,4 +1680,233 @@ fn a_note_and_a_recall_say_their_note_and_count_beside_their_text() {
         json!({"read": 1}),
         "{served:?}"
     );
+}
+
+/// What became of the note `id`, as `memory.show` answers it.
+fn note_of(user: &User, id: &str) -> Value {
+    show(user, id)["note"].clone()
+}
+
+/// A call of the agent's `memory show`.
+fn shows(id: &str) -> Value {
+    json!({"mcp": {"tool": "memory", "arguments": {"action": "show", "id": id}}})
+}
+
+#[test]
+fn a_note_says_what_became_of_it() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [
+            writes(json!({"action": "write", "type": "lesson",
+                "title": "The upload tests fail unless the fake storage server is built first",
+                "notes": ["N-1"]})),
+            writes(json!({"action": "drop", "notes": ["N-2"],
+                "why": "a plan, not a why; the key is ghp_0123456789abcdefghijklmnopqrstuvwxyz"}))]},
+        {"when": "NOTE-ONE", "do": [note("Upload tests need fake-storage"),
+            note("Next I will write the tests"), {"hold": "go"}, {"say": "ok"}]},
+        // Its process reads its script once: the second turn is here too.
+        {"when": "NOTE-TWO", "do": [note("Seen again with the release build"),
+            shows("N-1"), shows("N-2"), shows("N-3"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "NOTE-ONE"}),
+        )
+        .unwrap();
+    let session = answer["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("both notes", || {
+        events_named(&user, "memory.noted").len() == 2
+    });
+    // Told how to ask, and waiting while the turn runs.
+    assert!(
+        answered(&user, "show N-1 says what became of it"),
+        "{:?}",
+        answers(&user)
+    );
+    let waits = note_of(&user, "N-1");
+    assert_eq!(waits["state"], "waiting", "{waits}");
+    assert_eq!(waits["why"], "its turn is not over", "{waits}");
+
+    std::fs::write(user.path("fake/go"), "").unwrap();
+    let entry = entries_once(&user, "lesson", 1)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    no_note_waiting(&user);
+    eventually("the turn over", || state(&user, &session) == "idle");
+    let filed = note_of(&user, "N-1");
+    assert_eq!(filed["state"], "filed", "{filed}");
+    assert_eq!(filed["entry"], entry.as_str(), "{filed}");
+    let dropped = note_of(&user, "N-2");
+    assert_eq!(dropped["state"], "dropped", "{dropped}");
+    let why = dropped["why"].as_str().unwrap();
+    assert!(why.starts_with("a plan, not a why"), "{dropped}");
+    assert!(!why.contains("ghp_0123456789"), "masked: {dropped}");
+
+    // The agent asks, and its next call tells it once what was dropped. The writer, a process
+    // of its own, is told the entry's id.
+    user.fake_script(json!({"turns": [
+        {"when": "N-3 ·", "do": [writes(json!({"action": "write", "type": "lesson",
+            "update": entry, "notes": ["N-3"],
+            "title": "The upload tests fail unless the fake storage server is built first",
+            "body": "Seen again with the release build."}))]}
+    ]}));
+    let before = answers(&user).len();
+    send(&user, &session, "NOTE-TWO");
+    eventually("the third note merged", || {
+        events_named(&user, "memory.filed").len() == 3
+    });
+    let told: Vec<String> = answers(&user).split_off(before);
+    assert!(
+        told[0].contains("noted (N-3)") && told[0].contains("N-2 was dropped"),
+        "{told:?}"
+    );
+    assert!(
+        told[1].contains(&format!("N-1 was filed as {entry}"))
+            && !told[1].contains("N-2 was dropped"),
+        "said once: {told:?}"
+    );
+    assert!(
+        told[2].contains("N-2 was dropped: a plan, not a why"),
+        "{told:?}"
+    );
+    assert!(
+        told[3].contains("N-3 waits: its turn is not over"),
+        "{told:?}"
+    );
+    let merged = note_of(&user, "N-3");
+    assert_eq!(merged["state"], "updated", "{merged}");
+    assert_eq!(merged["entry"], entry.as_str(), "{merged}");
+
+    // The command line says the same, and lists what ended after what waits.
+    let output = user.run(&["memory", "show", "N-3"]);
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        said.contains(&format!("N-3 was merged into {entry}")),
+        "{output:?}"
+    );
+    let output = user.run(&["memory", "notes"]);
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        said.contains("No note waiting.") && said.contains("N-2 was dropped"),
+        "{output:?}"
+    );
+    assert!(user.call("memory.show", json!({"id": "N-99"})).is_err());
+}
+
+#[test]
+fn a_note_of_another_project_is_unknown_to_a_session() {
+    let user = user(json!({"turns": [
+        drops(1),
+        {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]},
+        {"when": "ASK", "do": [shows("N-1"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    project(&user, "web");
+    root(&user, "app", "NOTE");
+    no_note_waiting(&user);
+    root(&user, "web", "ASK");
+    assert!(
+        answered(&user, "there is no note N-1 in this project"),
+        "{:?}",
+        answers(&user)
+    );
+    // Another session of its project reads it, as it reads the project's entries.
+    root(&user, "app", "ASK");
+    assert!(
+        answered(&user, "N-1 was dropped: a test's note"),
+        "{:?}",
+        answers(&user)
+    );
+}
+
+#[test]
+fn a_note_whose_writing_fails_holds_no_other() {
+    let user = user(json!({"turns": [
+        {"when": "N-1 ·", "do": [], "error": "the model is overloaded"},
+        drops(2), drops(3), drops(4),
+        {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let id = root(&user, "app", "NOTE");
+    eventually("the failure", || {
+        events_named(&user, "memory.writer_waiting").len() == 1
+    });
+    for n in 2..=4 {
+        send(&user, &id, "NOTE");
+        eventually("the note after it dropped", || {
+            events_named(&user, "memory.filed").len() == n - 1 && state(&user, &id) == "idle"
+        });
+    }
+    let left = waiting(&user);
+    assert_eq!(left["notes"].as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left["notes"][0]["id"], "N-1", "{left}");
+    assert!(
+        left["projects"]["app"]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("overloaded")),
+        "{left}"
+    );
+    let waits = note_of(&user, "N-1");
+    assert_eq!(waits["state"], "waiting", "{waits}");
+    assert!(
+        waits["why"].as_str().unwrap().contains("overloaded"),
+        "{waits}"
+    );
+    // Tried three times, at the batches after it, then no more by itself.
+    let tries = |user: &User| {
+        writer_prompts(user)
+            .iter()
+            .filter(|prompt| prompt.contains("N-1 ·"))
+            .count()
+    };
+    assert_eq!(tries(&user), 3);
+    user.call("memory.file_now", json!({})).unwrap();
+    eventually("tried again by the user", || tries(&user) == 4);
+}
+
+#[test]
+fn a_note_whose_writing_failed_is_tried_again_later() {
+    let user = user_with(
+        json!({"turns": [
+            {"when": "N-1 ·", "times": 1, "do": [], "error": "the model is overloaded"},
+            drops(1),
+            {"when": "NOTE", "do": [note("a note"), {"say": "ok"}]}
+        ]}),
+        "FLOTTILLE_MEMORY_WRITER_SWEEP_MS",
+        "100",
+    );
+    project(&user, "app");
+    root(&user, "app", "NOTE");
+    // No other turn, no other batch: the time alone.
+    no_note_waiting(&user);
+    assert_eq!(events_named(&user, "memory.writer_waiting").len(), 1);
+    assert_eq!(writer_prompts(&user).len(), 2);
+}
+
+#[test]
+fn a_turn_end_missed_by_the_writer_is_caught_up() {
+    let user = user_with(
+        json!({"turns": [drops(1), {"when": "HELLO", "do": [{"say": "hello"}]}]}),
+        "FLOTTILLE_MEMORY_WRITER_SWEEP_MS",
+        "100",
+    );
+    project(&user, "app");
+    let id = root(&user, "app", "HELLO");
+    // A note of the turn that ended, as one whose end the writer never saw leaves it.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+        .execute(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text) \
+             VALUES ('app', ?1, ?2, 1000, 'a note')",
+            [&id, &json!({"agent": id, "session": id}).to_string()],
+        )
+        .unwrap();
+    // The daemon that runs files it.
+    eventually("the note filed", || {
+        events_named(&user, "memory.filed").len() == 1
+    });
+    assert_eq!(note_of(&user, "N-1")["state"], "dropped");
 }

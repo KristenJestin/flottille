@@ -1163,7 +1163,7 @@ pub async fn read(daemon: Arc<Daemon>, method: &str, asked: Value) -> Result<Val
                 stale::mark_all(&daemon, entries).await;
             }
         }
-        "memory.show" => {
+        "memory.show" if answer.get("entry").is_some() => {
             stale::mark_all(&daemon, std::slice::from_mut(&mut answer["entry"])).await;
         }
         _ => {}
@@ -1268,6 +1268,18 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
         }
         "memory.show" => {
             let asked: Show = serde_json::from_value(asked)?;
+            if asked.id.starts_with("N-") {
+                let note = crate::memory_writer::became(daemon, &asked.id)?.ok_or_else(|| {
+                    Failure::new(
+                        "not-found",
+                        format!(
+                            "no note {}, or it ended too long ago for its end to be kept",
+                            asked.id
+                        ),
+                    )
+                })?;
+                return Ok(json!({"note": note}));
+            }
             // An id the user moved to the other scope leads to the entry it is now.
             let (entry, moved) = daemon.read(|store| {
                 if let Some(entry) = store.memory_entry(&asked.id)? {
