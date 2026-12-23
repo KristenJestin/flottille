@@ -402,8 +402,10 @@ meanwhile (`docs/tools.md`, "An outside service's incident").
 
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
 `session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
-the session ends or fails. The delivery names the session, says
-why and holds its last message, masked and cut, after its reports, whole, and the questions to the pilot that still wait
+the session ends or fails, and by a delivery of the same kind, urgent, at each report it makes, as
+it makes it: a session may go on working long after. The end of that turn does not say the report
+again. The delivery names the session, says
+why and holds its last message, masked and cut, after the reports told nobody yet, whole, and the questions to the pilot that still wait
 and no wake said yet (a turn that ended without a wake loses none), whole, and the requests that wait for the user and no wake said yet (a call
 held, a connection asked, a vault entry asked for), its own and those its children forwarded to
 the user or asked them for, each with its number, what it asks and who asked: the pilot is
@@ -468,10 +470,11 @@ and its latest messages word for word (`docs/agents.md`, "A death", "Replacement
 from its last checkpoint and the user's most recent messages within their budget, unseen
 (`docs/bots.md`, "Its compaction").
 
-A restart resumes the sessions as they were: one at rest gets no prompt, and nothing already
-delivered is delivered again, a first message given again to a compaction's new session
+A restart resumes the sessions as they were: one at rest gets no prompt, and nothing a
+turn that ended held is delivered again, a first message given again to a compaction's new session
 included. A delivery is marked taken before its prompt is sent: one a turn that ran had taken is
-in the session's history, taken as sent, and its agent is told its turn was cut; one taken by a
+taken as sent, and its agent is told its turn was cut and given again, said to be, what it held
+(`docs/agents.md`, "A death": what it plainly acted on is only quoted); one taken by a
 prompt that never started goes back to the queue, and, as every message still queued, is
 delivered once.
 

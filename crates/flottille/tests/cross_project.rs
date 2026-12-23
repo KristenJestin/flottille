@@ -295,7 +295,8 @@ fn the_session_started_in_another_project_wakes_its_pilot_when_it_reports() {
     eventually("the pilot woken", || {
         !delivered(&user, &lead, "session-turn-ended").is_empty()
     });
-    let woken = delivered(&user, &lead, "session-turn-ended").remove(0);
+    // The first: its report, before the end of its turn.
+    let woken = delivered(&user, &lead, "session-turn-ended").pop().unwrap();
     assert!(woken.contains("it reported"), "{woken}");
     assert!(woken.contains(&session), "{woken}");
 }

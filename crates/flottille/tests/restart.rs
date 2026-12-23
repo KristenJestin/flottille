@@ -1,6 +1,6 @@
 //! The scenarios of a daemon restart (`docs/design.md` §5.5): the sessions are resumed as they
-//! were, a session at rest gets no prompt and a message already delivered is never delivered
-//! again, while one still queued is delivered once. The agents and the compactor are fake ACP
+//! were, a session at rest gets no prompt, a message still queued is delivered once, and what a turn
+//! the restart cut held is given again, said to be. The agents and the compactor are fake ACP
 //! agents (`crates/flottille-fake-agent`) recording every prompt, in throwaway repositories and
 //! temporary XDG folders.
 
@@ -246,7 +246,7 @@ fn a_root_at_rest_gets_no_prompt_after_a_restart() {
 }
 
 #[test]
-fn a_delivery_already_given_is_not_given_again_after_a_restart() {
+fn a_message_whose_turn_a_restart_cut_is_given_again_said_to_be() {
     let user = user();
     let (agent, _) = root(&user, "hello");
     user.call(
@@ -269,7 +269,14 @@ fn a_delivery_already_given_is_not_given_again_after_a_restart() {
     let given = since(&user, before);
     assert_eq!(given.len(), 1, "{given:#?}");
     assert!(given[0].contains("your last turn was cut"), "{given:#?}");
-    assert!(!given[0].contains("Hold on HANG"), "{given:#?}");
+    assert!(
+        given[0].contains("is given again") && given[0].contains("Hold on HANG"),
+        "{given:#?}"
+    );
+    assert!(
+        !given[0].contains("[flottille:user]\nHold on HANG"),
+        "{given:#?}"
+    );
 }
 
 #[test]
@@ -306,10 +313,6 @@ fn a_message_queued_and_not_yet_delivered_is_delivered_once_after_a_restart() {
         .filter(|p| p.contains("Mind the footer."))
         .count();
     assert_eq!(footer, 1, "{given:#?}");
-    assert!(
-        given.iter().all(|p| !p.contains("Hold on HANG")),
-        "{given:#?}"
-    );
 }
 
 #[test]
@@ -370,7 +373,7 @@ fn the_pilot_is_not_woken_by_a_restart() {
     let user = user();
     let (lead, mcp) = root(&user, "hello");
     let session = launched(&user, &mcp, "led");
-    eventually("the report's wake", || wakes(&user, &lead) == 1);
+    eventually("the report's wake", || wakes(&user, &lead) == 2);
     compact(&user, &session);
     at_rest(&user);
     let woken = wakes(&user, &lead);

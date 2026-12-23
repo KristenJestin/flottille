@@ -780,7 +780,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "Started a session led by you, {}, on {runs}, in {place}. It is a real session, not your child: \
              the user sees it under you and may talk to it, and the agent_* tools do not reach \
              it. It asks you its questions: a delivery [flottille:session-turn-ended] wakes you \
-             at each end of its turns, with its last message. Answer with session_send, \
+             at each end of its turns, with its last message, and at once when it reports. \
+             Answer with session_send, \
              relay to the user with ask, or do nothing; forge unsubscribe with its session stops \
              the wakes.{leave}",
             named(&child)
@@ -2483,6 +2484,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         })
         .map_err(failed)?;
     if !parented {
+        crate::subscriptions::reported(daemon, caller);
         let mut went = report_went(daemon, caller);
         if waits_for.is_some() {
             went.push_str(
@@ -2527,7 +2529,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
 }
 
 /// What a root is answered of where its report went: to the agent that leads it and still follows
-/// it, of this machine or of another, linked or not (its wake waits for that machine), a bot by
+/// it, of this machine or of another, linked or not (it waits for that machine), a bot by
 /// its name; to the user otherwise.
 fn report_went(daemon: &Daemon, caller: &Agent) -> String {
     let followed = match crate::across::remote_led(daemon, caller) {
@@ -2548,7 +2550,7 @@ fn report_went(daemon: &Daemon, caller: &Agent) -> String {
         }
         None => "your pilot".to_owned(),
     };
-    format!("Your report went to {whom}, whole: it is read once this turn ends.")
+    format!("Your report went to {whom}, whole.")
 }
 
 /// `ask`'s arguments: one question with its options, or up to four (`docs/tools.md`, "ask").

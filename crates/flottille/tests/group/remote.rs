@@ -115,6 +115,8 @@ mod remote_sessions;
 mod remote_settings;
 #[path = "../remote_stand_in_deliveries.rs"]
 mod remote_stand_in_deliveries;
+#[path = "../remote_told_again.rs"]
+mod remote_told_again;
 #[path = "../remote_tree_mode.rs"]
 mod remote_tree_mode;
 #[path = "../remote_tunnels.rs"]

@@ -460,7 +460,7 @@ fn answer_to_caller(
              of {machine}, not your child: the user sees it there and may talk to it, and the \
              agent_* tools do not reach it. It asks you its questions: a delivery \
              [flottille:session-turn-ended] wakes you at each end of its turns, with its last \
-             message, kept while this machine is off. Answer with session_send, relay to the user \
+             message, and at once when it reports, kept while this machine is off. Answer with session_send, relay to the user \
              with ask, or do nothing; session_read reads it, and forge unsubscribe with its \
              session stops the wakes. {back}"
         ),

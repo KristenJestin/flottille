@@ -268,7 +268,7 @@ fn turn_ends_that_neither_report_nor_ask_do_not_wake_the_bot() {
 }
 
 #[test]
-fn its_report_wakes_the_bot_once_with_the_report() {
+fn its_report_wakes_the_bot_with_the_report_then_the_end_of_its_turn_without_it() {
     let user = user();
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [reports("Login fixed in a1b2c3."), {"say": "Reported."}]}
@@ -278,12 +278,13 @@ fn its_report_wakes_the_bot_once_with_the_report() {
 
     let (session, _) = led(&user, &mcp, "Fix the login.");
 
-    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    eventually("the turn's wakes", || wakes(&user, &bot).len() == 2);
     settle();
     let woken = wakes(&user, &bot);
-    assert_eq!(woken.len(), 1, "{woken:?}");
-    assert!(woken[0].contains("it reported"), "{}", woken[0]);
-    assert!(woken[0].contains("\"Login\""), "{}", woken[0]);
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    assert!(woken[1].contains("it reported"), "{}", woken[1]);
+    assert!(woken[1].contains("\"Login\""), "{}", woken[1]);
+    assert!(!woken[0].contains("it reported"), "{}", woken[0]);
     // The session stays open after its report, as any led one.
     assert!(!["ended", "failed"].contains(&shown(&user, &session)["state"].as_str().unwrap()));
 }
@@ -315,13 +316,13 @@ fn a_led_session_s_report_reaches_its_bot_with_its_text() {
 
     let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
 
-    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
-    let woken = wakes(&user, &bot).remove(0);
+    eventually("the turn's wakes", || wakes(&user, &bot).len() == 2);
+    let woken = wakes(&user, &bot);
     assert!(
-        woken.contains(&format!("Its report:\n\n{report}")),
-        "{woken}"
+        woken[1].contains(&format!("Its report:\n\n{report}")),
+        "{woken:?}"
     );
-    assert!(woken.contains("Reported."), "{woken}");
+    assert!(woken[0].contains("Reported."), "{woken:?}");
     // The session is told who got it.
     let answered = session_mcp.call("report", json!({"text": "The tests are green."}));
     assert!(
@@ -332,7 +333,7 @@ fn a_led_session_s_report_reaches_its_bot_with_its_text() {
 }
 
 #[test]
-fn a_report_of_a_turn_cut_to_take_a_message_wakes_the_bot_once_with_no_reminder() {
+fn a_report_of_a_turn_cut_to_take_a_message_is_told_once_with_no_reminder() {
     let user = user();
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [reports("The login is fixed."), {"hold": "never"}]},
@@ -365,8 +366,9 @@ fn a_report_of_a_turn_cut_to_take_a_message_wakes_the_bot_once_with_no_reminder(
 
     assert!(delivered(&user, &session, "reminder").is_empty());
     let woken = wakes(&user, &bot);
-    assert_eq!(woken.len(), 1, "{woken:?}");
-    assert!(woken[0].contains("The login is fixed."), "{woken:?}");
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    assert!(woken[1].contains("The login is fixed."), "{woken:?}");
+    assert!(!woken[0].contains("The login is fixed."), "{woken:?}");
 }
 
 #[test]
@@ -388,8 +390,8 @@ fn a_secret_of_the_project_is_masked_in_the_report_of_a_wake() {
 
     led(&user, &mcp, "Fix the login.");
 
-    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
-    let woken = wakes(&user, &bot).remove(0);
+    eventually("the turn's wakes", || wakes(&user, &bot).len() == 2);
+    let woken = wakes(&user, &bot).join("\n");
     assert!(!woken.contains(secret), "{woken}");
     assert!(woken.contains("It signs in with [masked] now."), "{woken}");
     assert!(woken.contains("Done with [masked] too."), "{woken}");
@@ -1099,12 +1101,11 @@ fn a_session_done_that_waits_for_its_bot_s_own_act_says_it_once() {
     project(&user, "app");
     let (bot, mcp) = bot(&user, "Ada", "full");
     let (session, _) = led(&user, &mcp, "Fix the login.");
-    eventually("the report's wake", || wakes(&user, &bot).len() == 1);
-    let woken = wakes(&user, &bot).remove(0);
-    assert!(
-        woken.contains("It is done and waits for you: merge #12."),
-        "{woken}"
-    );
+    eventually("the turn's wakes", || wakes(&user, &bot).len() == 2);
+    let woken = wakes(&user, &bot);
+    let said = "It is done and waits for you: merge #12.";
+    assert!(woken[1].contains(said), "{woken:?}");
+    assert!(!woken[0].contains(said), "{woken:?}");
 
     waits_and_is_not_idle(&user, &bot, &mcp, &session, "its bot: merge #12");
 
@@ -1138,7 +1139,7 @@ fn a_session_that_waits_for_its_bot_s_own_act_still_does_after_a_compaction_and_
     project(&user, "app");
     let (bot, mcp) = bot(&user, "Ada", "full");
     let (session, _) = led(&user, &mcp, "Fix the login.");
-    eventually("the report's wake", || wakes(&user, &bot).len() == 1);
+    eventually("the turn's wakes", || wakes(&user, &bot).len() == 2);
 
     user.call("agent.compact", json!({"agent": session}))
         .unwrap();
@@ -1155,7 +1156,7 @@ fn a_session_that_waits_for_its_bot_s_own_act_still_does_after_a_compaction_and_
 
     assert_eq!(waits_for(&user, &session), "waiting for its bot: merge #12");
     assert!(delivered(&user, &session, "reminder").is_empty());
-    assert_eq!(wakes(&user, &bot).len(), 1);
+    assert_eq!(wakes(&user, &bot).len(), 2);
 }
 
 #[test]

@@ -45,6 +45,7 @@ mod command_command;
 mod commands;
 mod commit_checks;
 mod compaction;
+mod cut_turn;
 mod daemon;
 mod deliveries;
 mod desktop;

@@ -579,14 +579,15 @@ fn in_turn(store: &Store, bot: &Agent) -> flottille_core::Result<Option<Bound>> 
     if !bot.project.is_empty() || bot.state != AgentState::Working {
         return Ok(None);
     }
-    let prompted = store.last_agent_events(&bot.id, "agent.prompted", 1)?;
-    let ids = prompted.first().map(|turn| &turn.data["deliveries"]);
-    let asked = ids
-        .and_then(Value::as_array)
-        .into_iter()
+    // A request given again after its turn was cut binds the turn that takes it up.
+    let prompts = crate::cut_turn::prompts(store, &bot.id)?;
+    let asked = prompts
+        .iter()
+        .filter_map(|turn| turn.data["deliveries"].as_array())
         .flatten()
         .filter_map(Value::as_str)
-        .find_map(asked_by);
+        .filter_map(asked_by)
+        .min_by_key(|(_, _, mode)| crate::bots::rank(*mode));
     let Some((writer, message, mode)) = asked else {
         return Ok(None);
     };
@@ -910,6 +911,38 @@ mod tests {
         assert_eq!(asked_by(&answer), None);
         assert!(is_one(&answer));
         assert!(!is_one("user-01") && asked_by("session-ada-m1").is_none());
+    }
+
+    #[test]
+    fn a_request_given_again_after_its_turn_was_cut_still_binds() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let bot = Agent {
+            project: String::new(),
+            state: AgentState::Working,
+            ..crate::daemon::tests::an_agent("b1")
+        };
+        daemon
+            .write(|store| {
+                store
+                    .create_agent(&bot, ("agent.created", json!({})))
+                    .map(|e| ((), Some(e)))
+            })
+            .unwrap();
+        let prompted = |ids: &[&str]| {
+            let data = json!({"text": "", "deliveries": ids});
+            crate::agents::record(&daemon, "b1", "agent.prompted", data, false);
+        };
+
+        prompted(&[&delivery_id("ada", "m1", Some(GateMode::Ask))]);
+        assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
+        prompted(&["resume-b1-0-cut-1"]);
+        assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
+        // Cut again, as a version of before said it.
+        prompted(&["resume-b1-0-died-2", "user-1"]);
+        assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
+        prompted(&["user-2"]);
+        assert_eq!(bound(&daemon, "b1"), None);
     }
 
     fn said(writer: &str, n: u64, since_progress: u64, since_user: u64) -> Said {

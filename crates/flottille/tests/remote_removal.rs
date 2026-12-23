@@ -202,7 +202,8 @@ fn commits_made_after_the_last_report_come_back_when_the_session_ends() {
     prompted(&pc, "it reported");
     let reference = format!("refs/flottille/machines/server/{launch}/feat/export");
     assert_eq!(last_of(&pc, &reference), "the export");
-    // Work committed after its report, which no report brings back.
+    // Work committed after the turn of its report, which nothing told brings back.
+    prompted(&pc, "ended a turn");
     commit_all(&server, &there, "late.txt", "the late fix");
 
     ended_there(&server, &session);

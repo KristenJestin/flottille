@@ -442,8 +442,8 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
 }
 
 /// A turn of the session ended with `stop_reason`: the agents that lead it are woken, once each,
-/// with why (it asked, it reported, it failed, or none), its reports whole and the last message
-/// of that turn, cut and said. A paused following wakes nobody, nor one whose session ended a plain turn on a
+/// with why (it asked, it reported, it failed, or none) and the last message of that turn, cut and
+/// said; its reports were told as it made them ([`reported`]). A paused following wakes nobody, nor one whose session ended a plain turn on a
 /// message to its pilot: that message woke it already. A turn cancelled to take a queued delivery
 /// wakes nobody: the turn that takes it does, with the questions it asked.
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
@@ -482,10 +482,10 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         })
         .collect();
     let asked = seq_of("agent.asked") > prompted || !questions.is_empty();
-    // Its reports no wake said yet: those of this turn, and those of a turn that ended without a
-    // wake (one cancelled to take a delivery).
-    let reports = reports_left(daemon, &session.id, prompted);
-    let reported = !asked && !reports.is_empty();
+    // Its reports were told as it made them (`reported`): only those told nobody are said now.
+    let made = report_of_work(daemon, &session.id).is_some();
+    let reports = take_reports(daemon, &session.id, prompted);
+    let reported = !asked && (made || !reports.is_empty());
     // What waits for the user and was not said yet, its tree's included: each request once, in
     // the first wake after it reached the user, whatever ended the turns between (one cancelled
     // to take a delivery, one cut by the process's death, wake no one). The tree is read in
@@ -552,21 +552,12 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             false,
         );
     }
-    if let Some(report) = reports.last() {
-        crate::agents::record(
-            daemon,
-            &session.id,
-            REPORTS_SAID,
-            json!({"upto": report.seq}),
-            false,
-        );
-    }
     // A pilot of another machine was asked while its machine was linked; the user otherwise.
     let pilot_asked = !questions.is_empty();
     let what = what_of(
         stop_reason,
         asked,
-        reported,
+        reported.then_some(!reports.is_empty()),
         remote && !pilot_asked,
         !requests.is_empty(),
     );
@@ -639,7 +630,14 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     };
     for follower in &woken {
         let said = said_to(Some(&follower.agent));
-        wake_follower(daemon, follower, session, what, Some(&said));
+        wake_follower(
+            daemon,
+            follower,
+            session,
+            what,
+            Some(&said),
+            approval::BETWEEN_TURNS,
+        );
     }
     if remote {
         let pilot = crate::across::caller_of(daemon, session, "led");
@@ -647,26 +645,96 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         // A plain end is kept once for a machine that is off: it never fills what may wait there.
         match plain {
             true => crate::across::tell_plain_turn_end(daemon, &session.id, TURN_ENDED, &body),
-            // Its commits go back with a report, and the delivery names where they came.
+            // Its commits since its report go back with the end of the turn that made it, and the
+            // delivery names where they came.
             false => crate::across::tell(
                 daemon,
                 &session.id,
                 TURN_ENDED,
                 &body,
                 approval::BETWEEN_TURNS,
-                !reports.is_empty(),
+                made || !reports.is_empty(),
                 false,
             ),
         };
     }
 }
 
-/// Why a turn ended, as a wake says it; `to_user` when its question went to the user, `waits`
-/// when the turn made a request that waits for the user.
+/// `session` reported, its turn going on: the agents that lead it, here and on another machine,
+/// are told now, its report whole, as a parent is told its child's. The end of the turn then says
+/// no more than that it ended (`turn_ended`). A paused following is told nothing.
+pub fn reported(daemon: &Arc<Daemon>, session: &Agent) {
+    let leads: Vec<Subscription> = followers(daemon, &session.id)
+        .into_iter()
+        .filter(|s| s.seen["paused"] != true)
+        .collect();
+    let remote =
+        crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session);
+    if leads.is_empty() && !remote {
+        return;
+    }
+    let reports = take_reports(daemon, &session.id, prompted_at(daemon, &session.id));
+    let mask = masked_of(daemon, session);
+    let (Some(last), Some(said)) = (reports.last(), reports_said(&reports, &mask)) else {
+        return;
+    };
+    let user_spoke = followed_the_user(daemon, &session.id);
+    let said_to = |pilot: Option<&str>| {
+        user_spoke
+            .then(|| USER_SPOKE.to_owned())
+            .into_iter()
+            .chain([said.clone()])
+            .chain(pilot.and_then(|pilot| answered_by(daemon, &session.id, pilot, last.seq)))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    for follower in &leads {
+        let said = said_to(Some(&follower.agent));
+        wake_follower(
+            daemon,
+            follower,
+            session,
+            REPORTED,
+            Some(&said),
+            approval::URGENT,
+        );
+    }
+    if remote {
+        let pilot = crate::across::caller_of(daemon, session, "led");
+        let body = wake_body(daemon, session, REPORTED, Some(&said_to(pilot.as_deref())));
+        crate::across::tell(
+            daemon,
+            &session.id,
+            TURN_ENDED,
+            &body,
+            approval::URGENT,
+            // Its commits go back with its report, and the delivery names where they came.
+            true,
+            false,
+        );
+    }
+}
+
+/// What a wake says of a report made in a turn that goes on. `it reported` is what the windows
+/// and the phones of before read of it.
+const REPORTED: &str = "goes on with its turn: it reported.";
+
+/// The event that started the session's last turn, 0 before any.
+fn prompted_at(daemon: &Daemon, session: &str) -> u64 {
+    daemon
+        .read(|store| store.last_agent_events(session, "agent.prompted", 1))
+        .ok()
+        .and_then(|events| events.first().map(|event| event.seq))
+        .unwrap_or(0)
+}
+
+/// Why a turn ended, as a wake says it; `reported` when it reported, and whether this wake is
+/// what says the report; `to_user` when its question went to the user, `waits` when the turn made
+/// a request that waits for the user.
 fn what_of(
     stop_reason: &str,
     asked: bool,
-    reported: bool,
+    reported: Option<bool>,
     to_user: bool,
     waits: bool,
 ) -> &'static str {
@@ -674,9 +742,12 @@ fn what_of(
         _ if stop_reason == "failed" => "ended a turn: the turn failed.",
         (true, _, false) => "ended a turn: it asked you a question with ask.",
         (true, _, true) => "ended a turn: it asked the user a question with ask.",
-        (false, true, _) => "ended a turn: it reported.",
-        (false, false, _) if waits => "ended a turn: it waits for the user.",
-        (false, false, _) => "ended a turn.",
+        (false, Some(true), _) => "ended a turn: it reported.",
+        (false, _, _) if waits => "ended a turn: it waits for the user.",
+        (false, Some(false), _) => {
+            "ended a turn: you were given its report when it was made, and it is not said again."
+        }
+        (false, None, _) => "ended a turn.",
     }
 }
 
@@ -804,10 +875,9 @@ pub(crate) const REPORTS_SAID: &str = "agent.reports_said";
 /// How many of the session's last reports, turns and messages are looked at to say a wake.
 const LOOKED_AT: usize = 200;
 
-/// The reports of `session` no wake said yet, oldest first. A turn that ended before the event
-/// `before` had its wake, but one cancelled or cut by the death of its process, and those since
-/// its bot asked for its handoff: a session led since, or one an older Flottille ran, does not say
-/// again what is long past.
+/// The reports of `session` no wake said yet, oldest first, of the work the turn started before
+/// `before` carries on ([`work_since`]): a session led since, or one an older Flottille ran, does
+/// not say again what is long past.
 fn reports_left(
     daemon: &Daemon,
     session: &str,
@@ -826,8 +896,20 @@ fn reports_left(
         .first()
         .and_then(|event| event.data["upto"].as_u64())
         .unwrap_or(0);
+    let woken = work_since(daemon, session, before);
+    reports.retain(|report| report.seq > said.max(woken));
+    reports.reverse();
+    reports
+}
+
+/// Where the work of `session` that the turn started before `before` carries on began: the end of
+/// its last turn that had its wake, 0 for none. One cancelled or cut by the death of its process
+/// had none, nor those since its bot asked for its handoff.
+fn work_since(daemon: &Daemon, session: &str, before: u64) -> u64 {
     let before = crate::bot_handoff::asked_at(daemon, session).map_or(before, |at| at.min(before));
-    let woken = last("agent.turn_ended", LOOKED_AT)
+    daemon
+        .read(|store| store.last_agent_events(session, "agent.turn_ended", LOOKED_AT))
+        .unwrap_or_default()
         .iter()
         .find(|event| {
             event.seq < before
@@ -836,9 +918,44 @@ fn reports_left(
                     Some("cancelled" | "interrupted")
                 )
         })
-        .map_or(0, |event| event.seq);
-    reports.retain(|report| report.seq > said.max(woken));
-    reports.reverse();
+        .map_or(0, |event| event.seq)
+}
+
+/// The last report of the session's last turn, or of one before it that was cut or cancelled and
+/// that it carries on: told or not, it is what the end of that turn is the end of.
+pub(crate) fn report_of_work(
+    daemon: &Daemon,
+    session: &str,
+) -> Option<flottille_core::protocol::Event> {
+    let report = daemon
+        .read(|store| store.last_agent_events(session, "agent.reported", 1))
+        .ok()?
+        .into_iter()
+        .next()?;
+    (report.seq > work_since(daemon, session, prompted_at(daemon, session))).then_some(report)
+}
+
+/// The reports are read and marked said one wake at a time: two made at once are each told once.
+static TELLING: crate::locks::Lock<()> = crate::locks::Lock::named("TELLING", ());
+
+/// The reports of `session` no wake said yet ([`reports_left`]), said from now on: the caller says
+/// them.
+fn take_reports(
+    daemon: &Daemon,
+    session: &str,
+    before: u64,
+) -> Vec<flottille_core::protocol::Event> {
+    let _telling = TELLING.lock().unwrap();
+    let reports = reports_left(daemon, session, before);
+    if let Some(report) = reports.last() {
+        crate::agents::record(
+            daemon,
+            session,
+            REPORTS_SAID,
+            json!({"upto": report.seq}),
+            false,
+        );
+    }
     reports
 }
 
@@ -1241,6 +1358,7 @@ pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str, reports:
             session,
             &format!("{why}. Your following of it is over."),
             reports,
+            approval::BETWEEN_TURNS,
         );
     }
 }
@@ -1253,7 +1371,14 @@ pub fn wake_pilots(daemon: &Arc<Daemon>, session: &Agent, what: &str, said: &str
         .into_iter()
         .filter(|s| s.seen["paused"] != true)
     {
-        wake_follower(daemon, &follower, session, what, Some(said));
+        wake_follower(
+            daemon,
+            &follower,
+            session,
+            what,
+            Some(said),
+            approval::BETWEEN_TURNS,
+        );
     }
     if crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session) {
         let body = wake_body(daemon, session, what, Some(said));
@@ -1269,13 +1394,14 @@ pub fn wake_pilots(daemon: &Arc<Daemon>, session: &Agent, what: &str, said: &str
     }
 }
 
-/// A delivery that wakes the follower, between turns, naming the session.
+/// A delivery that wakes the follower, naming the session.
 fn wake_follower(
     daemon: &Arc<Daemon>,
     follower: &Subscription,
     session: &Agent,
     what: &str,
     last: Option<&str>,
+    urgency: &str,
 ) {
     let body = wake_body(daemon, session, what, last);
     deliveries::deliver(
@@ -1288,7 +1414,7 @@ fn wake_follower(
             new_subscription_id()
         )),
         &body,
-        approval::BETWEEN_TURNS,
+        urgency,
     );
 }
 
@@ -1983,11 +2109,11 @@ mod turn_wakes {
     #[test]
     fn a_failed_turn_says_it_failed_not_that_it_said_nothing() {
         assert_eq!(
-            what_of("failed", false, false, false, false),
+            what_of("failed", false, None, false, false),
             "ended a turn: the turn failed."
         );
         assert_eq!(
-            what_of("failed", true, false, false, false),
+            what_of("failed", true, None, false, false),
             "ended a turn: the turn failed."
         );
     }
@@ -1995,17 +2121,20 @@ mod turn_wakes {
     #[test]
     fn a_turn_says_why_it_ended() {
         assert_eq!(
-            what_of("end_turn", false, false, false, false),
+            what_of("end_turn", false, None, false, false),
             "ended a turn."
         );
         assert_eq!(
-            what_of("end_turn", false, true, false, false),
+            what_of("end_turn", false, Some(true), false, false),
             "ended a turn: it reported."
         );
-        assert!(what_of("end_turn", true, false, true, false).contains("asked the user"));
-        assert!(what_of("end_turn", true, false, false, false).contains("asked you"));
+        // Its report was told already: what clients read as a report is not said twice.
+        let told = what_of("end_turn", false, Some(false), false, false);
+        assert!(told.starts_with("ended a turn: ") && !told.contains("it reported"));
+        assert!(what_of("end_turn", true, None, true, false).contains("asked the user"));
+        assert!(what_of("end_turn", true, None, false, false).contains("asked you"));
         assert_eq!(
-            what_of("end_turn", false, false, false, true),
+            what_of("end_turn", false, None, false, true),
             "ended a turn: it waits for the user."
         );
     }

@@ -497,8 +497,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   opened (a kernel before 5.3, a seccomp filter), nothing is signalled. Then it forgets all
   the rows. An agent that was starting or working when its daemon went is idle again
   (`agent.released`, reason `restart`). Its session is kept. A working agent's prompt was sent
-  and is in that session's history: its deliveries are taken as sent, never sent again, and it
-  is sent a `resume` saying its turn was cut. A starting agent's were not sent yet: they are
+  and is in that session's history: its deliveries are taken as sent, and it
+  is sent a `resume` saying its turn was cut, which gives again what it held ("A death"). A starting agent's were not sent yet: they are
   given back.
 - **Daemon stop**: every agent's process is let go. One whose task has not finished within 4 s
   (stuck while its agent opens a session, say) has its process group killed, so that the daemon
@@ -1260,7 +1260,8 @@ prepared before it starts; the agent that started it and the session write to ea
   bare mode, during a turn or outside one) is not resumed: the bridge marked its thread.
 - **A report** (`report`, at most 10,000 characters) of a child goes to its parent at once, and
   the child ends when its turn does, or 2 minutes later if its turn goes on. A root's report is
-  kept and the root stays.
+  kept and the root stays; the agent that leads it is told it at once (`docs/tools.md`, "Following a
+  session").
 
 ### Deliveries
 
@@ -1270,7 +1271,7 @@ extension's first message to its session), the first message of a session an age
 line naming that agent: it is the agent's words, never the user's), a message another session
 wrote with `session_send` (`session`, under a first line naming its sender, never the user's), a
 message of another bot to a bot (`bot`, `docs/bots.md`, "Bots between them"), the end of a turn of a session
-the agent leads, at each end of a turn (`session-turn-ended`, `docs/tools.md`, "Following a
+the agent leads, at each end of a turn, and each report of it as it is made (`session-turn-ended`, `docs/tools.md`, "Following a
 session"), what a led session asked the user while its pilot's machine was off, once that machine
 is back (`session-meanwhile`, `docs/remote.md`), a led session's pilot that ended (`handed`), a
 parent's message (`parent`), what happens to a child (`child-report`,
@@ -1290,8 +1291,8 @@ is the only thing that wakes an agent.
 - **Between turns**, the agent's queued deliveries are sent together as one prompt: its first
   message (known by its id, `brief-<agent>-…`, whatever its kind) first, then a `resume`, then the
   others in their order.
-- **During a turn**, an urgent one (`child-report`, `child-failed`, `child-asks`, `parent`,
-  `approval`) is pinned as a note on the agent's next tool result:
+- **During a turn**, an urgent one (`child-report`, a led session's report, `child-failed`,
+  `child-asks`, `parent`, `approval`) is pinned as a note on the agent's next tool result:
   `<flottille-note id="…">`, the delivery, `</flottille-note>`. A note rides only in the room its
   result leaves under its limit, whole, in order; one that does not fit stays pinned for the next
   result. A note not taken within 30 s cancels the turn, and the delivery goes as the next prompt;
@@ -1323,11 +1324,22 @@ user, who sees it in
 An agent whose process died keeps its session and its conversation (`agent.released`, reason
 `died`): the next process resumes or loads it, as after a restart of Flottille, even when it died
 as it opened the session: a death says nothing of the session, which a new one would throw away.
-When a turn was running, its prompt is in the session's history: its deliveries are taken as
-sent, and the agent is sent a `resume` saying its process died and its last turn was cut, which
-quotes the user's words of that prompt (they may never have reached it); the parent is told
-(`child-replaced`: its process stopped during a turn, it goes on in its session). Otherwise what
-was taken for it is given back, and the parent is told nothing. Each death counts against the
+When a turn was running, its deliveries are taken as sent, and the agent is sent a `resume` saying
+its process died and its last turn was cut; the parent is told (`child-replaced`: its process
+stopped during a turn, it goes on in its session). Otherwise what was taken for it is given back,
+and the parent is told nothing.
+
+**What the cut turn held is given again** by that `resume` (#2358, `cut_turn.rs`), whatever its
+kind: a process may die before it reads what it was given, and nothing else would tell it. It is
+every delivery of the turn's prompt, and every note a call of the turn brought it, each whole in a
+`<cut_message kind="…">`, under `What that turn was given is given again, as it may not have
+reached you:`, with their pictures. What the agent plainly read is no news: when it wrote a message
+after it was given, or made a call after it (not one already under way), it is quoted instead, one
+line of 600 characters at most, under `You were told this already`. In doubt it is given again. A
+turn cut while it took up a cut one gives again what the first held, once. Left out is only what no
+longer holds: a reminder of what was answered since, a notebook (given anew at each start), what a
+compaction that ended with the turn asked for. A bot's turn that is given again another bot's
+request keeps that request's bound (`docs/bots.md`, "Bots between them"). Each death counts against the
 limit of new starts (below).
 
 A resume or a load that fails is read for what it says (`acp::not_reopened`; a first session's
