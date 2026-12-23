@@ -281,6 +281,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.show", Read),
     ("agent.read", Read),
     ("agent.messages", Read),
+    ("agent.page", Read),
     ("agent.status", Read),
     ("agent.tree", Read),
     ("agent.trees", Read),

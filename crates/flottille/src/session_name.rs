@@ -4,13 +4,17 @@
 //! gate decides, so that the gate, the leave asked once per pair and the refusals only ever see
 //! the id.
 
+use std::collections::BTreeMap;
+
 use flottille_core::agent::Agent;
-use flottille_core::store::now_ms;
-use serde_json::Value;
+use flottille_core::protocol::AgentName;
+use flottille_core::store::{LaunchFilter, now_ms};
+use serde_json::{Value, json};
 
 use crate::across::Away;
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
+use crate::projects::Failure;
 use crate::tree::ago;
 
 /// The sessions a refusal lists at most.
@@ -70,6 +74,85 @@ fn named_project(
         )));
     }
     Ok((project != caller_project).then(|| project.to_owned()))
+}
+
+/// `agent.page {agent}`: the page the agent is on, whichever machine it runs on, `{agent, machine}`:
+/// its root's id, and the name of the root's machine, `null` for this one.
+pub(crate) fn page(daemon: &Daemon, params: Value) -> Result<Value, Failure> {
+    let asked: AgentName = serde_json::from_value(params)?;
+    let id = asked.agent.trim();
+    let listed = crate::across::sessions_elsewhere(daemon, None);
+    let mut pages: Vec<(Option<String>, String)> = Vec::new();
+    let known = daemon.read(|store| store.agent(id))?;
+    if known.is_some() && !crate::across::is_stand_in(id) {
+        let root = crate::tree::root_of(daemon, id);
+        // A child an agent of another machine launched here is on that agent's root's page.
+        let from = crate::launches::launched_from_shown(daemon, &root);
+        pages.push(match (from["machine"].as_str(), from["session"].as_str()) {
+            (Some(machine), Some(session)) if from["kind"] == "child" => {
+                (Some(machine.to_owned()), session.to_owned())
+            }
+            _ => (None, root),
+        });
+    }
+    // One an agent of this machine launched on another is on its launcher's root's page here.
+    let launched = daemon.read(|store| store.launches("out", None, LaunchFilter::Agent(id)))?;
+    for launch in launched {
+        if launch.kind == "child" && launch.state != "refused" {
+            pages.push((None, crate::tree::root_of(daemon, &launch.caller)));
+        }
+    }
+    let machines: BTreeMap<&str, &str> = listed
+        .iter()
+        .map(|away| (away.machine.as_str(), away.name.as_str()))
+        .collect();
+    for (machine, name) in machines {
+        let lists = |session: &str| {
+            listed
+                .iter()
+                .any(|away| away.machine == machine && away.session.id == session)
+        };
+        if lists(id) {
+            pages.push((Some(name.to_owned()), id.to_owned()));
+            continue;
+        }
+        let root = daemon
+            .read(|store| store.ghost_views(machine))?
+            .iter()
+            .filter(|(session, _)| lists(session))
+            .find_map(|(_, view)| root_in(&view["tree"], id));
+        if let Some(root) = root {
+            pages.push((Some(name.to_owned()), root));
+        }
+    }
+    match pages.as_slice() {
+        [] => Err(Failure::new("not-found", format!("there is no agent {id}"))),
+        [(machine, root)] => Ok(json!({"agent": root, "machine": machine})),
+        several => Err(Failure::refused(format!(
+            "{} of your machines have a session {id}: {}; open it from the window",
+            several.len(),
+            several
+                .iter()
+                .map(|(machine, _)| machine.as_deref().unwrap_or("this machine"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The root of the agent `id` in `tree`, an `agent.tree` that may hold the sessions its agents lead
+/// beside its own agents; `None` when it does not hold it.
+fn root_in(tree: &Value, id: &str) -> Option<String> {
+    let entries = tree.as_array()?;
+    let entry = |id: &str| entries.iter().find(|entry| entry["agent"]["id"] == id);
+    let mut found = entry(id)?;
+    for _ in 0..entries.len() {
+        match found["agent"]["parent"].as_str().and_then(entry) {
+            Some(parent) => found = parent,
+            None => break,
+        }
+    }
+    found["agent"]["id"].as_str().map(str::to_owned)
 }
 
 /// Where the session a call names runs: here, the arguments naming it by its id, or on another
