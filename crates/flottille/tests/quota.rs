@@ -551,6 +551,7 @@ fn an_agent_launched_on_a_limited_account_starts_once_the_limit_is_over() {
         .as_array()
         .unwrap()
         .iter()
+        .map(|entry| &entry["agent"])
         .find(|agent| agent["id"] != id.as_str())
         .unwrap_or_else(|| panic!("no child: {}; {tree}", launched.text))
         .clone();
