@@ -368,8 +368,8 @@ fn a_read_only_routine_cannot_write_whatever_its_prompt_says() {
         user.call("agent.mode", json!({"agent": session, "mode": mode}))
             .unwrap();
         refused(
-            mcp.call("forge", json!({"action": "checks"})),
-            "a forge checks, which reruns failed runs",
+            mcp.call("forge", json!({"action": "rerun"})),
+            "a forge rerun, which runs failed jobs again",
         );
         refused(
             mcp.call(

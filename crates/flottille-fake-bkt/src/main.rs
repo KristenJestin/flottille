@@ -385,6 +385,10 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 .find(|pipeline| pipeline["build_number"] == number)
                 .cloned()
                 .unwrap_or_else(|| json!({"build_number": number}));
+            // `bkt` decodes no commit of the target.
+            if let Some(target) = payload["pipeline"]["target"].as_object_mut() {
+                target.remove("commit");
+            }
             payload["steps"] = steps.clone();
         }
         ["pipeline", "logs", build] => {
