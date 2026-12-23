@@ -236,6 +236,10 @@ pub fn rail_toggle_id() -> ElementId {
 pub fn rail_toggle_counts_id() -> ElementId {
     "bot-rail-toggle-counts".into()
 }
+/// Its mark, while the rail is closed and something waits for the user in it.
+pub fn rail_toggle_waiting_id() -> ElementId {
+    "bot-rail-toggle-waiting".into()
+}
 
 pub fn bot_state_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-state-{id}").into())
