@@ -1928,7 +1928,7 @@ impl SpecPage {
                 match answer {
                     Ok(answer) if answer["unknown"].is_string() => toast(
                         Toast::failure("The comment may not be posted")
-                            .detail(text(&answer["unknown"])),
+                            .detail(answer["unknown"].as_str().unwrap_or_default().to_owned()),
                         cx,
                     ),
                     Ok(_) => {
