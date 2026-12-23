@@ -702,11 +702,13 @@ fn discard_pasted(paths: &Paths, agent: &str, text: &str) {
 
 /// How a message of the user's to `agent` is delivered: between its turns, as a session's waits
 /// for its step to end; a bot's in a step is taken at once, the step cut as Send now cuts it
-/// (#2118, `docs/bots.md`). Never while it files its memory or hands its conversation over, which
+/// (#2118, `docs/bots.md`). Never in a turn judged in another bot's stricter mode: what that bot
+/// asked would go on in the user's turn, in the bot's own mode. Never while it files its memory or hands its conversation over, which
 /// a cut would undo: the message waits for that, read first after it.
 pub fn user_urgency(daemon: &Daemon, agent: &Agent) -> &'static str {
     let at_once = agent.state == AgentState::Working
         && crate::bots::is_bot(daemon, &agent.id)
+        && crate::judge::mode(daemon, &agent.id) == agent.gate_mode
         && !crate::compaction::holding(daemon, &agent.id)
         && !crate::compaction::handing(daemon, &agent.id)
         && !crate::compaction::bot::remembering(daemon, &agent.id);

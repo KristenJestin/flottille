@@ -1894,6 +1894,8 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The bound of a bot's agent started or written to for another bot: JSON, that bot's name and
     -- the mode it wrote in, above which the agent's calls are never judged.
     ALTER TABLE agents ADD COLUMN lent TEXT;
+    -- The same of a call held while its agent was bound: it is done under it, whenever it is allowed.
+    ALTER TABLE approval_requests ADD COLUMN lent TEXT;
 "#,
     ),
     (
@@ -3171,6 +3173,27 @@ impl Store {
             )
             .optional()?
             .flatten())
+    }
+
+    /// The bound the call of the request `number` was held under, as [`Store::lend_request`] kept it.
+    pub fn request_lent(&self, number: u64) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT lent FROM approval_requests WHERE number = ?1",
+                params![number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn lend_request(&mut self, number: u64, bound: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE approval_requests SET lent = ?2 WHERE number = ?1",
+            params![number, bound],
+        )?;
+        Ok(())
     }
 
     pub fn lend(&mut self, agent: &str, bound: &str) -> Result<()> {

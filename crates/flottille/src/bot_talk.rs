@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::{Agent, AgentState, GateMode};
-use flottille_core::approval;
+use flottille_core::approval::{self, Request};
 use flottille_core::bot::{Bot, BotState, Scope};
 use flottille_core::store::{Store, now_ms};
 use flottille_link::{CARD_ROLE_LIMIT, LightCard};
@@ -514,7 +514,47 @@ pub fn bound(daemon: &Daemon, id: &str) -> Option<Bound> {
     bound_in(daemon, id).ok().flatten()
 }
 
+tokio::task_local! {
+    /// The agent whose held call is done now, and the bound it was held under.
+    static UNDER: (String, Bound);
+}
+
+/// Does `doing`, the call of `request` the user allowed, under the bound it was held under.
+pub async fn under<T>(daemon: &Daemon, request: &Request, doing: impl Future<Output = T>) -> T {
+    let bound = match daemon.read(|store| store.request_lent(request.number)) {
+        Ok(None) => return doing.await,
+        Ok(Some(lent)) => serde_json::from_str(&lent).ok(),
+        Err(_) => None,
+    };
+    let bound = bound.unwrap_or(Bound {
+        by: "another bot".to_owned(),
+        mode: GateMode::Ask,
+    });
+    UNDER
+        .scope((request.agent.clone(), bound), Box::pin(doing))
+        .await
+}
+
+/// The bound a call of `agent` held now is kept with. That of a bot of another machine is known by
+/// the mode its call came in alone.
+pub fn held_under(daemon: &Daemon, agent: &str) -> Option<Bound> {
+    if crate::across::is_stand_in(agent) && crate::bots::acts_as_bot(daemon, agent) {
+        return Some(Bound {
+            by: "another bot".to_owned(),
+            mode: crate::judge::mode(daemon, agent),
+        });
+    }
+    bound(daemon, agent)
+}
+
 fn bound_in(daemon: &Daemon, id: &str) -> flottille_core::Result<Option<Bound>> {
+    let held = UNDER
+        .try_with(|(agent, bound)| (agent == id).then(|| bound.clone()))
+        .ok()
+        .flatten();
+    if held.is_some() {
+        return Ok(held);
+    }
     daemon.read(|store| {
         let Some(agent) = store.agent(id)? else {
             return Ok(None);
@@ -655,22 +695,28 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
     let talked = daemon
         .read(|store| store.last_agent_events_with(&to.id, TALKED, &from.id, LOOKED_AT))
         .map_err(failed)?;
-    // The bot that started the exchange reads an answer when the message before is its own: that one
-    // binds nothing. Anything else is asked of it.
+    // The bot that started the exchange reads an answer for a day after its own last word there: it
+    // binds nothing, in however many messages it comes. Anything else is asked of it. Its word may
+    // be kept just after the answer to it.
     let answers = said.starter == to.id
-        && !talked.iter().any(|event| {
-            event.data["exchange"] == said.exchange.as_str()
-                && event.data["n"] == said.n - 1
-                && event.data["writer"] == from.id.as_str()
-        });
-    let asks = (!answers).then_some(from.mode);
-    let id = format!("{}{tells}", delivery_id(&from.id, &said.message, asks));
-    if daemon
-        .read(|store| store.delivery(&id))
-        .map_err(failed)?
-        .is_some()
-    {
-        return Ok(());
+        && talked
+            .iter()
+            .find(|event| {
+                event.data["exchange"] == said.exchange.as_str()
+                    && event.data["writer"] == to.id.as_str()
+            })
+            .is_none_or(|asked| now_ms().saturating_sub(asked.at) <= DAY_MS);
+    let named = |asks| format!("{}{tells}", delivery_id(&from.id, &said.message, asks));
+    let id = named((!answers).then_some(from.mode));
+    // Sent again, it may have passed from the one to the other.
+    for id in [named(None), named(Some(from.mode))] {
+        if daemon
+            .read(|store| store.delivery(&id))
+            .map_err(failed)?
+            .is_some()
+        {
+            return Ok(());
+        }
     }
     let kept = talked
         .iter()

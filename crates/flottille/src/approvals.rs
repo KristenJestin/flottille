@@ -147,11 +147,16 @@ pub fn ask(
     };
     // Two first messages of a pair at once ask the user once: the second finds the first's
     // request in the same lock that writes it.
+    let bound = crate::bot_talk::held_under(daemon, &grant.agent);
     let written = daemon.write(|store| {
         if leave && let Some(number) = asking_leave(store, &asked)? {
             return Ok((Err(number), None));
         }
         let (request, event) = store.ask(&asked)?;
+        // Its bound goes with it: allowed once the turn is over, it is done under it all the same.
+        if let (Some(bound), Some(_)) = (&bound, &event) {
+            store.lend_request(request.number, &json!(bound).to_string())?;
+        }
         Ok((Ok(request), event))
     });
     let written = match written {
@@ -689,7 +694,8 @@ async fn settle(
     request: Request,
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
-    let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
+    let (outcome, body, pictures) =
+        crate::bot_talk::under(&daemon, &request, performed(&daemon, &request, discard)).await;
     store_answer_with(&daemon, &request, outcome, &body, &pictures);
     let connection = match request.tool == "connections" {
         true => crate::extensions::family_settled(&daemon, &request, outcome == "done"),

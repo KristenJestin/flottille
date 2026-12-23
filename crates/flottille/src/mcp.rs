@@ -1050,7 +1050,8 @@ const SERVED: [Definition; 44] = [
         name: crate::bot_talk::SEND,
         title: "Write to a bot",
         description: "Writes to another bot, by its name: it wakes it, and its answer comes as a \
-            [flottille:bot] message. One that asks for nothing needs no answer.",
+            [flottille:bot] message. One that asks for nothing needs no answer. \
+            Answer once, when you have it.",
         read_only: false,
         idempotent: false,
         destructive: false,

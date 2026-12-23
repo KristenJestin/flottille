@@ -336,14 +336,16 @@ from one to the other. It does so for a reason, never to talk.
   nothing from one in Full. **The bound ends with that turn**: at rest, for its next routine or its next
   message, the bot has its own mode. What it does in the turn keeps it: a session, a bot or a routine it
   starts takes that mode at most, an agent of its started or written to for the other keeps the bound for
-  its life, and what it writes to a third bot is said in that mode, so that it goes round by nobody.
+  its life, a call held for the user in it is done under the bound whenever they allow it, and what it writes to a third bot is said in that mode, so that it goes round by nobody.
   Its other agents are not concerned.
-- **Never in the user's work.** Another bot's message waits for the end of the turn under way, comes
+- **Never in the user's work.** A message of the user's to a bot in a turn judged in another bot's
+  stricter mode does not cut it: it is read right after, so that what was asked never goes on in the
+  user's turn. Another bot's message waits for the end of the turn under way, comes
   after everything else that waits, and is a turn of its own: never in one prompt with a message of the
   user, a report, or another bot's. Only what Flottille says of the session itself goes with it.
 - **An answer is not a request.** The bot that started the exchange and reads the answer to what it
-  wrote keeps its own mode ("ask Grace, then release"). A second message with no word of its between is
-  asked of it, and bound.
+  wrote keeps its own mode ("ask Grace, then release"): all that the other says there within a day of
+  its last word. After that day it is asked of it, and bound.
 - **What a mode cannot hold is in its role**: it gives nothing outside the writer's scope, and does
   nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,

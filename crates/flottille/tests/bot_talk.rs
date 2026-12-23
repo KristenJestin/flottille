@@ -6,6 +6,7 @@
 
 use crate::common;
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -459,7 +460,7 @@ fn a_bot_s_message_never_lands_in_the_user_s_work() {
 
 #[test]
 fn the_answer_to_its_own_question_binds_nobody() {
-    let user = user();
+    let user = with_app(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"));
     let (ada, his) = bot(&user, "Ada", "full", json!("all"));
     let (_, hers) = bot(&user, "Grace", "ask", json!("all"));
     passed(&write(&his, "Grace", "Which one?"));
@@ -470,11 +471,119 @@ fn the_answer_to_its_own_question_binds_nobody() {
     assert!(!held(&his, "Nova"));
     finish(&user, &ada);
 
-    // What Grace asks beside it is asked of Ada.
+    // In as many messages as it comes, until Ada speaks again.
+    passed(&write(&hers, "Ada", "Hold on: and here is why."));
+    working_on(&user, &ada, "here is why.");
+    assert!(!held(&his, "Vega"));
+    finish(&user, &ada);
+
+    // A day after Ada's last word, it answers nothing: it is asked of her.
+    user.call("test.advance", json!({"ms": 25u64 * 3600 * 1000}))
+        .unwrap();
     passed(&write(&hers, "Ada", "Hold on: make me a bot."));
     working_on(&user, &ada, "make me a bot.");
-    assert!(held(&his, "Vega"));
+    assert!(held(&his, "Lyra"));
     finish(&user, &ada);
+}
+
+#[test]
+fn a_call_held_for_another_bot_is_done_under_its_bound_once_the_turn_is_over() {
+    let user = with_app(
+        User::with_fake_agent().with_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/none/bus"),
+    );
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
+    passed(&hers.call("bot_task", json!({"action": "add", "title": "Login"})));
+    let task = user.call("bot.tasks", json!({"bot": grace})).unwrap()["open"][0]["id"].clone();
+    passed(&write(&his, "Grace", "Hold on: do it for me."));
+    working_on(&user, &grace, "do it for me.");
+    // The user's own program, outside her place: it says whether it runs as theirs, or confined.
+    let program = user.path("home/whose");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"bus=[$DBUS_SESSION_BUS_ADDRESS]\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |hers: &Mcp| hers.call("run", json!({"line": program.display().to_string()}));
+    let line = run(&hers);
+    assert!(line.text.contains("request #"), "{}", line.text);
+    let session = hers.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(session.text.contains("request #"), "{}", session.text);
+    finish(&user, &grace);
+
+    // Allowed once she is in Full again.
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    for request in requests.as_array().unwrap() {
+        user.call("approval.approve", json!({"number": request["number"]}))
+            .unwrap();
+    }
+
+    let login = || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["title"] == "Login")
+            .cloned()
+    };
+    eventually("the session started", || login().is_some());
+    let id = login().unwrap()["id"].as_str().unwrap().to_owned();
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(shown["agent"]["gate_mode"], "ask");
+    // The line ran confined, which reaches no session bus; the same in Full is the user's own.
+    eventually("both done", || {
+        events(&user, &grace, "agent.tool_served")
+            .iter()
+            .filter(|served| !served["request"].is_null() && served["gate"] == "allow")
+            .count()
+            == 2
+    });
+    let said = || {
+        let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+        let answers = store.last_deliveries_of(&grace, "approval", 8).unwrap();
+        answers
+            .into_iter()
+            .find(|answer| answer.body.contains("bus=["))
+    };
+    eventually("the line's answer", || said().is_some());
+    let body = said().unwrap().body;
+    assert!(body.contains("bus=[]"), "{body}");
+    let own = run(&hers);
+    assert!(own.text.contains("bus=[unix:"), "{}", own.text);
+}
+
+#[test]
+fn the_user_s_message_waits_for_the_end_of_a_turn_done_for_another_bot() {
+    let user = user();
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!("all"));
+    passed(&write(&his, "Grace", "Hold on: for me."));
+    working_on(&user, &grace, "for me.");
+
+    user.call(
+        "bot.send",
+        json!({"bot": grace, "message": "Hold on: ship it."}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    working_on(&user, &grace, "for me.");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the user's turn", || {
+        events(&user, &grace, "agent.prompted")
+            .iter()
+            .any(|read| read["text"].as_str().unwrap().contains("ship it."))
+    });
+    let ended = events(&user, &grace, "agent.turn_ended");
+    assert!(
+        ended.iter().all(|turn| turn["stop_reason"] != "cancelled"),
+        "{ended:?}"
+    );
+    idle(&user, &grace);
+    assert!(!held(&hers, "Nova"));
 }
 
 #[test]
