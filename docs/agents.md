@@ -1166,9 +1166,9 @@ stream, the window, `agent.read` or the store. The daemon holds back the end of 
 is receiving, enough to cover the longest secret it knows: the last word (a token ends at a
 whitespace, up to 4 KiB), as many characters as the longest secret value of its environment and
 of the provider's own variables, a token, a JWT or a URL's password whole even inside a longer
-word, and a private key block until its end line (a `-----BEGIN ` of another label, or in prose,
-holds nothing). What can no longer be part of a secret is masked and kept at once, as pieces of
-a line (2,000 characters) at most, never cut inside a `[masked]`; what was held back is kept
+word, and a private key block (PEM, PGP, SSH2, PuTTY) until its end line (a `-----BEGIN ` of another
+label, or in prose, holds nothing). What can no longer be part of a secret is masked and kept at
+once, as pieces of a line (2,000 characters) at most, never cut inside a `[masked]`; what was held back is kept
 when the message ends: another message id, any other event of the agent (a tool call, a thought
 after a reply, a permission answer, a compaction…), the end of the turn or of its process.
 Bookkeeping that comes between two pieces (`agent.usage`, `agent.mode_changed`,

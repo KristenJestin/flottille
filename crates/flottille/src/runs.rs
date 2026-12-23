@@ -4896,6 +4896,40 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_of_a_key_whose_start_was_dropped_is_masked() {
+        const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed: u64 = 2290;
+        let lines: Vec<String> = (0..50)
+            .map(|_| {
+                (0..64)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                        BASE64[(seed >> 33) as usize % 64] as char
+                    })
+                    .collect()
+            })
+            .collect();
+        let before = "a line before\n".repeat(OUTPUT_MARGIN / 14 + 1);
+        // What is kept starts in the middle of the key.
+        let after = "a line after\n".repeat((OUTPUT_KEPT - 25 * 65) / 13);
+        let mut output = Output::default();
+        output.push(
+            format!(
+                "{before}-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n{after}",
+                lines.join("\n")
+            )
+            .as_bytes(),
+        );
+        let kept = String::from_utf8_lossy(&output.kept).into_owned();
+        assert!(!kept.contains("BEGIN") && kept.contains(&lines[49]));
+
+        let said = output.masked(&BTreeMap::new(), &[]);
+
+        assert!(lines.iter().all(|line| !said.contains(line)), "{said}");
+        assert_eq!(said, format!("[masked]\n{after}"));
+    }
+
+    #[test]
     fn the_start_of_a_long_line_s_output_never_holds_part_of_a_secret() {
         // One line longer than the margin: the 64 KiB kept start 20 bytes into the secret.
         let token = "ghp_fakefakefakefakefakefakefake0009";

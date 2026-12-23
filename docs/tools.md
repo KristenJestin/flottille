@@ -624,7 +624,9 @@ pending requests.
   and inside a longer line never inside a word),
   standard output and error together, masked when shown and when stored: the values of the
   daemon's variables named like secrets, every value of the `KEY=VALUE` lines of the place's
-  `.env` and `.env.*` files (at its top and each repository's), private keys, URL passwords,
+  `.env` and `.env.*` files (at its top and each repository's), private keys
+  (the rest of one whose header the cut left out too, when its end line is there to say so:
+  base64 alone is kept), URL passwords,
   tokens shaped like the usual providers', and the string value of a quoted key whose name ends,
   in any case and without `_` or `-`, with `token`, `apikey`, `secret`, `password`, `passwd`,
   `secretkey`, `accesskey`, `privatekey` or `authorization`, as an agent's login file holds them
