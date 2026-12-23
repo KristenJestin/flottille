@@ -6,7 +6,8 @@
 //! right of its mark, once it is picked. Under the options, "+ Add a note" unfolds a field for a
 //! note with the choice, before the choice too: picking one moves on to the next question
 //! (`Enter` breaks a line, `Ctrl+Enter` moves on to the next question unanswered, and sends once
-//! every question is answered). The steps are the dock's to draw, above the part
+//! every question is answered). Tab and Shift+Tab go over the rows, "+ Add a note" and Answer,
+//! Space and Enter press the one that has the focus. The steps are the dock's to draw, above the part
 //! that scrolls. One Answer for the
 //! whole card, once every question has a choice or words: the daemon sends the agent one message
 //! quoting each question with its answer under it (`agent.answer`). Answered, the card leaves the
@@ -99,6 +100,9 @@ pub struct QuestionCard {
     /// What takes `Ctrl+Enter` when no field has the focus: a card of options alone has none
     /// open, and a click on a row puts the focus here.
     focus: FocusHandle,
+    /// "+ Add a note" and Answer, as stops of the Tab key: a row of a choice keeps its own.
+    note_focus: FocusHandle,
+    send_focus: FocusHandle,
     /// The history says the ask was answered (`agent.answered`): true after a restart too.
     answered: bool,
     /// The answers the history holds, as they were last brought into the card.
@@ -153,11 +157,7 @@ impl QuestionCard {
                         InputEvent::PressEnter {
                             secondary: true, ..
                         } => {
-                            let at = this.current;
-                            this.advance(cx);
-                            if this.sending || this.current != at {
-                                window.focus(&this.focus, cx);
-                            }
+                            this.advance_from_here(window, cx);
                         }
                         _ => {}
                     },
@@ -196,6 +196,8 @@ impl QuestionCard {
             notes,
             sending: false,
             focus: cx.focus_handle(),
+            note_focus: cx.focus_handle().tab_stop(true),
+            send_focus: cx.focus_handle().tab_stop(true),
             answered: false,
             given: None,
             current: 0,
@@ -285,6 +287,22 @@ impl QuestionCard {
             self.turn_to(n, cx);
             cx.notify();
         }
+    }
+
+    /// [`go`](Self::go) from an element of the card or its steps: what has the focus in the
+    /// question left does not keep it, the card takes it.
+    fn step_to(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, within) = (self.current, self.focus.contains_focused(window, cx));
+        self.go(n, cx);
+        if within && self.current != at {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Whether one of its fields has the focus: the keys are the field's then.
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let mut fields = self.fields.iter().chain(&self.notes);
+        fields.any(|field| field.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Whether the card is folded to its header.
@@ -584,6 +602,16 @@ impl QuestionCard {
         }
     }
 
+    /// [`advance`](Self::advance), the card taking the focus from what gives way with its question
+    /// or its answers.
+    fn advance_from_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.current;
+        self.advance(cx);
+        if self.sending || self.current != at {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// What the daemon answered to the answers sent.
     pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         self.sending = false;
@@ -608,7 +636,10 @@ impl QuestionCard {
                     move |window, cx| {
                         card.update(cx, |card, cx| {
                             card.choose(n, &label, cx);
-                            window.focus(&card.focus, cx);
+                            // Picked from the keyboard, the row keeps the focus while it is there.
+                            if card.current != n || !window.last_input_was_keyboard() {
+                                window.focus(&card.focus, cx);
+                            }
                         })
                         .ok();
                     }
@@ -659,12 +690,11 @@ impl QuestionCard {
                         card.update(cx, |card, cx| {
                             card.choose_other(n, cx);
                             // The words are asked at once; without them, `Ctrl+Enter` still sends.
-                            let focus = if card.other[n] {
-                                card.fields[n].read(cx).focus_handle(cx)
-                            } else {
-                                card.focus.clone()
-                            };
-                            window.focus(&focus, cx);
+                            if card.other[n] {
+                                window.focus(&card.fields[n].read(cx).focus_handle(cx), cx);
+                            } else if !window.last_input_was_keyboard() {
+                                window.focus(&card.focus, cx);
+                            }
                         })
                         .ok();
                     }
@@ -760,19 +790,31 @@ impl QuestionCard {
                 presence(
                     id(format!("note-{n}-ask")),
                     self.can_note(n) && !self.noting[n],
-                    div().ml(space::XXL).flex().child(
-                        Button::quiet(id(format!("note-{n}-add")), "+ Add a note").on_click({
-                            let card = card.clone();
-                            move |_, window, cx| {
-                                card.update(cx, |card, cx| {
-                                    card.noting[n] = true;
-                                    // Its words are asked at once, as those of "Something else…".
-                                    window.focus(&card.notes[n].read(cx).focus_handle(cx), cx);
-                                    cx.notify();
-                                })
-                                .ok();
-                            }
-                        }),
+                    self.sight.keep(
+                        div()
+                            .ml(space::XXL)
+                            .flex()
+                            // A press does not take the focus: the scroll would bring the button
+                            // into sight from under the pointer.
+                            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                            .child(
+                                Button::quiet(id(format!("note-{n}-add")), "+ Add a note")
+                                    .track_focus(&self.note_focus)
+                                    .on_click({
+                                        let card = card.clone();
+                                        move |_, window, cx| {
+                                            card.update(cx, |card, cx| {
+                                                card.noting[n] = true;
+                                                // Its words are asked at once, as those of
+                                                // "Something else…".
+                                                let note = card.notes[n].read(cx).focus_handle(cx);
+                                                window.focus(&note, cx);
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        }
+                                    }),
+                            ),
                     ),
                 )
                 .space(space::SM),
@@ -996,6 +1038,7 @@ impl QuestionCard {
                     .into_any_element()
             }
         });
+        let unsendable = !ready || sent || self.sending;
         let send = div()
             .flex()
             .items_center()
@@ -1020,8 +1063,13 @@ impl QuestionCard {
             )
             .child(
                 Button::primary(id("answer-send"), "Answer")
-                    .disabled(!ready || sent || self.sending)
-                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                    .disabled(unsendable)
+                    .when(!unsendable, |button| button.track_focus(&self.send_focus))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.send(cx);
+                        // The button is no stop once the answers left.
+                        window.focus(&this.focus, cx);
+                    })),
             );
         let footer = div()
             .id(id("answer-footer"))
@@ -1058,21 +1106,20 @@ impl QuestionCard {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
-                // A field takes its own `Ctrl+Enter` (its `PressEnter`): the card's is the one
-                // pressed on the card itself, so that a press moves on once.
-                if keys.key == "enter"
-                    && keys.modifiers.secondary()
-                    && this.focus.is_focused(window)
-                {
-                    cx.stop_propagation();
-                    this.advance(cx);
+                // A field takes its own `Ctrl+Enter` (its `PressEnter`), so that a press moves on
+                // once, and in it the arrows move the caret: the card's keys are those pressed on
+                // the card itself, on a row or on a button.
+                if this.is_typing(window, cx) {
+                    return;
                 }
-                // The arrows move between questions only from the card itself: in a field they
-                // move the caret.
-                if this.focus.is_focused(window) && !keys.modifiers.modified() {
+                if keys.key == "enter" && keys.modifiers.secondary() {
+                    cx.stop_propagation();
+                    this.advance_from_here(window, cx);
+                }
+                if !keys.modifiers.modified() {
                     match keys.key.as_str() {
-                        "left" => this.go(this.current.saturating_sub(1), cx),
-                        "right" => this.go(this.current + 1, cx),
+                        "left" => this.step_to(this.current.saturating_sub(1), window, cx),
+                        "right" => this.step_to(this.current + 1, window, cx),
                         _ => {}
                     }
                 }
@@ -1177,9 +1224,9 @@ impl QuestionCard {
             .child(
                 Button::quiet(id("question-previous"), "Previous")
                     .disabled(current == 0)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.go(this.current.saturating_sub(1), cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.step_to(this.current.saturating_sub(1), window, cx)
+                    })),
             )
             .child(div().flex_1())
             .child(step)
@@ -1188,7 +1235,9 @@ impl QuestionCard {
             .child(
                 Button::quiet(id("question-next"), "Next")
                     .disabled(current + 1 >= len)
-                    .on_click(cx.listener(|this, _, _, cx| this.go(this.current + 1, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.step_to(this.current + 1, window, cx)
+                    })),
             )
             .into_any_element()
     }

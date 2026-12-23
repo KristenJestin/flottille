@@ -197,6 +197,9 @@ the wrong code first).
    never does it itself. **[test]** `window_dialog_focus.rs`, `no_dialog_is_drawn_outside_the_host`,
    `crates/flottille-window/tests/no_dialog_is_opened_by_changing_page.rs`, a scan refusing a
    function that changes page and opens a dialog in the same body.
+   **An open dialog holds the keyboard** (#2243): Tab and Shift+Tab go round its stops, and no key
+   presses what is behind it. The kit's `Modal`, `Confirm` and `Popover` do it. **[test]** the kit's
+   `tests/dialog_focus.rs`, `space_behind_an_open_dialog_answers_nothing`.
 3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
    second; it rises and fades in, folds away with its gap; a success leaves after 4 s (held while
    hovered), a failure stays until dismissed; several stack, the newest on top. Never a line

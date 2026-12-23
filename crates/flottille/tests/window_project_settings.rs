@@ -369,7 +369,15 @@ fn a_modal_replacing_another_lets_it_leave_with_its_motion(cx: &mut TestAppConte
     assert!(!present(cx, "project-settings-dialog"), "it left");
     assert!(visible(cx, "settings-dialog-title"));
 
-    // Escape closes Settings, back to the page under both: the project's page, as it was.
+    // The feature's page has the keys once Settings is read: Escape goes back to its list. Then it
+    // closes Settings, back to the page under both: the project's page, as it was.
+    until(&shell, cx, "the feature's page is open", |cx| {
+        present(cx, "features-page")
+    });
+    settle(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(visible(cx, "settings-dialog-title"));
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(!present(cx, "settings-dialog-title"));
