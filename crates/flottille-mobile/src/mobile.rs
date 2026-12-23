@@ -614,22 +614,33 @@ impl Core {
         self.inner.note(Note::Changed);
     }
 
-    /// The page before the oldest events the followed conversation holds.
+    /// The page before the oldest events the followed conversation holds, and those before it, one
+    /// after the other, while they show nothing: a bot's hidden work, or events with no entry.
     pub async fn older(&self, machine: String, agent: String) -> Result<(), MobileError> {
-        let Some(first) = self.inner.state().view.first_followed(&machine, &agent) else {
-            return Ok(());
-        };
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                let shown = inner
-                    .call(
-                        &machine,
-                        "agent.show",
-                        json!({"agent": agent, "before": first}),
-                    )
-                    .await?;
-                inner.state().view.shown(&machine, &agent, &shown);
+                let had = inner.state().view.first_shown(&machine, &agent);
+                loop {
+                    let Some(first) = inner.state().view.first_followed(&machine, &agent) else {
+                        break;
+                    };
+                    let shown = inner
+                        .call(
+                            &machine,
+                            "agent.show",
+                            json!({"agent": agent, "before": first}),
+                        )
+                        .await?;
+                    let mut state = inner.state();
+                    state.view.shown(&machine, &agent, &shown);
+                    if shown["more"] != true
+                        || state.view.first_shown(&machine, &agent) != had
+                        || state.view.first_followed(&machine, &agent) == Some(first)
+                    {
+                        break;
+                    }
+                }
                 inner.note(Note::Changed);
                 Ok(())
             })

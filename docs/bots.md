@@ -973,6 +973,13 @@ what waits for it waits there; it comes back by itself with its machine.
   stands where something woke it: its work answering the user's own message, cards between, has
   none. With Show its work on, the lines fold away and
   every stretch is there.
+- **Its page never opens empty** (#2334): while what is read and shown does not fill the height of
+  the conversation and a little more, the page before is read by itself, one at a time, up to the
+  start of the conversation. Pages that are all hidden work are passed over, away from the
+  window's thread, at most eight before what they hold is folded. The last message is at the
+  bottom from the first frame and stays there while earlier ones come above it; past 200 ms,
+  `Loading earlier…` says so. The same once Show its work is turned off, on a session's page, for
+  a bot of another machine and on the phone.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has

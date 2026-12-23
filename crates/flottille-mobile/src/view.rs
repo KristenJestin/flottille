@@ -630,6 +630,18 @@ struct Followed {
     tasks_read: bool,
 }
 
+impl Followed {
+    /// The entries of its page, from the events it holds.
+    fn entries(&self) -> Vec<Entry> {
+        entries(
+            self.events.values(),
+            !self.info["parent"].is_null(),
+            &self.children,
+            self.bot,
+        )
+    }
+}
+
 /// What a bot's face shows, as its machine says it (`expression` of `bot.list` and `bot.state`,
 /// which every daemon with bots says); `loading` while none is said.
 fn expression_of(bot: &Value) -> String {
@@ -1110,6 +1122,24 @@ impl View {
             .as_ref()
             .filter(|f| f.machine == machine && f.agent == agent)
             .and_then(|f| f.events.keys().next().copied())
+    }
+
+    /// The number of the first entry the followed page shows: a bot's work is shown only with
+    /// "Show its work" on.
+    pub(crate) fn first_shown(&self, machine: &str, agent: &str) -> Option<u64> {
+        let followed = self
+            .followed
+            .as_ref()
+            .filter(|f| f.machine == machine && f.agent == agent)?;
+        let work = self
+            .bots
+            .get(&(machine.to_owned(), agent.to_owned()))
+            .is_none_or(|bot| bot.show_work);
+        followed
+            .entries()
+            .iter()
+            .find(|entry| work || !entry.work)
+            .map(|entry| entry.seq)
     }
 
     /// A page of events `agent.show` gave of the followed session (the latest, or older ones).
@@ -1915,12 +1945,7 @@ impl View {
                     ended: matches!(followed.state.as_str(), "ended" | "failed"),
                     state: followed.state.clone(),
                     more: followed.more,
-                    entries: entries(
-                        followed.events.values(),
-                        !followed.info["parent"].is_null(),
-                        &followed.children,
-                        followed.bot,
-                    ),
+                    entries: followed.entries(),
                     children: followed.children.clone(),
                     runs: runs(followed.events.values()),
                     bot: followed.bot,

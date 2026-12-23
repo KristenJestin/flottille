@@ -655,6 +655,23 @@ fn a_bot_of_another_machine_shows_what_it_told_when_its_page_is_opened_again(
     assert!(present(cx, format!("row-{work}-text")), "its work shown");
 }
 
+#[gpui_kit::test]
+fn a_bot_of_another_machine_opens_the_same(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    eventually("its answer on the server", || told_on(&server, &id));
+    // More than a page of work since.
+    a_long_conversation(&server, &id);
+
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+    until(&shell, cx, "what it told, on the pc, in sight", |cx| {
+        told_at(&page, cx).is_some_and(|at| present(cx, format!("row-{at}-text")))
+    });
+}
+
 /// The window of the machine `machine`, signing as its device, for what it asks another machine.
 fn window_signing<'a>(
     machine: &crate::remote::Machine,

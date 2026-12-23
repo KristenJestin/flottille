@@ -1,17 +1,23 @@
 package org.flottille.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.math.absoluteValue
+import kotlinx.coroutines.CompletableDeferred
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +111,52 @@ class BotWorkTest {
         rule.waitForIdle()
         kept.forEach(::shown)
         work.forEach(::hidden)
+    }
+
+    /** Its conversation, whose last page is all work but for its last message, and the one before. */
+    private fun allWork(): FakePhone {
+        val phone = phone()
+        val told = (1L..60L).map { Entry(it, "agent", "Told $it.") }
+        val work = (100L..180L).map { Entry(it, "agent", "Work $it.", work = true) } + Entry(181, "agent", "The last one.")
+        val page = phone.pages.getValue("b1")
+        phone.pages["b1"] = page.copy(entries = work, more = true)
+        phone.earlier["b1"] = page.copy(entries = told + work, more = true)
+        return phone
+    }
+
+    @Test
+    fun a_bot_s_page_opens_on_its_last_messages_when_its_last_events_are_all_work() {
+        val phone = allWork()
+        start(phone)
+        rule.onNodeWithTag("line:m:60").assertIsDisplayed()
+        rule.onNodeWithTag("line:m:181").assertIsDisplayed()
+        // One page fills it: none more is asked.
+        assertEquals(listOf("server" to "b1"), phone.olders)
+    }
+
+    @Test
+    fun the_last_message_stays_at_the_bottom_while_earlier_ones_come() {
+        val phone = allWork()
+        phone.holding = CompletableDeferred()
+        start(phone)
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.waitForIdle()
+        rule.onNodeWithTag("earlier-loading").assertIsDisplayed()
+        val list = rule.onNodeWithTag("conversation").getUnclippedBoundsInRoot()
+        val place = { rule.onNodeWithTag("line:m:181").getUnclippedBoundsInRoot().bottom }
+        val bottom = place()
+        assertTrue("$bottom of ${list.bottom}", list.bottom - bottom < 40.dp)
+
+        rule.mainClock.autoAdvance = false
+        phone.holding!!.complete(Unit)
+        repeat(60) {
+            rule.mainClock.advanceTimeByFrame()
+            assertTrue("it was at $bottom, it is at ${place()}", (place() - bottom).value.absoluteValue <= 1f)
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        rule.onNodeWithTag("line:m:60").assertIsDisplayed()
+        rule.onNodeWithTag("earlier-loading").assertDoesNotExist()
     }
 
     @Test

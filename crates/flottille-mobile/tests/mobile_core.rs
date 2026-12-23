@@ -154,6 +154,9 @@ struct Runner {
     emitted: tokio::sync::broadcast::Sender<Value>,
     taken: Arc<Mutex<Vec<Took>>>,
     answers: Arc<Mutex<HashMap<String, Value>>>,
+    /// The agent whose `agent.show` is answered page by page, as its daemon does, and how many
+    /// events a page holds.
+    paged: Arc<Mutex<Option<(Value, usize)>>>,
     /// The methods it refuses, with the code and the sentence it says: a daemon's own refusal.
     refusals: Arc<Mutex<HashMap<String, (String, String)>>>,
     links: Arc<Mutex<Vec<Link>>>,
@@ -195,6 +198,7 @@ impl Runner {
             emitted: tokio::sync::broadcast::channel(4096).0,
             taken: Arc::default(),
             answers: Arc::new(Mutex::new(answers)),
+            paged: Arc::default(),
             refusals: Arc::default(),
             links: Arc::default(),
             requests: Arc::new(Mutex::new(Requests::new(SystemTime::now()))),
@@ -281,6 +285,18 @@ impl Runner {
             "agent.show",
             json!({"agent": agent, "events": all[from..], "more": from > 0}),
         );
+    }
+
+    /// What its daemon gives of a page of `agent`, `size` events before the one asked.
+    fn page(&self, agent: &Value, size: usize, before: u64) -> Value {
+        let events = self.events.lock().unwrap();
+        let all: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["data"]["agent"] == agent["id"])
+            .filter(|event| event["seq"].as_u64().unwrap() < before)
+            .collect();
+        let from = all.len().saturating_sub(size);
+        json!({"agent": agent, "events": all[from..], "more": from > 0})
     }
 
     /// The requests it took of `method`.
@@ -425,6 +441,14 @@ impl Runner {
                         .get(&accepted.method)
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    let paged = runner.paged.lock().unwrap().clone();
+                    let result = match paged.filter(|_| accepted.method == "agent.show") {
+                        Some((agent, size)) => {
+                            let before = accepted.params["before"].as_u64().unwrap_or(u64::MAX);
+                            runner.page(&agent, size, before)
+                        }
+                        None => result,
+                    };
                     if accepted.method == "tunnel.open" {
                         // As the daemon does: the answer, then the stream stays open until the
                         // tunnel ends, and its last frame says why.
@@ -1918,6 +1942,51 @@ async fn a_long_conversation_pages_in_and_is_never_loaded_whole() {
     assert!(!page.more);
     let asked = runner.taken("agent.show");
     assert_eq!(params_of(&asked[1])["before"], 21);
+    place.served.stop().await;
+}
+
+/// #2334: a bot whose last pages are all work, which its page hides.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_events_of_a_bot_are_read_until_something_of_them_shows() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    for n in 1..=20 {
+        runner.emit(
+            "agent.told",
+            json!({"agent": "b1", "text": format!("told {n}")}),
+        );
+    }
+    for n in 1..=35 {
+        runner.emit(
+            "agent.message",
+            json!({"agent": "b1", "text": "work", "message_id": format!("m{n}")}),
+        );
+    }
+    runner.answer(
+        "bot.list",
+        json!({"bots": [{"id": "b1", "name": "Ada", "look": {}, "state": "at_rest",
+            "created_at": 1}]}),
+    );
+    let mut agent = a1("full", "idle");
+    agent["id"] = json!("b1");
+    *runner.paged.lock().unwrap() = Some((agent, 10));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the bot", |view| !view.bots.is_empty()).await;
+    let (server, bot) = ("server".to_owned(), "b1".to_owned());
+    phone.follow(server.clone(), bot.clone()).await.unwrap();
+    let shown = |view: &ViewState| -> Vec<String> {
+        let entries = the_page(view).entries.iter();
+        let kept = entries.filter(|entry| !entry.work);
+        kept.map(|entry| entry.text.clone()).collect()
+    };
+    assert_eq!(shown(&phone.view()), Vec::<String>::new(), "all work");
+
+    phone.older(server, bot).await.unwrap();
+    let view = phone.view();
+    let expected: Vec<String> = (16..=20).map(|n| format!("told {n}")).collect();
+    assert_eq!(shown(&view), expected);
+    assert!(the_page(&view).more, "none more than it needs");
+    assert_eq!(runner.taken("agent.show").len(), 4);
     place.served.stop().await;
 }
 

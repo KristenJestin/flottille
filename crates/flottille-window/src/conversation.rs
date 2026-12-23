@@ -1410,6 +1410,18 @@ impl Conversation {
         })
     }
 
+    /// Whether a page of a bot's events, oldest first, holds something its page shows while its
+    /// work is hidden, Flottille's own lines aside: what it told, a message of the user's, a card.
+    pub fn says_something(events: &[Event]) -> bool {
+        let mut page = Self::new(String::new(), None);
+        page.set_bot();
+        for event in events {
+            page.apply(event);
+        }
+        (0..page.blocks.len())
+            .any(|at| !page.is_work(at) && !matches!(page.blocks[at], Block::Notice { .. }))
+    }
+
     /// Whether the block `at` is a message the bot told the user (`agent.told`).
     pub fn is_told(&self, at: usize) -> bool {
         matches!(self.blocks.get(at), Some(Block::Text { .. }))

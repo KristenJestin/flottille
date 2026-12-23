@@ -210,13 +210,17 @@ class SessionPageTest {
         update(phone) { it.copy(entries = it.entries + Entry(5, "agent", "Done."), working = true) }
         assertHas("entry:5", "Done.")
 
+        // What it shows does not fill the page: it asked for the earlier ones by itself, once.
+        assertEquals(listOf("server" to "a1"), phone.olders)
+
         // A long conversation pages in: the earlier ones are asked for, never loaded whole.
         phone.earlier["a1"] = phone.state.value.conversation!!.copy(
             entries = listOf(Entry(0, "user", "Earlier")) + phone.state.value.conversation!!.entries,
             more = false,
         )
         rule.onNodeWithText("Earlier messages").performClick()
-        assertEquals(listOf("server" to "a1"), phone.olders)
+        rule.waitForIdle()
+        assertEquals(List(2) { "server" to "a1" }, phone.olders)
         rule.onNodeWithTag("entry:0").assertIsDisplayed()
         rule.onNodeWithText("Earlier messages").assertDoesNotExist()
 

@@ -71,7 +71,7 @@ use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
-use crate::loading::{ConversationLoading, Opening, SessionStarting, Start};
+use crate::loading::{CONVERSATION_AFTER, ConversationLoading, Opening, SessionStarting, Start};
 use crate::mode::ModeSwitch;
 use crate::model::Place;
 use crate::open::Opener;
@@ -1214,6 +1214,8 @@ impl SessionPage {
                 if first {
                     view.model.set_bot();
                     view.work = Motion::settled(if shown { 1.0 } else { 0.0 });
+                    // What was drawn before it was a bot's is as high as it is now.
+                    view.measure_again(cx);
                 } else {
                     view.show_work(shown, cx);
                 }
@@ -2778,13 +2780,14 @@ impl SessionPage {
             self.pages += 1;
         }
         // Only the page before the oldest event shown is read, beside the link.
-        let oldest = self.conversation.read(cx).oldest();
+        let view = self.conversation.read(cx);
+        let (oldest, told_only) = (view.oldest(), view.hides_work());
         let link = match &self.aside {
             Some(aside) => Some(&aside.link),
             None => self.link.as_ref(),
         };
         match (link, oldest) {
-            (Some(link), Some(before)) => link.earlier(before),
+            (Some(link), Some(before)) => link.earlier(before, told_only),
             _ => self.relink_shown(),
         }
         cx.notify();
@@ -5889,6 +5892,20 @@ pub struct ConversationView {
     earlier: bool,
     /// Whether a page of them is asked for, and why one failed.
     load: Load,
+    /// The pages before are being read by the page itself, as what it shows does not fill its
+    /// height: from its opening, until it does.
+    filling: Option<Filling>,
+    /// The oldest event shown when the page last asked for the page before by itself: never
+    /// twice from the same.
+    filled_from: Option<u64>,
+    /// The empty room over what is shown while that does not fill the height, in the list's first
+    /// item: the last message is at the bottom, and stays there while earlier ones come above it.
+    room: Option<Pixels>,
+    /// The room as the list last measured it with its first item, which it does not while that is
+    /// far out of sight.
+    room_drawn: Pixels,
+    /// Its work folds or unfolds: the heights are measured again once it has.
+    refit: Option<Task<()>>,
     /// The list's first item still stands while the line it held folds away, once nothing
     /// earlier remains.
     head_leaving: bool,
@@ -5955,6 +5972,40 @@ enum Load {
     /// It did not come, with why.
     Failed(String),
 }
+
+/// The page fills its height by itself with earlier events: whether that takes long enough to
+/// say so.
+struct Filling {
+    long: bool,
+    _delay: Task<()>,
+}
+
+impl Filling {
+    fn new(cx: &mut Context<ConversationView>) -> Self {
+        let delay = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONVERSATION_AFTER).await;
+            this.update(cx, |this, cx| {
+                if let Some(filling) = &mut this.filling {
+                    filling.long = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        Self {
+            long: false,
+            _delay: delay,
+        }
+    }
+}
+
+/// How much more than its height the page reads by itself: what the first scroll goes through.
+/// Less than the list measures out of sight.
+const MARGIN: Pixels = px(200.);
+
+/// The room over a conversation just read, before its height is known: higher than a window, as
+/// the list follows its end whatever is above.
+const UNMEASURED: Pixels = px(5000.);
 
 /// What the user was reading when a page of earlier events arrived: the block at the top of the
 /// list, found again by the number of its event, and how far in it the top was.
@@ -6058,6 +6109,11 @@ impl ConversationView {
             specials: Vec::new(),
             earlier: false,
             load: Load::Idle,
+            filling: None,
+            filled_from: None,
+            room: None,
+            room_drawn: px(0.),
+            refit: None,
             head_leaving: false,
             head_sweep: None,
             spinner: None,
@@ -6238,9 +6294,105 @@ impl ConversationView {
     }
 
     /// How many items come before the segments: the line that asks for earlier events, which
-    /// stays while it folds away.
+    /// stays while it folds away, under the room that holds what is shown at the bottom.
     fn head(&self) -> usize {
-        usize::from(self.earlier || self.head_leaving)
+        usize::from(self.earlier || self.head_leaving || self.room.is_some())
+    }
+
+    /// Changes what the list's first item holds: it comes, goes, or is measured again.
+    fn change_head(&mut self, change: impl FnOnce(&mut Self)) {
+        let had = self.head();
+        change(self);
+        let has = self.head();
+        match had == has {
+            true => self.list.remeasure_items(0..has),
+            false => {
+                self.list.splice(0..had, has);
+                self.room_drawn = px(0.);
+            }
+        }
+    }
+
+    /// Whether it is a bot's conversation whose work is folded away.
+    fn hides_work(&self) -> bool {
+        self.model.is_bot() && !self.work_shown()
+    }
+
+    /// Every item is measured again as it is drawn.
+    fn measure_again(&mut self, cx: &mut Context<Self>) {
+        let items = self.list.item_count();
+        self.list.remeasure_items(0..items);
+        cx.notify();
+    }
+
+    /// Measures every item again once the fold that begins has ended: an item out of sight keeps
+    /// the height it had in the middle of it.
+    fn refit(&mut self, cx: &mut Context<Self>) {
+        self.refit = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PANEL + FRAME).await;
+            this.update(cx, |this, cx| {
+                this.refit = None;
+                this.measure_again(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// The list was just laid out: while what it shows does not fill its height and [`MARGIN`]
+    /// more, the page before is asked, one at a time, and what is shown stays at the bottom.
+    fn measured(&mut self, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        let items = self.list.item_count();
+        // Its rows were made again since, and are not laid out yet.
+        let drawn = self
+            .list
+            .bounds_for_item(self.list.logical_scroll_top().item_ix)
+            .is_some();
+        if self.refit.is_some() || height <= px(0.) || !drawn {
+            return;
+        }
+        // All of it is in sight, or it is at least as high as what the list measured.
+        let all = match (
+            self.list.bounds_for_item(0),
+            self.list.bounds_for_item(items - 1),
+        ) {
+            (Some(first), Some(last)) => last.bottom() - first.top(),
+            _ => self.list.max_offset_for_scrollbar().y + height,
+        };
+        let shown = all - self.room_drawn;
+        let gap = height - shown;
+        let short = shown < height + MARGIN;
+        let ask =
+            short && self.earlier && self.load == Load::Idle && self.filled_from != self.oldest();
+        let had = self.room;
+        if had.is_some() || ask {
+            let room = (gap > px(0.)).then_some(gap);
+            let moved = match (had, room) {
+                (Some(had), Some(room)) => (had - room).abs() > px(0.5),
+                (had, room) => had.is_some() != room.is_some(),
+            };
+            if moved {
+                self.change_head(|this| this.room = room);
+                cx.notify();
+            }
+        }
+        if ask {
+            self.filled_from = self.oldest();
+            if self.filling.is_none() {
+                self.filling = Some(Filling::new(cx));
+            }
+            let (page, me) = (self.page.clone(), cx.entity_id());
+            cx.defer(move |cx| {
+                page.update(cx, |page, cx| {
+                    if page.conversation.entity_id() == me {
+                        page.show_earlier(cx);
+                    }
+                })
+                .ok();
+            });
+        } else if self.load != Load::Asked && self.filling.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The list's first item of a segment.
@@ -6456,7 +6608,7 @@ impl ConversationView {
     /// Takes out of the list the rows of groups whose fold away has ended.
     fn swept(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let mut ix = usize::from(self.earlier);
+        let mut ix = self.head();
         let mut again = false;
         for segment in 0..self.segments.len() {
             let items = self.items_of(&self.segments[segment]);
@@ -6744,6 +6896,8 @@ impl ConversationView {
             return;
         }
         self.load = Load::Failed(why);
+        self.filling = None;
+        self.filled_from = None;
         self.sweep_head(cx);
         cx.notify();
     }
@@ -6758,8 +6912,7 @@ impl ConversationView {
 
     fn head_swept(&mut self, cx: &mut Context<Self>) {
         if self.head_leaving {
-            self.head_leaving = false;
-            self.list.splice(0..1, 0);
+            self.change_head(|this| this.head_leaving = false);
         }
         if self.load != Load::Asked {
             self.spinner = None;
@@ -6905,8 +7058,11 @@ impl ConversationView {
     /// Makes the rows again from what a link read: the events are folded first, then each
     /// block gets its row.
     fn rebuild(&mut self, read: Read, page: &SessionPage, cx: &mut Context<Self>) {
+        // At the end of a page that fills by itself, the end stays.
+        let at_end =
+            self.list.is_following_tail() && (self.room.is_some() || self.filling.is_some());
         // A page of earlier events keeps the user where they were reading.
-        let anchor = (!read.follow).then(|| self.anchor()).flatten();
+        let anchor = (!read.follow && !at_end).then(|| self.anchor()).flatten();
         // The rows shown stay as they are below an earlier page: only new blocks get a row.
         let mut kept = HashMap::new();
         if !read.follow {
@@ -6935,6 +7091,17 @@ impl ConversationView {
         }
         self.earlier = read.earlier;
         self.load = Load::Idle;
+        if read.follow {
+            // Whether it fills the height is known once it is drawn: until then it is at the
+            // bottom, and "Show earlier" waits.
+            self.room = self.earlier.then_some(UNMEASURED);
+            self.filling = self.earlier.then(|| Filling::new(cx));
+            self.filled_from = None;
+        }
+        if !self.earlier {
+            self.filling = None;
+        }
+        self.room_drawn = px(0.);
         self.head_leaving = had_head && !self.earlier;
         if had_head {
             self.sweep_head(cx);
@@ -7033,8 +7200,10 @@ impl ConversationView {
             // Earlier pages read: the rows shown before stay where they were, below them.
             false => {
                 self.list.reset(items);
-                if let Some(anchor) = anchor {
-                    self.restore(&anchor);
+                match anchor {
+                    Some(anchor) => self.restore(&anchor),
+                    None if at_end => self.list.scroll_to_end(),
+                    None => {}
                 }
             }
         }
@@ -7508,11 +7677,14 @@ impl ConversationView {
     /// unfolds and folds away.
     fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let (loading, failed) = match &self.load {
+        let (asked, failed) = match &self.load {
             Load::Idle => (false, None),
             Load::Asked => (true, None),
             Load::Failed(why) => (false, Some(why.clone())),
         };
+        // While the page fills by itself, the line comes only when that takes time, and stays
+        // from one page to the next.
+        let loading = self.filling.as_ref().map_or(asked, |filling| filling.long);
         let page = self.page.clone();
         let button = Button::quiet("show-earlier", "Show earlier").on_click(move |_, _, cx| {
             page.update(cx, |page, cx| page.show_earlier(cx)).ok();
@@ -7537,7 +7709,7 @@ impl ConversationView {
             .items_center()
             .child(presence(
                 "show-earlier-fold",
-                self.earlier && !loading,
+                self.earlier && !asked && self.filling.is_none(),
                 button,
             ))
             .child(presence_of("show-earlier-failed", reason, move |why| {
@@ -7563,9 +7735,13 @@ impl ConversationView {
         }
         let now = cx.background_executor().now();
         self.work.animate(target, PANEL, now, cx.reduce_motion());
-        let items = self.list.item_count();
-        self.list.remeasure_items(0..items);
-        cx.notify();
+        // What is left may not fill the height: it folds towards the bottom.
+        let top = self.list.logical_scroll_top().item_ix;
+        if !shown && self.earlier && (self.list.is_following_tail() || top > 0) {
+            self.change_head(|this| this.room = Some(UNMEASURED));
+        }
+        self.refit(cx);
+        self.measure_again(cx);
     }
 
     /// Whether its work is in sight, or unfolding.
@@ -7709,9 +7885,8 @@ impl ConversationView {
         let motion = self.stretches.entry(key).or_insert(Motion::settled(0.0));
         let target = if motion.target() == 1.0 { 0.0 } else { 1.0 };
         motion.animate(target, PANEL, now, reduce);
-        let items = self.list.item_count();
-        self.list.remeasure_items(0..items);
-        cx.notify();
+        self.refit(cx);
+        self.measure_again(cx);
     }
 
     /// A stretch's quiet line: `Worked 2 min · woken by «Login», which failed ›`, a click away from
@@ -7899,7 +8074,12 @@ impl ConversationView {
         let centred = |column: Div| div().w_full().child(column).into_any_element();
         if self.head() == 1 && ix == 0 {
             let head = self.render_head(cx);
-            return centred(column(gap).child(head));
+            self.room_drawn = self.room.unwrap_or_default();
+            return div()
+                .w_full()
+                .children(self.room.map(|room| div().h(room)))
+                .child(column(gap).child(head))
+                .into_any_element();
         }
         match self.segments.get(segment) {
             // The steps of links shown are their card's: a group of nothing else has no line.
@@ -8145,6 +8325,20 @@ impl Render for ConversationView {
                 .child(self.loading.clone())
                 .into_any_element();
         }
+        // After the list, which is laid out first.
+        let measure = (self.earlier || self.room.is_some()).then(|| {
+            let view = cx.entity().downgrade();
+            canvas(
+                move |_, _, cx| {
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| view.measured(cx)).ok();
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
         let conversation = div()
             .id(id)
             .size_full()
@@ -8156,6 +8350,7 @@ impl Render for ConversationView {
                 )
                 .size_full(),
             )
+            .children(measure)
             .child(self.to_end.clone())
             .child(self.loading.clone())
             .test_support();

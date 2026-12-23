@@ -133,8 +133,12 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         state.value = state.value.copy(conversation = pages[agent])
     }
 
+    /** Holds each read of older messages until it is completed. */
+    var holding: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun older(machine: String, agent: String) {
         olders += machine to agent
+        holding?.await()
         earlier[agent]?.let { state.value = state.value.copy(conversation = it) }
     }
 
