@@ -232,7 +232,8 @@ sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
 
-- **It wakes the bot only when its work ends**: its `report`, its `ask` (the question goes to the
+- **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
+  after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
   bot, which answers it with `session_send` or asks the user), its end, and its failure (a turn
   that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
   request of the gate's, which is the user's.
@@ -241,7 +242,8 @@ launch names a model or a provider.
   idle **10 minutes** after it, it is reminded once to end with `report` or `ask`; the next such
   turn wakes the bot, `went idle without reporting`, with the user's own messages to it since it
   went quiet and its last message. The user's messages keep the count (the wake says them); a
-  report, a question or a message of the bot's starts it again.
+  report, made at the end of the turn or in the middle of it, a question or a message of the bot's
+  starts it again.
 - **What it waits for** (#2231): a session that waits is not idle, so it is neither reminded nor
   said idle. One rule (`going_on.rs`), the same for the session, its children and the sessions it
   leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for

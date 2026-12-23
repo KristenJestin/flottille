@@ -105,8 +105,8 @@ pub fn bot_named(daemon: &Daemon, pilot: &str) -> Option<String> {
     }
 }
 
-/// Whether the turn that just ended asked (`ask`) or reported (`report`), or its wake said the
-/// report of a turn before it, cut to take a message.
+/// Whether the turn that just ended asked (`ask`) or reported (`report`), at its end or in the
+/// middle of it, or carried on one that reported before it was cut or cancelled to take a message.
 fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
     let seq_of = |name: &str| {
         daemon
@@ -115,33 +115,15 @@ fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
             .and_then(|events| events.first().map(|event| event.seq))
             .unwrap_or(0)
     };
-    let prompted = seq_of("agent.prompted");
-    [
-        "agent.asked",
-        "agent.reported",
-        crate::subscriptions::REPORTS_SAID,
-    ]
-    .iter()
-    .any(|name| seq_of(name) > prompted)
+    seq_of("agent.asked") > seq_of("agent.prompted")
+        || crate::subscriptions::report_of_work(daemon, session).is_some()
 }
 
-/// Whether a report this turn's end says to the bot, its last, waits for the bot's own act.
+/// Whether the last report of the session's last turn (`asked_or_reported`) waits for the bot's
+/// own act.
 fn act_said(daemon: &Daemon, session: &str) -> bool {
-    let last = |name: &str| {
-        daemon
-            .read(|store| store.last_agent_events(session, name, 1))
-            .ok()
-            .and_then(|events| events.into_iter().next())
-    };
-    let Some(report) = last("agent.reported").filter(|event| event.data["waits_for"].is_string())
-    else {
-        return false;
-    };
-    let prompted = last("agent.prompted").map_or(0, |event| event.seq);
-    // One of a turn cut to take a message is said at the end of the next.
-    report.seq > prompted
-        || last(crate::subscriptions::REPORTS_SAID)
-            .is_some_and(|said| said.seq > prompted && said.data["upto"] == report.seq)
+    crate::subscriptions::report_of_work(daemon, session)
+        .is_some_and(|report| report.data["waits_for"].is_string())
 }
 
 fn quiet(daemon: &Daemon, id: &str, turns: u32) {

@@ -37,7 +37,7 @@ fn bot(pc: &Machine) -> (String, Mcp) {
 }
 
 /// The wakes stored for `agent` on `machine`.
-fn wakes(machine: &Machine, agent: &str) -> Vec<String> {
+pub(crate) fn wakes(machine: &Machine, agent: &str) -> Vec<String> {
     Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
         .unwrap()
         .last_deliveries(agent, 64)
@@ -61,7 +61,7 @@ pub fn task_for(mcp: &Mcp, title: &str) -> u64 {
 
 /// The bot of `pc` launches a session on the server, led by it, started with `brief`: the bot's
 /// id and the session's id there.
-fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, String) {
+pub(crate) fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, String) {
     let (bot, session, _) = launched_by_bot_with(pc, server, brief);
     (bot, session)
 }

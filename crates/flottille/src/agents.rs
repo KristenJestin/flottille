@@ -2337,7 +2337,7 @@ fn keeps_failing(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
 
 /// The agent's process died (`how`, its code or signal): it goes on in its own session, as after
 /// a restart of Flottille. Counted against the limit of new starts; what its cut turn was given is
-/// in the session's history, so it is taken as sent, and the agent is told its turn was cut; its
+/// taken as sent, and the agent is told its turn was cut and given it again (`cut_turn`); its
 /// parent is told. Whether it goes on.
 fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
     let reason = format!("its process died{how}");
@@ -2373,25 +2373,7 @@ fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
     if !cut {
         return true;
     }
-    // The process may have died before the agent read it: what the user wrote is never lost.
-    let answering = cut_message(daemon, id).map_or_else(String::new, |text| {
-        format!(
-            " The message you were answering, which may not have reached you:\n\n\
-             <cut_message>\n{}\n</cut_message>",
-            crate::compaction::escaped(&text)
-        )
-    });
-    deliveries::deliver(
-        daemon,
-        id,
-        "resume",
-        Some(format!("resume-{id}-{}-died-{}", agent.epoch, now_ms())),
-        &format!(
-            "Your process died{how}, and your last turn was cut: check the real state of your \
-             place, then go on.{answering}"
-        ),
-        approval::BETWEEN_TURNS,
-    );
+    crate::cut_turn::take_up(daemon, &agent, &format!("Your process died{how}"));
     tree::tell_parent(
         daemon,
         &agent,
@@ -2409,22 +2391,6 @@ pub(crate) fn has_ended(daemon: &Daemon, id: &str) -> bool {
         .ok()
         .flatten()
         .is_some_and(|agent| agent.state.is_final())
-}
-
-/// The user's words in the agent's last prompt, the turn its death cut.
-fn cut_message(daemon: &Daemon, id: &str) -> Option<String> {
-    let prompted = daemon
-        .read(|store| store.last_agent_events(id, "agent.prompted", 1))
-        .ok()?;
-    let ids = prompted.first()?.data["deliveries"].as_array()?.clone();
-    let words: Vec<String> = ids
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|delivery| daemon.read(|store| store.delivery(delivery)).ok()?)
-        .filter(|delivery| delivery.kind == "user")
-        .map(|delivery| delivery.body)
-        .collect();
-    (!words.is_empty()).then(|| words.join("\n\n"))
 }
 
 /// A new session replaces the agent's (`docs/reference/hemera.md` §5 "Replacement"): its own
@@ -3498,8 +3464,8 @@ fn kill_left(store: &Store, pid: u32, started: u64) {
 /// At daemon start: an agent that was starting or working has lost its process and its turn. Its
 /// session is kept (the next process resumes it, which keeps what it knew), and every agent with
 /// something queued is rung. A working agent's prompt was sent (it is working once its prompt is
-/// asked): it is in the session's history, so it is taken as sent, never sent again, and the
-/// agent is told its turn was cut. Any other agent's was not sent yet (a starting one's, or one
+/// asked): it is taken as sent, and the agent is told its turn was cut and given again what it held
+/// (`cut_turn`). Any other agent's was not sent yet (a starting one's, or one
 /// taken by a daemon killed before its process started): it is given back.
 pub fn settle_at_start(daemon: &Arc<Daemon>) {
     let agents = match daemon.read(Store::agents) {
@@ -3530,15 +3496,7 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
             );
             if agent.state == AgentState::Working {
                 let _ = daemon.read(|store| store.deliveries_taken(&agent.id));
-                deliveries::deliver(
-                    daemon,
-                    &agent.id,
-                    "resume",
-                    None,
-                    "Flottille restarted while you worked, and your last turn was cut: check the \
-                     real state of your place, then go on.",
-                    approval::BETWEEN_TURNS,
-                );
+                crate::cut_turn::take_up(daemon, &agent, "Flottille restarted while you worked");
             }
         }
         if !agent.state.is_final() && agent.state != AgentState::Working {
