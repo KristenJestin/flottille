@@ -4975,6 +4975,10 @@ case "$1 $2" in
       error) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
       *) echo "$FAKE_LATEST" ;;
     esac ;;
+  # The repository's branches, or the API failing.
+  "api repos/o/r/branches"*)
+    if [ "${FAKE_BRANCHES:-}" = error ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    echo "${FAKE_BRANCHES:-}" ;;
   "release view")
     tag=$3
     if grep -qx "$tag" "$FAKE_GH_STATE"; then echo false
@@ -7185,6 +7189,167 @@ fn the_ci_names_an_alpha_like_a_beta() {
     assert!(script.contains("tag=\"v$version\""), "{script}");
 }
 
+/// The values of an `env` entry in the steps of `alpha-cleanup.yml`, one per step that has it.
+fn alpha_cleanup_settings(name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(tool(".github/workflows/alpha-cleanup.yml")).unwrap();
+    let prefix = format!("{name}: ");
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix(&prefix).map(str::to_owned))
+        .collect()
+}
+
+/// A step of `alpha-cleanup.yml`, with the cap of the workflow and no pause.
+fn alpha_cleanup(fake: &Fake, step: &str, env: &[(&str, &str)]) -> Output {
+    let cap = alpha_cleanup_settings("MAX_DELETIONS")
+        .pop()
+        .unwrap_or_default();
+    let mut all = vec![
+        ("GH_TOKEN", "unused"),
+        ("MAX_DELETIONS", cap.as_str()),
+        ("PAUSE", "0"),
+    ];
+    all.extend_from_slice(env);
+    fake.run(
+        &step_script(".github/workflows/alpha-cleanup.yml", step),
+        &all,
+    )
+}
+
+/// The clean-up of the deleted branch `branch`.
+fn forget(fake: &Fake, branch: &str) -> Output {
+    alpha_cleanup(fake, "forget", &[("BRANCH", branch)])
+}
+
+/// The scheduled sweep, the repository holding these branches (one per line).
+fn sweep(fake: &Fake, branches: &str) -> Output {
+    alpha_cleanup(fake, "sweep", &[("FAKE_BRANCHES", branches)])
+}
+
+#[test]
+fn alpha_cleanup_paces_and_caps_its_deletions() {
+    // As the betas' clean-up: thirty per run, two seconds apart, in both jobs.
+    assert_eq!(alpha_cleanup_settings("MAX_DELETIONS"), ["30", "30"]);
+    assert_eq!(alpha_cleanup_settings("PAUSE"), ["2", "2"]);
+    for step in ["forget", "sweep"] {
+        let script = step_script(".github/workflows/alpha-cleanup.yml", step);
+        assert!(script.contains("sleep \"$PAUSE\""), "{script}");
+        // Nothing of the event reaches a command but through the environment.
+        assert!(!script.contains("${{"), "{script}");
+    }
+
+    let state: Vec<String> = (1..=70)
+        .map(|n| format!("v0.2.0-alpha.feat-a.{n}"))
+        .collect();
+    let fake = Fake::new();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+    // The branch's deletion takes thirty, and the sweeps finish what it left.
+    let output = forget(&fake, "feat/a");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags().len(), 40);
+    for left in [10, 0, 0] {
+        let output = sweep(&fake, "main\ndev");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fake.tags().len(), left);
+    }
+
+    // Every six hours and by hand, one sweep at a time, with no action and no code of a branch.
+    let workflow = std::fs::read_to_string(tool(".github/workflows/alpha-cleanup.yml")).unwrap();
+    let triggers = &workflow[..workflow.find("\npermissions:").expect("permissions")];
+    assert!(triggers.contains("*/6 * * *\""), "{triggers}");
+    assert!(triggers.contains("workflow_dispatch:"), "{triggers}");
+    assert!(workflow.contains("cancel-in-progress: false"), "{workflow}");
+    assert!(!workflow.contains("uses:"), "{workflow}");
+}
+
+#[test]
+fn the_sweep_deletes_alphas_of_gone_branches_only() {
+    let fake = Fake::new();
+    let kept = [
+        "v0.2.0-alpha.feat-a.1",
+        "v0.2.1-alpha.feat-a.12",
+        // Published before the names were held to the slug's alphabet: its branch is there.
+        "v0.2.0-alpha.fix-c-d.1",
+        "alpha-feat-a",
+        // Never anything but an alpha.
+        "v0.2.0-beta.4",
+        "v0.2.0-rc.1",
+        "v0.3.0-next.1",
+        "v0.2.0",
+        "released/v0.1.0",
+    ];
+    let gone = [
+        "v0.2.0-alpha.feat-a-b.3",
+        "v0.2.0-alpha.feat.1",
+        "draft:v0.2.1-alpha.feat-gone.13",
+        "alpha-feat-gone",
+    ];
+    fake.state(&[&kept[..], &gone[..]].concat());
+    let branches = "main\ndev\nfeat/a\nfix/c_d";
+
+    let output = sweep(&fake, branches);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), kept);
+    let log = fake.log();
+    let deletes: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("release delete"))
+        .collect();
+    assert_eq!(deletes.len(), gone.len(), "{log}");
+    for line in deletes {
+        assert!(line.contains("--cleanup-tag"), "{line}");
+    }
+    // The releases are read before the branches: an alpha published in between is of a branch
+    // the sweep then sees.
+    assert!(
+        log.find("release list").unwrap() < log.find("/branches").unwrap(),
+        "{log}"
+    );
+
+    // Not knowing the branches, nothing is deleted.
+    for branches in ["error", ""] {
+        let fake = Fake::new();
+        fake.state(&gone);
+        let output = sweep(&fake, branches);
+        assert!(!output.status.success(), "{branches:?}: {output:?}");
+        assert_eq!(fake.tags(), gone, "{branches:?}");
+    }
+}
+
+#[test]
+fn a_branch_name_outside_the_slug_alphabet_gets_no_alpha() {
+    for head_ref in ["feat/a_b", "feat/a/b", "fix/0.7", "feat/é", "feat/"] {
+        let (said, log) = alpha_decision("pull_request", head_ref, "o/r", "alpha");
+        assert_eq!(said, "alpha=false", "{head_ref}");
+        // The run says why.
+        assert!(
+            log.contains("::notice::") && log.contains(head_ref) && log.contains("no alpha"),
+            "{head_ref}: {log}"
+        );
+        // `publish` refuses it too.
+        let slug = head_ref.replace(['/', '_', '.'], "-");
+        let version = format!("0.2.0-alpha.{slug}.1");
+        let output = tag_shape(
+            "pull_request",
+            "refs/pull/12/merge",
+            head_ref,
+            "alpha",
+            &version,
+            &format!("v{version}"),
+        );
+        assert!(!output.status.success(), "{head_ref}: {output:?}");
+    }
+
+    // Deleting such a branch leaves the alphas of the one whose slug it shares.
+    for branch in ["feat/a_b", "feat/a/b"] {
+        let fake = Fake::new();
+        fake.state(&["v0.2.0-alpha.feat-a-b.1"]);
+        let output = forget(&fake, branch);
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert_eq!(fake.tags(), ["v0.2.0-alpha.feat-a-b.1"], "{branch}");
+    }
+}
+
 #[test]
 fn a_deleted_branch_takes_every_alpha_with_it_and_no_other() {
     let fake = Fake::new();
@@ -7202,10 +7367,7 @@ fn a_deleted_branch_takes_every_alpha_with_it_and_no_other() {
         "alpha-feat-a-b",
     ]);
 
-    let output = fake.run(
-        &step_script(".github/workflows/alpha-cleanup.yml", "forget"),
-        &[("GH_TOKEN", "unused"), ("BRANCH", "feat/a")],
-    );
+    let output = forget(&fake, "feat/a");
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -7233,10 +7395,7 @@ fn a_deleted_branch_with_no_alpha_is_not_an_error() {
     let fake = Fake::new();
     fake.state(&["v0.2.0"]);
 
-    let output = fake.run(
-        &step_script(".github/workflows/alpha-cleanup.yml", "forget"),
-        &[("GH_TOKEN", "unused"), ("BRANCH", "feat/none")],
-    );
+    let output = forget(&fake, "feat/none");
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fake.tags(), ["v0.2.0"]);
@@ -7303,6 +7462,11 @@ printf '%s\n' "$FAKE_LABELS"
 /// The `changes` step that says whether a pull request publishes an alpha, as GitHub runs it, for
 /// a pull request that holds these labels when it runs.
 fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str, labels: &str) -> String {
+    alpha_decision(event, head_ref, head_repo, labels).0
+}
+
+/// `publishes_an_alpha`, with what the step says in the run's log.
+fn alpha_decision(event: &str, head_ref: &str, head_repo: &str, labels: &str) -> (String, String) {
     let out = tempfile::tempdir().unwrap();
     let output_file = out.path().join("github-output");
     let gh = out.path().join("gh");
@@ -7331,15 +7495,16 @@ fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str, labels: &str
         .unwrap();
     // Its failure would stop `changes`, and the whole suite would run.
     assert!(output.status.success(), "{output:?}");
-    std::fs::read_to_string(&output_file)
-        .unwrap()
-        .trim()
-        .to_owned()
+    let said = std::fs::read_to_string(&output_file).unwrap();
+    (
+        said.trim().to_owned(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
 }
 
 #[test]
 fn a_pull_request_builds_an_alpha_only_with_its_label() {
-    for head_ref in ["feat/12-topic", "fix/7-bug", "feat/a/b"] {
+    for head_ref in ["feat/12-topic", "fix/7-bug", "feat/A-b"] {
         for (labels, said) in [
             ("alpha", "alpha=true"),
             ("type:feature\nalpha\narea:gui", "alpha=true"),

@@ -110,7 +110,9 @@ jobs:
       # once `verify` passed (`build`, `publish`): it has no push run to do it. Only when asked:
       # those are four jobs more per push, for a build few install. Only a branch of this
       # repository, named `feat/...` or `fix/...` as the pushes that published were: a fork's token
-      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. The labels are
+      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. After it, ASCII
+      # letters, digits and dashes only: the alpha is named after the branch with dashes, so
+      # `feat/a_b` and `feat/a-b` would share theirs. The labels are
       # those of now, not the event's: running all the jobs again picks up a label added after the
       # push. Labels that cannot be read publish nothing.
       - name: Does this pull request publish an alpha
@@ -124,7 +126,10 @@ jobs:
         run: |
           alpha=false
           if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && [[ $HEAD_REF == feat/* || $HEAD_REF == fix/* ]]; then
-            if ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
+            LC_ALL=C name='^(feat|fix)/[A-Za-z0-9-]+$'
+            if ! [[ $HEAD_REF =~ $name ]]; then
+              echo "::notice::$HEAD_REF holds more than letters, digits and dashes after its prefix: no alpha is published for it, whatever its labels (docs/releases.md)."
+            elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
               echo "::warning::The labels could not be read: no alpha is published. Run all the jobs again for one."
             elif grep -qxF alpha <<< "$labels"; then
               alpha=true

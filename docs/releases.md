@@ -150,8 +150,10 @@ for HEAD and its branch by default):
   0.1.2.
 - **An alpha names its branch**: each byte of the name but ASCII letters, digits and dashes is a
   dash, `feat/46-packages` giving `alpha.feat-46-packages.<n>` (the branch's slug). CI, its
-  cleanup, `install.sh` and `flottille update` follow that one rule. Two names that give the same
-  one (`feat/a_b` and `feat/a-b`) share their alphas, both counting in the one series.
+  cleanup, `install.sh` and `flottille update` follow that one rule. **Only a branch named
+  `feat/` or `fix/` then ASCII letters, digits and dashes has alphas**, so that no two share a slug:
+  `feat/a_b` or `feat/a/b`, whose slug would be `feat/a-b`'s, gets its checks and no alpha, and its
+  run says why.
 - **An alpha's number can go down**: it counts the branch's commits, so a force-push with fewer
   of them gives a lower `N`: a new release, but the highest alpha of the branch (the one
   `install.sh` and `flottille update` take) stays the former one. A force-push with as many
@@ -327,7 +329,8 @@ warning: those tests are fixed, not absorbed. A test that fails every attempt fa
 On a push to `dev`, `stable/*` or `next/*`, on `main` or a stable line's release tag when the
 `Release` workflow starts it, and on `next/X.Y` when `forward.yml` merged `dev` into it,
 `.github/workflows/ci.yml` runs two jobs beside its checks. A pull request from a branch of the
-repository named `feat/…` or `fix/…` **that holds the label `alpha`** runs them too, for its alpha,
+repository named `feat/…` or `fix/…` (letters, digits and dashes after it, see "The version")
+**that holds the label `alpha`** runs them too, for its alpha,
 on the **head** commit of the branch, not on the merge commit GitHub makes for the tests (`changes`
 decides it: a fork's token cannot write, and a branch of another name never had an alpha).
 
@@ -490,11 +493,15 @@ check, fails when `hub` ran and failed (skipped is fine), so that a red hub is n
 not stop every release afterwards: `publish` waits for it and puts the archives in the same
 `gh release create`: a release is whole or is not made.
 
-`.github/workflows/alpha-cleanup.yml` deletes **every** alpha of a branch, with their tags, when
+`.github/workflows/alpha-cleanup.yml` deletes the alphas of a branch, with their tags, when
 the branch is deleted (an immutable release may be deleted), and the rolling `alpha-<branch>`
 release of the former design when one is still there. Its job runs for a `feat/*` or `fix/*` branch
 only: no other has alphas (a `try/*` branch, deleted after each try, takes no runner). It shares the branch's `publish` concurrency group, so it waits for one still running,
-which then finds the branch gone, or publishes what the cleanup then deletes.
+which then finds the branch gone, or publishes what the cleanup then deletes. As for the betas, a run
+**deletes at most thirty, two seconds apart**. **A sweep finishes what is left** (more than thirty, or a run
+that failed half-way), every six hours and by hand, with the same cap: it deletes the alphas whose
+slug is no living branch's, and nothing when GitHub does not say which branches live. A branch
+whose name has no alpha (`feat/a_b`) deletes none when it goes: its slug may be another's.
 
 Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS) come later. The hub's
 are both Linux architectures ("The hub").
