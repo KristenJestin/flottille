@@ -33,6 +33,7 @@ use crate::place::Place;
 use crate::projects::{self, Failure};
 use crate::reads::{self, Reads};
 
+pub(crate) mod done;
 mod events;
 mod fields;
 mod links;
@@ -45,7 +46,7 @@ mod replies;
 mod sprints;
 mod versions;
 mod worklog;
-mod worklogs;
+pub(crate) mod worklogs;
 
 pub(crate) use events::item_of;
 pub use events::{EVENTS, offer, reference_of, target_named};

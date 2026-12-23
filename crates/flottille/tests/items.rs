@@ -1673,3 +1673,44 @@ fn every_work_item_beyond_a_page_and_the_old_limit_is_stored_and_every_one_of_th
         .sum();
     eprintln!("first read of 2100 work items: {took:?}, store files {size} bytes");
 }
+
+/// #2247: a merged pull request stored before its merge date was is never read again for it: a
+/// repository of a thousand would cost the account's limit at the first start.
+#[test]
+fn a_merged_pull_request_stored_without_its_date_is_not_read_again() {
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    declare(&user, github(), Value::Null);
+    let mut old = pull(7, "Old work", "MERGED", "2026-01-01T10:00:00Z");
+    old["mergedAt"] = json!("2026-01-01T10:00:00Z");
+    user.gh_script(json!({"pulls": {"acme/api": {"old": old}}}));
+    refresh(&user);
+    let stored = |store: &flottille_core::store::Store| {
+        let all = flottille_core::item::Filter::default();
+        store.items("app", &all).unwrap()
+    };
+    let mut store =
+        flottille_core::store::Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    let mut items = stored(&store);
+    for item in &mut items {
+        item.details.as_object_mut().unwrap().remove("merged_at");
+    }
+    store.put_items(&items, Vec::new()).unwrap();
+    let before = user.gh_received().len();
+    refresh(&user);
+    let calls: Vec<String> = user.gh_received()[before..]
+        .iter()
+        .map(|call| call["args"].to_string())
+        .collect();
+    assert!(
+        !calls.iter().any(|call| call.contains("\"view\"")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|call| call.contains("\"all\""))
+            .all(|call| call.contains("--search")),
+        "the whole list again: {calls:?}"
+    );
+}

@@ -23,6 +23,8 @@ mod window_bot_routines;
 mod window_commands;
 #[path = "../window_compaction.rs"]
 mod window_compaction;
+#[path = "../window_done.rs"]
+mod window_done;
 #[path = "../window_exceptions.rs"]
 mod window_exceptions;
 #[path = "../window_expired_login.rs"]

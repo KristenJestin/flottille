@@ -2224,6 +2224,15 @@ pub(crate) async fn serve_call(
             session_call(&daemon, &remote, &from, *call).await
         }
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call).await,
+        // What was done here between two dates, for the read another machine makes: no agent's.
+        Ok(daemon) if call.tool == DONE => match serde_json::from_str(&call.arguments) {
+            Ok(asked) => crate::done::serve(&daemon, &asked)
+                .await
+                .map_err(Refused::Never),
+            Err(_) => Err(Refused::Never(
+                "the call's arguments are not JSON".to_owned(),
+            )),
+        },
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
         Ok(daemon) => {
             if cutting("before") {
@@ -5485,6 +5494,50 @@ async fn asked_there(daemon: &Daemon, name: &str, call: Call) -> Result<Value, L
             peer: name.to_owned(),
             why: format!("it did not answer in {} s", KEPT_WAIT.as_secs()),
         }),
+    }
+}
+
+/// The call a machine sends for what was done on another between two dates (`done`): its daemon's,
+/// never an agent's tool.
+const DONE: &str = "work-done";
+
+/// How long it is waited for: that machine may read a forge and a tracker of its own.
+const DONE_WAIT: Duration = Duration::from_secs(90);
+
+/// What the machine named `name` answers `asked`, a part of `done.show` or the whole of a bot's;
+/// else why it cannot, in a sentence.
+pub(crate) async fn done_there(
+    daemon: &Daemon,
+    name: &str,
+    asked: &Value,
+) -> Result<Value, String> {
+    let remote = crate::link::remote_of(daemon).map_err(|failure| failure.message)?;
+    let (link, _) = remote.link_to(name)?;
+    let call = Call {
+        id: format!(
+            "done-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        tool: DONE.to_owned(),
+        arguments: asked.to_string(),
+        ..Call::default()
+    };
+    let message = Message::Machine(MachineMessage::Call(Box::new(call)));
+    match tokio::time::timeout(DONE_WAIT, remote.send(&link, &message)).await {
+        Ok(Ok(answer)) => match answer["later"].as_str() {
+            Some(later) => Err(format!("{name} cannot say it now: {later}")),
+            None => Ok(answer),
+        },
+        // A machine of before takes it for an agent's call that names no caller.
+        Ok(Err(LinkError::Declined { reason, .. })) if reason.contains("named by short words") => {
+            Err(format!("{name} needs updating to say what was done there"))
+        }
+        Ok(Err(LinkError::Declined { reason, .. })) => Err(reason),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!(
+            "{name} did not answer in {} s",
+            DONE_WAIT.as_secs()
+        )),
     }
 }
 

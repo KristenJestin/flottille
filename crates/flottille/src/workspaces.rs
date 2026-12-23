@@ -1512,7 +1512,7 @@ async fn commit_of(main: &Path, reference: &str) -> Result<Option<String>, Failu
 /// ref, as it is ([`tracked_base`]). A fetch is never a requirement: with no remote, no tracking
 /// ref, or none of the rule on the remote, it is the first branch of the rule the repository has
 /// itself ([`local_base`]).
-async fn up_to_date_base(
+pub(crate) async fn up_to_date_base(
     main: &Path,
     path: &str,
     remote: &str,
