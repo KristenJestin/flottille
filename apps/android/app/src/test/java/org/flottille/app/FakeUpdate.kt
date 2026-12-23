@@ -25,6 +25,9 @@ class FakeUpdate(private val context: Context) {
 
     /** Whether the APK was cleaned from GitHub. */
     var gone = false
+
+    /** GitHub answers no more to this network, until this time. */
+    var limited: Long? = null
     val asked = mutableListOf<String>()
     val headers = mutableListOf<Map<String, String>>()
     val looks get() = asked.count { it == Published.RELEASES }
@@ -45,14 +48,18 @@ class FakeUpdate(private val context: Context) {
         asked += url.toString()
         headers += said
         when {
+            url.toString() == Published.RELEASES && limited != null -> {
+                val headers = mapOf("X-RateLimit-Remaining" to "0", "X-RateLimit-Reset" to "${limited!! / 1000}")
+                Response(403, ByteArrayInputStream(ByteArray(0)), headers::get)
+            }
             url.toString() == Published.RELEASES -> answer(200, listing ?: throw IOException("no network"))
-            url.host == "github.com" -> Response(302, redirect, ByteArrayInputStream(ByteArray(0)))
-            url.toString() == STORED && !gone -> Response(200, null, apk())
+            url.host == "github.com" -> Response(302, ByteArrayInputStream(ByteArray(0)), mapOf("Location" to redirect)::get)
+            url.toString() == STORED && !gone -> Response(200, apk())
             else -> answer(404, "")
         }
     }
 
-    private fun answer(status: Int, body: String) = Response(status, null, ByteArrayInputStream(body.toByteArray()))
+    private fun answer(status: Int, body: String) = Response(status, ByteArrayInputStream(body.toByteArray()))
 
     /** A start of the app at [version]: what it kept of the last one is there still. */
     fun model(

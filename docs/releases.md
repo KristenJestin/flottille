@@ -184,7 +184,10 @@ no APK yet), in the environment `android-release`. It runs no third-party action
 it downloads the unsigned APK of the build job (`android-unsigned`), signs it with the runner's own
 `apksigner` in one step, the only one that holds the secrets (`--ks-pass env:…`, `--key-pass env:…`),
 and uploads `android-signed`. It compares the print of the certificate with the release key's, which
-every published APK carries, and fails on another: no phone could install that update. `publish` attaches that artefact to the GitHub release of its version,
+every published APK carries: no phone could install an update of another key, so such an APK is not
+kept, the release goes out without it (the desktop's and the hub's files are whole), and the job
+`android-key` fails the run to say it. A key changed on purpose is handed over to with `apksigner
+rotate` (the apps installed accept its history), and the print in `ci.yml` changes with it. `publish` attaches that artefact to the GitHub release of its version,
 with the other artefacts, and only that one, and only in the runs that signed (a push, the release
 build of `main`): never an APK of a pull request's run, whatever its file is called. A phone that holds a debug-signed build uninstalls it
 before the release's. **The app updates itself from these releases** (`docs/remote.md`, "The app's

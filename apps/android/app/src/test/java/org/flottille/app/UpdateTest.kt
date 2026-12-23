@@ -1,12 +1,14 @@
 package org.flottille.app
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URL
+import java.time.ZoneId
 import org.flottille.app.FakeUpdate.Companion.APK
 import org.flottille.app.FakeUpdate.Companion.CODE
 import org.flottille.app.FakeUpdate.Companion.KEY
@@ -19,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The app updates itself (#2384), against a played GitHub and a played Android: one test for each scenario. */
@@ -30,14 +33,16 @@ class UpdateTest {
 
     private fun version(text: String) = AppVersion.parse(text) ?: error("$text is no version")
 
-    private fun newest(installed: String, vararg releases: String) =
-        newestOf(version(installed), listing(*releases.map { release(it) }.toTypedArray()))?.version?.toString()
+    private fun newest(installed: String, vararg releases: String, betas: Boolean = version(installed).channel == "beta") =
+        newestOf(version(installed), betas, listing(*releases.map { release(it) }.toTypedArray()))?.version?.toString()
 
     private fun UpdateModel.offered() = (state as? UpdateState.Offered)?.release?.version?.toString()
 
     /** A model that offers `0.7.5-beta.2`, whose Update was tapped. */
     private fun updating() = fake.model().apply {
         inFront()
+        // One refused before is offered again when it is asked alone.
+        if (offered() == null) check()
         assertEquals("0.7.5-beta.2", offered())
         update()
     }
@@ -57,7 +62,7 @@ class UpdateTest {
         for (none in listOf("0.7.5-alpha.feat-x.4", "0.0.0-local", "0.7", "0.7.5-beta")) assertNull(none, AppVersion.parse(none))
         assertNull(newest("0.7.4", "0.8.0-alpha.feat-x.4"))
         // A draft is not out.
-        assertNull(newestOf(version("0.7.4"), listing(release("0.7.5", draft = true))))
+        assertNull(newestOf(version("0.7.4"), false, listing(release("0.7.5", draft = true))))
 
         val beta = fake.model()
         beta.inFront()
@@ -65,9 +70,105 @@ class UpdateTest {
     }
 
     @Test
+    fun the_channel_is_kept_past_a_release_and_is_the_user_s_to_change() {
+        // A phone on the betas takes the release, and goes on with the betas.
+        fake.model("0.7.5-beta.1")
+        fake.listing = listing(release("0.7.6-beta.1"), release("0.7.5"))
+        val released = fake.model("0.7.5").apply { inFront() }
+        assertTrue(released.betas)
+        assertEquals("0.7.6-beta.1", released.offered())
+        // Stable: no beta any more, at once and at the next start.
+        released.follow(betas = false)
+        assertEquals(UpdateState.UpToDate, released.state)
+        val again = fake.model("0.7.5").apply { inFront() }
+        assertEquals(false to UpdateState.Quiet, again.betas to again.state)
+        // And back.
+        again.follow(betas = true)
+        assertEquals("0.7.6-beta.1", again.offered())
+    }
+
+    @Test
+    fun a_phone_on_the_releases_stays_on_them() {
+        fake.listing = listing(release("0.7.6-beta.1"))
+        for (first in listOf("0.7.5", "0.7.5-rc.1", "0.7.5-next.1")) {
+            UpdateMemory(context).apply {
+                betas = null
+                next = 0
+            }
+            val model = fake.model(first).apply { inFront() }
+            assertEquals(first, false to UpdateState.Quiet, model.betas to model.state)
+        }
+    }
+
+    @Test
     fun a_debug_build_looks_for_nothing() {
-        context.applicationInfo.flags = context.applicationInfo.flags or android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE
-        assertNull(updatesOf(context))
+        fun installed(version: String) {
+            shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName).versionName = version
+        }
+        val release = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE.inv()
+        context.applicationInfo.flags = release
+        installed("0.7.5-beta.1")
+        assertEquals("the version a phone installs", version("0.7.5-beta.1"), updatesOf(context)?.installed)
+        context.applicationInfo.flags = release or ApplicationInfo.FLAG_DEBUGGABLE
+        assertNull("the same, debuggable", updatesOf(context))
+        context.applicationInfo.flags = release
+        installed("0.7.5-alpha.feat-x.4")
+        assertNull("an alpha", updatesOf(context))
+    }
+
+    @Test
+    fun a_look_that_failed_is_made_again_in_a_quarter_of_an_hour() {
+        fake.listing = null
+        val model = fake.model().apply { inFront() }
+        assertEquals(1, fake.looks)
+        fake.now += RETRY_MS - 1
+        model.inFront()
+        assertEquals("not at once", 1, fake.looks)
+        fake.now += 1
+        fake.listing = listing(release("0.7.5-beta.2"))
+        model.inFront()
+        assertEquals("0.7.5-beta.2", model.offered())
+        fake.now += RETRY_MS
+        model.inFront()
+        assertEquals("then every six hours", 2, fake.looks)
+    }
+
+    @Test
+    fun github_s_limit_is_said_with_when_to_look_again() {
+        fake.limited = fake.now + 60 * 60 * 1000
+        val model = fake.model().apply { check() }
+        val time = timeOfDay(fake.limited!!, ZoneId.systemDefault())
+        assertEquals(UpdateState.NotFound("GitHub was asked too much from this network. Look again after $time."), model.state)
+        fake.now = fake.limited!! - 1
+        model.inFront()
+        assertEquals(1, fake.looks)
+        fake.now += 1
+        fake.limited = null
+        model.inFront()
+        assertEquals("0.7.5-beta.2", model.offered())
+    }
+
+    @Test
+    fun a_refused_version_is_not_offered_again_unless_it_is_asked() {
+        fake.archive = null
+        assertTrue(updating().state is UpdateState.Refused)
+        assertEquals(UpdateState.Quiet, fake.model().apply { inFront() }.state)
+        fake.now += LOOK_EVERY_MS
+        assertEquals(UpdateState.Quiet, fake.model().apply { inFront() }.state)
+        assertEquals("0.7.5-beta.2", fake.model().apply { check() }.offered())
+    }
+
+    @Test
+    fun a_key_the_installed_one_handed_over_to_is_accepted() {
+        val installed = identity(CODE)
+        val other = setOf("9c1d")
+        assertNull(refusal(identity(CODE + 1, signers = other).copy(history = setOf(KEY, "9c1d")), installed))
+        assertEquals("a history without the installed key", NOT_FLOTTILLE, refusal(identity(CODE + 1, signers = other).copy(history = other), installed))
+        // The other way: the old key signs nothing over the new one.
+        val rotated = identity(CODE, signers = other).copy(history = setOf(KEY, "9c1d"))
+        assertEquals(NOT_FLOTTILLE, refusal(identity(CODE + 1).copy(history = setOf(KEY)), rotated))
+        // An app of several signers has none that hands over.
+        assertEquals(NOT_FLOTTILLE, refusal(identity(CODE + 1, signers = other).copy(history = setOf(KEY)), identity(CODE, signers = setOf(KEY, "77aa"))))
     }
 
     @Test
@@ -179,7 +280,8 @@ class UpdateTest {
             fake.redirect = address
             fake.asked.clear()
             val model = updating()
-            assertEquals(address, UpdateState.Failed(model.state.release!!, DOWNLOAD_CUT), model.state)
+            assertEquals(address, UpdateState.Failed(model.state.release!!, ELSEWHERE), model.state)
+            assertEquals("https://github.com/KristenJestin/flottille/releases/tag/v0.7.5-beta.2", model.page)
             assertTrue("$address was asked", address !in fake.asked)
         }
         // For ever in circles: it stops.
@@ -187,8 +289,18 @@ class UpdateTest {
         fake.asked.clear()
         assertTrue(updating().state is UpdateState.Failed)
         assertEquals(MAX_REDIRECTS + 1, fake.asked.count { URL(it).host == "github.com" })
-        // A release whose APK is served elsewhere has none.
-        assertNull(newestOf(version("0.7.4"), listing(release("0.7.5", url = "https://example.org/flottille-0.7.5.apk")))!!.apk)
+        // A release that names another host is no better.
+        fake.listing = listing(release("0.7.5-beta.2", url = "https://example.org/flottille-0.7.5-beta.2.apk"))
+        fake.asked.clear()
+        assertEquals(ELSEWHERE, (updating().state as UpdateState.Failed).why)
+        assertEquals(listOf(Published.RELEASES), fake.asked)
+
+        // GitHub changes the host that serves its files: the phones follow.
+        fake.listing = listing(release("0.7.5-beta.2"))
+        assertTrue(Published.isGitHub("another-name.githubusercontent.com"))
+        for (none in listOf("githubusercontent.com", "evilgithubusercontent.com", "github.com.example.org", "gist.github.com")) {
+            assertTrue(none, !Published.isGitHub(none))
+        }
     }
 
     @Test
@@ -294,10 +406,10 @@ class UpdateTest {
         assertEquals("https://api.github.com/repos/KristenJestin/flottille/releases?per_page=100", Published.RELEASES)
         assertEquals("v0.7.5-beta.2", Published.tag(version("0.7.5-beta.2")))
         assertEquals("flottille-0.7.5-beta.2.apk", Published.apk(version("0.7.5-beta.2")))
-        assertEquals(
-            setOf("api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"),
-            Published.HOSTS,
-        )
+        for (host in listOf("api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")) {
+            assertTrue(host, Published.isGitHub(host))
+        }
+        assertEquals("https://github.com/KristenJestin/flottille/releases", Published.PAGES)
     }
 
     /** [bytes], cut half way: the network went. */

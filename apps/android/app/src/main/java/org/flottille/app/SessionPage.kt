@@ -1659,12 +1659,13 @@ private fun Composer(
     // Kept until it is sent: an update, as anything that ends the app, takes nothing the user wrote.
     val context = LocalContext.current
     val drafts = remember { Drafts(context) }
-    var text by remember(key) { mutableStateOf(drafts[key]) }
+    val draft = Drafts.message(key)
+    var text by remember(key) { mutableStateOf(drafts[draft]) }
+    var sending by remember(key) { mutableStateOf(false) }
     val write = { words: String ->
         text = words
-        drafts[key] = words
+        if (!sending) drafts[draft] = words
     }
-    var sending by remember(key) { mutableStateOf(false) }
     val kept = quotes.filter { !it.removed }
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
@@ -1684,6 +1685,8 @@ private fun Composer(
             return
         }
         sending = true
+        // Sent as far as the phone knows, the page left meanwhile too: a refusal alone puts it back.
+        drafts[draft] = ""
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
         val seen = inSight()
@@ -1695,10 +1698,11 @@ private fun Composer(
                 } else {
                     phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                 }
-                write("")
+                text = ""
                 attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
+                drafts[draft] = text
                 onToast(refused.why)
             } finally {
                 sending = false

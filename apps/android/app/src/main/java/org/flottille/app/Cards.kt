@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -337,7 +338,14 @@ fun AskCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
-    val picks = remember(ask.asked) { mutableStateListOf<Pick>().apply { repeat(ask.questions.size) { add(Pick()) } } }
+    // What was written of an answer is kept while it waits (`Drafts`).
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    val picks = remember(ask.asked) {
+        mutableStateListOf<Pick>().apply {
+            ask.questions.indices.forEach { at -> drafts[Drafts.answer(ask, at)].let { add(Pick(other = it.isNotEmpty(), words = it)) } }
+        }
+    }
     var index by rememberSaveable(ask.asked) { mutableIntStateOf(0) }
     val answered = ask.questions.indices.count { picks.getOrNull(it)?.answered(ask.questions[it]) == true }
     val complete = answered == ask.questions.size
@@ -423,7 +431,17 @@ fun AskCard(
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
                 ) {
-                    Field("Your answer", pick.words, { picks[shown] = pick.copy(words = it) }, tag = "ask-words", singleLine = false, maxLines = 8)
+                    Field(
+                        "Your answer",
+                        pick.words,
+                        {
+                            picks[shown] = pick.copy(words = it)
+                            drafts[Drafts.answer(ask, shown)] = it
+                        },
+                        tag = "ask-words",
+                        singleLine = false,
+                        maxLines = 8,
+                    )
                 }
                 AnimatedVisibility(
                     visible = !readOnly && question.options.isNotEmpty() && !pick.other && pick.choices.isNotEmpty(),

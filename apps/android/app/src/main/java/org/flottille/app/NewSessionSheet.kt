@@ -41,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +90,7 @@ fun NewSessionSheet(
     onClose: () -> Unit,
     onStarted: (machine: String, agent: String) -> Unit,
 ) {
+    val context = LocalContext.current
     var project by remember { mutableStateOf<ListedProject?>(null) }
     var query by remember { mutableStateOf("") }
     // What Full's confirmation applies, to the form that asked: none while it is not asked.
@@ -120,7 +122,7 @@ fun NewSessionSheet(
                 Projects(view, zone, query, { query = it }) { project = it }
             } else {
                 // A form of its own per project: an answer for another project never lands here.
-                val form = remember(chosen) { FormState() }
+                val form = remember(chosen) { FormState().apply { message = Drafts(context)[Drafts.start(chosen)] } }
                 Form(
                     phone, view, zone, chosen, form,
                     onBack = { project = null },
@@ -246,6 +248,9 @@ private fun Form(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    val draft = Drafts.start(project)
     val known = view.machines.firstOrNull { it.name == project.machine }
     val online = known?.state == MachineState.Online
     // Asked of the machine once it is linked, and again on Try again: nothing is asked of one
@@ -379,6 +384,7 @@ private fun Form(
                 {
                     form.message = it
                     form.refused = null
+                    if (!form.sending) drafts[draft] = it
                 },
                 tag = "new-session-message",
                 singleLine = false,
@@ -392,6 +398,7 @@ private fun Form(
                     if (!canStart) return@FButton
                     form.sending = true
                     form.refused = null
+                    drafts[draft] = ""
                     scope.launch {
                         try {
                             val started = phone.start(
@@ -409,6 +416,7 @@ private fun Form(
                             onStarted(project.machine, started)
                         } catch (refused: PhoneException) {
                             form.refused = refused.why
+                            drafts[draft] = form.message
                         } finally {
                             form.sending = false
                         }

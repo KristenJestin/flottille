@@ -67,10 +67,27 @@ step "the instrumentation tests"
 "$adb" install -r "$android/core/build/outputs/apk/androidTest/debug/core-debug-androidTest.apk" >/dev/null
 "$adb" install -r "$android/app/build/outputs/apk/debug/app-debug.apk" >/dev/null
 "$adb" install -r "$android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" >/dev/null
+# Two more APKs of the app, for the update's checks: one of another key, one of a key the app's own
+# (the debug one) handed over to. In the shell's folder, which an app reads.
+apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+debug=(--ks "$ANDROID_USER_HOME/debug.keystore" --ks-pass pass:android)
+other=(--ks "$out/other.jks" --ks-pass pass:other-key)
+keytool -genkeypair -keystore "$out/other.jks" -storepass other-key -alias other -keyalg RSA -keysize 2048 \
+  -validity 10000 -dname "CN=Another key" 2>/dev/null
+app=$android/app/build/outputs/apk/debug/app-debug.apk
+"$apksigner" sign --v4-signing-enabled false "${other[@]}" --out "$out/foreign.apk" "$app"
+"$apksigner" rotate --out "$out/lineage" --old-signer "${debug[@]}" --new-signer "${other[@]}"
+"$apksigner" sign --v4-signing-enabled false --lineage "$out/lineage" --rotation-min-sdk-version 31 \
+  "${debug[@]}" --next-signer "${other[@]}" --out "$out/rotated.apk" "$app"
+for signed in foreign rotated; do
+  "$adb" push "$out/$signed.apk" "/data/local/tmp/$signed.apk" >/dev/null
+  "$adb" shell chmod 644 "/data/local/tmp/$signed.apk"
+done
 failed=false
 for runner in org.flottille.core.test org.flottille.app.test; do
   set +e
-  timeout 600 "$adb" shell am instrument -w -r "$runner/androidx.test.runner.AndroidJUnitRunner" \
+  timeout 600 "$adb" shell am instrument -w -r \
+    -e foreign /data/local/tmp/foreign.apk -e rotated /data/local/tmp/rotated.apk "$runner/androidx.test.runner.AndroidJUnitRunner" \
     >"$out/instrument-$runner.txt" 2>&1
   set -e
   echo "== $runner"

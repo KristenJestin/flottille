@@ -364,7 +364,23 @@ fn an_apk_signed_with_another_key_is_never_published() {
         .unwrap_or_else(|| panic!("the print is compared: {signing}"));
     let signed = signing.find("sign --v4-signing-enabled").unwrap();
     assert!(signed < check, "{signing}");
-    assert!(signing[check..].contains("exit 1"), "{signing}");
+    // The phone's app alone is stopped: the APK goes, the signing succeeds, so `publish` (which
+    // needs it to) publishes the desktop's and the hub's, and a job nothing waits for fails.
+    let other = &signing[check..];
+    assert!(other.contains("rm \"$signed\""), "{signing}");
+    assert!(other.contains("foreign=true"), "{signing}");
+    assert!(!other.contains("exit 1"), "{signing}");
+    let said = job(".github/workflows/ci.yml", "android-key");
+    assert!(
+        said.contains("needs.android-sign.outputs.foreign == 'true'") && said.contains("exit 1"),
+        "{said}"
+    );
+    assert_eq!(
+        read(".github/workflows/ci.yml")
+            .matches("android-key]")
+            .count(),
+        0
+    );
 }
 
 #[test]

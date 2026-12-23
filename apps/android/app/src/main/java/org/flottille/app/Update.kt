@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -23,6 +24,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URL
 import java.security.MessageDigest
+import java.time.ZoneId
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.CoroutineContext
@@ -56,8 +58,17 @@ object Published {
 
     fun apk(version: AppVersion) = "flottille-$version.apk"
 
-    /** GitHub's own hosts: its API, a release's page, and where it sends the download of a file. */
-    val HOSTS = setOf("api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    /** Every release, and one of them: where the user takes an APK by hand when the app cannot. */
+    const val PAGES = "https://github.com/KristenJestin/flottille/releases"
+
+    fun page(version: AppVersion) = "$PAGES/tag/${tag(version)}"
+
+    /**
+     * Whether [host] is GitHub's: its API, its site, and whatever serves its files, which has changed
+     * its name before (`objects.`, then `release-assets.`).
+     */
+    fun isGitHub(host: String): Boolean =
+        host.lowercase(Locale.ROOT).let { it == "api.github.com" || it == "github.com" || it.endsWith(".githubusercontent.com") }
 }
 
 /**
@@ -70,12 +81,6 @@ data class AppVersion(val major: Int, val minor: Int, val patch: Int, val channe
     /** A pre-release is below its release, and `beta.9` below `beta.10`. */
     override fun compareTo(other: AppVersion): Int =
         compareValuesBy(this, other, AppVersion::major, AppVersion::minor, AppVersion::patch, AppVersion::release, AppVersion::count)
-
-    /**
-     * Whether a build of this version is offered [candidate]: a beta follows the betas and the
-     * releases, any other the releases only.
-     */
-    fun follows(candidate: AppVersion): Boolean = candidate.release || (channel == "beta" && candidate.channel == "beta")
 
     override fun toString(): String = "$major.$minor.$patch" + if (release) "" else "-$channel.$count"
 
@@ -96,18 +101,18 @@ data class Apk(val url: String, val size: Long)
 data class Release(val version: AppVersion, val apk: Apk?, val notes: String = "")
 
 /**
- * The newest release of [listing] (GitHub's list, as JSON) that a build of [installed] follows and
- * that is above it: of those with an APK, else one that has none yet. A draft, and a tag that is no
- * version the app follows, are passed over.
+ * The newest release of [listing] (GitHub's list, as JSON) above [installed], and beta when [betas] are
+ * followed too: of those with an APK, else one that has none yet. A draft, and a tag that is no version
+ * the app follows, are passed over.
  */
-fun newestOf(installed: AppVersion, listing: String): Release? {
+fun newestOf(installed: AppVersion, betas: Boolean, listing: String): Release? {
     val releases = JSONArray(listing)
     return (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
         .filterNot { it.optBoolean("draft") }
         .mapNotNull { release ->
             val tag = release.optString("tag_name")
             AppVersion.parse(tag.removePrefix("v"))
-                ?.takeIf { Published.tag(it) == tag && installed.follows(it) && it > installed }
+                ?.takeIf { Published.tag(it) == tag && (it.release || (betas && it.channel == "beta")) && it > installed }
                 ?.let { Release(it, apkOf(release, it), whatsNew(release.optString("body"))) }
         }
         .maxWithOrNull(compareBy({ it.apk != null }, { it.version }))
@@ -118,7 +123,7 @@ private fun apkOf(release: JSONObject, version: AppVersion): Apk? {
     return (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
         .filter { it.optString("name") == Published.apk(version) }
         .map { Apk(it.optString("browser_download_url"), it.optLong("size")) }
-        .firstOrNull { it.size > 0 && runCatching { onGitHub(URL(it.url)) }.isSuccess }
+        .firstOrNull { it.size > 0 }
 }
 
 private val PULL_REQUEST = Regex(""" \(#\d+\)$""")
@@ -138,10 +143,13 @@ fun whatsNew(body: String): String =
 /** At most one look in this time, unless the user asks. */
 const val LOOK_EVERY_MS = 6 * 60 * 60 * 1000L
 
+/** After a look that failed, the next one: the network may be back. */
+const val RETRY_MS = 15 * 60 * 1000L
+
 // The requests.
 
 /** What a request answered: a redirect is an answer, never followed by the [Web] itself. */
-class Response(val status: Int, val location: String?, val body: InputStream) : Closeable {
+class Response(val status: Int, val body: InputStream, val header: (String) -> String? = { null }) : Closeable {
     override fun close() = body.close()
 }
 
@@ -162,7 +170,6 @@ object HttpsWeb : Web {
         val body = (if (status in 200..299) connection.inputStream else connection.errorStream) ?: ByteArrayInputStream(ByteArray(0))
         return Response(
             status,
-            connection.getHeaderField("Location"),
             object : FilterInputStream(body) {
                 override fun close() = try {
                     super.close()
@@ -170,6 +177,7 @@ object HttpsWeb : Web {
                     connection.disconnect()
                 }
             },
+            connection::getHeaderField,
         )
     }
 }
@@ -179,14 +187,20 @@ const val MAX_REDIRECTS = 5
 
 private val REDIRECTS = setOf(301, 302, 303, 307, 308)
 
-/** [url] when it is https on one of [Published.HOSTS]; refused otherwise. */
+/** [url] when it is https on a host of GitHub's; refused otherwise. */
 private fun onGitHub(url: URL): URL {
     val port = url.port == -1 || url.port == 443
-    if (url.protocol != "https" || url.host.lowercase(Locale.ROOT) !in Published.HOSTS || !port || url.userInfo != null) {
-        throw IOException("$url is not GitHub's")
+    if (url.protocol != "https" || !Published.isGitHub(url.host) || !port || url.userInfo != null) {
+        throw Elsewhere(url)
     }
     return url
 }
+
+/** A download sent to a host that is not known as GitHub's. */
+class Elsewhere(url: URL) : IOException("$url is not GitHub's")
+
+/** GitHub answers no more to this network until [until] (milliseconds since the epoch), when it says it. */
+class Limited(val until: Long?) : IOException("GitHub's limit is reached")
 
 /** A download that ended before the size its release says. */
 class Cut : IOException("the download ended before its size")
@@ -199,15 +213,18 @@ class Gone : IOException("the release's APK is no longer there")
 
 /** The repository's releases, as anyone reads them. */
 class GitHub(private val web: Web) {
-    fun newest(installed: AppVersion): Release? =
+    fun newest(installed: AppVersion, betas: Boolean): Release? =
         follow(Published.RELEASES, "application/vnd.github+json").use { reply ->
+            if (reply.status == 429 || (reply.status == 403 && reply.header("X-RateLimit-Remaining") == "0")) {
+                throw Limited(reply.header("X-RateLimit-Reset")?.toLongOrNull()?.times(1000))
+            }
             if (reply.status != 200) throw IOException("GitHub answered ${reply.status}")
             val listing = ByteArrayOutputStream()
             reply.body.chunks { bytes, count ->
                 listing.write(bytes, 0, count)
                 if (listing.size() > MAX_LISTING) throw IOException("the list of releases is over $MAX_LISTING bytes")
             }
-            newestOf(installed, listing.toString(Charsets.UTF_8.name()))
+            newestOf(installed, betas, listing.toString(Charsets.UTF_8.name()))
         }
 
     /** [apk] into [file], its [progress] from 0 to 1. One cut, or not of its size, leaves no file. */
@@ -241,7 +258,7 @@ class GitHub(private val web: Web) {
             val reply = web.get(url, mapOf("User-Agent" to USER_AGENT, "Accept" to accept))
             if (reply.status !in REDIRECTS) return reply
             reply.close()
-            url = onGitHub(URL(url, reply.location ?: throw IOException("GitHub redirected to nowhere")))
+            url = onGitHub(URL(url, reply.header("Location") ?: throw IOException("GitHub redirected to nowhere")))
         }
         throw IOException("GitHub redirected more than $MAX_REDIRECTS times")
     }
@@ -266,8 +283,12 @@ class GitHub(private val web: Web) {
 
 // The checks of the file.
 
-/** What Android says of an app, or of an APK: its package, its version code, its signers (SHA-256). */
-data class Identity(val packageName: String, val versionCode: Long, val signers: Set<String>)
+/**
+ * What Android says of an app, or of an APK: its package, its version code, the certificates that sign
+ * it (SHA-256), and its [history]: the certificates it was signed with before, each of which signed the
+ * next, as Android verified it.
+ */
+data class Identity(val packageName: String, val versionCode: Long, val signers: Set<String>, val history: Set<String> = emptySet())
 
 /** Android's package manager, as the update sees it. */
 interface Packages {
@@ -285,12 +306,13 @@ const val NOT_FLOTTILLE = "The file is not Flottille's: it was deleted, and noth
 const val NOT_NEWER = "The file is not newer than this app: it was deleted, and nothing was installed."
 
 /**
- * Why [apk] must not be installed over [installed], null when it may: the same package, signed by
- * exactly the same certificates, of a higher version code. What cannot be read is refused.
+ * Why [apk] must not be installed over [installed], null when it may: the same package, of a higher
+ * version code, signed by exactly the same certificates, or by a key the installed one handed over to
+ * (the release key can be changed so, never otherwise). What cannot be read is refused.
  */
 fun refusal(apk: Identity?, installed: Identity?): String? = when {
     apk == null || installed == null || apk.packageName != installed.packageName -> NOT_FLOTTILLE
-    apk.signers.isEmpty() || apk.signers != installed.signers -> NOT_FLOTTILLE
+    apk.signers.isEmpty() || (apk.signers != installed.signers && installed.signers.singleOrNull() !in apk.history) -> NOT_FLOTTILLE
     apk.versionCode <= installed.versionCode -> NOT_NEWER
     else -> null
 }
@@ -311,11 +333,15 @@ class AndroidPackages(private val context: Context) : Packages {
     override fun canInstall(): Boolean = manager.canRequestPackageInstalls()
 
     private fun identity(info: PackageInfo): Identity? {
-        val signers = info.signingInfo?.apkContentsSigners ?: return null
-        val print = { bytes: ByteArray ->
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+        val signing = info.signingInfo ?: return null
+        val prints = { certificates: Array<Signature>? ->
+            certificates.orEmpty().map { certificate ->
+                MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray()).joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+            }.toSet()
         }
-        return Identity(info.packageName, info.longVersionCode, signers.map { print(it.toByteArray()) }.toSet())
+        // An app of several signers has no history.
+        val history = if (signing.hasMultipleSigners()) null else signing.signingCertificateHistory
+        return Identity(info.packageName, info.longVersionCode, prints(signing.apkContentsSigners), prints(history))
     }
 }
 
@@ -399,13 +425,21 @@ class InstallStatus : BroadcastReceiver() {
 
 // What the app keeps.
 
-/** When the app last looked, the release it found, and the version whose card the user hid. */
+/**
+ * Whether the app follows the betas, when it looks next, the release it found, and the version not to
+ * offer again: the user hid it, or its file was refused.
+ */
 class UpdateMemory(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("update", Context.MODE_PRIVATE)
 
-    var looked: Long?
-        get() = if (prefs.contains(LOOKED)) prefs.getLong(LOOKED, 0) else null
-        set(value) = prefs.edit().apply { if (value == null) remove(LOOKED) else putLong(LOOKED, value) }.apply()
+    var betas: Boolean?
+        get() = if (prefs.contains(BETAS)) prefs.getBoolean(BETAS, false) else null
+        set(value) = prefs.edit().apply { if (value == null) remove(BETAS) else putBoolean(BETAS, value) }.apply()
+
+    /** 0 before the first look. */
+    var next: Long
+        get() = prefs.getLong(NEXT, 0)
+        set(value) = prefs.edit().putLong(NEXT, value).apply()
 
     var hidden: AppVersion?
         get() = prefs.getString(HIDDEN, null)?.let(AppVersion::parse)
@@ -424,7 +458,8 @@ class UpdateMemory(context: Context) {
             .apply()
 
     private companion object {
-        const val LOOKED = "looked"
+        const val BETAS = "betas"
+        const val NEXT = "next-look"
         const val HIDDEN = "hidden"
         const val FOUND = "found"
         const val URL = "found-url"
@@ -469,13 +504,14 @@ sealed interface UpdateState {
 }
 
 const val UNREACHABLE = "GitHub could not be reached."
+const val ELSEWHERE = "GitHub sent the download to an address this version does not know: take it from GitHub's page."
 const val DOWNLOAD_CUT = "The download stopped before its end."
 const val NOT_INSTALLED = "Android did not install it."
 const val GONE = "This version is no longer there."
 
 /**
  * The update of a build of [installed]: it looks as the app comes in front, at most once in
- * [LOOK_EVERY_MS], and when asked; then the download, the checks and the installation. [folder]
+ * [LOOK_EVERY_MS] (in [RETRY_MS] after a look that failed), and when asked; then the download, the checks and the installation. [folder]
  * holds the APK, and nothing else. Every method is called on the main thread.
  */
 class UpdateModel(
@@ -498,12 +534,22 @@ class UpdateModel(
     var progress by mutableFloatStateOf(0f)
         private set
 
+    /**
+     * Whether the betas are followed, or the releases alone. The first version that ran decides, and
+     * the user after it: a beta's phone that takes a release goes on with the betas.
+     */
+    var betas by mutableStateOf(memory.betas ?: (installed.channel == "beta").also { memory.betas = it })
+        private set
+
+    /** GitHub's page of the release the card is about, else of them all. */
+    val page: String get() = state.release?.let { Published.page(it.version) } ?: Published.PAGES
+
     private var started = false
     private var job: Job? = null
 
-    /** The installer's session of this installation, its page, and the file it was given. */
+    /** The installer's session of this installation, what opens its page, and the file it was given. */
     private var session: Int? = null
-    private var page: (() -> Unit)? = null
+    private var opens: (() -> Unit)? = null
     private var file: File? = null
 
     /** Each download has a file of its own: one given up that ends late removes its own only. */
@@ -530,23 +576,29 @@ class UpdateModel(
                 }
             }
             waiting is UpdateState.Permission -> if (packages.canInstall()) update()
-            waiting is UpdateState.Installing -> page?.let { open ->
+            waiting is UpdateState.Installing -> opens?.let { open ->
                 scope.launch {
                     delay(reopenAfterMs)
-                    if (state == waiting && page === open) open()
+                    if (state == waiting && opens === open) open()
                 }
             }
             job?.isActive != true && due() -> job = scope.launch { look(asked = false) }
         }
     }
 
-    private fun due(): Boolean {
-        val last = memory.looked ?: return true
-        // A clock put back does not stop the app from looking.
-        return now() - last >= LOOK_EVERY_MS || now() < last
+    /** A clock put back does not stop the app from looking. */
+    private fun due(): Boolean = now() >= memory.next || memory.next - now() > LOOK_EVERY_MS
+
+    /** The user follows the betas, or the releases alone: the app looks at once. */
+    fun follow(betas: Boolean) {
+        if (betas == this.betas || state is UpdateState.Downloading || state is UpdateState.Installing) return
+        this.betas = betas
+        memory.betas = betas
+        memory.found = null
+        check()
     }
 
-    /** Offers what was found, unless the user hid it. */
+    /** Offers what was found, unless the user hid it or its file was refused. */
     private fun offer(found: Release?) {
         val shown = found?.takeIf { it.version > installed && memory.hidden.let { hidden -> hidden == null || it.version > hidden } }
         state = if (shown == null) UpdateState.Quiet else UpdateState.Offered(shown)
@@ -562,16 +614,22 @@ class UpdateModel(
     }
 
     private suspend fun look(asked: Boolean) {
-        memory.looked = now()
+        memory.next = now() + RETRY_MS
         val found = try {
-            withContext(io) { github.newest(installed) }
+            withContext(io) { github.newest(installed, betas) }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (limited: Limited) {
+            memory.next = (limited.until ?: 0).coerceIn(now() + RETRY_MS, now() + LOOK_EVERY_MS)
+            val after = timeOfDay(memory.next, ZoneId.systemDefault())
+            if (asked) state = UpdateState.NotFound("GitHub was asked too much from this network. Look again after $after.")
+            return
         } catch (failed: Exception) {
             // Unasked, it is not said: what was offered before still is.
             if (asked) state = UpdateState.NotFound(UNREACHABLE)
             return
         }
+        memory.next = now() + LOOK_EVERY_MS
         memory.found = found?.takeIf { it.apk != null }
         when {
             !asked -> offer(memory.found)
@@ -607,15 +665,15 @@ class UpdateModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (other: Oversized) {
-                state = UpdateState.Refused(release, NOT_FLOTTILLE)
+                refuse(release, NOT_FLOTTILLE)
+                return@launch
+            } catch (other: Elsewhere) {
+                state = UpdateState.Failed(release, ELSEWHERE)
                 return@launch
             } catch (gone: Gone) {
                 // An old beta that was cleaned: the next one is offered, when there is one.
                 look(asked = false)
-                if (state.release.let { it == null || it.version <= release.version }) {
-                    memory.found = null
-                    state = UpdateState.Refused(release, GONE)
-                }
+                if (state.release.let { it == null || it.version <= release.version }) refuse(release, GONE)
                 return@launch
             } catch (failed: Exception) {
                 state = UpdateState.Failed(release, DOWNLOAD_CUT)
@@ -623,8 +681,7 @@ class UpdateModel(
             }
             val why = withContext(io) { refusal(packages.archive(file), packages.installed()) }
             if (why != null) {
-                giveUp()
-                state = UpdateState.Refused(release, why)
+                refuse(release, why)
                 return@launch
             }
             state = UpdateState.Installing(release)
@@ -641,6 +698,14 @@ class UpdateModel(
         }
     }
 
+    /** [release] is not Flottille's, or not there: said now, and not offered again unless it is asked. */
+    private fun refuse(release: Release, why: String) {
+        giveUp()
+        memory.hidden = release.version
+        memory.found = null
+        state = UpdateState.Refused(release, why)
+    }
+
     /** The installation under way when the installer speaks of it: its session [id], or one not named yet. */
     private fun installing(id: Int): UpdateState.Installing? =
         (state as? UpdateState.Installing)?.takeIf { session == null || session == id }
@@ -650,14 +715,14 @@ class UpdateModel(
         // One given up before the installer named it is given up now.
         val installing = installing(id) ?: return installer.abandon(id)
         session = id
-        page = open
+        opens = open
         state = installing.copy(asks = true)
         open()
     }
 
     /** Continue: the installer's page again. */
     fun proceed() {
-        page?.invoke()
+        opens?.invoke()
     }
 
     /** What became of the session [id]. */
@@ -684,7 +749,7 @@ class UpdateModel(
     private fun giveUp() {
         session?.let(installer::abandon)
         session = null
-        page = null
+        opens = null
         file?.delete()
         file = null
     }

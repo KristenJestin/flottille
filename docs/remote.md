@@ -1973,24 +1973,33 @@ hands it to Android's installer; `UpdateCard.kt` says it. Kotlin and Android's o
 library, and nothing of the core.
 
 - **When it looks**: as the app comes in front (a start, or a return to it), at most once in six hours,
-  and with **Check now** in Settings. It reads one page of this repository's public releases, with no
-  account. A beta follows the betas and the releases; a release, and a build of a stable line (`rc`) or
-  of the next version (`next`), the releases only. An alpha, a debug build and one by hand look for
+  or a quarter of an hour after a look that failed, and with **Check now** in Settings. It reads one
+  page of this repository's public releases, with no account.
+- **Which versions**: two choices in Settings, Updates: **Stable** (the releases) and **Beta** (the betas
+  and the releases). The phone keeps its own, as a desktop does: the first version that ran with this
+  decides (a beta: Beta; a release, a stable line's `rc` or a `next`: Stable), and the user after it. A
+  phone on the betas that takes a release goes on with the betas. A phone on a beta that chooses
+  Stable keeps it until a release is above it. An alpha, a debug build and one by hand look for
   nothing, and say nothing of updates.
 - **What the requests say**: an address, `User-Agent: Flottille` and the type wanted. Nothing of the
-  hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone, each
-  redirect followed by hand and refused elsewhere.
+  hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone
+  (`api.github.com`, `github.com` and whatever is under `githubusercontent.com`, whose names change),
+  each redirect followed by hand and refused elsewhere.
 - **What the user sees**: one line on Needs you, `Flottille 0.7.5 is out`, whose **See** opens Settings.
-  There, **Updates** holds the card: its one action (**Update**, **Allow**, **Try again**,
-  **Continue**), the download's progress, and **What's new**, a fold with the release's own notes by
+  There, **Updates** holds the card: the size of the download, its one action (**Update**, **Allow**,
+  **Try again**, **Continue**), the download's progress, and **What's new**, a fold with the release's own notes by
   area, as the window says them. The cross of either hides both until the version after; Check now
-  says a hidden one again.
+  says a hidden one again. **Open on GitHub** is always there: the page of the release, the way out
+  when the app cannot. GitHub's limit (sixty looks an hour for a network) is said as such, with when to
+  look again.
 - **What goes together**: a machine the phone says **needs an update** ("The version", above) is named in
   the card, with the sentence of its refusal, before Update. The phone does not know which protocol
   the next version speaks: a machine that speaks with it today, and would not after, is not foreseen.
 - **The checks**, before anything is installed: the size the release says, then the package, the
-  certificates (exactly the installed app's) and a higher version code. A file that fails one is
-  deleted, and the card says so.
+  certificates and a higher version code. The certificates are exactly the installed app's, or the
+  file's signing history, which Android verifies, holds the installed one: the release key can be
+  handed over to another (`apksigner rotate`), and to none otherwise. A file that fails one is
+  deleted, the card says so, and that version is not offered again unless it is asked.
 - **`REQUEST_INSTALL_PACKAGES`** is asked by the manifest for this alone. Android wants the user to allow
   it once, on a page of its own: the card says why before it opens, and the update goes on by itself
   as the app comes back. Android then asks to confirm each update. It could install some with no
@@ -2001,14 +2010,16 @@ library, and nothing of the core.
   start gives up the sessions and the file of the one before; a beta that was cleaned from GitHub
   is said, and the next one offered.
 - **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
-  settings, and the words written in a composer and not sent (`Drafts.kt`), which stay until they are:
-  not its pictures, nor its quotes. A message to a machine that is off is still refused, never queued.
+  settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
+  an answer to a question; not the pictures, nor the quotes. A message's go as Send is tapped, and
+  come back only if the machine refuses it; what was left for a month goes, and all of it when the
+  phone leaves its hub. A message to a machine that is off is still refused, never queued.
 - **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
-  (`flottille-<version>.apk`) and GitHub's hosts, all in `Published`. Changing one leaves every phone
+  (`flottille-<version>.apk`), GitHub's hosts and the key (or one it handed over to), all in `Published`. Changing one leaves every phone
   behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
 - **Tested** against a played GitHub (the tests never reach the real one): `UpdateTest`,
-  `UpdateCardTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, its
-  installer asking, and an update for real, the app paired with a hub then replaced by one of a higher
+  `UpdateCardTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, of one signed
+  with another key and of one whose key was handed over (`ci.sh` signs them), its installer asking, and an update for real, the app paired with a hub then replaced by one of a higher
   version code (`ci.sh`).
 
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is

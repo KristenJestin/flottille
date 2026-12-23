@@ -33,10 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import org.flottille.app.ui.ButtonKind
+import org.flottille.app.ui.Choice
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
@@ -83,6 +85,7 @@ fun UpdateLine(model: UpdateModel, onSee: () -> Unit, modifier: Modifier = Modif
 fun UpdateSection(model: UpdateModel, machines: List<Machine>) {
     val palette = LocalPalette.current
     val context = LocalContext.current
+    val browser = LocalUriHandler.current
     val state = model.state
     val release = state.release
     var open by rememberSaveable { mutableStateOf(false) }
@@ -109,7 +112,7 @@ fun UpdateSection(model: UpdateModel, machines: List<Machine>) {
                     Label(it, style = Type.Label, color = if (failed) palette.fail else palette.mute, modifier = Modifier.testTag("update-said"))
                 }
             }
-            Unfolding(state as? UpdateState.Downloading) { Progress(model.progress) }
+            Unfolding(state as? UpdateState.Downloading) { Progress(model.progress, megabytes(it.release)) }
             // What the phone knows of its machines, in the words of the Machines page.
             val behind = machines.filter { it.state == MachineState.NeedsUpdate }
             Unfolding(behind.takeIf { release != null && it.isNotEmpty() }) { together ->
@@ -143,8 +146,17 @@ fun UpdateSection(model: UpdateModel, machines: List<Machine>) {
                 }
             }
         }
+        // Which versions are followed: the choice is the phone's own.
         val busy = state is UpdateState.Looking || state is UpdateState.Downloading || state is UpdateState.Installing
-        FButton("Check now", model::check, enabled = !busy, modifier = Modifier.testTag("update-check"))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            Choice("Stable", chosen = !model.betas, onChoose = { model.follow(betas = false) }, Modifier.testTag("update-stable"), enabled = !busy)
+            Choice("Beta", chosen = model.betas, onChoose = { model.follow(betas = true) }, Modifier.testTag("update-beta"), enabled = !busy)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            FButton("Check now", model::check, enabled = !busy, modifier = Modifier.testTag("update-check"))
+            // The way out whatever goes wrong: a phone with no browser has none.
+            FButton("Open on GitHub", { runCatching { browser.openUri(model.page) } }, kind = ButtonKind.Ghost, modifier = Modifier.testTag("update-page"))
+        }
     }
 }
 
@@ -164,14 +176,14 @@ private fun <T : Any> Unfolding(value: T?, modifier: Modifier = Modifier, conten
 }
 
 @Composable
-private fun Progress(done: Float) {
+private fun Progress(done: Float, whole: String) {
     val palette = LocalPalette.current
     val width by animateFloatAsState(done, Motion.spec(Motion.HOVER), label = "download")
     Column(Modifier.padding(top = Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         Box(Modifier.fillMaxWidth().height(4.dp).background(palette.line2, CircleShape)) {
             Box(Modifier.fillMaxWidth(width).fillMaxHeight().background(palette.acc, CircleShape))
         }
-        Label("${(done * 100).toInt()}%", style = Type.Small, color = palette.mute, modifier = Modifier.testTag("update-progress"))
+        Label("${(done * 100).toInt()}% of $whole", style = Type.Small, color = palette.mute, modifier = Modifier.testTag("update-progress"))
     }
 }
 
@@ -181,11 +193,15 @@ private fun title(state: UpdateState, installed: AppVersion): String = when (sta
     else -> state.release?.let { "Flottille ${it.version} is out" } ?: "Flottille $installed"
 }
 
+/** What there is to download, rounded up. */
+private fun megabytes(release: Release): String = "${((release.apk?.size ?: 0) + 999_999) / 1_000_000} MB"
+
 /** What the card says under its title, and whether something went wrong. */
 private fun said(state: UpdateState): Pair<String, Boolean>? = when (state) {
     UpdateState.Looking -> "Looking for the next version…" to false
     UpdateState.UpToDate -> "This is the newest version." to false
     is UpdateState.NotFound -> state.why to true
+    is UpdateState.Offered -> "${megabytes(state.release)} to download." to false
     is UpdateState.Permission -> "Android asks once whether Flottille may install apps: that is how it installs its own update." to false
     is UpdateState.Installing -> "Android asks you to confirm." to false
     is UpdateState.Failed -> state.why to true

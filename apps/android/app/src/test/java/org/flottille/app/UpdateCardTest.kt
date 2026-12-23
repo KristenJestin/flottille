@@ -1,9 +1,16 @@
 package org.flottille.app
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
@@ -13,10 +20,16 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
+import org.flottille.core.Ask
+import org.flottille.core.AskQuestion
 import org.flottille.core.Conversation
+import org.flottille.core.ListedProject
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -41,7 +54,7 @@ class UpdateCardTest {
     private val model = fake.model()
     private val old = "server runs Flottille 0.6.1 (protocol 1), this machine 0.7.5 (protocol 2): update one of them (flottille update)"
 
-    private fun start(state: MachineState = MachineState.Online, why: String = "", updates: UpdateModel? = model): FakePhone {
+    private fun start(state: MachineState = MachineState.Online, why: String = "", updates: UpdateModel? = model, browser: UriHandler? = null): FakePhone {
         val phone = FakePhone(
             PhoneView(
                 role = "controller",
@@ -51,7 +64,11 @@ class UpdateCardTest {
             ),
         )
         phone.pages["a1"] = Conversation("laptop", "a1", "Fix the login", "auto", false, false, false, false, emptyList(), emptyList())
-        rule.setContent { FlottilleApp(phone = phone, zone = ZoneOffset.UTC, updates = updates) }
+        rule.setContent {
+            CompositionLocalProvider(LocalUriHandler provides (browser ?: LocalUriHandler.current)) {
+                FlottilleApp(phone = phone, zone = ZoneOffset.UTC, updates = updates)
+            }
+        }
         rule.runOnIdle { updates?.inFront() }
         return phone
     }
@@ -157,15 +174,121 @@ class UpdateCardTest {
     }
 
     @Test
-    fun a_message_not_sent_is_kept_until_it_is() {
-        val phone = start(updates = null)
-        val key = SessionKey("laptop", "a1")
+    fun the_versions_followed_are_a_choice_and_github_is_the_way_out() {
+        fake.listing = FakeUpdate.listing(FakeUpdate.release("0.7.5-beta.2"), FakeUpdate.release("0.7.4"))
+        val opened = mutableListOf<String>()
+        start(browser = object : UriHandler {
+            override fun openUri(uri: String) {
+                opened += uri
+            }
+        })
+        rule.onNodeWithTag("update-see").performClick()
+        said("1 MB to download.")
+        rule.onNodeWithTag("update-beta").assertIsSelected()
+        rule.onNodeWithTag("update-page").performClick()
+        rule.onNodeWithTag("update-stable").performClick().assertIsSelected()
+        title().assertTextEquals("Flottille 0.7.5-beta.1")
+        said("This is the newest version.")
+        rule.onNodeWithTag("update-page").performClick()
+        assertEquals(listOf(Published.page(AppVersion(0, 7, 5, "beta", 2)), Published.PAGES), opened)
+    }
+
+    private fun session() {
         rule.onNodeWithTag("tab:sessions").performClick()
         rule.onNodeWithTag("session:laptop:a1").performClick()
+    }
+
+    private fun composer(words: String) = 
+        rule.onNodeWithTag("composer").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(words)))
+
+    @Test
+    fun a_message_not_sent_is_there_again_and_goes_once_sent() {
+        val phone = start(updates = null)
+        session()
         rule.onNodeWithTag("composer").performTextInput("and the tests")
-        assertEquals("and the tests", Drafts(context)[key])
+        rule.onNodeWithTag("page-back").performClick()
+        session()
+        composer("and the tests")
         rule.onNodeWithTag("send").performClick()
-        rule.runOnIdle { assertEquals("", Drafts(context)[key]) }
-        assertEquals(1, phone.sent.size)
+        rule.waitForIdle()
+        assertEquals("and the tests", phone.sent.single().text)
+        rule.onNodeWithTag("page-back").performClick()
+        session()
+        composer("")
+    }
+
+    @Test
+    fun a_message_on_its_way_as_the_page_is_left_does_not_come_back_as_unsent() {
+        val phone = start(updates = null)
+        phone.sending = CompletableDeferred()
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.onNodeWithTag("page-back").performClick()
+        session()
+        composer("")
+    }
+
+    @Test
+    fun a_message_refused_is_kept() {
+        val phone = start(updates = null)
+        phone.refusals["send"] = "laptop is busy"
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.onNodeWithTag("page-back").performClick()
+        session()
+        composer("and the tests")
+    }
+
+    @Test
+    fun nothing_written_stays_once_the_phone_left_its_hub() {
+        start(updates = null)
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.onNodeWithTag("page-back").performClick()
+        rule.onNodeWithTag("open-settings").performClick()
+        rule.onNodeWithText("Remove this device").performScrollTo().performClick()
+        rule.onNodeWithTag("confirm").performClick()
+        rule.onNodeWithText("Connect to your hub").assertIsDisplayed()
+        assertEquals("", Drafts(context)[Drafts.message(SessionKey("laptop", "a1"))])
+    }
+
+    @Test
+    fun the_first_message_of_a_session_and_an_answer_are_kept_too() {
+        val atlas = ListedProject("laptop", "atlas")
+        val ask = Ask("laptop", "a1", 7, "Which name?", listOf(AskQuestion("Which name?", emptyList(), false)))
+        val phone = start(updates = null)
+        phone.state.value = phone.state.value.copy(listed = listOf(atlas), asks = listOf(ask))
+        rule.onNodeWithTag("ask-words").performTextInput("Harbour")
+        assertEquals("Harbour", Drafts(context)[Drafts.answer(ask, 0)])
+
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.onNodeWithTag("new-session").performClick()
+        rule.onNodeWithTag("listed:laptop:atlas").performClick()
+        rule.onNodeWithTag("new-session-message").performTextInput("Write the notes")
+        rule.onNodeWithTag("new-session-projects").performClick()
+        rule.onNodeWithTag("listed:laptop:atlas").performClick()
+        rule.onNodeWithTag("new-session-message").assertTextContains("Write the notes")
+        rule.onNodeWithTag("new-session-start").performClick()
+        rule.waitForIdle()
+        assertEquals("Write the notes", phone.started.single().message)
+        assertEquals("", Drafts(context)[Drafts.start(atlas)])
+        // The answer is there still, on the first page.
+        rule.onNodeWithTag("page-back").performClick()
+        rule.onNodeWithTag("tab:needs-you").performClick()
+        rule.onNodeWithTag("ask-words").assertTextContains("Harbour")
+    }
+
+    @Test
+    fun what_was_written_a_month_ago_goes() {
+        var now = 1_800_000_000_000L
+        Drafts(context) { now }["old"] = "forgotten"
+        now += Drafts.KEPT_MS
+        Drafts(context) { now }["new"] = "two\nlines"
+        now += 1
+        val drafts = Drafts(context) { now }
+        assertEquals("", drafts["old"])
+        assertEquals("two\nlines", drafts["new"])
     }
 }

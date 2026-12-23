@@ -50,6 +50,27 @@ class UpdateOnThePhoneTest {
         assertNull("a debug build looks for nothing", updatesOf(application))
     }
 
+    /**
+     * The app's own APK, signed by `ci.sh` with another key, and with one its key handed over to: what
+     * Android reads of each, not what a test says of it.
+     */
+    @Test
+    fun an_apk_of_another_key_is_refused_and_one_of_a_key_handed_over_to_is_not() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val packages = AndroidPackages(application)
+        val installed = packages.installed()!!
+        val (foreign, rotated) = listOf("foreign", "rotated").map { name ->
+            val path = arguments.getString(name)
+            assumeTrue("ci.sh signs it", path != null)
+            // A version above the installed one's: the key alone decides.
+            packages.archive(File(path!!))!!.let { it.copy(versionCode = it.versionCode + 1) }
+        }
+        assertEquals(installed.packageName, foreign.packageName)
+        assertEquals(NOT_FLOTTILLE, refusal(foreign, installed))
+        assertTrue("$rotated", rotated.signers != installed.signers)
+        assertNull("$rotated over $installed", refusal(rotated, installed))
+    }
+
     /** The app's own APK handed to Android's installer, which asks: its answer comes back to the update. */
     @Test
     fun android_s_installer_asks_and_what_is_given_up_is_gone() {
@@ -66,7 +87,7 @@ class UpdateOnThePhoneTest {
         val model = UpdateModel(
             AppVersion(0, 7, 4),
             GitHub { url, _ ->
-                Response(200, null, if (url.toString() == page) apk.inputStream() else ByteArrayInputStream(listing.toString().toByteArray()))
+                Response(200, if (url.toString() == page) apk.inputStream() else ByteArrayInputStream(listing.toString().toByteArray()))
             },
             object : Packages by real {
                 override fun archive(apk: File) = real.archive(apk)?.let { it.copy(versionCode = it.versionCode + 1) }
@@ -115,7 +136,7 @@ class UpdateOnThePhoneTest {
             assertEquals(1, code)
             runBlocking { phone.join(arguments.getString("code")!!, "pixel", "controller") }
             assertEquals("controller", phone.view.role)
-            Drafts(application)[session] = "and the tests"
+            Drafts(application)[Drafts.message(session)] = "and the tests"
             ChannelSounds(application) {}.choose(sound)
             UpdateMemory(application).hidden = AppVersion(0, 7, 5)
             // Written behind the caller: on the disk before the app is ended.
@@ -124,7 +145,7 @@ class UpdateOnThePhoneTest {
             assertEquals("the app was updated", 2, code)
             assertTrue("the phone is paired still", phone.view.joined)
             assertEquals("pixel", phone.view.name)
-            assertEquals("and the tests", Drafts(application)[session])
+            assertEquals("and the tests", Drafts(application)[Drafts.message(session)])
             assertEquals(sound, ChannelSounds(application) {}.chosen)
             assertEquals(AppVersion(0, 7, 5), UpdateMemory(application).hidden)
             // The device key opens still: the hub takes the phone and tells it what it missed.
