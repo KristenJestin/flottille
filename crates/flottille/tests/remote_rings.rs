@@ -1094,12 +1094,12 @@ impl Speaking {
     }
 }
 
-/// The newest row of `kind` of the server's centre.
-fn row_of(desk: &Desk, kind: &str) -> Value {
+/// The first row of the server's centre whose `field` is `value`.
+fn row_of(desk: &Desk, field: &str, value: Value) -> Value {
     let rows = desk.server.user.call("notifications.list", json!({}));
     let rows = rows.unwrap()["notifications"].as_array().unwrap().clone();
-    let of_kind = rows.into_iter().filter(|row| row["kind"] == kind);
-    of_kind.last().unwrap()
+    let found = rows.iter().find(|row| row[field] == value).cloned();
+    found.unwrap_or_else(|| panic!("no {field} {value}: {rows:?}"))
 }
 
 #[test]
@@ -1111,7 +1111,7 @@ fn words_said_again_that_were_taken_are_answered_as_done_and_taken_once() {
     let speaking = Speaking::as_the_pc(&desk);
     speaking.is_there(&desk);
     send(&desk, &bot, "again");
-    let id = row_of(&desk, "told")["id"].as_u64().unwrap();
+    let id = row_of(&desk, "kind", json!("told"))["id"].as_u64().unwrap();
     speaking.wait_told(id);
 
     let reply = flottille_link::RingAct {
@@ -1122,7 +1122,8 @@ fn words_said_again_that_were_taken_are_answered_as_done_and_taken_once() {
     };
     speaking.sends(reply.clone()).unwrap();
     // Taken, it read the message it answers, which leaves this screen.
-    assert!(row_of(&desk, "told")["read_at"].is_number());
+    let row = row_of(&desk, "id", json!(id));
+    assert!(row["read_at"].is_number(), "{row}");
     a_moment();
     speaking.sends(reply.clone()).unwrap();
     let other = flottille_link::RingAct {
@@ -1148,7 +1149,9 @@ fn a_secret_that_marks_cut_in_parts_is_told_to_no_other_machine() {
     let speaking = Speaking::as_the_pc(&desk);
     speaking.is_there(&desk);
     send(&desk, &bot, "leak");
-    let id = row_of(&desk, "question")["id"].as_u64().unwrap();
+    let id = row_of(&desk, "kind", json!("question"))["id"]
+        .as_u64()
+        .unwrap();
     let says = speaking.wait_told(id);
     let said = serde_json::to_string(&says).unwrap();
     assert!(!said.contains("456789"), "{said}");
