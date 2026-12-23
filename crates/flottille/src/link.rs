@@ -234,6 +234,9 @@ pub struct Remote {
     /// The runners whose lists the store was last cut to (`unlist`): it is cut again only when
     /// they change.
     unlisted: Mutex<Option<Vec<String>>>,
+    /// The machines trusted when the user was last told of the agents left in their mode on one
+    /// removed (`across::modes_of_removed`).
+    pub(crate) modes_told_for: Mutex<Option<Vec<PublicKey>>>,
     /// The addresses of the projects' repositories, kept until a project changes (`projects_of`).
     addresses: Addresses,
     /// The tunnels this machine carries and serves (`tunnel.rs`).
@@ -440,6 +443,7 @@ impl Remote {
             calling: Default::default(),
             placing: Default::default(),
             unlisted: Mutex::new(None),
+            modes_told_for: Mutex::new(None),
             addresses: Addresses::default(),
         }
     }
@@ -859,6 +863,7 @@ impl Remote {
         if let Some(daemon) = self.daemon() {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             crate::across::modes_again(&daemon, &machine);
+            crate::across::stops_again(&daemon, &machine);
             crate::across::send_kept(&daemon, &machine);
             // And what became of the calls it did not answer.
             crate::across::ask_about(&daemon, &machine);

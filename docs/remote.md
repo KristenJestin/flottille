@@ -1426,7 +1426,11 @@ local child's work; nothing moves your branch.*
   it (5 seconds at most). What is still in Full then, on a machine that is slow or not linked
   (which may run all the same), is said to the user once, as a notification and in the inbox
   (`"Prepare the export" (agent …) on server is still in Full until server is back.`), and that is
-  resolved when the agent takes the mode or ends. A led session keeps its own mode, as on one
+  resolved when the agent takes the mode or ends: one stopped while its machine is not linked goes on
+  there, and the notice with it, until that machine takes the stop (dropped after 30 days, it is
+  said that nothing stops the agent any more, and the stop is sent once that machine links). A machine removed from the
+  user's machines resolves it too, by a last one that says nothing more reaches the agent (`… was
+  still in Full when server was removed from your machines: nothing more reaches it.`, #2282). A led session keeps its own mode, as on one
   machine. A machine of before (0.7.2) refuses that call: the agent keeps its mode there, and the
   user is told (`… is still in Full: server runs an older Flottille. It follows once server is
   updated.`).
@@ -1563,6 +1567,17 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
   the agent is told once that it may have been done, to check before it calls again. A bot removed
   leaves none.
+- **A launch sent with its code is asked the same way** (`machine`, "Starting a session on another
+  machine", #2282): it is kept as a call from before its code goes until what it started is
+  recorded, under the launch's name, and that machine keeps what it answered to its `place` as it
+  keeps a call's answer. Its link cut or either daemon restarted in between, the child or the
+  session is known once the two are linked: its caller is answered as ever, or handed that answer,
+  it takes the mode its tree is in by then, and it stops with its caller. `call-state` says
+  `launches` beside the calls: a machine of before (0.7.2) does not, and says of such a launch that
+  it never came even when it started it, so its caller is told to check. A launch nobody can say
+  anything of keeps its row for a late report, and counts in no cap. One that never came is
+  forgotten there as it says so, and one whose code never comes an hour after its last sign,
+  whether that machine sends another or not.
 - **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
   a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
   kept with the agent, as if the call had been played here.
@@ -3191,7 +3206,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   only the workspace made of its code, never one of the user's of the same name.
 - A child on another machine counts in its parent's cap on the parent's machine while its parent
   lives, until its report or its failure comes back, or its parent stops it or ends; a launch whose code never came holds a slot of the
-  receiving machine's cap until it is forgotten, an hour after it was asked.
+  receiving machine's cap until it is forgotten, at once when its machine is told it never came, or an
+  hour after its last sign. A launch nobody can say what became of holds none.
 - A machine may leave 4 launches waiting for their code on another.
 - The returned commits go to `refs/flottille/machines/<machine>/<launch>/<branch>`, never onto
   the user's branch.
@@ -3632,8 +3648,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   incoming refs on the receiving side once its making failed, or once the workspace made for the
   launch is removed: until then the snapshot tells what was laid from work of the workspace's own,
   and a snapshot git no longer has makes every change of it a loss. A launch
-  whose code never came whole (the sender gone mid-way) is forgotten an hour after it was asked,
-  with its incoming refs, when its machine next asks a launch; and a machine may leave 4 launches
+  whose code never came whole (the sender gone mid-way) is forgotten an hour after it was asked, or
+  after the last of its code came, with its incoming refs; and a machine may leave 4 launches
   at most waiting for their code, its next refused until they are placed or forgotten.
 - The snapshot is laid with `read-tree -m -u HEAD <snapshot>`, then `reset`, on a workspace with
   no change of its own (refused otherwise): every change is unstaged, and a file `HEAD` does not
