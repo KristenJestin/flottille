@@ -7,6 +7,10 @@
 //! What `bkt` prints is taken from its source at the release `docs/forges.md` pins, and from
 //! Atlassian's REST documentation for what `bkt api` passes through.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use flottille_core::approval;
 use serde_json::{Value, json};
 
 use super::ending::{Ending, Rerun};
@@ -50,6 +54,8 @@ const BKT_REMOVE: &[&str] = &["BKT_HTTP_DEBUG"];
 /// What `bkt pr merge` came to.
 enum Merging {
     Merged,
+    /// The server took it and merges in the background, as a newer `bkt` says it.
+    Queued,
     /// It answered an error: what it said, masked.
     Refused(String),
     /// It did not answer in time, which says nothing of what the server did.
@@ -62,6 +68,9 @@ enum Merging {
 /// server refused.
 async fn merging(args: &[&str]) -> Merging {
     match run_within("bkt", gh_time(), BKT_SET, BKT_REMOVE, args).await {
+        Ok(Some((true, stdout, _))) if stdout.trim_start().starts_with("Merge queued") => {
+            Merging::Queued
+        }
         Ok(Some((true, ..))) => Merging::Merged,
         Ok(Some((false, stdout, stderr))) => {
             // The whole message, as the server's reason may take several lines, and what it says
@@ -85,6 +94,65 @@ async fn merging(args: &[&str]) -> Merging {
 
 /// How much of what a refused `bkt pr merge` said is kept.
 const MERGE_SAID: usize = 600;
+
+/// Whether the error of `bkt pr merge` leaves a merge that may go on: Bitbucket Cloud merges in the
+/// background (`202 Accepted`), and `bkt` could not read the task it answered, or follow it to its
+/// end. A task that ended failed is a refusal, as any other error is.
+fn goes_on(said: &str) -> bool {
+    [
+        "mergeTaskStatus",
+        "polling merge task",
+        "may still be running",
+        "completion is unknown",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
+/// A merge that goes on is read back this often (seconds), this many times: 5 minutes, what `bkt`
+/// itself gives a merge task.
+const MERGE_WAIT: u64 = 5;
+const MERGE_READS: u32 = 60;
+
+/// The wait before a read of a merge that goes on; tests shorten it.
+fn merge_wait() -> Duration {
+    std::env::var("FLOTTILLE_MERGE_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::from_secs(MERGE_WAIT), Duration::from_millis)
+}
+
+/// How long a merge that goes on is followed, as it is said.
+fn merge_bound() -> String {
+    format!("{} min", MERGE_WAIT * u64::from(MERGE_READS) / 60)
+}
+
+/// Reads the page of the pull request until its merge ended or the bound is over: how it ended,
+/// and whether it merged. A read that fails is tried again at the next one.
+async fn merge_end(forge: &Forge, number: u64) -> (bool, String) {
+    let mut last = Err("it was not read".to_owned());
+    for _ in 0..MERGE_READS {
+        tokio::time::sleep(merge_wait()).await;
+        last = page_now(forge, number).await.map(|(state, _)| state);
+        match last {
+            Ok("merged") => return (true, "was merged".into()),
+            Ok("open") | Err(_) => {}
+            Ok(state) => return (false, format!("was not merged: it is {state}")),
+        }
+    }
+    let bound = merge_bound();
+    let ended = match last {
+        Ok(state) => format!(
+            "is still {state} {bound} after its merge was asked: it was not merged, and Flottille \
+             follows it no more; read it with forge show before you ask for the merge again"
+        ),
+        Err(why) => format!(
+            "could not be read back {bound} after its merge was asked ({why}): whether it merged \
+             is not known, and Flottille follows it no more; read it with forge show"
+        ),
+    };
+    (false, ended)
+}
 
 /// `bkt <args>`'s output, or a sentence saying why there is none, masked.
 pub(super) async fn text(args: &[&str]) -> Result<String, String> {
@@ -2134,7 +2202,7 @@ pub(super) async fn open_pulls(
 /// same checks as for GitHub, through `bkt`. `gone` is a stacked base gone from the forge, and
 /// where it went.
 pub(super) async fn write(
-    (daemon, project, path): (&Daemon, &str, &str),
+    (daemon, project, path): (&Arc<Daemon>, &str, &str),
     forge: &Forge,
     (branch, base): (&str, &str),
     gone: Option<(&str, &str)>,
@@ -2321,55 +2389,91 @@ pub(super) async fn write(
                 let on = (project, "bitbucket", path, number.as_str());
                 crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
             };
-            match merging(&args).await {
+            // What was said of a merge that is not known to be done, and what refused it when it
+            // is not known to go on either.
+            let (said, refused) = match merging(&args).await {
                 Merging::Merged => {
                     merged(daemon);
-                    Outcome::Done(format!(
+                    return Outcome::Done(format!(
                         "The pull request #{number} of {branch} was merged by {method} into \
                          {base} in {slug}{}.",
                         kept.said(branch)
-                    ))
+                    ));
                 }
-                Merging::Failed(why) => Outcome::Failed(why),
-                // It may have gone through: the page of the pull request tells before anything
-                // else is said.
-                Merging::Slow => {
-                    let slow = format!("the merge did not answer within {} s", gh_time().as_secs());
-                    let check = "it may have happened; check the pull request";
-                    match page_now(forge, pull.id).await {
-                        Ok(("merged", _)) => {
-                            merged(daemon);
-                            Outcome::Done(format!(
-                                "The pull request #{number} of {branch} was merged into {base} \
-                                 in {slug}: {slow}, and its page, read back, says merged."
-                            ))
-                        }
-                        Ok((state, _)) => Outcome::Failed(format!(
-                            "{slow}: {check}; its page, read back, says the pull request \
-                             #{number} is still {state}, so it was not merged (yet)"
-                        )),
-                        Err(why) => Outcome::Failed(format!(
-                            "{slow}: {check}; the pull request #{number} could not be read \
-                             back to tell whether it merged ({why})"
-                        )),
-                    }
+                Merging::Failed(why) => return Outcome::Failed(why),
+                Merging::Slow => (
+                    format!("the merge did not answer within {} s", gh_time().as_secs()),
+                    false,
+                ),
+                Merging::Queued => ("Bitbucket merges it in the background".to_owned(), false),
+                Merging::Refused(said) => {
+                    let refused = !goes_on(&said);
+                    (format!("bkt pr merge failed: {said}"), refused)
+                }
+            };
+            // It may have gone through: the page of the pull request tells before anything else
+            // is said.
+            let check = "it may have happened; check the pull request";
+            match page_now(forge, pull.id).await {
+                Ok(("merged", _)) => {
+                    merged(daemon);
+                    Outcome::Done(format!(
+                        "The pull request #{number} of {branch} was merged into {base} in \
+                         {slug}: {said}, and its page, read back, says merged."
+                    ))
                 }
                 // Refused by the server: what it said comes first, then Flottille's reading of
                 // it, from the methods the repository allows.
-                Merging::Refused(said) => {
-                    let said = format!("bkt pr merge failed: {said}");
-                    match allowed(forge, context, &number).await {
-                        Ok(Some((allowed, others))) if !allowed.contains(&method) => {
-                            let reading = method_refused(&slug, method, &allowed, &others);
-                            Outcome::Refused(format!("refused: {said}; {reading}"))
-                        }
-                        Ok(Some(_)) => Outcome::Failed(said),
-                        _ => Outcome::Failed(format!(
-                            "{said}; which merge methods the repository allows could not be \
-                             read"
-                        )),
+                _ if refused => match allowed(forge, context, &number).await {
+                    Ok(Some((allowed, others))) if !allowed.contains(&method) => {
+                        let reading = method_refused(&slug, method, &allowed, &others);
+                        Outcome::Refused(format!("refused: {said}; {reading}"))
                     }
+                    Ok(Some(_)) => Outcome::Failed(said),
+                    _ => Outcome::Failed(format!(
+                        "{said}; which merge methods the repository allows could not be read"
+                    )),
+                },
+                Ok(("open", _)) => {
+                    let (daemon, forge) = (daemon.clone(), forge.clone());
+                    let (project, path) = (project.to_owned(), path.to_owned());
+                    let (agent, id) = (asked.agent.clone(), pull.id);
+                    let named = format!("The pull request #{number} of {branch} in {slug}");
+                    let into = format!(" by {method} into {base}{}", kept.said(branch));
+                    tokio::spawn(async move {
+                        let (done, mut ended) = merge_end(&forge, id).await;
+                        if done {
+                            let number = id.to_string();
+                            let on = (project.as_str(), "bitbucket", path.as_str(), &*number);
+                            crate::posts::record_change(&daemon, on, &agent, crate::who::MERGED);
+                            ended += &into;
+                        }
+                        daemon.forges.wrote();
+                        crate::deliveries::deliver(
+                            &daemon,
+                            &agent,
+                            "forge",
+                            None,
+                            &format!("{named} {ended}."),
+                            approval::BETWEEN_TURNS,
+                        );
+                    });
+                    Outcome::Done(format!(
+                        "The pull request #{number} of {branch} is merging into {base} in {slug}, \
+                         not merged yet: {said}, and its page, read back, still says open. \
+                         Flottille follows it for up to {} and a delivery tells you how it ends: \
+                         do not ask for the merge again meanwhile.",
+                        merge_bound()
+                    ))
                 }
+                Ok((state, _)) => Outcome::Failed(format!(
+                    "{said}: {check}; its page, read back, says the pull request #{number} is \
+                     {state}, so it was not merged"
+                )),
+                Err(why) => Outcome::Failed(format!(
+                    "{said}: {check}; the pull request #{number} could not be read back to tell \
+                     whether it merged ({why})"
+                )),
             }
         }
         "checks" => {

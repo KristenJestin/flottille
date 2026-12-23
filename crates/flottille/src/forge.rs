@@ -4161,11 +4161,7 @@ async fn forge_written(
         }
     };
     if matches!(forge, Forge::Bitbucket { .. }) {
-        let on = (
-            daemon.as_ref(),
-            place.project.as_str(),
-            checkout.path.as_str(),
-        );
+        let on = (daemon, place.project.as_str(), checkout.path.as_str());
         let written = bitbucket::write(
             on,
             &forge,

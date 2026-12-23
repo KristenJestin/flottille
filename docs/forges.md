@@ -611,12 +611,20 @@ repository started from: its rule's, or the `base` the workspace was made with,
   own refusal is the result. **A list that is absent, empty or unreadable is "unknown", never "none
   allowed"**: the answer gives the server's refusal alone and says that which methods the
   repository allows could not be read. "None of squash, merge and rebase" is said only when the
-  list is present and holds strategies that no method reaches. A `bkt pr merge` that does not
-  answer within the time of the forge's calls (30 s) is said as a timeout (`the merge did not
-  answer within N s: it may have happened; check the pull request`) and the pull request's page is
-  read back before anything else is said: it says `merged` (the answer is that it was merged), or
-  the state it is still in (so it was not merged yet), and a read back that fails says so, claiming
-  neither. Before the merge, as for GitHub, it is refused
+  list is present and holds strategies that no method reaches. **After any error of `bkt pr
+  merge`, and when it does not answer within the time of the forge's calls (30 s: `the merge did not
+  answer within N s`), the pull request's page is read back before anything else is said**: when it
+  says `merged`, the answer is that it was merged. Bitbucket Cloud merges in the background (`202
+  Accepted` and a task), which `bkt` may not read (`cannot unmarshal string into Go value of type
+  bbcloud.mergeTaskStatus`, v0.37.0), may stop following (`may still be running`, `completion is
+  unknown`) or says is queued with exit code 0 (`Merge queued for pull request #N`, v0.43.1). After
+  one of these, or no answer in time, a page still `open` is **a merge that goes on**: the answer says
+  the pull request `is merging`, not merged yet, and Flottille reads its page every 5 s for 5 min
+  at most, then tells the agent by a delivery how it ended: merged, declined, or still open at the
+  end of the bound, so not merged. The following is the daemon's own memory: a daemon stopped
+  meanwhile tells nothing, and `forge show` says the state. A read back that fails right after such
+  a merge says so, claiming neither. Any other error with a page not merged is the server's
+  refusal, said as above. Before the merge, as for GitHub, it is refused
   when no check ran on the pull request (`bkt pr checks` lists none, or answers `"statuses": null`
   for a commit with no status; an answer without `statuses` is not that: the checks could not be
   read, and nothing is merged), while a check of the pull
