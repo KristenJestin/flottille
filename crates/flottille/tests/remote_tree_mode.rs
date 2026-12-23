@@ -588,7 +588,10 @@ fn a_launch_said_never_come_while_its_code_is_taken_leaves_nothing_there() {
     });
     let launch = store(&pc).asked_calls(None).unwrap().remove(0).id;
 
-    off(&pc);
+    // A crash: a daemon that stops takes its launch back as its link closes.
+    let daemon = pc.user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
     offline(&server, "pc");
     on(&pc);
     eventually("the launch said never come", || asked(&pc) == 0);
