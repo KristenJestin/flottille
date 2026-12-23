@@ -173,7 +173,8 @@ then `done`, `skipped` (its repository is not in the workspace, or the creation 
 the step keeps what it was doing and the last 40 lines of its output (at most 8000 characters; its
 whole output, up to 64 KiB, is read with `workspace.step_output`),
 masked for secrets (the values of variables whose name holds `TOKEN`, `SECRET`, `PASS`,
-`CREDENTIAL`, `KEY` or `AUTH`, the longest first; private key blocks; the `user:password` of a
+`CREDENTIAL`, `KEY` or `AUTH`, the longest first; private key blocks, or, without an end line, what
+looks like a part of the key after the header, the prose that follows kept; the `user:password` of a
 URL; JWTs and the tokens of the usual forges, registries and providers). A workspace is
 `preparing`, `failed` or `ready`.
 
