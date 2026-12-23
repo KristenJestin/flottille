@@ -770,7 +770,9 @@ through the tracker's own write (`docs/tickets.md`, "What a spec writes"), unles
 since Flottille last read it: nothing is written then, and `spec show` says so with the two ways
 out (`spec ticket`). A spec of that mode with no ticket yet creates it. A write that fails says
 why (`Not written to its ticket: …`), and the spec stays Ready; Back to draft then Ready tries
-again.
+again. A write that was cut off says `Ticket: it is not known whether …`: look at the tracker first,
+and link the ticket when it is there (`flottille spec link`), since trying again would make a second
+one.
 
 ### `flottille spec ticket <spec> take|overwrite`
 

@@ -11,10 +11,11 @@
 
 use flottille_core::declared::{self, ProjectTracker};
 use flottille_core::project::Project;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::versions::{self, IN_JIRA};
 use super::{NO_TRACKER, TicketsCall, github_of};
+use crate::cut_writes::{Back, settled};
 use crate::forge::{self, Forge, masked};
 use crate::mcp::Outcome;
 
@@ -380,21 +381,32 @@ pub(super) async fn create(project: &Project, asked: &TicketsCall) -> Outcome {
     for field in &fields {
         args.extend(["-f", field]);
     }
-    match forge::gh_json(&args).await {
-        Ok(made) => {
+    let written = forge::gh_write_json(&args).await;
+    let read = Box::pin(async {
+        // Its title was free when the call began: the one that has it now is the one made.
+        let named = read(&forge, "all").await?;
+        let made = named.iter().find(|milestone| milestone.title == title);
+        Ok(match made {
+            Some(made) => Back::Made(json!({"number": made.number, "html_url": made.url})),
+            None => Back::Unseen("the repository lists none of that title".into()),
+        })
+    });
+    let what = format!("the milestone {title:?} was created in {slug}");
+    match settled(written, (&what, "look at tickets milestones"), read).await {
+        Ok((made, note)) => {
             let url = made["html_url"].as_str().map(masked);
             if let Some(url) = &url {
                 crate::web::shown(url, crate::web::Source::Link);
             }
             Outcome::Done(format!(
-                "The milestone {title:?} was created in {slug}{}{}",
+                "{note}The milestone {title:?} was created in {slug}{}{}",
                 made["number"]
                     .as_u64()
                     .map_or(String::new(), |n| format!(" (#{n})")),
                 url.map_or(String::new(), |url| format!(": {url}"))
             ))
         }
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why.into(),
     }
 }
 
@@ -460,7 +472,7 @@ pub(super) async fn edit(project: &Project, asked: &TicketsCall) -> Outcome {
     for field in &fields {
         args.extend(["-f", field]);
     }
-    match forge::gh_json(&args).await {
+    match forge::gh_write(&args).await {
         Ok(_) => Outcome::Done(format!(
             "The milestone {} of {slug} was {}.",
             milestone.named(),
@@ -470,7 +482,12 @@ pub(super) async fn edit(project: &Project, asked: &TicketsCall) -> Outcome {
                 _ => "changed",
             }
         )),
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why
+            .unread(
+                &format!("the milestone {} of {slug} was changed", milestone.named()),
+                "look at tickets milestones",
+            )
+            .into(),
     }
 }
 

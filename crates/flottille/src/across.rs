@@ -4416,6 +4416,7 @@ fn call_answered(
             match answer["outcome"].as_str() {
                 Some("refused") => Outcome::Refused(text),
                 Some("held") => Outcome::Held(text),
+                Some("failed") if answer["unknown"] == true => Outcome::Unknown(text),
                 Some("failed") => Outcome::Failed(text),
                 _ => Outcome::Done(format!("On {name}: {text}")),
             }
@@ -4899,6 +4900,9 @@ async fn session_call(
         }
     }
     let mut answer = json!({"text": text, "outcome": played.word, "request": played.request});
+    if played.unknown {
+        answer["unknown"] = true.into();
+    }
     // Read back by its caller's machine (`KEPT`): a link carries no picture whole, and a cut
     // result's text says how to read it by an id kept here.
     if let Some(result) = &played.result {
@@ -5550,6 +5554,7 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     | Outcome::Held(text)
     | Outcome::Refused(text)
     | Outcome::Failed(text)
+    | Outcome::Unknown(text)
     | Outcome::Invalid(text)) = outcome;
     let body = match answered {
         true => format!(
@@ -7384,6 +7389,7 @@ fn answered(sent: Result<Value, LinkError>, aim: &Aim, place: &Place) -> Outcome
             match answer["outcome"].as_str() {
                 Some("ok") => Outcome::Done(text),
                 Some("held") => Outcome::Held(text),
+                Some("failed") if answer["unknown"] == true => Outcome::Unknown(text),
                 Some("failed") => Outcome::Failed(text),
                 Some("refused") => Outcome::Refused(text),
                 // An answer this daemon cannot read comes from an older one.
@@ -7414,6 +7420,7 @@ fn here(outcome: Outcome, place: &Place) -> Outcome {
         Outcome::Done(text) => Outcome::Done(shown(text, RESULT_LIMIT)),
         Outcome::Held(text) => Outcome::Held(shown(text, RESULT_LIMIT)),
         Outcome::Failed(text) => Outcome::Failed(shown(text, ERROR_LIMIT)),
+        Outcome::Unknown(text) => Outcome::Unknown(shown(text, ERROR_LIMIT)),
         Outcome::Refused(text) => Outcome::Refused(shown(text, ERROR_LIMIT)),
         Outcome::Invalid(text) => Outcome::Invalid(shown(text, ERROR_LIMIT)),
     }
@@ -7964,6 +7971,7 @@ mod tests {
             Outcome::Done(text)
             | Outcome::Held(text)
             | Outcome::Failed(text)
+            | Outcome::Unknown(text)
             | Outcome::Refused(text)
             | Outcome::Invalid(text) => text,
         }

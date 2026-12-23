@@ -8298,6 +8298,9 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
     if summary.retried > 0 {
         pieces.push(format!("{} retried", summary.retried));
     }
+    if summary.unknown > 0 {
+        pieces.push(format!("{} unknown", summary.unknown));
+    }
     pieces.extend(summary.running.clone());
     pieces.extend(summary.ms.map(seconds));
     pieces
@@ -10203,6 +10206,8 @@ fn call_state(call: &Call) -> AgentState {
         CallState::Done => AgentState::Completed,
         // Refused for its input and made again right: nothing went wrong that was not mended.
         CallState::Failed if call.retried => AgentState::Denied,
+        // Cut off: it may have been done.
+        CallState::Failed if call.unknown => AgentState::Denied,
         CallState::Failed => AgentState::Failed,
         CallState::Interrupted => AgentState::Stopped,
     }
@@ -10976,7 +10981,7 @@ impl Row {
                                         ),
                                         call.reason
                                             .clone()
-                                            .filter(|_| call.retried)
+                                            .filter(|_| call.retried || call.unknown)
                                             .map(SharedString::from),
                                         {
                                             let id = ElementId::Name(
@@ -18152,6 +18157,7 @@ mod tests {
             shows: false,
             asked: true,
             input_refused: false,
+            unknown: false,
             retried: false,
             reason: None,
             memory: None,

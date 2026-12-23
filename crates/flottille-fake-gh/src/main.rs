@@ -195,6 +195,10 @@
 //! head too, with `Retry-After: <retry_after>` when the script says one (as GitHub documents
 //! them: no refusal of its was seen).
 //!
+//! `cut` (`{"issue create": {"issues": {…}}}`) makes a write that is done and never answered: see
+//! `cut.rs`, which the fake `bkt` and `acli` share. A pull request and an issue give their
+//! `createdAt`, and a comment its `viewerDidAuthor`, when the script does.
+//!
 //! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
 //! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
 //! which every fake program shares. Called through a link named `glab`, the fake is GitLab's
@@ -205,6 +209,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+mod cut;
 mod sign_in;
 
 fn main() {
@@ -252,6 +257,7 @@ fn main() {
     if let Some(code) = auth(&dir, &script, &args) {
         std::process::exit(code);
     }
+    cut::cut(&dir, &script, &args);
     std::process::exit(answer(&script, &args));
 }
 

@@ -1768,8 +1768,8 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   fix version the work item has** (`[{"name": "1.1"}]` leaves it in 1.1 alone, as `milestone`
   does), and `remove_milestone` with `fields.fixVersions` is refused as `milestone` with it is.
   The other refusals of an edit (`assignees`, `reason` on Jira; `assignee` on GitHub) hold beside
-  these. A failure of the PUT after it was sent (a time-out, a broken connection) says the change
-  is not confirmed and to check the work item, never that nothing was written: that is said of a
+  these. A failure of the PUT after it was sent (a time-out, a broken connection) says it is
+  not known whether the change was made and to check the work item, never that nothing was written: that is said of a
   refusal before the request and of a status that is no success. A creation `acli` refuses with a field *required* in Jira's words (`Severity
   is required (allowed values: Minor, Major)`) answers those words, `nothing was created`, and how
   to give each required field in `fields`, never trying it again by itself. When the project has
@@ -3694,6 +3694,9 @@ delivery, urgent and masked, then sent to it (`docs/agents.md`):
 - `Request #n (tool) was approved by the user, and Flottille has now done it. Its result:` and
   the result;
 - `Request #n (tool) was approved by the user, but nothing was done: …` for a failure;
+- `Request #n (tool) was approved by the user, but how it ended is not certain: …` for a write to a
+  forge or a tracker that was cut off and could not be found done
+  ([`forges.md`](forges.md), "A write cut off");
 - `Request #n (tool) was not executed: …` for a refusal;
 - `Request #n (tool) was refused by the user. Nothing was done.` for a denial;
 - `Request #n (tool) was refused by <agent>: <why>. Nothing was done.` for an agent's denial;

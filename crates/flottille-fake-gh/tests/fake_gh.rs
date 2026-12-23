@@ -637,3 +637,43 @@ fn the_people_of_a_repository_are_given_a_page_at_a_time_when_asked() {
     assert_eq!(page("page=3"), "u5\n");
     assert_eq!(page("page=4"), "");
 }
+
+#[test]
+fn a_cut_write_is_done_and_never_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!({"user": "someone", "issues": {"acme/api": {"1": {"number": 1}}},
+            "cut": {"issue create": {"issues": {"acme/api": {"2": {"number": 2,
+                "createdAt": "$now"}}}}}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut writing = fake(dir.path())
+        .args(["issue", "create", "-R", "acme/api", "--title", "It fails"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held = || {
+        let text = std::fs::read_to_string(&script).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["issues"]["acme/api"].clone()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while held()["2"].is_null() {
+        assert!(std::time::Instant::now() < deadline, "never written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // Written, with the time of the call, beside what was there; and still not answered.
+    assert!(writing.try_wait().unwrap().is_none());
+    writing.kill().unwrap();
+    assert!(writing.wait_with_output().unwrap().stdout.is_empty());
+    assert_eq!(held()["1"]["number"], 1);
+    let at = held()["2"]["createdAt"].as_str().unwrap().to_owned();
+    assert!(
+        at.len() == 20 && at.starts_with("20") && at.ends_with('Z'),
+        "{at}"
+    );
+}

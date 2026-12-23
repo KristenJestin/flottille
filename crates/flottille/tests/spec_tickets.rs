@@ -769,6 +769,67 @@ fn a_created_ticket_whose_key_cannot_be_read_says_to_link_it() {
     assert!(!problem.contains("no ticket was created"), "{problem}");
 }
 
+#[test]
+fn a_spec_s_ticket_created_by_a_cut_call_is_linked_or_said_unknown() {
+    // Created, never answered: found by its title, and linked.
+    let made = json!({"key": "ABC-9",
+        "self": "https://example.atlassian.net/rest/api/3/issue/10009",
+        "fields": {"summary": "Sign in with a link", "created": "$now_jira"}});
+    let ready = |cut: Value| {
+        let user = User::with_fake_agent()
+            .with_fake_acli()
+            .with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "4500");
+        jira_project(&user);
+        specs_on(&user);
+        user.acli_script(json!({"items": {}, "cut": {"jira workitem create": cut}}));
+        let made = user
+            .call(
+                "spec.new",
+                json!({"project": "app", "title": "Sign in with a link", "mode": "ticket"}),
+            )
+            .unwrap();
+        let spec = made["spec"].as_u64().unwrap();
+        complete(&user, spec);
+        user.call_within("spec.ready", json!({"spec": spec}), Duration::from_secs(30))
+            .map(|ready| {
+                let shown = user.run(&["spec", "show", &spec.to_string()]);
+                // As 0.7.3 reads the row: a word it knows, or none. Any other fails every list.
+                let connection =
+                    rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+                let state: Option<String> = connection
+                    .query_row(
+                        "SELECT ticket_state FROM ext_specs_specs WHERE id = ?1",
+                        [spec],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(
+                    state
+                        .as_deref()
+                        .is_none_or(|state| { ["written", "changed", "failed"].contains(&state) }),
+                    "{state:?}"
+                );
+                (ready, String::from_utf8_lossy(&shown.stdout).into_owned())
+            })
+            .unwrap()
+    };
+
+    let (written, _) = ready(json!({"items": {"ABC-9": made}}));
+    assert_eq!(written["ticket_write"]["state"], "written", "{written}");
+    assert!(written.to_string().contains("ABC-9"), "{written}");
+
+    // Not found: never that no ticket was created.
+    let (unknown, shown) = ready(json!({}));
+    assert_eq!(unknown["ticket_write"]["state"], "failed", "{unknown}");
+    assert_eq!(unknown["ticket_write"]["unknown"], true, "{unknown}");
+    // The command line says it as it is, not as a ticket that was not written.
+    assert!(shown.contains("Ticket: it is not known whether"), "{shown}");
+    assert!(!shown.contains("Not written"), "{shown}");
+    let problem = unknown["ticket_write"]["problem"].as_str().unwrap();
+    assert!(problem.contains("it is not known whether"), "{problem}");
+    assert!(!problem.contains("no ticket was created"), "{problem}");
+}
+
 const DEPARTURES: &str = "The ticket asks for a passkey too: left out, decided in D1.";
 
 /// An internal spec of ABC-7, Done, with its departures written: the spec's number.

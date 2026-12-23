@@ -3943,7 +3943,10 @@ fn acli_killed_during_a_transition_that_did_not_take_says_the_status_it_is_in() 
 fn acli_killed_during_a_transition_with_no_status_to_read_back_says_the_result_is_unknown() {
     let answer = killed_during_a_transition("after", json!({"unreadable_after_move": ["ABC-1"]}));
 
-    assert!(answer.contains("result is unknown"), "{answer}");
+    assert!(
+        answer.contains("it is not known whether ABC-1 was moved to Done"),
+        "{answer}"
+    );
     assert!(!answer.contains("nothing was written"), "{answer}");
 }
 

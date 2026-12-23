@@ -179,6 +179,7 @@ pub(super) fn text_of(outcome: Outcome) -> String {
     match outcome {
         Outcome::Refused(why)
         | Outcome::Failed(why)
+        | Outcome::Unknown(why)
         | Outcome::Invalid(why)
         | Outcome::Held(why)
         | Outcome::Done(why) => why,
@@ -300,7 +301,12 @@ pub async fn says(daemon: &Daemon, project: &Project, args: &Value) -> Result<Ve
         Ok(found) => found,
         Err(Outcome::Refused(why)) => return Err(why),
         // A card without its comment would say less than what is posted.
-        Err(Outcome::Failed(why) | Outcome::Invalid(why) | Outcome::Held(why)) => {
+        Err(
+            Outcome::Failed(why)
+            | Outcome::Unknown(why)
+            | Outcome::Invalid(why)
+            | Outcome::Held(why),
+        ) => {
             return Err(format!("refused: {why}; nothing was written"));
         }
         Err(Outcome::Done(_)) => return Ok(says),
@@ -493,7 +499,7 @@ pub(super) async fn post_comment(
     let answer = jira
         .post(&format!("issue/{}/comment", on.3), &body)
         .await
-        .map_err(Outcome::Failed)?;
+        .map_err(Outcome::from)?;
     let id = answer["id"].as_str().map(|id| jira.clean(id));
     if id.is_some() || !by_id_only {
         crate::posts::record_comment(daemon, on, id, &crate::adf::to_markdown(document));
@@ -552,7 +558,7 @@ pub(super) async fn edit_comment_with_mentions(
         &json!({"body": document}),
     )
     .await
-    .map_err(Outcome::Failed)?;
+    .map_err(Outcome::from)?;
     crate::posts::replace_comment(daemon, on, id, &crate::adf::to_markdown(&document));
     Ok(())
 }

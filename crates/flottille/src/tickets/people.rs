@@ -83,6 +83,7 @@ fn refusal(outcome: Outcome) -> String {
     match outcome {
         Outcome::Refused(why)
         | Outcome::Failed(why)
+        | Outcome::Unknown(why)
         | Outcome::Invalid(why)
         | Outcome::Done(why) => why,
         Outcome::Held(_) => String::new(),
@@ -118,7 +119,9 @@ async fn jira_people(site: &str, projects: &[String]) -> Result<Vec<Person>, Str
     {
         Ok(output) => output,
         Err(Gh::Missing) => return Err("Flottille cannot find acli".into()),
-        Err(Gh::Failed(why)) => return Err(format!("acli jira workitem search: {why}")),
+        Err(Gh::Failed(why) | Gh::Cut(why)) => {
+            return Err(format!("acli jira workitem search: {why}"));
+        }
     };
     if !ok {
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");

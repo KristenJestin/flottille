@@ -12,8 +12,9 @@ use serde_norway::Value as Yaml;
 use super::followed::{self, Started};
 use super::{
     Forge, ForgeCall, NO_FORGE, bitbucket, chosen, ci, declared_forge, events, gh_json, gh_text,
-    logs, place_checkouts, signed_in_for, yaml,
+    gh_write, logs, place_checkouts, signed_in_for, yaml,
 };
+use crate::cut_writes::{Undone, Unwritten};
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::mcp::Outcome;
@@ -92,6 +93,7 @@ pub(super) async fn call(daemon: &Daemon, agent: &str, place: &Place, asked: For
         Outcome::Refused(text) => Outcome::Refused(hide(text)),
         Outcome::Invalid(text) => Outcome::Invalid(hide(text)),
         Outcome::Failed(text) => Outcome::Failed(hide(text)),
+        Outcome::Unknown(text) => Outcome::Unknown(hide(text)),
         Outcome::Held(text) => Outcome::Held(hide(text)),
     }
 }
@@ -344,13 +346,25 @@ async fn acted(daemon: &Daemon, agent: &str, place: &Place, asked: ForgeCall) ->
         }
         (Forge::GitHub { .. }, "stop") => {
             let id = run.to_string();
-            match gh_text(&["run", "cancel", &id, "-R", &forge.gh_repository()]).await {
+            match gh_write(&["run", "cancel", &id, "-R", &forge.gh_repository()]).await {
                 Ok(_) => Outcome::Done(format!("The run {id} of {slug} was asked to stop.")),
-                Err(why) => Outcome::Failed(why),
+                Err(why) => not_stopped(why, &id, &slug).into(),
             }
         }
         (Forge::GitHub { .. }, _) => github_rerun(&forge, run, step).await,
     }
+}
+
+/// A run that was not started, or that is not known to be: `pipeline` on `branch`.
+fn not_started(why: Unwritten, pipeline: &str, branch: &str) -> Undone {
+    let what = format!("{pipeline} was started on {branch}");
+    why.unread(&what, "look at the branch's last runs with forge runs")
+}
+
+/// A run that was not asked to stop, or is not known to be.
+fn not_stopped(why: Unwritten, run: &str, slug: &str) -> Undone {
+    let what = format!("the run {run} of {slug} was asked to stop");
+    why.unread(&what, "read it with forge run_view")
 }
 
 /// Why a call of the family cannot be made as it is, before anything is read.
@@ -1157,7 +1171,7 @@ async fn bitbucket_run(
             flags.extend(["--selector-type", kind, "--selector-pattern", pattern]);
         }
         let args = bitbucket::command(forge, context, &["pipeline", "run"], &flags);
-        match bitbucket::text(&args).await {
+        match bitbucket::write_text(&args).await {
             // It may say the run's number (`#43`); the API's answer always does.
             Ok(said) => match said
                 .split('#')
@@ -1172,7 +1186,7 @@ async fn bitbucket_run(
                 Some(number) => Some(number),
                 None => number_of(forge, context, &said).await,
             },
-            Err(why) => return (Outcome::Failed(why), None),
+            Err(why) => return (not_started(why, &named, branch).into(), None),
         }
     } else {
         let mut target = json!({"type": "pipeline_ref_target", "ref_type": "branch",
@@ -1196,9 +1210,9 @@ async fn bitbucket_run(
             "--input",
             &body,
         ];
-        match bitbucket::json(&args).await {
+        match bitbucket::write_json(&args).await {
             Ok(created) => created["build_number"].as_u64(),
-            Err(why) => return (Outcome::Failed(why), None),
+            Err(why) => return (not_started(why, &named, branch).into(), None),
         }
     };
     let Forge::Bitbucket { owner, name, .. } = forge else {
@@ -1258,6 +1272,7 @@ async fn bitbucket_run(
 fn started_elsewhere(run: &str, slug: &str, asked: &str, on: &str, stopped: Outcome) -> Outcome {
     let stopping = match stopped {
         Outcome::Done(_) => "it was asked to stop".to_owned(),
+        Outcome::Unknown(why) => format!("it may still run: {why}"),
         Outcome::Failed(why)
         | Outcome::Refused(why)
         | Outcome::Invalid(why)
@@ -1317,9 +1332,9 @@ async fn bitbucket_stop(forge: &Forge, context: &str, run: u64) -> Outcome {
         "{}/pipelines/{uuid}/stopPipeline",
         bitbucket::cloud_repository(forge)
     );
-    match bitbucket::text(&["api", &path, "--context", context, "--method", "POST"]).await {
+    match bitbucket::write_text(&["api", &path, "--context", context, "--method", "POST"]).await {
         Ok(_) => Outcome::Done(format!("The run #{run} of {slug} was asked to stop.")),
-        Err(why) => Outcome::Failed(why),
+        Err(why) => not_stopped(why, &format!("#{run}"), &slug).into(),
     }
 }
 
@@ -1512,7 +1527,7 @@ async fn github_run(
     for field in &fields {
         args.extend(["-f", field]);
     }
-    match gh_text(&args).await {
+    match gh_write(&args).await {
         Ok(said) => {
             // It prints the run's link when GitHub gives it.
             let link = said
@@ -1535,9 +1550,9 @@ async fn github_run(
                     .map(|seen| seen["headBranch"].as_str().map(str::to_owned));
                 match seen {
                     Ok(Some(on)) if on != branch => {
-                        let stopped = match gh_text(&["run", "cancel", &id, "-R", &repo]).await {
+                        let stopped = match gh_write(&["run", "cancel", &id, "-R", &repo]).await {
                             Ok(_) => Outcome::Done(String::new()),
-                            Err(why) => Outcome::Failed(why),
+                            Err(why) => not_stopped(why, &id, &forge.slug()).into(),
                         };
                         return (
                             started_elsewhere(&id, &forge.slug(), branch, &on, stopped),
@@ -1560,7 +1575,7 @@ async fn github_run(
                 started,
             )
         }
-        Err(why) => (Outcome::Failed(why), None),
+        Err(why) => (not_started(why, workflow, branch).into(), None),
     }
 }
 
@@ -1572,12 +1587,17 @@ async fn github_rerun(forge: &Forge, run: u64, step: &str) -> Outcome {
     };
     let id = run.to_string();
     let repo = forge.gh_repository();
-    match gh_text(&["run", "rerun", &id, "-R", &repo, "--job", &job]).await {
+    match gh_write(&["run", "rerun", &id, "-R", &repo, "--job", &job]).await {
         Ok(_) => Outcome::Done(format!(
             "The job {step} of the run {run} of {} was started again.",
             forge.slug()
         )),
-        Err(why) => Outcome::Failed(why),
+        Err(why) => why
+            .unread(
+                &format!("the job {step} of the run {run} was started again"),
+                "read it with forge run_view",
+            )
+            .into(),
     }
 }
 

@@ -1303,7 +1303,7 @@ fn a_later_step_that_fails_says_what_the_earlier_ones_did() {
     let user = User::with_fake_agent().with_fake_gh();
     on_github(&user, "", "");
     let mut script = github_pulls();
-    script["step_fail"] = json!({"acme/app": {"ready": "HTTP 502: Bad Gateway"}});
+    script["step_fail"] = json!({"acme/app": {"ready": "HTTP 422: Validation Failed"}});
     user.gh_script(script);
     let mcp = agent(&user);
     let answer = write(
@@ -1312,7 +1312,7 @@ fn a_later_step_that_fails_says_what_the_earlier_ones_did() {
         json!({"action": "edit", "number": 12, "reviewers_add": ["carol"], "draft": false}),
     );
     assert!(answer.error, "{}", answer.text);
-    assert!(answer.text.contains("HTTP 502"), "{}", answer.text);
+    assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
     assert!(
         answer
             .text
@@ -1325,7 +1325,7 @@ fn a_later_step_that_fails_says_what_the_earlier_ones_did() {
     let user = User::with_fake_agent().with_fake_bkt();
     on_bitbucket(&user, "", "");
     let mut script = cloud_script();
-    script["step_fail"] = json!({"acme/app": {"publish": "Error: 502 Bad Gateway"}});
+    script["step_fail"] = json!({"acme/app": {"publish": "Error: 400 Bad Request"}});
     user.bkt_script(script);
     let mcp = agent(&user);
     let answer = write(
@@ -1334,7 +1334,7 @@ fn a_later_step_that_fails_says_what_the_earlier_ones_did() {
         json!({"action": "edit", "number": 12, "reviewers_add": ["carol"], "draft": false}),
     );
     assert!(answer.error, "{}", answer.text);
-    assert!(answer.text.contains("502"), "{}", answer.text);
+    assert!(answer.text.contains("400"), "{}", answer.text);
     assert!(
         answer
             .text
@@ -1347,7 +1347,7 @@ fn a_later_step_that_fails_says_what_the_earlier_ones_did() {
     let user = User::with_fake_agent().with_fake_gh();
     on_github(&user, "", "");
     let mut script = github_pulls();
-    script["step_fail"] = json!({"acme/app": {"edit": "HTTP 502: Bad Gateway"}});
+    script["step_fail"] = json!({"acme/app": {"edit": "HTTP 422: Validation Failed"}});
     user.gh_script(script);
     let mcp = agent(&user);
     let answer = write(

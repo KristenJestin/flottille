@@ -533,7 +533,7 @@ fn a_bitbucket_review_that_fails_half_way_says_what_was_already_posted() {
     let user = User::with_fake_agent().with_fake_bkt();
     on_bitbucket(&user);
     let mut script = cloud_script();
-    script["step_fail"] = json!({"acme/app": {"approve": "Error: 502 Bad Gateway"}});
+    script["step_fail"] = json!({"acme/app": {"approve": "Error: 400 Bad Request"}});
     user.bkt_script(script);
     let (_, mcp) = agent(&user);
 
@@ -685,7 +685,7 @@ fn a_bitbucket_review_that_fails_half_way_records_and_counts_what_was_posted() {
     let user = User::with_fake_agent().with_fake_bkt();
     on_bitbucket(&user);
     let mut script = cloud_script();
-    script["comment_fail"] = json!({"acme/app": {"Typo.": "Error: 502 Bad Gateway"}});
+    script["comment_fail"] = json!({"acme/app": {"Typo.": "Error: 400 Bad Request"}});
     user.bkt_script(script);
     let (_, mcp) = agent(&user);
 

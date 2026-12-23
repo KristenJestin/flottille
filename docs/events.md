@@ -486,7 +486,7 @@ an amendment, or the user answered one.
 | Field | |
 |---|---|
 | `spec`, `project` | |
-| `what` | The section written (`problem`, `behaviour`, `decisions`, `out_of_scope`, `notes`, `verification`, `questions`), `tickets`, `asked` (the writing session asked a wave of questions), `answered` (the user answered one: a `D` was added), `writer` (the session started to write it), `ticket` (a write to its ticket, in the mode `ticket`, with `ticket_write`: `written`, `changed` or `failed`), `departures` (the user posted them), `amendments` (an amendment proposed, or refused), or, for an amendment accepted, the section it wrote (`behaviour` or `decisions`). |
+| `what` | The section written (`problem`, `behaviour`, `decisions`, `out_of_scope`, `notes`, `verification`, `questions`), `tickets`, `asked` (the writing session asked a wave of questions), `answered` (the user answered one: a `D` was added), `writer` (the session started to write it), `ticket` (a write to its ticket, in the mode `ticket`, with `ticket_write`: `written`, `changed` or `failed`, and `unknown`, `true` when the write was cut off and may have been done), `departures` (the user posted them), `amendments` (an amendment proposed, or refused), or, for an amendment accepted, the section it wrote (`behaviour` or `decisions`). |
 
 ### `spec.status_changed`
 
@@ -1303,6 +1303,7 @@ activity.
 | `gate` | The gate's verdict on the call: `allow` (harmless, or allowed by the user), `judged` (to judge, allowed by the judge in Auto), `full` (to judge or base, allowed by Full mode), `deny` or `ask`; `null` for a call refused before it, because the agent has no such tool. |
 | `judgement` | The judge's verdict when one was asked, `{"by", "verdict", "reason"}` (`docs/protocol.md`, `approval.list`); else `null`. |
 | `outcome` | `ok`, `refused`, `failed`, or `held` for a call the gate held (`docs/tools.md`, "The gate"). |
+| `unknown` | Only beside `failed`, `true`: a write to a forge or a tracker that was cut off, which may have been done (`docs/forges.md`, "A write cut off"). |
 | `input_refused` | Only on a `refused` call whose input broke the tool's own rule before anything ran (arguments that do not fit its schema, a detail it has none of, a session title of two words): `true`. Said by the daemon, never guessed from the text; a refusal of the gate, of the user or of the state of things (a workspace that is gone, a title the user named) carries none. The window counts such a call as retried, not failed, when a call of the same tool passes later in the same turn. |
 | `duration_ms` | How long it took. |
 | `request` | For a call the user allowed, performed once they did: the request's number; else `null`. |
@@ -1493,6 +1494,7 @@ it was performed for an allowed request.
 | `number` | |
 | `agent` | |
 | `outcome` | `done`, `failed`, `not_executed` (refused), `refused` (denied by the user), or `interrupted` (a daemon stopped while it performed it). |
+| `unknown` | Only beside `failed`, `true`: a write that was cut off, which may have been done (`docs/forges.md`, "A write cut off"). |
 | `delivery` | The delivery's id, `approval-<number>`. |
 
 #### `agent.turn_ended`

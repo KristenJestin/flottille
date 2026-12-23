@@ -2923,6 +2923,7 @@ async fn restart(
                     Outcome::Refused(why)
                     | Outcome::Invalid(why)
                     | Outcome::Failed(why)
+                    | Outcome::Unknown(why)
                     | Outcome::Held(why),
                 ) => {
                     return Err(why);

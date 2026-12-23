@@ -4300,7 +4300,8 @@ impl Store {
     }
 
     /// Stores the answer of a decided request as the `approval` delivery of the agent that asked,
-    /// with its `approval.settled` event; `None` when it was stored already.
+    /// with its `approval.settled` event; `None` when it was stored already. An `outcome` of
+    /// `unknown` is said as `failed` with `unknown: true` beside it.
     pub fn settle(
         &mut self,
         request: &Request,
@@ -4324,13 +4325,14 @@ impl Store {
         if stored == 0 {
             return Ok(None);
         }
-        let event = append_agent_event(
-            &transaction,
-            &request.agent,
-            "approval.settled",
-            json!({"number": request.number, "agent": request.agent, "outcome": outcome,
-                "delivery": id}),
-        )?;
+        // The word released clients know, and beside it that nobody knows whether it was done.
+        let unknown = outcome == "unknown";
+        let mut data = json!({"number": request.number, "agent": request.agent,
+            "outcome": if unknown { "failed" } else { outcome }, "delivery": id});
+        if unknown {
+            data["unknown"] = true.into();
+        }
+        let event = append_agent_event(&transaction, &request.agent, "approval.settled", data)?;
         transaction.commit()?;
         Ok(Some(event))
     }

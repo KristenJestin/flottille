@@ -1121,6 +1121,8 @@ pub struct Spec {
     pub mode: String,
     /// Its last write to its ticket: `written`, `changed` or `failed`, and what that says.
     pub ticket_write: Option<(String, String)>,
+    /// That write was cut off: nobody knows whether it was done.
+    pub ticket_unknown: bool,
     /// An internal spec's comment of where it departs from its tickets.
     pub departures: String,
     pub departures_posted: bool,
@@ -1195,6 +1197,7 @@ impl Spec {
             ticket_write: value["ticket_write"]["state"]
                 .as_str()
                 .map(|state| (state.to_owned(), text(&value["ticket_write"]["problem"]))),
+            ticket_unknown: value["ticket_write"]["unknown"] == true,
             departures: text(&value["departures"]),
             departures_posted: value["departures_posted_at"].is_u64(),
             amendments: value["amendments"]
@@ -1276,10 +1279,19 @@ impl Spec {
     pub fn ticket_said(&self) -> Option<String> {
         let (state, said) = self.ticket_write.as_ref()?;
         Some(match state.as_str() {
+            "failed" if self.ticket_unknown => format!("Its ticket: {said}."),
             "failed" => format!("Not written to its ticket: {said}"),
             "written" => format!("The spec is {said}."),
             _ => format!("{said}."),
         })
+    }
+
+    /// The title of the toast of a write that did not reach its ticket, or is not known to have.
+    fn unwritten(&self) -> &'static str {
+        match self.ticket_unknown {
+            true => "The ticket may not be written",
+            false => "The ticket was not written",
+        }
     }
 
     /// Its questions asked and not answered, and its own open ones.
@@ -1851,7 +1863,7 @@ impl SpecPage {
                         match (ready, state) {
                             // Nothing reached its ticket, whether it failed or someone changed it.
                             (true, Some("failed" | "changed")) => toast(
-                                Toast::failure("The ticket was not written")
+                                Toast::failure(spec.unwritten())
                                     .detail(spec.ticket_said().unwrap_or_default()),
                                 cx,
                             ),
@@ -1899,7 +1911,7 @@ impl SpecPage {
                         };
                         match spec.ticket_write.as_ref().map(|(state, _)| state.as_str()) {
                             Some("failed") => toast(
-                                Toast::failure("The ticket was not written")
+                                Toast::failure(spec.unwritten())
                                     .detail(spec.ticket_said().unwrap_or_default()),
                                 cx,
                             ),
@@ -1914,6 +1926,11 @@ impl SpecPage {
             Then::Departures { .. } => {
                 self.writing = false;
                 match answer {
+                    Ok(answer) if answer["unknown"].is_string() => toast(
+                        Toast::failure("The comment may not be posted")
+                            .detail(answer["unknown"].as_str().unwrap_or_default().to_owned()),
+                        cx,
+                    ),
                     Ok(_) => {
                         toast(
                             Toast::success("Departures posted")
@@ -2736,7 +2753,8 @@ impl Render for SpecPage {
         let ticket_failed = spec
             .as_ref()
             .and_then(|spec| spec.ticket_write.as_ref())
-            .is_some_and(|(state, _)| state == "failed");
+            .is_some_and(|(state, _)| state == "failed")
+            && spec.as_ref().is_some_and(|spec| !spec.ticket_unknown);
         let changed = spec
             .as_ref()
             .and_then(|spec| spec.ticket_write.as_ref())

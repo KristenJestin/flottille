@@ -412,6 +412,9 @@ fn text(spec: &Value) -> String {
             "Ticket: {problem} (`flottille spec ticket {} take` or `overwrite`)\n",
             spec["spec"]
         )),
+        Some("failed") if write["unknown"] == true => {
+            text.push_str(&format!("Ticket: {problem}\n"));
+        }
         Some("failed") => text.push_str(&format!("Not written to its ticket: {problem}\n")),
         _ => {}
     }

@@ -891,6 +891,7 @@ fn why_of(outcome: Outcome, grant: &Grant) -> String {
     let (Outcome::Refused(why)
     | Outcome::Invalid(why)
     | Outcome::Failed(why)
+    | Outcome::Unknown(why)
     | Outcome::Held(why)
     | Outcome::Done(why)) = outcome;
     mcp::masked(&why, &grant.place)
@@ -1241,6 +1242,7 @@ async fn performed(
                 Outcome::Refused(why)
                 | Outcome::Invalid(why)
                 | Outcome::Failed(why)
+                | Outcome::Unknown(why)
                 | Outcome::Held(why),
             ) => {
                 let why = mcp::masked(&why, &grant.place);
@@ -1312,6 +1314,12 @@ async fn performed(
                  result:\n\n{text}"
             ),
         ),
+        Outcome::Unknown(why) => (
+            UNKNOWN,
+            format!(
+                "Request #{number} ({tool}) {approved}, but how it ended is not certain: {why}"
+            ),
+        ),
         Outcome::Failed(why) => (
             "failed",
             format!(
@@ -1330,6 +1338,10 @@ async fn performed(
     let pictures = if word == "done" { pictures } else { Vec::new() };
     (word, mcp::masked(&body, &grant.place), pictures)
 }
+
+/// How a performed request ended when nobody knows whether it was done: stored as `failed`, the word
+/// released clients know, with `unknown` beside it (`Store::settle`).
+const UNKNOWN: &str = "unknown";
 
 /// Stores the answer as the agent's `approval` delivery, once, and rings the agent.
 pub fn store_answer(daemon: &Arc<Daemon>, request: &Request, outcome: &str, body: &str) {

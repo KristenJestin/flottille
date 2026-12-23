@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::worklog::{entry_of, no_entry, request, rest_url};
 use super::{TicketsCall, jql_quoted, people};
+use crate::cut_writes::{self, Undone, Unwritten};
 use crate::daemon::Daemon;
 use crate::forge::masked;
 use crate::mcp::Outcome;
@@ -113,7 +114,7 @@ impl Site<'_> {
                 self.site,
                 read_time().as_secs()
             )),
-            Ok(Err(why)) => Err(self.clean(&why)),
+            Ok(Err(why)) => Err(self.clean(&why.of_a_read())),
             Ok(Ok(answered)) => {
                 crate::feature_keys::heard(self.daemon, &self.feature, answered.0);
                 Ok(answered)
@@ -187,8 +188,8 @@ impl Site<'_> {
     /// `PUT /rest/api/3/<path>` with `body` as JSON: Jira answers a change with `204` and nothing
     /// to read, or says why it refused. A write: "nothing was written" is said of a status that is no
     /// success alone; a time-out, or a failure once the request is sent, may follow a change Jira
-    /// applied, so it is said as not confirmed.
-    pub(super) async fn put(&self, path: &str, body: &Value) -> Result<(), String> {
+    /// applied, so it is said as not known.
+    pub(super) async fn put(&self, path: &str, body: &Value) -> Result<(), Undone> {
         self.write(http::Method::PUT, path, Some(body))
             .await
             .map(drop)
@@ -196,20 +197,20 @@ impl Site<'_> {
 
     /// `POST /rest/api/3/<path>` with `body` as JSON: what Jira created, as JSON, said as `put`
     /// says a refusal and a doubt.
-    pub(super) async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+    pub(super) async fn post(&self, path: &str, body: &Value) -> Result<Value, Undone> {
         let text = self.write(http::Method::POST, path, Some(body)).await?;
-        serde_json::from_str(&text).map_err(|_| {
-            format!(
-                "the change was not confirmed: Jira on {} answered what is not JSON; check the \
-                 work item before changing it again",
-                self.site
-            )
-        })
+        serde_json::from_str(&text)
+            .map_err(|_| self.unknown(&format!("Jira on {} answered what is not JSON", self.site)))
+    }
+
+    /// A change that may have been made, said as every write that was cut (`cut_writes`).
+    fn unknown(&self, why: &str) -> Undone {
+        cut_writes::unknown("the change was made", why, "check the work item")
     }
 
     /// `DELETE /rest/api/3/<path>`: Jira answers `204`, or says why it refused; said as `put` says
     /// a refusal and a doubt.
-    pub(super) async fn delete(&self, path: &str) -> Result<(), String> {
+    pub(super) async fn delete(&self, path: &str) -> Result<(), Undone> {
         self.write(http::Method::DELETE, path, None).await.map(drop)
     }
 
@@ -218,7 +219,7 @@ impl Site<'_> {
         method: http::Method,
         path: &str,
         body: Option<&Value>,
-    ) -> Result<String, String> {
+    ) -> Result<String, Undone> {
         let url = rest_url(self.site, path)?;
         let answer = tokio::time::timeout(
             read_time(),
@@ -226,28 +227,32 @@ impl Site<'_> {
         )
         .await;
         match answer {
-            Err(_) => Err(format!(
-                "the change was not confirmed: {} did not answer in {} s; check the work item \
-                 before changing it again",
+            Err(_) => Err(self.unknown(&format!(
+                "{} did not answer in {} s",
                 self.site,
                 read_time().as_secs()
-            )),
-            Ok(Err(why)) => Err(format!(
-                "{}; the change was not confirmed: check the work item before changing it again",
+            ))),
+            Ok(Err(Unwritten::Cut(why))) => Err(self.unknown(&self.clean(&why))),
+            Ok(Err(Unwritten::Refused(why))) => Err(Undone::Failed(format!(
+                "{}; nothing was written",
                 self.clean(&why)
-            )),
+            ))),
             Ok(Ok((status, text))) if status.is_success() => {
                 crate::feature_keys::heard(self.daemon, &self.feature, status);
                 Ok(text)
             }
-            Ok(Ok((status, text))) => Err({
+            Ok(Ok((status, text))) => {
                 crate::feature_keys::heard(self.daemon, &self.feature, status);
-                format!(
-                    "Jira on {} answered {status}: {}; nothing was written",
+                let said = format!(
+                    "Jira on {} answered {status}: {}",
                     self.site,
                     super::worklog::first_words(&text, |said| self.clean(said))
-                )
-            }),
+                );
+                Err(match cut_writes::lost_status(status.as_u16()) {
+                    true => self.unknown(&said),
+                    false => Undone::Failed(format!("{said}; nothing was written")),
+                })
+            }
         }
     }
 }

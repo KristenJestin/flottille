@@ -19,8 +19,9 @@ use super::merged::Merged;
 use super::stacked::{OpenPull, OpenPulls};
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
-    blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
+    blocks, commit_hash, gh_time, masked, method_refused, run, run_within,
 };
+use crate::cut_writes::{self, Back, Before, Candidate, Unwritten, same_list, same_text, settled};
 use crate::daemon::Daemon;
 use crate::done::people::Who;
 use crate::done::{Memo, at_once, one};
@@ -58,8 +59,8 @@ enum Merging {
     Queued,
     /// It answered an error: what it said, masked.
     Refused(String),
-    /// It did not answer in time, which says nothing of what the server did.
-    Slow,
+    /// It was cut before it answered, which says nothing of what the server did: how.
+    Slow(String),
     /// It could not run.
     Failed(String),
 }
@@ -86,7 +87,11 @@ async fn merging(args: &[&str]) -> Merging {
                 .join(" ");
             Merging::Refused(said.chars().take(MERGE_SAID).collect())
         }
-        Ok(None) => Merging::Slow,
+        Ok(None) => Merging::Slow(format!(
+            "the merge did not answer within {} s",
+            gh_time().as_secs()
+        )),
+        Err(Gh::Cut(why)) => Merging::Slow(format!("the merge was cut off ({why})")),
         Err(Gh::Missing) => Merging::Failed(missing()),
         Err(Gh::Failed(why)) => Merging::Failed(format!("bkt pr merge: {why}")),
     }
@@ -156,16 +161,21 @@ async fn merge_end(forge: &Forge, number: u64) -> (bool, String) {
 
 /// `bkt <args>`'s output, or a sentence saying why there is none, masked.
 pub(super) async fn text(args: &[&str]) -> Result<String, String> {
+    write_text(args).await.map_err(Unwritten::of_a_read)
+}
+
+/// `text` for a call that writes: one that was cut is told from one Bitbucket refused.
+pub(super) async fn write_text(args: &[&str]) -> Result<String, Unwritten> {
+    let shown = format!("bkt {}", args[..2].join(" "));
+    let said = cut_writes::answered(&shown, bkt(args).await, &missing())?;
+    Ok(masked(&said))
+}
+
+/// `write_text`'s answer as JSON. One that is none says as little of what was done as no answer.
+pub(super) async fn write_json(args: &[&str]) -> Result<Value, Unwritten> {
     let shown = args[..2].join(" ");
-    match bkt(args).await {
-        Ok((true, stdout, _)) => Ok(masked(&stdout)),
-        Ok((false, _, stderr)) => {
-            let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!("bkt {shown} failed: {}", masked_cut(said, 300)))
-        }
-        Err(Gh::Missing) => Err(missing()),
-        Err(Gh::Failed(why)) => Err(format!("bkt {shown}: {why}")),
-    }
+    serde_json::from_str(&write_text(args).await?)
+        .map_err(|error| Unwritten::Cut(format!("bkt {shown} answered what is not JSON: {error}")))
 }
 
 /// `bkt <args>`'s JSON.
@@ -373,6 +383,8 @@ struct Listed {
     author: Option<String>,
     /// When it was merged, in milliseconds: Data Center's list says it, Cloud's does not.
     merged_at: Option<u64>,
+    /// When it was opened, in milliseconds, when `bkt` says it.
+    created: Option<u64>,
 }
 
 fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
@@ -407,6 +419,9 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
             reviewers: Vec::new(),
             author: said_person(&pull["author"], &["display_name", "nickname"]),
             merged_at: None,
+            created: pull["created_on"]
+                .as_str()
+                .and_then(crate::session_read::form),
         });
     }
     let repository = |side: &Value| {
@@ -455,6 +470,7 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
             .collect(),
         author: said_person(&pull["author"]["user"], &["displayName", "name"]),
         merged_at: pull["closedDate"].as_u64().filter(|_| state == "merged"),
+        created: pull["createdDate"].as_u64(),
     })
 }
 
@@ -970,6 +986,7 @@ fn listed_of(item: &flottille_core::item::Item) -> Option<Listed> {
             .collect(),
         author: item.author.clone(),
         merged_at: super::merged_at(item),
+        created: None,
     })
 }
 
@@ -2011,7 +2028,7 @@ pub(super) async fn note(
     number: &str,
     title: Option<&str>,
     body: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Unwritten> {
     let context = Contexts::default().of(forge).await?;
     let body = body.map(for_bitbucket);
     let mut flags = Vec::new();
@@ -2026,7 +2043,7 @@ pub(super) async fn note(
             }
         }
     }
-    text(&command(forge, &context, &["pr", action, number], &flags))
+    write_text(&command(forge, &context, &["pr", action, number], &flags))
         .await
         .map(|_| ())
 }
@@ -2040,7 +2057,7 @@ pub(super) async fn edit(
     asked: &ForgeCall,
     title: Option<&str>,
     body: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Unwritten> {
     let context = Contexts::default().of(forge).await?;
     let body = body.map(for_bitbucket);
     let mut flags = Vec::new();
@@ -2058,14 +2075,14 @@ pub(super) async fn edit(
     }
     let mut done = Vec::new();
     if !flags.is_empty() {
-        text(&command(forge, &context, &["pr", "edit", number], &flags)).await?;
+        write_text(&command(forge, &context, &["pr", "edit", number], &flags)).await?;
         done.push("bkt pr edit");
     }
     if let Some(draft) = asked.draft {
         let flags: &[&str] = if draft { &["--undo"] } else { &[] };
-        text(&command(forge, &context, &["pr", "publish", number], flags))
+        write_text(&command(forge, &context, &["pr", "publish", number], flags))
             .await
-            .map_err(|why| after(why, &done))?;
+            .map_err(|why| why.refused_as(|why| after(why, &done)))?;
         done.push("bkt pr publish");
     }
     if let Some(base) = &asked.base {
@@ -2082,9 +2099,183 @@ pub(super) async fn edit(
             "--input",
             &input,
         ];
-        text(&args).await.map_err(|why| after(why, &done))?;
+        write_text(&args)
+            .await
+            .map_err(|why| why.refused_as(|why| after(why, &done)))?;
     }
     Ok(())
+}
+
+/// A comment of a pull request and the line of the diff it is on, its new side; none for a general
+/// one.
+type Placed = (Comment, Option<(String, u64)>);
+
+/// The newest comments of the pull request `number`, each with its line.
+async fn placed_comments(forge: &Forge, context: &str, number: u64) -> Result<Vec<Placed>, String> {
+    let page = page_of(forge, number);
+    let on = |anchor: &Value, line: &Value| {
+        let path = anchor["path"].as_str()?.to_owned();
+        Some((path, line.as_u64().unwrap_or_default()))
+    };
+    if cloud(forge) {
+        let path = format!("{page}/comments");
+        let (values, _) = cloud_values_with(context, &path, PAGE, &["sort=-created_on"]).await?;
+        return Ok(values
+            .iter()
+            .flat_map(|value| {
+                let place = on(&value["inline"], &value["inline"]["to"]);
+                cloud_comments(std::slice::from_ref(value))
+                    .into_iter()
+                    .map(move |comment| (comment, place.clone()))
+            })
+            .collect());
+    }
+    let path = format!("{page}/activities");
+    let activities = dc_values(context, &path, PAGE, &[]).await?;
+    Ok(activities
+        .iter()
+        .flat_map(|activity| {
+            let anchor = &activity["commentAnchor"];
+            let place = on(anchor, &anchor["line"]);
+            dc_comments(std::slice::from_ref(activity))
+                .into_iter()
+                .map(move |comment| (comment, place.clone()))
+        })
+        .collect())
+}
+
+/// The user's comment of `body` on the pull request `number`, on the line `place` of its diff when
+/// given, that was not there `before`, for a write that was cut (`cut_writes`): its id. Its author
+/// is compared where Bitbucket says who is signed in (Cloud).
+pub(super) async fn commented(
+    forge: &Forge,
+    number: u64,
+    (body, place): (&str, Option<(&str, u64)>),
+    before: Before<'_>,
+) -> Result<Back<Option<String>>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let sent = for_bitbucket(body);
+    let comments = placed_comments(forge, &context, number).await?;
+    let me = match cloud(forge) {
+        true => me(&context).await,
+        false => None,
+    };
+    let found = comments
+        .into_iter()
+        .filter(|(_, on)| on.as_ref().map(|(path, line)| (path.as_str(), *line)) == place)
+        .map(|(comment, _)| comment)
+        .filter(|comment| me.as_ref().is_none_or(|me| comment.author == *me))
+        .filter(|comment| same_text(&comment.body, &sent))
+        .filter(|comment| !before.recorded.holds(comment.id.as_deref()))
+        .map(|comment| Candidate {
+            name: format!("the comment {}", comment.id.as_deref().unwrap_or("?")),
+            at: comment.at,
+            made: comment.id,
+        })
+        .collect();
+    let known = before.posted + before.recorded.unnamed_since(body, before.since);
+    let none = "it is not among the comments read back";
+    Ok(Back::since(found, (before.since, known), none))
+}
+
+/// Whether the Cloud pull request `number` was declined with `comment`, for a decline that has no
+/// answer: Cloud keeps it as the page's `reason` (`cloud_closing`), with no id.
+pub(super) async fn declined_with(
+    forge: &Forge,
+    number: u64,
+    comment: &str,
+) -> Result<Back<Option<String>>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
+    let reason = page["reason"].as_str().unwrap_or_default();
+    Ok(match same_text(reason, &for_bitbucket(comment)) {
+        true => Back::Made(None),
+        false => Back::Unseen("the page gives another reason, or none".into()),
+    })
+}
+
+/// When the pull request `number` was opened, from its own page, for one the list gives no date.
+async fn created_on(forge: &Forge, context: &str, number: u64) -> Option<u64> {
+    let page = json(&["api", &page_of(forge, number), "--context", context])
+        .await
+        .ok()?;
+    page["created_on"]
+        .as_str()
+        .and_then(crate::session_read::form)
+        .or(page["createdDate"].as_u64())
+}
+
+/// Whether the pull request `number` is now as an `edit` asked, part by part, for one that was cut.
+pub(super) async fn edited(
+    forge: &Forge,
+    number: u64,
+    asked: &ForgeCall,
+    title: Option<&str>,
+    body: Option<&str>,
+) -> Result<Back<()>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
+    let same = |held: &Value, sent: &str| same_text(held.as_str().unwrap_or_default(), sent);
+    let mut parts = Vec::new();
+    if let Some(title) = title {
+        parts.push(("its title", Some(same(&page["title"], title))));
+    }
+    if let Some(body) = body {
+        parts.push((
+            "its text",
+            Some(same(&page["description"], &for_bitbucket(body))),
+        ));
+    }
+    let add = asked.reviewers_add.as_deref().unwrap_or_default();
+    let remove = asked.reviewers_remove.as_deref().unwrap_or_default();
+    if !add.is_empty() || !remove.is_empty() {
+        // Whatever names a reviewer: the identifier sent is one of them. Data Center's are
+        // participants, the person under `user`.
+        let held: Option<Vec<String>> = page["reviewers"].as_array().map(|reviewers| {
+            reviewers
+                .iter()
+                .flat_map(|reviewer| [reviewer, &reviewer["user"]])
+                .filter_map(Value::as_object)
+                .flat_map(|person| person.values())
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+        parts.push((
+            "its reviewers",
+            held.map(|held| same_list(&held, add, remove)),
+        ));
+    }
+    if let Some(draft) = asked.draft {
+        parts.push((
+            "its draft state",
+            page["draft"].as_bool().map(|held| held == draft),
+        ));
+    }
+    if let Some(base) = asked.base.as_deref() {
+        let held = page["destination"]["branch"]["name"].as_str();
+        parts.push(("its base", held.map(|held| held == base)));
+    }
+    Ok(Back::as_asked(&parts))
+}
+
+/// Whether the user's verdict on the pull request `number` is `state` (`approved`,
+/// `changes_requested`), for a review that was cut: told on Cloud alone, which says who they are.
+pub(super) async fn judged(forge: &Forge, number: u64, state: &str) -> Result<Back<()>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
+    let held = match cloud(forge) {
+        true => me(&context).await.map(|me| {
+            page["participants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| person(&p["user"], &["display_name"]) == me)
+                .any(|p| p["state"] == state || (state == "approved" && p["approved"] == true))
+        }),
+        false => None,
+    };
+    Ok(Back::as_asked(&[("your verdict on it", held)]))
 }
 
 /// Whether the branch `name` exists in a Bitbucket Cloud repository: an error saying `404` when
@@ -2253,20 +2444,46 @@ pub(super) async fn write(
                 flags.push("--close-source");
             }
             let args = command(forge, context, &["pr", "create"], &flags);
-            let said = match text(&args).await {
-                Ok(said) => said,
-                Err(why) => return Outcome::Failed(why),
-            };
+            let since = cut_writes::since();
             // `bkt` says `✓ Created pull request #12` and no link: the link is read back.
-            let number = said
-                .split('#')
-                .nth(1)
-                .map(|rest| {
-                    rest.chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                })
-                .and_then(|digits| digits.parse::<u64>().ok());
+            let written = write_text(&args).await.map(|said| {
+                let number = said
+                    .split('#')
+                    .nth(1)
+                    .map(|rest| {
+                        rest.chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect::<String>()
+                    })
+                    .and_then(|digits| digits.parse::<u64>().ok());
+                (number, None, said)
+            });
+            let read = Box::pin(async {
+                let open = pulls(forge, context, "OPEN").await?;
+                let mut found = Vec::new();
+                for pull in open {
+                    if !pull.own || pull.branch != branch || pull.base != base {
+                        continue;
+                    }
+                    let at = match pull.created {
+                        Some(at) => Some(at),
+                        None => created_on(forge, context, pull.id).await,
+                    };
+                    found.push(Candidate {
+                        name: format!("#{} {}", pull.id, pull.url),
+                        at,
+                        made: (Some(pull.id), Some(pull.url), String::new()),
+                    });
+                }
+                let none = "no open pull request of the branch made since was found";
+                Ok(Back::since(found, (since, 0), none))
+            });
+            let what = format!("the pull request of {branch} into {base} was opened in {slug}");
+            let look = "look for it with forge list";
+            let ((number, found, said), note) = match settled(written, (&what, look), read).await {
+                Ok(made) => made,
+                Err(why) => return why.into(),
+            };
             if let Some(number) = number {
                 let number = number.to_string();
                 let on = (project, "bitbucket", path, number.as_str());
@@ -2279,15 +2496,18 @@ pub(super) async fn write(
                     crate::posts::record_delete_branch(daemon, on, branch);
                 }
             }
-            let url = match pulls(forge, context, "all").await {
-                Ok(listed) => listed
-                    .into_iter()
-                    .find(|pull| Some(pull.id) == number)
-                    .map(|pull| pull.url),
-                Err(_) => None,
+            let url = match found {
+                Some(url) => Some(url),
+                None => match pulls(forge, context, "all").await {
+                    Ok(listed) => listed
+                        .into_iter()
+                        .find(|pull| Some(pull.id) == number)
+                        .map(|pull| pull.url),
+                    Err(_) => None,
+                },
             };
             Outcome::Done(format!(
-                "The pull request of {branch} into {base} was opened in {slug}: {}",
+                "{note}The pull request of {branch} into {base} was opened in {slug}: {}",
                 url.unwrap_or_else(|| said.trim().to_owned())
             ))
         }
@@ -2392,9 +2612,9 @@ pub(super) async fn write(
                 let on = (project, "bitbucket", path, number.as_str());
                 crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
             };
-            // What was said of a merge that is not known to be done, and what refused it when it
-            // is not known to go on either.
-            let (said, refused) = match merging(&args).await {
+            // What was said of a merge that is not known to be done, what refused it when it is not
+            // known to go on either, and whether Bitbucket took it: merged later, it is ours.
+            let (said, refused, taken) = match merging(&args).await {
                 Merging::Merged => {
                     merged(daemon);
                     return Outcome::Done(format!(
@@ -2404,20 +2624,26 @@ pub(super) async fn write(
                     ));
                 }
                 Merging::Failed(why) => return Outcome::Failed(why),
-                Merging::Slow => (
-                    format!("the merge did not answer within {} s", gh_time().as_secs()),
-                    false,
-                ),
-                Merging::Queued => ("Bitbucket merges it in the background".to_owned(), false),
+                Merging::Slow(said) => (said, false, false),
+                Merging::Queued => {
+                    let said = "Bitbucket merges it in the background".to_owned();
+                    (said, false, true)
+                }
                 Merging::Refused(said) => {
-                    let refused = !goes_on(&said);
-                    (format!("bkt pr merge failed: {said}"), refused)
+                    let taken = goes_on(&said);
+                    let refused = !taken && !cut_writes::lost(&said);
+                    (format!("bkt pr merge failed: {said}"), refused, taken)
                 }
             };
             // It may have gone through: the page of the pull request tells before anything else
             // is said.
             let check = "it may have happened; check the pull request";
-            match page_now(forge, pull.id).await {
+            match cut_writes::within(page_now(forge, pull.id)).await {
+                // The user may have merged it on the forge meanwhile: nothing more is claimed.
+                Ok(("merged", _)) if !taken => Outcome::Done(format!(
+                    "The pull request #{number} of {branch} is merged into {base} in {slug}: {said}, \
+                     and its page, read back, says merged. This call may not be what merged it."
+                )),
                 Ok(("merged", _)) => {
                     merged(daemon);
                     Outcome::Done(format!(
@@ -2445,7 +2671,9 @@ pub(super) async fn write(
                     let into = format!(" by {method} into {base}{}", kept.said(branch));
                     tokio::spawn(async move {
                         let (done, mut ended) = merge_end(&forge, id).await;
-                        if done {
+                        if done && !taken {
+                            ended = "is merged; this merge may not be what did it".into();
+                        } else if done {
                             let number = id.to_string();
                             let on = (project.as_str(), "bitbucket", path.as_str(), &*number);
                             crate::posts::record_change(&daemon, on, &agent, crate::who::MERGED);
@@ -2473,10 +2701,14 @@ pub(super) async fn write(
                     "{said}: {check}; its page, read back, says the pull request #{number} is \
                      {state}, so it was not merged"
                 )),
-                Err(why) => Outcome::Failed(format!(
-                    "{said}: {check}; the pull request #{number} could not be read back to tell \
-                     whether it merged ({why})"
-                )),
+                Err(why) => cut_writes::unknown(
+                    "it merged",
+                    &format!(
+                        "{said}: {check}; the pull request #{number} could not be read back ({why})"
+                    ),
+                    "read it with forge show",
+                )
+                .into(),
             }
         }
         "rerun" => {
@@ -2531,12 +2763,17 @@ pub(super) async fn write(
                     pattern,
                 ]);
             }
-            match text(&command(forge, context, &["pipeline", "run"], &flags)).await {
+            match write_text(&command(forge, context, &["pipeline", "run"], &flags)).await {
                 Ok(_) => Outcome::Done(format!(
                     "The pipeline of {branch} was started again in {slug}, after #{number} \
                      {ended}."
                 )),
-                Err(why) => Outcome::Failed(why),
+                Err(why) => why
+                    .unread(
+                        &format!("the pipeline of {branch} was started again in {slug}"),
+                        "look at forge runs",
+                    )
+                    .into(),
             }
         }
         action => Outcome::Refused(format!("refused: forge {action} writes nothing here")),
@@ -2618,7 +2855,7 @@ pub(super) async fn decline(
     number: &str,
     comment: Option<&str>,
     delete_source: bool,
-) -> Result<(), String> {
+) -> Result<(), Unwritten> {
     let context = Contexts::default().of(forge).await?;
     let comment = comment.map(for_bitbucket);
     let mut flags = Vec::new();
@@ -2628,7 +2865,7 @@ pub(super) async fn decline(
     if delete_source {
         flags.push("--delete-source");
     }
-    text(&command(
+    write_text(&command(
         forge,
         &context,
         &["pr", "decline", number],
