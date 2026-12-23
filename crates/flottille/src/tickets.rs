@@ -26,7 +26,9 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Before, Candidate, Undone, Unwritten, settled};
+use crate::cut_writes::{
+    self, Back, Before, Candidate, Undone, Unwritten, settled, settled_in_steps,
+};
 use crate::daemon::Daemon;
 use crate::forge::{self, Checkout, Forge, Gh, masked, masked_cut};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -1122,6 +1124,10 @@ struct TicketsCall {
     /// tracker gave, never by its words. Not a field of the tool: an agent cannot ask for it.
     #[serde(skip)]
     by_id_only: bool,
+    /// An edit refused after some of it was done: which part is said, and none is recorded as the
+    /// agent's. Not a field of the tool.
+    #[serde(skip)]
+    in_part: std::sync::atomic::AtomicBool,
 }
 
 /// A field that is there even when it is `null`: `Some(None)` for `null`, `None` when left out.
@@ -1705,7 +1711,8 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
             };
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
-            if matches!(written, Outcome::Done(_)) {
+            let in_part = asked.in_part.load(std::sync::atomic::Ordering::Relaxed);
+            if matches!(written, Outcome::Done(_)) && !in_part {
                 record_changes(daemon, &project, agent, &asked, &key);
             }
             written
@@ -2933,7 +2940,19 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         _ => format!("#{number} of {slug} was reopened"),
     };
     let look = "read it with tickets show, fresh,";
-    match settled(written, (&what, look), read).await {
+    // `gh issue edit` changes the labels, the assignees and the rest each by a request of its own.
+    let requests = [
+        title.is_some()
+            || body.is_some()
+            || edited.is_some()
+            || milestone.is_some()
+            || asked.remove_milestone,
+        !flagged[0].1.is_empty(),
+        !flagged[1].1.is_empty(),
+        !flagged[2].1.is_empty() || !flagged[3].1.is_empty(),
+    ];
+    let several = action == "edit" && requests.into_iter().filter(|asked| *asked).count() > 1;
+    match settled_in_steps(written, several, (&what, look), read).await {
         Ok((id, note)) => {
             match (action, body) {
                 ("comment", Some(body)) => {
@@ -2955,7 +2974,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             };
             Outcome::Done(note + &done)
         }
-        Err(why) => why.into(),
+        Err(why) => {
+            let in_part = matches!(why, Undone::Part(_));
+            asked
+                .in_part
+                .store(in_part, std::sync::atomic::Ordering::Relaxed);
+            why.into()
+        }
     }
 }
 

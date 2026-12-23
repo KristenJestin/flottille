@@ -728,6 +728,47 @@ fn a_command_refused_after_its_first_step_says_what_is_done_and_what_is_not() {
 }
 
 #[test]
+fn an_edit_refused_after_its_first_request_says_what_is_done_and_what_is_not() {
+    let user = user();
+    let mcp = on_github(&user);
+    let held = |over: Value| {
+        json!({"issues": {"acme/app": {"3": issue(3, "Old words", "2026-01-05T09:00:00Z")}},
+            "pulls": {"acme/app": {"app/login": pull(json!({}))}}, "half": over})
+    };
+    let of_the_pull = json!({"action": "edit", "repository": ".", "number": 12,
+        "title": "Sign in", "labels_add": ["ghost"]});
+    let of_the_issue = json!({"action": "edit", "ticket": "#3", "title": "Sign in",
+        "labels": ["ghost"], "assignees": ["casey"]});
+
+    // The title is changed, then the label is refused.
+    user.gh_script(held(json!({"pr edit": {"pulls": {"acme/app": {"app/login":
+        {"title": "Sign in"}}}}})));
+    let answer = write(&user, &mcp, "forge", of_the_pull.clone());
+    found(&answer, "as asked: its title; not as asked: its labels");
+    assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
+    user.gh_script(held(json!({"issue edit": {"issues": {"acme/app": {"3":
+        {"title": "Sign in"}}}}})));
+    let answer = write(&user, &mcp, "tickets", of_the_issue.clone());
+    found(
+        &answer,
+        "as asked: its title; not as asked: its labels, its assignees",
+    );
+    // An assignment that may not be done is not recorded as the agent's.
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let posts = store.posts("app", "github", ".", "3").unwrap();
+    assert!(posts.iter().all(|post| post.kind != "change"), "{posts:?}");
+
+    // Nothing of it was done: the refusal stands.
+    user.gh_script(held(json!({"pr edit": {}, "issue edit": {}})));
+    for (tool, args) in [("forge", of_the_pull), ("tickets", of_the_issue)] {
+        let answer = write(&user, &mcp, tool, args);
+        assert!(answer.error, "{}", answer.text);
+        assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
+        assert!(answer.text.contains("nothing was done"), "{}", answer.text);
+    }
+}
+
+#[test]
 fn a_cut_decline_on_bitbucket_cloud_finds_its_comment_in_the_reason() {
     let user = user();
     let mcp = on_bitbucket(&user);

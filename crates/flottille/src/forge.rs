@@ -27,7 +27,7 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Before, Undone, Unwritten, settled, settled_in_steps};
+use crate::cut_writes::{self, Back, Before, Undone, Unwritten, settled_in_steps};
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -3428,7 +3428,21 @@ async fn forge_note(
             "read it with forge show".to_owned(),
         ),
     };
-    let (id, note) = match settled(done, (&what, &look), read).await {
+    // `gh pr edit` changes the labels, the reviewers and the rest each by a request of its own,
+    // and the draft is a second command. Each `bkt` command is one request, and one that fails says
+    // which were done.
+    let list = |names: &Option<Vec<String>>| names.is_some();
+    let requests = [
+        asked.title.is_some() || asked.body.is_some() || asked.base.is_some(),
+        list(&asked.labels_add),
+        list(&asked.labels_remove),
+        list(&asked.reviewers_add) || list(&asked.reviewers_remove),
+        asked.draft.is_some(),
+    ];
+    let several = action == "edit"
+        && matches!(forge, Forge::GitHub { .. })
+        && requests.into_iter().filter(|asked| *asked).count() > 1;
+    let (id, note) = match settled_in_steps(done, several, (&what, &look), read).await {
         Ok(done) => done,
         Err(why) => return why.into(),
     };

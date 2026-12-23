@@ -923,7 +923,8 @@ Flottille never sends it again by itself: it only reads.
   a program writes one, never in a name it quotes (a label called `timed out`).
 - **A command that makes several requests is read back after a refusal too** (`gh pr merge
   --delete-branch`, `gh pr create` with reviewers or labels, a close with a comment or its branch's
-  deletion): it may be refused after the first was done. The answer says what is done and what is
+  deletion, a `gh pr edit` or a `gh issue edit` of more than one of the labels added, the labels
+  removed, the people, the draft and the rest): it may be refused after the first was done. The answer says what is done and what is
   not; when nothing is, the refusal stands.
 - **The write and its read-back take a minute at most**: 30 s for the write, 20 s for the whole
   read-back. What was checked before it, and what follows a thing that was found (its subscription,
