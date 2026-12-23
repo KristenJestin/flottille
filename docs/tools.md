@@ -2702,7 +2702,8 @@ a page at a time, never all of it at once.
   it waits for, masked, cut and escaped as a message is (`Open question #<number>, asked at
   2026-10-31T14:05:09Z, waits for the user:`, `…, waits for its pilot:`), counted in the page's
   size: half a page of them at most, the others counted (`(2 more open questions wait for an
-  answer: …)`). The agent that started the session can relay it to the user or answer what it
+  answer: …)`); a longer one gives under it the cursor that reads the rest, as a message does
+  (`(5000 more characters of this question: session_read {…})`). The agent that started the session can relay it to the user or answer what it
   knows with `session_send`.
 - **A page**: without dates, the last `last` messages (20 by default, 1 to 50), ending with a
   cursor to the page before them (`Earlier messages: …`), or saying it reached the start; with

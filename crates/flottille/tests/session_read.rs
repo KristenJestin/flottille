@@ -620,6 +620,42 @@ fn a_long_message_is_read_whole_by_parts() {
 }
 
 #[test]
+fn a_long_open_question_is_read_whole_by_parts() {
+    let user = user();
+    // Longer than a page once escaped, so that its rest takes several parts.
+    let long: String = (0..3_000).map(|n| format!("point {n} <b>\n")).collect();
+    let long = long.trim_end().to_owned();
+    user.fake_script(json!({"turns": [{"when": "M1", "do": [
+        {"mcp": {"tool": "ask", "arguments": {"question": long}}},
+        {"say": "I asked."}
+    ]}]}));
+    project(&user, "app");
+    let (_, mcp) = root(&user, "app", "lead the work");
+    let (session, _) = root(&user, "app", "M1");
+
+    let mut page = ok(mcp.call("session_read", json!({"session": session})));
+
+    let block = |page: &str, tag: &str| {
+        let (_, rest) = page.split_once(&format!("<{tag}>\n")).expect("a block");
+        let (text, _) = rest.split_once(&format!("\n</{tag}>")).expect("its end");
+        text.replace("&lt;", "<").replace("&amp;", "&")
+    };
+    let first = block(&page, "session_question");
+    let mut read = first.split_once('‹').expect("a cut").0.to_owned();
+    while let Some((_, rest)) = page.split_once("more characters of this question: session_read") {
+        // The page's own cursor, to its earlier messages, comes after.
+        let cursor = rest.split('"').nth(7).expect("a cursor").to_owned();
+        page = ok(mcp.call(
+            "session_read",
+            json!({"session": session, "cursor": cursor}),
+        ));
+        assert!(page.contains("in its question"), "{page}");
+        read.push_str(&block(&page, "session_message"));
+    }
+    assert!(read == long, "{} of {}", read.len(), long.len());
+}
+
+#[test]
 fn a_secret_of_the_reader_s_place_is_masked_in_each_message_before_it_is_cut() {
     let user = user();
     project(&user, "app");
