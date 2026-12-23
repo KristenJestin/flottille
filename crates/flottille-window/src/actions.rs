@@ -3622,7 +3622,22 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             params,
             then,
         } => {
-            let answer = answer(ask_alone(connect, &method, params, bounds.quick));
+            let asked = connected(connect)
+                .and_then(|mut conn| conn.ask_within_coded(&method, params, bounds.quick));
+            let answer = match asked {
+                Ok(Ok(answer)) => Ok(answer),
+                // Whether it was done is not known: no refusal, and the page says it apart.
+                Ok(Err(refused))
+                    if refused
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| data["unknown"] == true) =>
+                {
+                    Ok(json!({"unknown": refused.message}))
+                }
+                Ok(Err(refused)) => Err(refused.message),
+                Err(why) => Err(why),
+            };
             Outcome::Asked { then, answer }
         }
         Command::Signed {

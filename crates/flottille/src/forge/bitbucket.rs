@@ -2178,23 +2178,20 @@ pub(super) async fn commented(
     Ok(Back::since(found, (before.since, known), none))
 }
 
-/// Whether the merge of the pull request `number`, read back as merged, is the user's and was made
-/// since. Told on Cloud alone, whose page says who closed it (`closed_by`).
-async fn merged_by_us(forge: &Forge, number: u64, since: u64) -> bool {
-    if !cloud(forge) {
-        return false;
-    }
-    let read = async {
-        let context = Contexts::default().of(forge).await?;
-        let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
-        let me = me(&context).await;
-        let at = page["updated_on"]
-            .as_str()
-            .and_then(crate::session_read::form);
-        let by = said_person(&page["closed_by"], &["display_name"]);
-        Ok::<bool, String>(by.is_some() && by == me && at.is_some_and(|at| at >= since))
-    };
-    read.await.unwrap_or(false)
+/// Whether the Cloud pull request `number` was declined with `comment`, for a decline that has no
+/// answer: Cloud keeps it as the page's `reason` (`cloud_closing`), with no id.
+pub(super) async fn declined_with(
+    forge: &Forge,
+    number: u64,
+    comment: &str,
+) -> Result<Back<Option<String>>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
+    let reason = page["reason"].as_str().unwrap_or_default();
+    Ok(match same_text(reason, &for_bitbucket(comment)) {
+        true => Back::Made(None),
+        false => Back::Unseen("the page gives another reason, or none".into()),
+    })
 }
 
 /// When the pull request `number` was opened, from its own page, for one the list gives no date.
@@ -2615,7 +2612,6 @@ pub(super) async fn write(
                 let on = (project, "bitbucket", path, number.as_str());
                 crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
             };
-            let since = cut_writes::since();
             // What was said of a merge that is not known to be done, what refused it when it is not
             // known to go on either, and whether Bitbucket took it: merged later, it is ours.
             let (said, refused, taken) = match merging(&args).await {
@@ -2642,17 +2638,11 @@ pub(super) async fn write(
             // It may have gone through: the page of the pull request tells before anything else
             // is said.
             let check = "it may have happened; check the pull request";
-            let read = Box::pin(async {
-                let (state, _) = page_now(forge, pull.id).await?;
-                let ours =
-                    state == "merged" && (taken || merged_by_us(forge, pull.id, since).await);
-                Ok((state, ours))
-            });
-            match cut_writes::within(read).await {
-                Ok(("merged", false)) => Outcome::Done(format!(
+            match cut_writes::within(page_now(forge, pull.id)).await {
+                // The user may have merged it on the forge meanwhile: nothing more is claimed.
+                Ok(("merged", _)) if !taken => Outcome::Done(format!(
                     "The pull request #{number} of {branch} is merged into {base} in {slug}: {said}, \
-                     and its page, read back, does not say that you merged it since, so this call \
-                     may not be what did."
+                     and its page, read back, says merged. This call may not be what merged it."
                 )),
                 Ok(("merged", _)) => {
                     merged(daemon);
@@ -2681,9 +2671,8 @@ pub(super) async fn write(
                     let into = format!(" by {method} into {base}{}", kept.said(branch));
                     tokio::spawn(async move {
                         let (done, mut ended) = merge_end(&forge, id).await;
-                        if done && !taken && !merged_by_us(&forge, id, since).await {
-                            ended =
-                                "is merged; its page does not say that it was by this merge".into();
+                        if done && !taken {
+                            ended = "is merged; this merge may not be what did it".into();
                         } else if done {
                             let number = id.to_string();
                             let on = (project.as_str(), "bitbucket", path.as_str(), &*number);

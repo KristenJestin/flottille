@@ -3544,7 +3544,7 @@ async fn create_work_item(
             let what = format!("it was assigned to {}", assignee_said(who));
             match settled(assigned, (&what, "look at its assignee"), read).await {
                 Ok(_) => placed.push_str(&format!(", assigned to {}", assignee_said(who))),
-                Err(Undone::Unknown(why)) => after = format!("; {why}"),
+                Err(Undone::Unknown(why) | Undone::Part(why)) => after = format!("; {why}"),
                 Err(Undone::Failed(why)) => {
                     placed.push_str(", without its assignee");
                     after = format!(
@@ -3569,7 +3569,7 @@ async fn create_work_item(
         Err(Undone::Failed(why)) => Outcome::Done(format!(
             "{opened}; but its description, with the mentions, was not set: {why}: set it with edit"
         )),
-        Err(Undone::Unknown(why)) => Outcome::Done(format!(
+        Err(Undone::Unknown(why) | Undone::Part(why)) => Outcome::Done(format!(
             "{opened}; its description, with the mentions: {why}"
         )),
     }

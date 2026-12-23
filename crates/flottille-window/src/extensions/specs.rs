@@ -1926,6 +1926,11 @@ impl SpecPage {
             Then::Departures { .. } => {
                 self.writing = false;
                 match answer {
+                    Ok(answer) if answer["unknown"].is_string() => toast(
+                        Toast::failure("The comment may not be posted")
+                            .detail(text(&answer["unknown"])),
+                        cx,
+                    ),
                     Ok(_) => {
                         toast(
                             Toast::success("Departures posted")
@@ -1934,10 +1939,7 @@ impl SpecPage {
                         );
                         self.read(cx);
                     }
-                    Err(why) => toast(
-                        Toast::failure("The comment is not known to be posted").detail(why),
-                        cx,
-                    ),
+                    Err(why) => toast(Toast::failure("The comment was not posted").detail(why), cx),
                 }
                 cx.notify();
             }

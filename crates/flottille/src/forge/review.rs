@@ -371,7 +371,7 @@ async fn bitbucket_review<'a>(
                 "{why}; {} had been posted before",
                 done.join(" and ")
             )),
-            unknown => unknown,
+            other => other,
         }
     };
     let (what, look) = unsure(forge, number);

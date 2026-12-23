@@ -1113,6 +1113,64 @@ fn a_ticket_nobody_knows_to_be_written_is_not_said_unwritten(cx: &mut TestAppCon
     );
 }
 
+#[gpui_kit::test]
+fn departures_refused_are_said_not_posted_and_cut_ones_that_they_may_be(cx: &mut TestAppContext) {
+    let user = user().with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "4500");
+    project(&user);
+    turn(&user, true, None);
+    let spec = user
+        .call(
+            "spec.new",
+            json!({"project": "app", "title": "Footer", "tickets": ["#6"]}),
+        )
+        .unwrap()["spec"]
+        .as_u64()
+        .unwrap();
+    complete(&user, spec);
+    user.call(
+        "spec.write",
+        json!({"spec": spec, "section": "departures", "content": "The footer is left out."}),
+    )
+    .unwrap();
+    user.call("spec.ready", json!({"spec": spec})).unwrap();
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE ext_specs_specs SET status = 'done' WHERE id = ?1",
+            [spec],
+        )
+        .unwrap();
+    let held: Value =
+        serde_json::from_str(&std::fs::read_to_string(user.path("gh/script.json")).unwrap())
+            .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_spec(&shell, cx, spec);
+    for (key, value, title) in [
+        (
+            "fail",
+            json!({"acme/app": "HTTP 422: Validation Failed"}),
+            "The comment was not posted",
+        ),
+        (
+            "cut",
+            json!({"issue comment": {}}),
+            "The comment may not be posted",
+        ),
+    ] {
+        let mut script = held.clone();
+        script[key] = value;
+        user.gh_script(script);
+        until(&shell, cx, "Post is offered", |cx| {
+            settle(cx);
+            found(cx, "spec-departures-post")
+        });
+        click(cx, "spec-departures-post");
+        until(&shell, cx, title, |cx| {
+            toasts(&shell, cx).iter().any(|(_, said, _)| said == title)
+        });
+    }
+}
+
 /// A spec of ticket #5, complete and made Ready.
 fn ready_spec(user: &User) -> u64 {
     let spec = user

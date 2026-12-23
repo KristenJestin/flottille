@@ -865,7 +865,8 @@ fn specs_where(space: &Space, filter: &str, values: &[&dyn rusqlite::ToSql]) -> 
                     Some(state) => {
                         Some((from_word(&state)?, raw.ticket_problem.unwrap_or_default()))
                     }
-                    None => None,
+                    // A sentence with no state (`record_write`).
+                    None => raw.ticket_problem.map(|said| (TicketWrite::Unknown, said)),
                 },
                 departures_posted_at: raw.departures_posted_at,
                 project: raw.project,
@@ -2315,11 +2316,16 @@ fn record_write(
                 params![id, ticket, print],
             )?;
         }
+        // An unknown write is kept as its sentence with no state, which a released daemon reads as
+        // no write: it refuses the word, and every list with it.
+        let kept = Some(write.0)
+            .filter(|state| *state != TicketWrite::Unknown)
+            .map(word);
         // Sent back to Draft while it was written: a Draft has no write to say.
         space.tables().execute(
             "UPDATE ext_specs_specs SET ticket_state = ?2, ticket_problem = ?3 \
              WHERE id = ?1 AND status = ?4",
-            params![id, word(write.0), write.1, word(Status::Ready)],
+            params![id, kept, write.1, word(Status::Ready)],
         )?;
         let spec = spec_of(&space, id)?.expect("the spec just written");
         let event = space.append_event(
@@ -2572,13 +2578,15 @@ async fn departures(daemon: Arc<Daemon>, asked: Departures) -> std::result::Resu
         tickets::post_comment(&daemon, &project, &key, &spec.content.departures)
             .await
             .map_err(|why| {
-                Failure::new(
-                    "unavailable",
-                    why.failed_as(|why| {
-                        format!("the departures were not posted on {ticket}: {why}")
-                    })
-                    .text(),
-                )
+                let unknown = why.is_unknown();
+                let said = why
+                    .failed_as(|why| format!("the departures were not posted on {ticket}: {why}"))
+                    .text();
+                let failure = Failure::new("unavailable", said);
+                match unknown {
+                    true => failure.with_data(json!({"unknown": true})),
+                    false => failure,
+                }
             })?;
         daemon.write(|store| {
             let space = store.space(EXTENSION.name)?;

@@ -315,7 +315,7 @@ fn a_cut_comment_and_a_cut_merge_say_what_is_known() {
     );
     found(
         &write(&user, &mcp, "forge", merge),
-        "The pull request #12 of app/login was merged by squash into main",
+        "the pull request #12 of app/login in acme/app is merged, by someone",
     );
 
     // Bitbucket's comments are its API's.
@@ -636,27 +636,119 @@ fn a_gateway_s_error_is_a_cut_and_a_refusal_stays_one() {
 }
 
 #[test]
-fn a_merge_someone_else_made_is_not_claimed() {
+fn a_merge_read_back_is_claimed_by_nobody_not_even_the_user() {
+    // By someone else, then by the user, who may have done it in the browser meanwhile.
+    for by in ["maya", "someone"] {
+        let user = user();
+        let mcp = on_github(&user);
+        gh_with_a_pull(
+            &user,
+            json!({"pr merge": {"pulls": {"acme/app": {"app/login": {"state": "MERGED",
+                "mergedBy": {"login": by}, "mergedAt": "$now"}}}}}),
+        );
+
+        let answer = write(
+            &user,
+            &mcp,
+            "forge",
+            json!({"action": "merge", "repository": "."}),
+        );
+
+        found(&answer, &format!("is merged, by {by}"));
+        assert!(!answer.text.contains("squash"), "{}", answer.text);
+        let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+        let posts = store.posts("app", "github", ".", "12").unwrap();
+        assert!(posts.iter().all(|post| post.kind != "change"), "{posts:?}");
+    }
+}
+
+#[test]
+fn a_command_refused_after_its_first_step_says_what_is_done_and_what_is_not() {
+    let half = |cut: Value| {
+        json!({"pulls": {"acme/app": {"app/login": pull(json!({}))}},
+            "branches": {"acme/app": ["app/login", "main"]}, "half": cut})
+    };
     let user = user();
     let mcp = on_github(&user);
-    gh_with_a_pull(
-        &user,
-        json!({"pr merge": {"pulls": {"acme/app": {"app/login": {"state": "MERGED",
-            "mergedBy": {"login": "maya"}, "mergedAt": "$now"}}}}}),
-    );
 
+    // Merged, then the branch's deletion was refused.
+    user.gh_script(half(
+        json!({"pr merge": {"pulls": {"acme/app": {"app/login":
+        {"state": "MERGED", "mergedBy": {"login": "someone"}, "mergedAt": "$now"}}}}}),
+    ));
     let answer = write(
         &user,
         &mcp,
         "forge",
-        json!({"action": "merge", "repository": "."}),
+        json!({"action": "merge", "repository": ".", "delete_branch": true}),
+    );
+    found(
+        &answer,
+        "is merged, by someone; its branch app/login is still there",
+    );
+    assert!(answer.text.contains("HTTP 422"), "{}", answer.text);
+
+    // Commented, then the closing was refused.
+    let comment = json!({"author": {"login": "someone"}, "viewerDidAuthor": true,
+        "body": "Done elsewhere.", "createdAt": "$now",
+        "url": "https://github.com/acme/app/pull/12#issuecomment-9"});
+    user.gh_script(half(
+        json!({"pr close": {"pulls": {"acme/app": {"app/login":
+        {"comments": [comment]}}}}}),
+    ));
+    let close = json!({"action": "close", "repository": ".", "number": 12,
+        "comment": "Done elsewhere."});
+    found(
+        &write(&user, &mcp, "forge", close.clone()),
+        "as asked: its comment; not as asked: its state",
     );
 
-    found(&answer, "is merged, by maya");
-    assert!(!answer.text.contains("squash"), "{}", answer.text);
-    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
-    let posts = store.posts("app", "github", ".", "12").unwrap();
-    assert!(posts.iter().all(|post| post.kind != "change"), "{posts:?}");
+    // Nothing of it was done: the refusal stands.
+    user.gh_script(half(json!({"pr close": {}})));
+    let answer = write(&user, &mcp, "forge", close);
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("nothing was done"), "{}", answer.text);
+
+    // Opened, then its label was refused.
+    user.gh_script(json!({"pulls": {"acme/app": {}}, "half": {"pr create": {
+        "pulls": {"acme/app": {"app/login": pull(json!({}))}}}}}));
+    let answer = write(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "create", "repository": ".", "title": "Add the login page",
+            "body": "What it does", "labels": ["ghost"]}),
+    );
+    found(&answer, "https://github.com/acme/app/pull/12");
+    assert!(
+        answer.text.contains("not as asked: its labels"),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn a_cut_decline_on_bitbucket_cloud_finds_its_comment_in_the_reason() {
+    let user = user();
+    let mcp = on_bitbucket(&user);
+    let page = "/repositories/acme/app/pullrequests/12";
+    let close = json!({"action": "close", "repository": ".", "number": 12,
+        "comment": "Done elsewhere."});
+    let declined = |reason: &str| json!({"pr decline": {"api": {page: {"state": "DECLINED", "reason": reason}}}});
+    user.bkt_script(cloud_script(json!([]), declined("Done elsewhere.")));
+    found(
+        &write(&user, &mcp, "forge", close.clone()),
+        "The pull request #12 of acme/app was declined",
+    );
+
+    user.bkt_script(cloud_script(json!([]), declined("")));
+    let answer = write(&user, &mcp, "forge", close);
+    unknown(&answer);
+    assert!(
+        answer.text.contains("not as asked: its comment"),
+        "{}",
+        answer.text
+    );
 }
 
 #[test]

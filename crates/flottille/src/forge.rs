@@ -27,7 +27,7 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Before, Unwritten, settled};
+use crate::cut_writes::{self, Back, Before, Undone, Unwritten, settled, settled_in_steps};
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -3802,6 +3802,8 @@ async fn forge_close(
         }
         gh_write(&args).await.map(|_| ())
     };
+    // Closed (or reopened), as it was read back.
+    let mut closed = false;
     let read = Box::pin(async {
         let state = match bitbucket {
             true => bitbucket::page_now(&forge, number).await?.0.to_owned(),
@@ -3825,32 +3827,45 @@ async fn forge_close(
             };
             let on = ("pr", numbered.as_str());
             let posted = match bitbucket {
+                // Cloud keeps it as the reason of the page, among no comment.
+                true if bitbucket::cloud(&forge) => {
+                    bitbucket::declined_with(&forge, number, comment).await
+                }
                 true => bitbucket::commented(&forge, number, (comment, None), before).await,
                 false => read_back::comment(&forge, on, comment, before).await,
             };
-            parts.push((
-                "its comment",
-                match posted {
-                    Ok(Back::Made(posted)) => {
-                        id = posted;
-                        Some(true)
-                    }
-                    Ok(_) => Some(false),
-                    Err(_) => None,
-                },
-            ));
+            let there = match posted {
+                Ok(Back::Made(posted)) => {
+                    id = posted;
+                    Some(true)
+                }
+                Ok(Back::Unseen(_)) => Some(false),
+                // Several, or one with no date: it may be there.
+                _ => None,
+            };
+            parts.push(("its comment", there));
         }
+        closed = state;
         Ok(Back::as_asked(&parts).map(|()| id))
     });
     let what = format!("the pull request #{number} of {slug} was {other}");
     let done = done.map(|()| None);
-    let (id, note) = match settled(done, (&what, "read it with forge show"), read).await {
-        Ok(done) => done,
-        Err(why) => return why.into(),
-    };
+    let several = comment.is_some() || delete;
+    let ask = (what.as_str(), "read it with forge show");
+    let settled = settled_in_steps(done, several, ask, read).await;
     let what = match action {
         "close" => crate::who::CLOSED,
         _ => "state:open",
+    };
+    let (id, note) = match settled {
+        Ok(done) => done,
+        Err(why) => {
+            // The rest failed after it.
+            if closed && matches!(why, Undone::Part(_)) {
+                crate::posts::record_change(daemon, on, agent, what);
+            }
+            return why.into();
+        }
     };
     crate::posts::record_change(daemon, on, agent, what);
     // Neither `gh pr close` nor `bkt pr decline` says the id of the comment it posted: the record
@@ -4351,20 +4366,44 @@ async fn forge_written(
                 args.extend(["--label", label]);
             }
             let since = cut_writes::since();
-            let written = gh_write(&args).await;
-            let read = Box::pin(read_back::pull(&forge, (branch, &base), since));
+            let written = gh_write(&args).await.map(|said| (said, None));
+            // `gh` puts the reviewers and the labels on once the pull request is there.
+            let several = !reviewers.is_empty() || !labels.is_empty();
+            let read = Box::pin(async {
+                let link = match read_back::pull(&forge, (branch, &base), since).await? {
+                    Back::Made(link) => link,
+                    other => return Ok(other.map(|link| (link, None))),
+                };
+                if !several {
+                    return Ok(Back::Made((link, None)));
+                }
+                let edit = read_back::Edit {
+                    labels: (&labels, &[]),
+                    people: (&reviewers, &[]),
+                    ..Default::default()
+                };
+                let number = link.rsplit('/').next().unwrap_or_default().to_owned();
+                let lacks = match read_back::edited(&forge, ("pr", &number), edit).await {
+                    Ok(Back::Made(())) => None,
+                    Ok(
+                        Back::Unseen(said)
+                        | Back::Part(said)
+                        | Back::Unsure(said)
+                        | Back::Not(said),
+                    ) => Some(said),
+                    Err(why) => Some(format!(
+                        "its reviewers and labels could not be read ({why})"
+                    )),
+                };
+                Ok(Back::Made((link, lacks)))
+            });
             let what = format!("the pull request of {branch} into {base} was opened in {slug}");
-            let look = "look for it with forge list";
-            match settled(written, (&what, look), read).await {
-                Ok((said, note)) => {
-                    // `gh` puts the reviewers and the labels on once the pull request is there.
-                    let note = match note.is_empty() || (reviewers.is_empty() && labels.is_empty())
-                    {
-                        true => note,
-                        false => format!(
-                            "{note}Whether its reviewers and labels were set was not read: check \
-                             them with forge show. "
-                        ),
+            let ask = (what.as_str(), "look for it with forge list");
+            match settled_in_steps(written, several, ask, read).await {
+                Ok(((said, lacks), note)) => {
+                    let note = match lacks {
+                        Some(lacks) => format!("{note}Of what was asked with it: {lacks}. "),
+                        None => note,
                     };
                     if own.is_some() {
                         opened(daemon, &place.project, &checkout.path, branch);
@@ -4502,39 +4541,45 @@ async fn forge_written(
             if let Some((subject, body)) = &message {
                 args.extend(["--subject", subject, "--body", body]);
             }
-            let since = cut_writes::since();
-            let written = gh_write(&args).await.map(|_| Merged::Here(None));
-            let refused = matches!(written, Err(Unwritten::Refused(_)));
+            let written = gh_write(&args).await.map(|_| None);
+            let said = match &written {
+                Err(Unwritten::Refused(why) | Unwritten::Cut(why)) => why.clone(),
+                Ok(_) => String::new(),
+            };
+            // `gh` deletes the branch once the merge is done: it may have stopped between.
+            let several = matches!(kept, Branch::Delete);
             let read = Box::pin(async {
-                match read_back::merged(&forge, &number, since).await? {
-                    Ok(read_back::MergedBy::Us) => {}
-                    Ok(read_back::MergedBy::Another(by)) => {
-                        return Ok(Back::Made(Merged::Elsewhere(by)));
-                    }
+                let by = match read_back::merged(&forge, &number).await? {
+                    Ok(Some(by)) => format!("by {by}"),
+                    Ok(None) => "GitHub does not say by whom".to_owned(),
                     Err(state) => {
                         let still = if state == "open" { "still " } else { "" };
                         return Ok(Back::Unseen(format!("read back, it is {still}{state}")));
                     }
-                }
-                // `gh` deletes the branch once the merge is done: it may have been cut between.
-                let Branch::Delete = kept else {
-                    return Ok(Back::Made(Merged::Here(None)));
                 };
-                let of = masked(branch);
-                Ok(Back::Made(Merged::Here(
-                    match stacked::has_branch(&forge, branch).await {
-                        Ok(false) => None,
-                        Ok(true) => Some(format!("; its branch {of} is still there")),
-                        Err(_) => Some(format!("; whether its branch {of} is gone was not read")),
-                    },
-                )))
+                if !several {
+                    return Ok(Back::Made(Some(by)));
+                }
+                let there = match stacked::has_branch(&forge, branch).await {
+                    Ok(false) => "is gone",
+                    Ok(true) => "is still there",
+                    Err(_) => "could not be read",
+                };
+                Ok(Back::Made(Some(format!(
+                    "{by}; its branch {} {there}",
+                    masked(branch)
+                ))))
             });
             let what = format!("the pull request #{number} of {branch} in {slug} was merged");
-            match settled(written, (&what, "read it with forge show"), read).await {
-                Ok((Merged::Elsewhere(by), _)) => {
-                    Outcome::Done(settle(&merged_elsewhere(&number, branch, &slug, by)))
-                }
-                Ok((Merged::Here(branch_said), note)) => {
+            let ask = (what.as_str(), "read it with forge show");
+            match settled_in_steps(written, several, ask, read).await {
+                // The user may have merged it on the forge meanwhile: neither the method is said,
+                // nor the merge recorded as the agent's.
+                Ok((Some(read), _)) => Outcome::Done(settle(&format!(
+                    "{said}. Read back, the pull request #{number} of {branch} in {slug} is \
+                     merged, {read}. This call may not be what merged it."
+                ))),
+                Ok((None, note)) => {
                     crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
                     // `gh` was told to leave it, but the repository's own setting may not.
                     let said = match &kept {
@@ -4543,16 +4588,14 @@ async fn forge_written(
                              deletes {} although {why}; gh cannot stop it",
                             masked(branch)
                         ),
-                        _ => branch_said.unwrap_or_else(|| kept.said(branch)),
+                        _ => kept.said(branch),
                     };
                     Outcome::Done(settle(&format!(
                         "{note}The pull request #{number} of {branch} was merged by {method} into \
                          {base} in {slug}{said}."
                     )))
                 }
-                Err(why) if !refused => why.into(),
-                Err(why) => {
-                    let why = why.text();
+                Err(Undone::Failed(why)) => {
                     // Refused by the forge: when the repository forbids the method, say which
                     // ones it allows rather than GitHub's own sentence.
                     let fields = "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed";
@@ -4576,6 +4619,7 @@ async fn forge_written(
                         Err(_) => Outcome::Failed(why),
                     }
                 }
+                Err(why) => why.into(),
             }
         }
         "rerun" => {
@@ -4640,27 +4684,6 @@ async fn forge_written(
         }
         action => Outcome::Refused(format!("refused: forge {action} writes nothing here")),
     }
-}
-
-/// What a merge came to, once the pull request is merged.
-enum Merged {
-    /// By this call: what is to be said of its branch, when it was read back.
-    Here(Option<String>),
-    /// Read back as merged, by someone else or by nobody the forge names.
-    Elsewhere(Option<String>),
-}
-
-/// The answer of a merge that was cut, of a pull request read back as merged and not known to be by
-/// this call: it is merged, and nothing more is claimed.
-fn merged_elsewhere(number: &str, branch: &str, slug: &str, by: Option<String>) -> String {
-    let by = match by {
-        Some(by) => format!("by {by}"),
-        None => "the forge does not say by whom".to_owned(),
-    };
-    format!(
-        "The pull request #{number} of {branch} in {slug} is merged, {by}: this call was cut before \
-         it was answered, and may not be what merged it."
-    )
 }
 
 /// Whether the repository itself deletes the head branch of a pull request once merged

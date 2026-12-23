@@ -147,37 +147,20 @@ pub(super) async fn review(
     Ok(Back::since(found, (since, 0), none))
 }
 
-/// Who merged the pull request `number`, once it is read back as merged.
-pub(super) enum MergedBy {
-    /// The user, since the call began: it is the call's.
-    Us,
-    /// Someone else, or before, or it is not said: who, when it is.
-    Another(Option<String>),
-}
-
-/// The pull request `number` read back after a merge that was cut: who merged it, or the state it is
-/// in.
+/// The pull request `number` read back after a merge that has no answer: who merged it, when GitHub
+/// says it, or the state it is in. Not who asked: the user may have merged it on the forge meanwhile.
 pub(super) async fn merged(
     forge: &Forge,
     number: &str,
-    since: u64,
-) -> Result<Result<MergedBy, String>, String> {
+) -> Result<Result<Option<String>, String>, String> {
     let repo = forge.gh_repository();
-    let fields = "state,mergedBy,mergedAt";
+    let fields = "state,mergedBy";
     let viewed = gh_json(&["pr", "view", number, "-R", &repo, "--json", fields]).await?;
     match text(&viewed["state"]) {
-        "MERGED" => {}
-        "" => return Err("gh pr view said no state".into()),
-        state => return Ok(Err(masked(&state.to_ascii_lowercase()))),
+        "MERGED" => Ok(Ok(viewed["mergedBy"]["login"].as_str().map(masked))),
+        "" => Err("gh pr view said no state".into()),
+        state => Ok(Err(masked(&state.to_ascii_lowercase()))),
     }
-    let by = viewed["mergedBy"]["login"].as_str().map(masked);
-    let ours = by.is_some()
-        && time(&viewed["mergedAt"]).is_some_and(|at| at >= since)
-        && me(forge).await == by;
-    Ok(Ok(match ours {
-        true => MergedBy::Us,
-        false => MergedBy::Another(by),
-    }))
 }
 
 /// The state of the pull request or the issue `number`, now: `open`, `closed` or `merged`.

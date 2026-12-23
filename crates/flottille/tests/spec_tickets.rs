@@ -793,6 +793,22 @@ fn a_spec_s_ticket_created_by_a_cut_call_is_linked_or_said_unknown() {
         user.call_within("spec.ready", json!({"spec": spec}), Duration::from_secs(30))
             .map(|ready| {
                 let shown = user.run(&["spec", "show", &spec.to_string()]);
+                // As 0.7.3 reads the row: a word it knows, or none. Any other fails every list.
+                let connection =
+                    rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+                let state: Option<String> = connection
+                    .query_row(
+                        "SELECT ticket_state FROM ext_specs_specs WHERE id = ?1",
+                        [spec],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(
+                    state
+                        .as_deref()
+                        .is_none_or(|state| { ["written", "changed", "failed"].contains(&state) }),
+                    "{state:?}"
+                );
                 (ready, String::from_utf8_lossy(&shown.stdout).into_owned())
             })
             .unwrap()

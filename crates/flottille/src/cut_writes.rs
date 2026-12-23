@@ -65,12 +65,14 @@ pub(crate) enum Undone {
     Failed(String),
     /// Nobody knows (`Outcome::Unknown`).
     Unknown(String),
+    /// A command of several requests failed after some of them: what is done and what is not.
+    Part(String),
 }
 
 impl Undone {
     pub(crate) fn text(self) -> String {
         match self {
-            Undone::Failed(why) | Undone::Unknown(why) => why,
+            Undone::Failed(why) | Undone::Unknown(why) | Undone::Part(why) => why,
         }
     }
 
@@ -82,7 +84,7 @@ impl Undone {
     pub(crate) fn failed_as(self, say: impl FnOnce(String) -> String) -> Undone {
         match self {
             Undone::Failed(why) => Undone::Failed(say(why)),
-            unknown => unknown,
+            other => other,
         }
     }
 }
@@ -98,6 +100,8 @@ impl From<Undone> for Outcome {
         match undone {
             Undone::Failed(why) => Outcome::Failed(why),
             Undone::Unknown(why) => Outcome::Unknown(why),
+            // Something is done: never said beside "nothing was done".
+            Undone::Part(said) => Outcome::Done(said),
         }
     }
 }
@@ -152,31 +156,51 @@ pub(crate) fn lost_status(status: u16) -> bool {
 }
 
 /// Whether a program's error says the request was sent and its answer lost: a gateway's error, a
-/// connection that broke, a time-out of its own. One that never connected sent nothing.
+/// connection that broke, a time-out of its own. One that never connected sent nothing. A line may
+/// quote a name of the user's (`'timed out' not found`): a status counts as programs write one, a
+/// broken connection at the end of its line alone.
 pub(crate) fn lost(said: &str) -> bool {
-    let said = said.to_ascii_lowercase();
-    let holds = |words: &[&str]| words.iter().any(|word| said.contains(word));
-    if holds(&[
+    said.to_ascii_lowercase().lines().any(lost_line)
+}
+
+fn lost_line(line: &str) -> bool {
+    let line = line.trim();
+    // `word` where a message starts: the line's start, or after `failed: `.
+    let starts = |word: &str| line.starts_with(word) || line.contains(&format!(": {word}"));
+    if LOST.iter().any(|(status, reason)| {
+        let reasoned = format!("{status} {reason}");
+        starts(&format!("http {status}:"))
+            || line.ends_with(&format!("(http {status})"))
+            || starts(&reasoned)
+            || starts(&format!("http {reasoned}"))
+    }) {
+        return true;
+    }
+    if [
         "dial tcp",
         "tls handshake",
         "no such host",
         "connection refused",
-    ]) {
+    ]
+    .iter()
+    .any(|word| line.contains(word))
+    {
         return false;
     }
-    LOST.iter().any(|(status, reason)| {
-        said.contains(&format!("http {status}")) || said.contains(&format!("{status} {reason}"))
-    }) || holds(&[
+    let end = line.trim_end_matches(['.', ')']);
+    [
         "unexpected eof",
         ": eof",
-        "connection reset",
+        "connection reset by peer",
         "broken pipe",
         "i/o timeout",
-        "timeout awaiting",
-        "timeout exceeded",
+        "timeout awaiting response headers",
+        "while awaiting headers",
         "deadline exceeded",
         "timed out",
-    ])
+    ]
+    .iter()
+    .any(|word| end.ends_with(word))
 }
 
 /// What was there when a write was asked, which is never taken for what it made.
@@ -204,6 +228,10 @@ pub(crate) enum Back<T> {
     Made(T),
     /// What was read does not say so: what it says instead.
     Unseen(String),
+    /// Some of what was asked is done: what is, and what is not.
+    Part(String),
+    /// What was read may be it or not: several that match, one with no date.
+    Unsure(String),
     /// What was read says that it was not done: the whole sentence.
     Not(String),
 }
@@ -213,6 +241,8 @@ impl<T> Back<T> {
         match self {
             Back::Made(made) => Back::Made(of(made)),
             Back::Unseen(seen) => Back::Unseen(seen),
+            Back::Part(seen) => Back::Part(seen),
+            Back::Unsure(seen) => Back::Unsure(seen),
             Back::Not(said) => Back::Not(said),
         }
     }
@@ -238,7 +268,7 @@ impl<T> Back<T> {
         };
         match (dated.len(), undated.is_empty()) {
             (0, true) => Back::Unseen(none.to_owned()),
-            (0, false) => Back::Unseen(format!(
+            (0, false) => Back::Unsure(format!(
                 "{none}; when these were made could not be read: {}",
                 named(&undated)
             )),
@@ -272,7 +302,15 @@ impl Back<()> {
             (!named.is_empty()).then(|| format!("{word}: {}", named.join(", ")))
         })
         .collect();
-        Back::Unseen(format!("read back, {}", said.join("; ")))
+        let said = format!("read back, {}", said.join("; "));
+        let any = |state: Option<bool>| parts.iter().any(|(_, held)| *held == state);
+        if any(Some(true)) {
+            Back::Part(said)
+        } else if any(None) {
+            Back::Unsure(said)
+        } else {
+            Back::Unseen(said)
+        }
     }
 }
 
@@ -283,21 +321,35 @@ impl Back<()> {
 /// whole is answered within a minute.
 pub(crate) async fn settled<T>(
     written: Result<T, Unwritten>,
+    ask: (&str, &str),
+    read: impl Future<Output = Result<Back<T>, String>>,
+) -> Result<(T, String), Undone> {
+    settled_in_steps(written, false, ask, read).await
+}
+
+/// `settled` for a command that makes several requests when `several`: it may fail, or be refused,
+/// after the first was done, so a refusal is read back too. It stands when nothing is done.
+pub(crate) async fn settled_in_steps<T>(
+    written: Result<T, Unwritten>,
+    several: bool,
     (what, look): (&str, &str),
     read: impl Future<Output = Result<Back<T>, String>>,
 ) -> Result<(T, String), Undone> {
-    let cut = match written {
+    let (why, cut) = match written {
         Ok(made) => return Ok((made, String::new())),
-        Err(Unwritten::Refused(why)) => return Err(Undone::Failed(why)),
-        Err(Unwritten::Cut(cut)) => cut,
+        Err(Unwritten::Refused(why)) if !several => return Err(Undone::Failed(why)),
+        Err(Unwritten::Refused(why)) => (why, false),
+        Err(Unwritten::Cut(cut)) => (cut, true),
     };
     let seen = match within(read).await {
-        Ok(Back::Made(made)) => return Ok((made, format!("{cut}, but, read back, it is done. "))),
-        Ok(Back::Not(said)) => return Err(Undone::Failed(format!("{said} ({cut})"))),
-        Ok(Back::Unseen(seen)) => seen,
-        Err(why) => format!("it could not be read back ({why})"),
+        Ok(Back::Made(made)) => return Ok((made, format!("{why}, but, read back, it is done. "))),
+        Ok(Back::Not(said)) => return Err(Undone::Failed(format!("{said} ({why})"))),
+        Ok(Back::Unseen(_)) if !cut => return Err(Undone::Failed(why)),
+        Ok(Back::Part(seen)) if !cut => return Err(Undone::Part(format!("{why}; {seen}"))),
+        Ok(Back::Unseen(seen) | Back::Part(seen) | Back::Unsure(seen)) => seen,
+        Err(unread) => format!("it could not be read back ({unread})"),
     };
-    Err(unknown(what, &format!("{cut}; {seen}"), look))
+    Err(unknown(what, &format!("{why}; {seen}"), look))
 }
 
 /// `read`, cut after two thirds of the time a call of a forge is given.
@@ -364,7 +416,7 @@ mod tests {
             Back::since(found(), (5, 2), "none"),
             Back::Unseen(_)
         ));
-        let Back::Unseen(said) = Back::since(vec![one(4, None)], (5, 0), "none") else {
+        let Back::Unsure(said) = Back::since(vec![one(4, None)], (5, 0), "none") else {
             panic!("one with no date is not taken");
         };
         assert!(said.contains("#4"), "{said}");
@@ -375,6 +427,9 @@ mod tests {
         for said in [
             "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
             "Error: 503 Service Unavailable",
+            "Error: 503 Service Unavailable: upstream connect error: connection refused",
+            "pull request create failed: HTTP 504: 504 Gateway Timeout",
+            "gh: Server Error (HTTP 502)",
             "Post \"https://api.github.com/graphql\": unexpected EOF",
             "read tcp 192.0.2.1:5->192.0.2.2:443: read: connection reset by peer",
             "net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
@@ -384,6 +439,9 @@ mod tests {
         for said in [
             "HTTP 422: Validation Failed",
             "Error: 400 Bad Request: the title says 502 words",
+            "could not add label: 'timed out' not found",
+            "could not add to milestone 'HTTP 502': 'HTTP 502' not found",
+            "could not add to milestone '502 Bad Gateway': '502 Bad Gateway' not found",
             "Post \"https://api.github.com/graphql\": dial tcp: i/o timeout",
         ] {
             assert!(!lost(said), "{said}");
@@ -419,6 +477,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_of_a_command_of_several_steps_is_read_back() {
+        let refused = |read: Result<Back<u8>, String>| {
+            let written = Err(Unwritten::Refused("gh pr close failed: no".into()));
+            settled_in_steps(written, true, ASK, async { read })
+        };
+        // Nothing is done: the refusal stands as it is.
+        let undone = refused(Ok(Back::Unseen("it is open".into()))).await;
+        assert!(matches!(undone, Err(Undone::Failed(why)) if why == "gh pr close failed: no"));
+        // Some of it is.
+        let undone = refused(Ok(Back::Part("as asked: its state".into()))).await;
+        assert!(matches!(undone, Err(Undone::Part(said)) if said.contains("its state")));
+        // Nobody can say.
+        let undone = refused(Err("HTTP 502".into())).await;
+        assert!(matches!(undone, Err(Undone::Unknown(_))));
+        assert_eq!(refused(Ok(Back::Made(7))).await.unwrap().0, 7);
+    }
+
+    #[tokio::test]
     async fn a_refusal_is_said_at_once_and_reads_nothing() {
         let refused = Err::<u8, _>(Unwritten::Refused("gh issue create failed: no".into()));
         let read = async { Err("nothing is read back".to_owned()) };
@@ -433,7 +509,7 @@ mod tests {
             Back::as_asked(&[("its title", Some(true))]),
             Back::Made(())
         ));
-        let Back::Unseen(said) = Back::as_asked(&[
+        let Back::Part(said) = Back::as_asked(&[
             ("its title", Some(true)),
             ("its text", Some(false)),
             ("its assignee", None),

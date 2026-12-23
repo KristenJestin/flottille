@@ -614,8 +614,8 @@ repository started from: its rule's, or the `base` the workspace was made with,
   list is present and holds strategies that no method reaches. **After any error of `bkt pr
   merge`, and when it does not answer within the time of the forge's calls (30 s: `the merge did not
   answer within N s`), the pull request's page is read back before anything else is said**: when it
-  says `merged`, the answer is that it was merged when Bitbucket had taken this merge or its page says
-  that you made it since, else that it is merged and nothing more ("A write cut off"). Bitbucket Cloud merges in the background (`202
+  says `merged`, the answer is that it was merged when Bitbucket had taken this merge, else that it is
+  merged and nothing more ("A write cut off"). Bitbucket Cloud merges in the background (`202
   Accepted` and a task), which `bkt` may not read (`cannot unmarshal string into Go value of type
   bbcloud.mergeTaskStatus`, v0.37.0), may stop following (`may still be running`, `completion is
   unknown`) or says is queued with exit code 0 (`Merge queued for pull request #N`, v0.43.1). After
@@ -900,8 +900,8 @@ Flottille never sends it again by itself: it only reads.
   | a ticket created | those the signed-in user created since, of that title (`gh issue list --author @me`; Jira: `project = "P" AND creator = currentUser() AND created >= "-1m"`, then each one's `created`) |
   | a comment, a reply | the last comments: that text, on that line of the diff, since the call began, by the signed-in user where the forge says who they are (GitHub, Bitbucket Cloud), and none that Flottille had recorded or the same review had posted |
   | an edit | each part that was asked (title, text, labels, people, base, draft, milestone): done when every one is as asked |
-  | a merge | the state, and who merged it and when: by the signed-in user since the call began, it is this merge; else the answer is that it `is merged`, by whom when the forge says it, and nothing more is claimed nor recorded |
-  | a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it; for a closing comment, whether it is there |
+  | a merge | the state: read back as merged, the answer is that it `is merged`, by whom when the forge says it, and what became of its branch; neither the method is said nor the merge recorded as the agent's, since the user may have merged it on the forge meanwhile |
+  | a close, a reopen, a status | the state; for a branch to be deleted, whether the forge still has it; for a closing comment, whether it is there (Bitbucket Cloud: the page's `reason`) |
   | a review | GitHub: the user's reviews since; Bitbucket: each comment, then the user's verdict on the page (Cloud) |
   | a link, a thread resolved, a comment changed or deleted, a milestone created | the thing itself |
 
@@ -917,7 +917,12 @@ Flottille never sends it again by itself: it only reads.
   answered at once has no `the call failed`. The events and the protocol keep the word released
   clients know, `failed`, with `unknown: true` beside it.
 - **A refusal of the program stays a refusal**, said at once with its words: nothing is read back.
-  So is a call that never connected, which sent nothing.
+  So is a call that never connected, which sent nothing. A status or a broken connection counts where
+  a program writes one, never in a name it quotes (a label called `timed out`).
+- **A command that makes several requests is read back after a refusal too** (`gh pr merge
+  --delete-branch`, `gh pr create` with reviewers or labels, a close with a comment or its branch's
+  deletion): it may be refused after the first was done. The answer says what is done and what is
+  not; when nothing is, the refusal stands.
 - **The write and its read-back take a minute at most**: 30 s for the write, 20 s for the whole
   read-back. What was checked before it, and what follows a thing that was found (its subscription,
   the checks it started), may take longer. A write of several steps stops at the one that was cut,
