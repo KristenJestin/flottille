@@ -702,9 +702,8 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
     let mut markup = None;
     if let Some((text, most)) = written_of(daemon, notification, source) {
         let words = notification::Words::of(&masked(&text));
-        if told.is_some() {
-            said = notification::cut(&words.plain, most);
-        }
+        // Not from the excerpt, whose words, reduced once, would be read as Markdown again.
+        said = notification::cut(&words.plain, most);
         // A secret its marks cut in two is one again in its plain words, masked there.
         if masked(&words.plain) == words.plain {
             let place = notification::escaped(&masked(&place));

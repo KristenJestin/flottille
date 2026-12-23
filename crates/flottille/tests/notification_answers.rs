@@ -235,7 +235,9 @@ fn an_answer_from_a_notification_that_comes_too_late_is_told() {
 
     let said = desk.server.wait_for(2)[1].clone();
     assert_eq!(said.summary, "The question was not answered", "{said:?}");
-    assert!(said.body.contains("already"), "{said:?}");
+    // Given and not yet taken by the agent, or taken.
+    let why = ["is answered already", "does not wait for an answer"];
+    assert!(why.iter().any(|why| said.body.contains(why)), "{said:?}");
     assert_eq!(desk.answers(&id).len(), 1);
 }
 
