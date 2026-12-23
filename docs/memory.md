@@ -764,8 +764,11 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   first line>`, which, once the writer filed it, says `filed as M-230` or `updated M-230` (a link to
   the entry) or `dropped: <why>`, or `Recalled 6 entries`, which unfolds to what was read; the
   writer itself has no step and no session; the digest of the first message is one folded line,
-  `Memory: 6 lines`, which unfolds to what the agent was given. On a bot's page it is the bot's
-  context, not a message for the user: the line says `What it remembers`, folded and closed.
+  `Memory: 6 lines`, which unfolds to what the agent was given, as a list: one line for each memory,
+  its text, then its kind and its date in grey, without the sentences written for the model. On a
+  bot's page it is the bot's work, not a message for the user: it is seen with **Show its work**, or
+  with **See its work** on a message whose stretch holds it, as `Its memory, as it was given`,
+  folded, and ends with **Open its memory**, which opens its Memory.
 - **On a session's page**, the rail's line `Memory: 2 noted`, which opens the tab filtered to that
   session.
 

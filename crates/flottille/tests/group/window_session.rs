@@ -21,6 +21,8 @@ mod window_about_all_machines;
 mod window_accessibility;
 #[path = "../window_attachments.rs"]
 mod window_attachments;
+#[path = "../window_bot_chat.rs"]
+mod window_bot_chat;
 #[path = "../window_bot_conversation.rs"]
 mod window_bot_conversation;
 #[path = "../window_bot_create.rs"]
