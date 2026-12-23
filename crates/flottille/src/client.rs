@@ -56,6 +56,45 @@ pub fn aimed() -> Option<&'static str> {
     AIMED.get().map(String::as_str)
 }
 
+/// Whether this command starts no daemon (`--no-start`).
+static NO_START: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// From now on this command reaches a daemon that runs, or fails with [`NotRunning`].
+pub fn never_start() {
+    let _ = NO_START.set(());
+}
+
+/// Whether this command starts no daemon.
+pub fn never_starts() -> bool {
+    NO_START.get().is_some()
+}
+
+/// No daemon runs, and `--no-start` starts none: the command ends with [`NotRunning::EXIT`].
+#[derive(Debug)]
+pub struct NotRunning;
+
+impl NotRunning {
+    /// An exit code of its own (`docs/cli.md`), so that a program knows it from a failure.
+    pub const EXIT: u8 = 3;
+}
+
+impl std::fmt::Display for NotRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no daemon is running, and --no-start starts none")
+    }
+}
+
+impl std::error::Error for NotRunning {}
+
+/// Why a watch ended: `error`, or [`NotRunning`] with `--no-start` once the daemon stopped, which
+/// removes its socket before it closes its connections.
+pub fn why_ended(paths: &Paths, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if never_starts() && matches!(Client::connect(paths), Ok(None)) {
+        return NotRunning.into();
+    }
+    error
+}
+
 impl Client {
     /// The running daemon, or `None` when there is none. Aimed at another machine, each request
     /// is signed with this device's key, which the daemon never holds, and carried by it
@@ -106,8 +145,9 @@ impl Client {
         }
     }
 
-    /// The running daemon, started when there is none. One that migrates its store first is
-    /// waited for as long as it does, said once on the standard error.
+    /// The running daemon, started when there is none, unless `--no-start` ([`NotRunning`]). One
+    /// that migrates its store first is waited for as long as it does, said once on the standard
+    /// error.
     pub fn connect_or_start(paths: &Paths) -> Result<Client> {
         let mut said = Vec::new();
         Client::connect_or_start_while(paths, |waiting| {
@@ -133,6 +173,10 @@ impl Client {
         loop {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
+            }
+            // One that starts, or that stops, holds its lock: which of the two is waited for.
+            if never_starts() && (finishing(paths) || !lock_held(paths)) {
+                return Err(NotRunning.into());
             }
             if finishing(paths) {
                 // Its bots compact before it goes, for their cap at most: then it is started.
@@ -165,6 +209,10 @@ impl Client {
                     paths.log().display()
                 )
                 .into());
+            }
+            // Its lock held all this time by a daemon that does not listen: it stops, slowly.
+            if Instant::now() > deadline && never_starts() {
+                return Err(NotRunning.into());
             }
             if Instant::now() > deadline {
                 return Err(format!(

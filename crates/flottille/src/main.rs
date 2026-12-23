@@ -207,6 +207,9 @@ struct Cli {
     /// carried by this machine's daemon (`FLOTTILLE_MACHINE` too)
     #[arg(long, global = true, value_name = "NAME")]
     machine: Option<String>,
+    /// Start no daemon: when none runs, say so and end with exit code 3
+    #[arg(long, global = true)]
+    no_start: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -498,6 +501,11 @@ enum Command {
         /// this runs
         #[arg(long, num_args = 2, value_names = ["PROJECT", "WORKSPACE"])]
         forge: Vec<String>,
+        /// Print first the number this listens from,
+        /// `{"name": "watch.started", "data": {"seq": n}}`: what is read after that line misses
+        /// no event
+        #[arg(long)]
+        hello: bool,
     },
     #[command(flatten)]
     Extensions(extensions::Command),
@@ -663,7 +671,10 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{}: {error}", program::name());
-            ExitCode::FAILURE
+            match error.is::<client::NotRunning>() {
+                true => ExitCode::from(client::NotRunning::EXIT),
+                false => ExitCode::FAILURE,
+            }
         }
     }
 }
@@ -709,6 +720,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             "flottille {command} is this machine's own: it drives no other (leave out --machine)"
         )
         .into());
+    }
+    if cli.no_start {
+        if let Command::Daemon { action: None } = &cli.command {
+            return Err("flottille daemon is the daemon itself (leave out --no-start)".into());
+        }
+        client::never_start();
     }
     // Started by the daemon with no environment, in the namespace it holds.
     if let Command::BrowserNetwork = &cli.command {
@@ -756,6 +773,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Daemon {
             action: Some(DaemonAction::Stop),
         } => match Client::connect(&paths)? {
+            None if client::never_starts() => return Err(client::NotRunning.into()),
             None => println!("No daemon is running."),
             Some(client) => match client::stop(&paths, client)? {
                 client::Stopped::Asked => println!("The daemon stopped."),
@@ -1105,40 +1123,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 },
             );
         }
-        Command::Watch { after, forge } if client::aimed().is_some() => {
-            return watch_another(&paths, after, &forge);
-        }
-        Command::Watch { after, forge } => {
-            let mut client = Client::connect_or_start(&paths)?;
-            client.watch(WatchParams {
-                after,
-                client: None,
-                forge: None,
-            })?;
-            // Not waited for: its answer is not an event, and the events of its read come
-            // meanwhile.
-            if let [project, name] = &forge[..] {
-                client.send(
-                    "workspace.forge",
-                    serde_json::json!({"project": project, "name": name, "watch": true}),
-                )?;
-            }
-            let mut events = client.resuming(
-                &paths,
-                WatchParams {
-                    after,
-                    client: None,
-                    forge: <[String; 2]>::try_from(forge).ok(),
-                },
-            );
-            let mut stdout = std::io::stdout().lock();
-            while let Some(event) = events.next_event()? {
-                // A closed pipe (`watch | head`) ends the watch quietly.
-                if writeln!(stdout, "{}", serde_json::to_string(&event)?).is_err() {
-                    return Ok(ExitCode::SUCCESS);
-                }
-            }
-            return Err("the daemon closed the connection".into());
+        Command::Watch {
+            after,
+            forge,
+            hello,
+        } => {
+            let watched = match client::aimed() {
+                Some(_) => watch_another(&paths, after, &forge, hello),
+                None => watch_here(&paths, after, forge, hello),
+            };
+            return watched.map_err(|error| client::why_ended(&paths, error));
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1169,12 +1163,65 @@ fn window_again(page: Option<String>, log_level: &str) -> bool {
     }
     let error = std::process::Command::new(&new)
         .args(window_again_args(page, log_level))
+        .args(client::never_starts().then_some("--no-start"))
         .exec();
     eprintln!(
         "flottille: the window cannot start again from {}: {error}",
         new.display()
     );
     false
+}
+
+/// The first line of `watch --hello`: the number the stream starts after, as `events.watch`
+/// answered it. False when the output is closed.
+fn say_hello(stdout: &mut impl Write, answer: &Value) -> bool {
+    let from = &answer["after"];
+    writeln!(
+        stdout,
+        r#"{{"name":"watch.started","data":{{"seq":{from}}}}}"#
+    )
+    .is_ok()
+}
+
+/// `flottille watch` of this machine.
+fn watch_here(
+    paths: &Paths,
+    after: Option<u64>,
+    forge: Vec<String>,
+    hello: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut client = Client::connect_or_start(paths)?;
+    let answer = client.watch(WatchParams {
+        after,
+        client: None,
+        forge: None,
+    })?;
+    let mut stdout = std::io::stdout().lock();
+    if hello && !say_hello(&mut stdout, &answer) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Not waited for: its answer is not an event, and the events of its read come meanwhile.
+    if let [project, name] = &forge[..] {
+        client.send(
+            "workspace.forge",
+            serde_json::json!({"project": project, "name": name, "watch": true}),
+        )?;
+    }
+    let mut events = client.resuming(
+        paths,
+        WatchParams {
+            after,
+            client: None,
+            forge: <[String; 2]>::try_from(forge).ok(),
+        },
+    );
+    while let Some(event) = events.next_event()? {
+        // A closed pipe (`watch | head`) ends the watch quietly.
+        if writeln!(stdout, "{}", serde_json::to_string(&event)?).is_err() {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    Err("the daemon closed the connection".into())
 }
 
 /// `flottille watch` of another machine: its events, carried by this machine's daemon. When the
@@ -1184,6 +1231,7 @@ fn watch_another(
     paths: &Paths,
     after: Option<u64>,
     forge: &[String],
+    mut hello: bool,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut after = after;
     let mut said: Option<String> = None;
@@ -1202,6 +1250,10 @@ fn watch_another(
         }) {
             Ok(answer) => {
                 said = None;
+                // Once: a resume goes on from the last event printed.
+                if std::mem::take(&mut hello) && !say_hello(&mut stdout, &answer) {
+                    return Ok(ExitCode::SUCCESS);
+                }
                 // Without `after`, the stream starts after the number it answered: a resume
                 // starts there too.
                 after = after.or_else(|| answer["after"].as_u64());

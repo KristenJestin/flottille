@@ -51,11 +51,13 @@ fn hidden_names(state: &[(String, Value)], key: &str) -> Vec<String> {
 }
 
 /// Hides `name` under `key` of the window's state, or shows it again: read and written in one
-/// transaction, so that two clients hiding at once keep both. Twice is once. What is hidden now.
+/// transaction, so that two clients hiding at once keep both. Twice is once. What is hidden now; a
+/// list of bots that changed is said (`bot.hidden_changed`, #2322).
 fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec<String>, Failure> {
     let name = name.to_owned();
     Ok(daemon.write(|store| {
-        let mut hidden = hidden_names(&store.window_state()?, key);
+        let before = hidden_names(&store.window_state()?, key);
+        let mut hidden = before.clone();
         match hide {
             true if !hidden.contains(&name) => hidden.push(name.clone()),
             true => {}
@@ -63,8 +65,17 @@ fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec
         }
         let kept = json!(hidden);
         store.set_window_state(key, (!hidden.is_empty()).then_some(&kept))?;
-        Ok((hidden, None::<flottille_core::protocol::Event>))
+        let said = (key == HIDDEN_BOTS && hidden != before)
+            .then(|| store.append_event("bot.hidden_changed", json!({"hidden": kept})))
+            .transpose()?;
+        Ok((hidden, said))
     })?)
+}
+
+/// The ids of the bots this machine hides.
+pub fn hidden_bots(daemon: &Daemon) -> Result<Vec<String>, Failure> {
+    let state = daemon.read(|store| store.window_state())?;
+    Ok(hidden_names(&state, HIDDEN_BOTS))
 }
 
 /// The bot `id` was removed: it leaves the list of the bots this machine hides, and what the window
@@ -479,10 +490,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let hidden = keep_hidden(daemon, HIDDEN_BOTS, &bot, method == "bot.hide")?;
             Ok(json!({"hidden": hidden}))
         }
-        "bot.hidden" => {
-            let state = daemon.read(|store| store.window_state())?;
-            Ok(json!({"hidden": hidden_names(&state, HIDDEN_BOTS)}))
-        }
+        "bot.hidden" => Ok(json!({"hidden": hidden_bots(daemon)?})),
         "window.get" => {
             let state = daemon.read(|store| store.window_state())?;
             Ok(json!({"state": state.into_iter().collect::<serde_json::Map<_, _>>()}))

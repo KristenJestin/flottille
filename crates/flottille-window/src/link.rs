@@ -1178,8 +1178,9 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
-        // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`).
-        Some("bot") => name != "bot.state",
+        // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`), and which
+        // are hidden is no part of the read.
+        Some("bot") => !matches!(name, "bot.state" | "bot.hidden_changed"),
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: what its project's routines hold.
@@ -2034,6 +2035,11 @@ mod tests {
         );
         // `bot.state` is judged apart: never a full read by itself.
         assert!(!matters(&said_of(8, "at_rest", "awake")));
+        // Nor is what this machine hides, which is not in that read.
+        assert!(!matters(&event(
+            "bot.hidden_changed",
+            json!({"hidden": ["b1"]})
+        )));
     }
 
     #[test]
