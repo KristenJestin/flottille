@@ -1308,6 +1308,8 @@ fn a_failed_batch_is_tried_again_at_the_next_batch() {
 fn the_notes_of_a_turn_a_daemon_stop_cut_are_filed_at_its_next_start() {
     let user = user(json!({"turns": [
         drops(1),
+        // The resume quotes the words of the turn that was cut: it is answered before them.
+        {"when": "your last turn was cut", "do": [{"say": "ok"}]},
         {"when": "NOTE-THEN-HOLD", "do": [note("Half done"), {"hold": "never"}]}
     ]}));
     project(&user, "app");
