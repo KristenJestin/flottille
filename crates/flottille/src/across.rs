@@ -4120,7 +4120,7 @@ pub(crate) async fn call(
                 ANSWERS.lock().unwrap().insert(id.clone(), None);
             }
             if child {
-                lend_there(daemon, &caller, &launch);
+                lend_there(daemon, caller, &launch);
             }
             // Before it is sent: what the child asks once it read this is a question of its own.
             let sent_at = now_ms();
