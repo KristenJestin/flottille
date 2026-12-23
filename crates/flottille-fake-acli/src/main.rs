@@ -169,6 +169,9 @@
 //! `die` ends the process by a signal, before or after the move; `unreadable_after_move` makes
 //! a `view` end with 1 once the work item has moved.
 //!
+//! `cut` (`{"jira workitem create": {"items": {…}}}`) makes a write that is done and never
+//! answered (`crates/flottille-fake-gh/src/cut.rs`).
+//!
 //! The sign-in (#1185): `jira auth login` and `jira auth logout` play the scripted sign-in every
 //! fake shares (`crates/flottille-fake-gh/src/sign_in.rs`), and `jira auth status` says what it
 //! left.
@@ -178,6 +181,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+#[path = "../../flottille-fake-gh/src/cut.rs"]
+mod cut;
 #[path = "../../flottille-fake-gh/src/sign_in.rs"]
 mod sign_in;
 
@@ -209,6 +214,7 @@ fn main() {
         eprintln!("✗ Error: invalid ADF: {why}");
         std::process::exit(1);
     }
+    cut::cut(&dir, &script, &args);
     std::process::exit(answer(&dir, &script, &args));
 }
 
