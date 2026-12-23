@@ -160,7 +160,7 @@ fn a_page_the_user_left_on_another_machine_rings_until_their_next_input() {
         .unwrap();
     window.tell(true, Some(&row(&bot)));
     left(&desk);
-    let watch = desk.pc.user.watch(&[]);
+    let watch = desk.pc.user.watch(&["--after", "0"]);
     let told = tell(&desk.server, &bot, "status", 1);
     assert!(told["read_at"].is_null(), "{told}");
     // It rings in the pc's window, the last used, as one of the pc's own would (#2332).
@@ -251,7 +251,7 @@ fn a_session_whose_page_is_in_front_on_another_machine_rings_nothing() {
 
     // Reads the gate holds for the user: requests, which ring. The daemon decides them in order:
     // that the other session's rang, in the pc's window (#2332), says the first was left alone.
-    let watch = desk.pc.user.watch(&[]);
+    let watch = desk.pc.user.watch(&["--after", "0"]);
     mcp.call("fs_read", json!({"path": "seen/.env"}));
     other.call("fs_read", json!({"path": "other/.env"}));
     let events = watch.until(|event| event["name"] == "notification.rang");
