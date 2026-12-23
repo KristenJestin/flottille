@@ -347,15 +347,15 @@ const SERVED: [Definition; 42] = [
         name: "forge",
         title: "Pull requests",
         description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never run them). \
-            list, show (checks, review state; detail full: texts, threads), checks, people (who \
-            can review), pipelines, runs, run_view and run_logs read. The others are judged, answered \
-            at once, the result maybe later: create (push the branch first; fill the project's \
-            pull request template in body), edit (body replaces the description), merge (squash by \
-            default; refused with no check, while checks fail or a review asks for changes unless \
-            waive gives the user's words), review (approve, request_changes wait for the user in \
-            every mode), rerun (failed jobs), close (comment first)… subscribe, unsubscribe and follow_run pass. \
-            Subscribed, events wake you till merge/close. {\"action\": \"create\", \"repository\": \
-            \"api\", \"title\": \"fix\", \"body\": \"...\"}",
+            list, show (review state; detail full: texts, threads), checks, people (who can \
+            review), pipelines, runs, run_view, run_logs read. Others are judged, answered at \
+            once, the result maybe later: create (push the branch first; fill the project's pull \
+            request template in body), edit (body replaces the description), merge (squash by \
+            default; refused with no check, failing checks or changes asked for, unless waive \
+            (the user's words)), review (approve, request_changes wait for the user in every \
+            mode), rerun (failed jobs), close (comment first)… subscribe, unsubscribe and \
+            follow_run pass. Subscribed, events wake you till merge/close. {\"action\": \
+            \"create\", \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
