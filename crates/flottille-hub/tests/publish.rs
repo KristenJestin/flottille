@@ -507,7 +507,7 @@ fn the_release_carries_the_hub_archives_and_its_image_is_pushed_by_a_job_that_ru
     );
     assert!(!publish.contains("packages: write"), "{publish}");
 
-    // The image: a job of its own, after the release, that loads what the hub job saved (no
+    // The image: a job of its own, after the release, that sends what the hub job saved (no
     // Dockerfile, no build, nothing of the branch runs) and pushes it under the repository's own
     // path, lowercased as the registry wants.
     let image = job(&workflow, "hub-image");
@@ -517,7 +517,10 @@ fn the_release_carries_the_hub_archives_and_its_image_is_pushed_by_a_job_that_ru
         image.contains("ghcr.io/${GITHUB_REPOSITORY,,}-hub"),
         "{image}"
     );
-    assert!(image.contains("docker load"), "{image}");
+    assert!(
+        image.contains("skopeo copy \"docker-archive:images/hub-image-"),
+        "{image}"
+    );
     assert!(
         !image.contains("docker build ") && !image.contains("actions/checkout"),
         "{image}"
