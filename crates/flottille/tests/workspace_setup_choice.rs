@@ -540,7 +540,7 @@ fn a_setup_task_rewritten_while_the_creation_is_held_is_a_change_of_situation() 
     let mcp = root(&user);
     let number = held(mcp.call("workspace", json!({"action": "create", "name": "login"})));
 
-    // The task the step runs is rewritten while the request waits: the card says the same.
+    // The task the step runs is rewritten while the request waits.
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("\"make db\"", "\"sudo make db\"")).unwrap();
     user.call("approval.approve", json!({"number": number}))
@@ -549,6 +549,52 @@ fn a_setup_task_rewritten_while_the_creation_is_held_is_a_change_of_situation() 
 
     assert!(again["reasons"].to_string().contains("sudo"), "{again}");
     assert!(workspace(&user, "login").is_err(), "the workspace was made");
+}
+
+#[test]
+fn a_task_of_the_setup_edited_after_the_request_is_not_run_by_its_allow() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let fake = recorder(&user);
+    let line = |word: &str| format!("sh {} {word}", fake.display());
+    user.call(
+        "task.add",
+        json!({"project": "app", "name": "seed", "line": line("first")}),
+    )
+    .unwrap();
+    step(&user, json!({"task": "seed"}));
+    let mcp = root(&user);
+    let create = held(mcp.call("workspace", json!({"action": "create", "name": "login"})));
+    let launch = held(mcp.call(
+        "agent_launch",
+        json!({"title": "worker", "brief": "Write the tests.", "kind": "handed",
+            "new_workspace": "search"}),
+    ));
+    for number in [create, launch] {
+        let said = says(&user, number).join("\n");
+        let runs = format!("It runs `{}` in the workspace folder", line("first"));
+        assert!(said.contains(&runs), "{said}");
+    }
+
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "seed", "line": line("another")}),
+    )
+    .unwrap();
+    for (number, name) in [(create, "login"), (launch, "search")] {
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+
+        let again = user.asked_again(number);
+        assert!(again["says"].to_string().contains("another"), "{again}");
+        assert!(
+            again["reasons"]
+                .to_string()
+                .contains("what a task of its setup runs"),
+            "{again}"
+        );
+        assert!(workspace(&user, name).is_err(), "{name} was made");
+    }
 }
 
 #[test]

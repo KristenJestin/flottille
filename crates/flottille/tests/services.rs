@@ -1980,3 +1980,242 @@ fn the_agent_running_the_task_is_told_its_service_was_stopped() {
     let status = done(mcp.call("run_status", json!({"run": run})));
     assert!(status.contains("needs db, stopped"), "{status}");
 }
+
+// What a request names is held to as it was read (#2382).
+
+fn edit_task(user: &User, line: &str) {
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api", "line": line}),
+    )
+    .unwrap();
+}
+
+/// The answer the agent is given once the request is settled.
+fn answered(user: &User, number: u64) -> String {
+    let path = user.path("state/flottille/flottille.db");
+    let answer = || {
+        Store::open_read_only(&path)
+            .unwrap()
+            .delivery(&format!("approval-{number}"))
+            .unwrap()
+    };
+    eventually("the answer", || answer().is_some());
+    answer().unwrap().body
+}
+
+#[test]
+fn the_card_of_a_task_says_its_line() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &["db"]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+
+    let run = held(&mcp.call("run", json!({"task": "api"})));
+    let start = held(&mcp.call("services", json!({"action": "start", "name": "db"})));
+
+    let card = request(&user, run);
+    assert_eq!(
+        card["says"][0],
+        "It runs the task api: `git status --short` (in the project folder, needs db)",
+        "{card}"
+    );
+    assert!(card["says"][1].to_string().contains(&server(0)), "{card}");
+    // Every client shows an action's words in place of the bare name.
+    assert_eq!(card["kind"], "action", "{card}");
+    let started = request(&user, start)["says"][0].to_string();
+    assert!(
+        started.contains(&format!("It starts the service db: `{}`", server(0))),
+        "{started}"
+    );
+    let listed = user.run(&["approvals"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("`git status --short`"), "{listed}");
+}
+
+#[test]
+fn a_task_edited_after_the_request_is_not_run_by_its_allow() {
+    let user = User::with_fake_agent();
+    let app = project(&user, &[]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+
+    // By either name of the argument.
+    for (key, made) in [("task", "one.txt"), ("command", "two.txt")] {
+        edit_task(&user, "git status --short");
+        let number = held(&mcp.call("run", json!({key: "api"})));
+        edit_task(&user, &format!("touch {made}"));
+        approve(&user, number);
+
+        let again = user.asked_again(number);
+        assert!(!app.join(made).exists(), "the new line ran");
+        assert!(again["says"].to_string().contains(made), "{again}");
+        assert!(
+            again["reasons"].to_string().contains(
+                "what the task api runs (its line, its folder or what it needs) changed since \
+                 the user allowed it"
+            ),
+            "{again}"
+        );
+
+        // Allowed as it is now, it runs, and the agent is told that it changed.
+        user.call(
+            "approval.approve",
+            json!({"number": number, "words": again["words"]}),
+        )
+        .unwrap();
+        let body = answered(&user, number);
+        assert!(
+            body.contains("as it is now, changed since they first allowed it"),
+            "{body}"
+        );
+        assert!(app.join(made).exists(), "{body}");
+    }
+}
+
+#[test]
+fn a_task_whose_service_was_edited_after_the_request_is_not_run_by_its_allow() {
+    let user = User::with_fake_agent();
+    // The one it needs through another.
+    let services = |wait: u64| {
+        services_file(
+            &user,
+            &format!(
+                "{}{}",
+                listening(&user, "db", wait, &[]),
+                listening(&user, "auth", 0, &["db"])
+            ),
+        );
+    };
+    services(0);
+    project(&user, &["auth"]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+
+    services(1);
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains(&server(1)), "{again}");
+    assert_eq!(service_runs(&user, "db"), 0);
+    assert_eq!(service_runs(&user, "auth"), 0);
+}
+
+#[test]
+fn a_service_already_up_edited_after_the_request_voids_no_allow_of_what_needs_it() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &["db"]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    eventually("db", || show(&user, "db")["state"] == "ready");
+    services_file(&user, &listening(&user, "db", 1, &[]));
+    approve(&user, number);
+
+    let body = answered(&user, number);
+    assert!(body.contains("and Flottille has now done it"), "{body}");
+    assert_eq!(service_runs(&user, "db"), 1);
+}
+
+#[test]
+fn a_service_edited_after_the_request_is_not_started_by_its_allow() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &[]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let number = held(&mcp.call("services", json!({"action": "start", "name": "db"})));
+
+    services_file(&user, &listening(&user, "db", 1, &[]));
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains(&server(1)), "{again}");
+    assert!(
+        again["reasons"]
+            .to_string()
+            .contains("what the service db runs"),
+        "{again}"
+    );
+    assert_eq!(service_runs(&user, "db"), 0);
+}
+
+/// There is no "always allow" (`docs/tools.md`): an Allow is for one call of the line it was
+/// given to, so the next one asks again whatever its line.
+#[test]
+fn an_always_allow_of_a_task_asks_again_when_its_line_changed() {
+    let user = User::with_fake_agent();
+    let app = project(&user, &[]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let first = held(&mcp.call("run", json!({"task": "api"})));
+    approve(&user, first);
+    let body = answered(&user, first);
+    assert!(body.contains("and Flottille has now done it"), "{body}");
+
+    edit_task(&user, "touch made.txt");
+    let second = held(&mcp.call("run", json!({"task": "api"})));
+
+    assert_ne!(first, second);
+    let card = request(&user, second);
+    assert!(
+        card["says"].to_string().contains("touch made.txt"),
+        "{card}"
+    );
+    assert!(!app.join("made.txt").exists());
+}
+
+#[test]
+fn a_secret_of_a_task_s_line_is_masked_on_its_card_and_its_change_asks_again() {
+    let user = User::with_fake_agent();
+    let app = project(&user, &[]);
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let token = |end: &str| format!("ghp_fakefakefakefakefakefakefakefake{end}");
+    edit_task(&user, &format!("touch {}", token("0001")));
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+    let card = request(&user, number).to_string();
+    assert!(card.contains("touch [masked]"), "{card}");
+    assert!(!card.contains("ghp_"), "{card}");
+
+    edit_task(&user, &format!("touch {}", token("0002")));
+    approve(&user, number);
+
+    let again = user.asked_again(number).to_string();
+    assert!(!again.contains("ghp_"), "{again}");
+    assert!(!app.join(token("0002")).exists(), "the new line ran");
+}
+
+#[test]
+fn a_task_s_request_of_a_version_that_kept_no_line_is_asked_again() {
+    let user = User::with_fake_agent();
+    let app = project(&user, &[]);
+    edit_task(&user, "touch made.txt");
+    let (agent, mcp) = root(&user, None);
+    set_mode(&user, &agent, "ask");
+    let known = held(&mcp.call("run", json!({"task": "api"})));
+    // As 0.7.3 wrote it.
+    let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    let mut before = store.request(known).unwrap().unwrap();
+    before.call_key = None;
+    before.kind = flottille_core::approval::Kind::Call;
+    before.says = Vec::new();
+    before.does = Some(Vec::new());
+    before.digest = None;
+    let number = store.ask(&before).unwrap().0.number;
+    drop(store);
+
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert!(
+        again["says"].to_string().contains("touch made.txt"),
+        "{again}"
+    );
+    assert!(!app.join("made.txt").exists(), "it ran");
+}
