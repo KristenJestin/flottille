@@ -3187,7 +3187,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-alpha.feat-2346-dialog-keyboard.49#afe6e466afac541da7face56e145d5203eef2f04"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.48#d0fd370357ba4635c14a729d808a9b9c94ea67f1"
 dependencies = [
  "gpui-kit",
  "qrcodegen",
