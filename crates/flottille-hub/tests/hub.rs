@@ -618,6 +618,15 @@ fn presence_is_kept_in_memory_for_members_only() {
     };
     hub.tell_presence(&pc.public(), presence).unwrap();
     assert_eq!(hub.presence(&pc.public()), Some(presence));
+    // One that knows no input any more takes nothing back.
+    let started_again = Presence {
+        active: false,
+        last_input: 0,
+    };
+    hub.tell_presence(&pc.public(), started_again).unwrap();
+    let kept = hub.presence(&pc.public()).unwrap();
+    assert_eq!((kept.active, kept.last_input), (false, START));
+    hub.tell_presence(&pc.public(), presence).unwrap();
 
     let not_member = format!("{} is not a member", stranger.public().fingerprint());
     assert_eq!(

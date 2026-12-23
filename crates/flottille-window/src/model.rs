@@ -1360,9 +1360,12 @@ impl LinkShown {
 /// the window draws a toast of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rang {
-    /// The notification's number in the centre.
+    /// The notification's number in the centre of the machine it comes from.
     pub id: u64,
+    /// The machine it comes from, `None` for this one: it rang here because the user is here.
+    pub machine: Option<String>,
     pub kind: String,
+    /// The session it is of, as this window names it: `<id>@<machine>` for another machine's.
     pub session: Option<String>,
     pub title: String,
     pub excerpt: String,
@@ -1375,6 +1378,8 @@ pub struct Rang {
     pub words: Option<String>,
     /// How many notifications the quiet hours or Do not disturb held since the last that rang.
     pub waited: usize,
+    /// How many others of the machine it comes from came while this one was off.
+    pub missed: usize,
 }
 
 impl Rang {
@@ -1382,7 +1387,12 @@ impl Rang {
     /// excerpt, and what waited in the quiet.
     pub fn detail(&self) -> Option<String> {
         let said = self.whole.as_ref().unwrap_or(&self.excerpt);
-        let waited = (self.waited > 0).then(|| format!("{} new while quiet", self.waited));
+        let waited = [(self.waited, "quiet"), (self.missed, "away")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, why)| format!("{count} new while {why}"))
+            .collect::<Vec<_>>();
+        let waited = (!waited.is_empty()).then(|| waited.join("\n"));
         match (said.is_empty(), waited) {
             (true, waited) => waited,
             (false, None) => Some(said.clone()),
@@ -1397,6 +1407,7 @@ impl Rang {
         let data = &event.data;
         Some(Rang {
             id: data["id"].as_u64()?,
+            machine: data["machine"].as_str().map(str::to_owned),
             kind: data["kind"].as_str().unwrap_or_default().to_owned(),
             session: data["session"].as_str().map(str::to_owned),
             title: data["title"].as_str()?.to_owned(),
@@ -1409,6 +1420,7 @@ impl Rang {
             whole: data["whole"].as_str().map(str::to_owned),
             words: data["words"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,
+            missed: data["missed"].as_u64().unwrap_or_default() as usize,
         })
     }
 }

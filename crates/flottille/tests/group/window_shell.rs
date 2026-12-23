@@ -101,6 +101,8 @@ mod window_notifications;
 mod window_one_list;
 #[path = "../window_open_bot.rs"]
 mod window_open_bot;
+#[path = "../window_open_session.rs"]
+mod window_open_session;
 #[path = "../window_pasted_text.rs"]
 mod window_pasted_text;
 #[path = "../window_pictures.rs"]

@@ -368,6 +368,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.show` | read |
 | `agent.read` | read |
 | `agent.messages` | read |
+| `agent.page` | read |
 | `agent.status` | read |
 | `agent.tree` | read |
 | `agent.trees` | read |
@@ -3268,6 +3269,16 @@ the thoughts, the reports, Flottille's own lines, nor what the agent wrote to an
 events that say a new one are `agent.told`, `agent.asked` and `agent.prompted`, and `agent.message`
 for a session's reply, whole at `agent.turn_ended`.
 
+#### `agent.page`
+
+`{"agent"}`. The page an agent is on, whichever of the user's machines it runs on, for a client
+that opens one from its id: `{"agent", "machine"}`, `agent` its root's id and `machine` the name of
+the root's machine, `null` for this one. A root's page is its own; a sub-agent is on its root's, a
+child launched on another machine on its launcher's root's, and an agent of a bot's on the bot's
+(`agent` is then the bot's id). The sessions of another machine are those it last listed, with their
+trees as their ghosts hold them, that machine on or off. `not-found` when no machine has it;
+`refused`, naming the machines, when several have an agent of that id.
+
 #### `agent.status`
 
 `{"agent"}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
@@ -3936,7 +3947,7 @@ false` until it is decided. Every change is told by the event `notifications.cha
 
 No params. What the daemon says of the desktop and of the window (#1002):
 `{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session", "active"} | null,
-"elsewhere": [{"machine", "session"}]}`. `shows` is `false` when the desktop shows none of
+"elsewhere": [{"machine", "session"}], "at": "<machine>" | null}`. `shows` is `false` when the desktop shows none of
 Flottille's notifications (no session bus, or no notification server on it), and `why` says it (`no
 notification server answers on the session bus (…)`), which Settings words as "This desktop shows no
 notifications"; `sound` says why no sound is played (no sound server), `null` while there is one.
@@ -3945,7 +3956,8 @@ window is connected; `active` says whether a window of this machine had an input
 minutes: a focused page with none is not in sight. `elsewhere` lists this machine's sessions and
 bots whose page is in front in a focused window of another of the user's machines, as that machine
 says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of a window
-here.
+here. `at` names the machine whose window had the last input, as this one knows it, where what rings
+rings (#2332, `docs/design.md`, §11); `null` when none is known, or with remote off.
 
 ### `notifications.settings`
 
@@ -4014,8 +4026,8 @@ tool of an agent reaches these methods, and no proposal path: what rings is the 
 
 ### `notifications.unshown`
 
-`{"id"}`. The window could not draw the toast of a notification the daemon rang in it
-(`notification.rang`): it lost the focus before the toast came. Answers `{}` at once; the desktop
+`{"id", "machine"?}`. The window could not draw the toast of a notification the daemon rang in it
+(`notification.rang`, whose `machine` is given back when it names one): it lost the focus before the toast came. Answers `{}` at once; the desktop
 then shows that notification, as if no window had been focused, with no second sound. Nothing is
 done for a notification answered or read meanwhile, or already shown by the desktop. Only a client
 of this machine (`local`).
@@ -4089,7 +4101,7 @@ result:
 
 There is no `bot.stop` and no `bot.start`: a bot is always on, and only `bot.remove` ends it. The
 `agent.*` methods of a session's page (`agent.show`, `agent.image`, `agent.file`, `agent.read`,
-`agent.messages`, `agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
+`agent.messages`, `agent.page`, `agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
 its conversation by the bot's id; the others answer `not-found`: a bot is no session.
 
 #### `bot.create`

@@ -20,7 +20,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-fn paths(user: &User) -> Paths {
+pub(crate) fn paths(user: &User) -> Paths {
     Paths {
         runtime: user.path("runtime/flottille"),
         state: user.path("state/flottille"),
@@ -54,7 +54,7 @@ fn window<'a>(
 }
 
 /// The window listens to the commands of its user, as the program's does.
-fn listening(user: &User, shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn listening(user: &User, shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let Start::First(instance) = instance::acquire(&paths(user)).unwrap() else {
         panic!("another window is open");
     };
@@ -64,7 +64,7 @@ fn listening(user: &User, shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.executor().allow_parking();
 }
 
-fn until(
+pub(crate) fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -107,7 +107,7 @@ fn made(user: &User, name: &str, default: bool) -> String {
 }
 
 /// What `flottille open <named>` said.
-fn open(user: &User, named: &str) -> String {
+pub(crate) fn open(user: &User, named: &str) -> String {
     let output = user.run(&["open", named]);
     assert!(
         output.status.success(),
@@ -129,6 +129,34 @@ fn page_started(id: &str) -> Option<String> {
             (words[at - 1] == "window" && words[at + 1].ends_with(id))
                 .then(|| words[at + 1].to_owned())
         })
+}
+
+/// What `flottille open <named>` said with no window open, and the page it started one on, which
+/// names `id`: that window finds its place held and leaves, so that none shows.
+pub(crate) fn started(user: &User, named: &str, id: &str) -> (String, String) {
+    // The place of the one window is held and nobody listens: the window started waits for the
+    // one that seems to open.
+    let place = std::fs::File::create(paths(user).window_lock()).unwrap();
+    place.lock().unwrap();
+
+    let said = open(user, named);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let page = loop {
+        if let Some(page) = page_started(id) {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "no window was started");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // It finds a window open there, and leaves.
+    let _listener = UnixListener::bind(paths(user).window_socket()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while page_started(id).is_some() {
+        assert!(Instant::now() < deadline, "the window started stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (said, page)
 }
 
 #[gpui_kit::test]
@@ -165,29 +193,9 @@ fn open_starts_the_window_on_a_bot(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     made(&user, "Ada", true);
     let grace = made(&user, "Grace", false);
-    // The place of the one window is held and nobody listens: the window started waits for the
-    // one that seems to open, and none shows.
-    let place = std::fs::File::create(paths(&user).window_lock()).unwrap();
-    place.lock().unwrap();
 
-    let said = open(&user, "Grace");
+    let (said, page) = started(&user, "Grace", &grace);
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let page = loop {
-        if let Some(page) = page_started(&grace) {
-            break page;
-        }
-        assert!(Instant::now() < deadline, "no window was started");
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    // It finds a window open there, and leaves.
-    let listener = UnixListener::bind(paths(&user).window_socket()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while page_started(&grace).is_some() {
-        assert!(Instant::now() < deadline, "the window started stays");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    drop(listener);
     assert_eq!(said, "No window was open: started one on Grace's page.");
     assert_eq!(page, format!("bot:{grace}"));
 

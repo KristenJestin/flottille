@@ -160,18 +160,19 @@ fn a_page_the_user_left_on_another_machine_rings_until_their_next_input() {
         .unwrap();
     window.tell(true, Some(&row(&bot)));
     left(&desk);
+    let watch = desk.pc.user.watch(&["--after", "0"]);
     let told = tell(&desk.server, &bot, "status", 1);
     assert!(told["read_at"].is_null(), "{told}");
-    assert_eq!(desk.desktop.wait_for(1)[0].body, "Exported.");
+    // It rings in the pc's window, the last used, as one of the pc's own would (#2332).
+    let rang = watch.until(|event| event["name"] == "notification.rang");
+    assert_eq!(rang.last().unwrap()["data"]["session"], row(&bot));
 
-    // Back at the first input: what arrived meanwhile is read, and leaves the server's desktop.
-    let shown = desk.desktop.notified()[0].id;
+    // Back at the first input: what arrived meanwhile is read.
     Window::input(&desk.pc.user);
     known(&desk, &bot);
     eventually("what arrived meanwhile is read", || {
         rows(&desk.server, "told")[0]["read_at"].is_number()
     });
-    desk.desktop.wait_closed(shown);
     let told = tell(&desk.server, &bot, "finish the export", 2);
     assert!(told["read_at"].is_number(), "{told}");
 }
@@ -249,20 +250,23 @@ fn a_session_whose_page_is_in_front_on_another_machine_rings_nothing() {
     let mut window = shown(&desk, &id);
 
     // Reads the gate holds for the user: requests, which ring. The daemon decides them in order:
-    // that the other session's rang says the first was left alone.
+    // that the other session's rang, in the pc's window (#2332), says the first was left alone.
+    let watch = desk.pc.user.watch(&["--after", "0"]);
     mcp.call("fs_read", json!({"path": "seen/.env"}));
     other.call("fs_read", json!({"path": "other/.env"}));
-    let rang = desk.desktop.wait_for(1);
-    assert_eq!(rang.len(), 1, "{rang:?}");
-    assert!(rang[0].body.contains("other/.env"), "{rang:?}");
+    let events = watch.until(|event| event["name"] == "notification.rang");
+    let rang = events.last().unwrap();
+    assert_eq!(rang["data"]["excerpt"], "Read other/.env", "{rang}");
+    assert!(desk.desktop.notified().is_empty());
 
-    // The pc's window no longer focused, the session's next one rings.
+    // The pc's window no longer focused, the session's next one rings, on the server's desktop:
+    // the pc has none.
     window.tell(false, Some(&row(&id)));
     left(&desk);
     mcp.call("fs_read", json!({"path": "left/.env"}));
-    let rang = desk.desktop.wait_for(2);
-    assert_eq!(rang.len(), 2, "{rang:?}");
-    assert!(rang[1].body.contains("left/.env"), "{rang:?}");
+    let rang = desk.desktop.wait_for(1);
+    assert_eq!(rang.len(), 1, "{rang:?}");
+    assert!(rang[0].body.contains("left/.env"), "{rang:?}");
 
     // Back at it: its requests are read, as when its page is opened; the other session's is not.
     window.tell(true, Some(&row(&id)));

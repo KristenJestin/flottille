@@ -29,8 +29,9 @@ pub struct State {
 /// What the thread says.
 enum Said {
     State(State),
-    /// The notification whose toast was not drawn.
-    Unshown(u64),
+    /// The notification whose toast was not drawn, and the machine it comes from (`None`: this
+    /// one).
+    Unshown(u64, Option<String>),
 }
 
 /// The line to the daemon, made once for the window.
@@ -54,7 +55,7 @@ impl Presence {
                         for said in std::iter::once(first).chain(told.try_iter()) {
                             match said {
                                 Said::State(latest) => state = Some(latest),
-                                Said::Unshown(id) => unshown.push(id),
+                                Said::Unshown(id, machine) => unshown.push((id, machine)),
                             }
                         }
                     }
@@ -70,11 +71,14 @@ impl Presence {
                     "presence.set",
                     json!({"focused": state.focused, "session": state.session}),
                 ))
-                .chain(
-                    unshown
-                        .into_iter()
-                        .map(|id| ("notifications.unshown", json!({"id": id}))),
-                );
+                .chain(unshown.into_iter().map(|(id, machine)| {
+                    let mut said = json!({"id": id});
+                    // A daemon of before knows no machine, and names none.
+                    if let Some(machine) = machine {
+                        said["machine"] = machine.into();
+                    }
+                    ("notifications.unshown", said)
+                }));
                 for (method, params) in asked {
                     if let Some(open) = conn.as_mut()
                         && open
@@ -93,8 +97,9 @@ impl Presence {
         let _ = self.tell.send(Said::State(state));
     }
 
-    /// The toast of notification `id` was not drawn: the window lost the focus before it came.
-    pub fn unshown(&self, id: u64) {
-        let _ = self.tell.send(Said::Unshown(id));
+    /// The toast of notification `id` of `machine` (`None`: this one) was not drawn: the window lost
+    /// the focus before it came.
+    pub fn unshown(&self, id: u64, machine: Option<String>) {
+        let _ = self.tell.send(Said::Unshown(id, machine));
     }
 }

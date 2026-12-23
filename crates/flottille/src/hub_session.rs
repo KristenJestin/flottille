@@ -47,6 +47,10 @@ const ASK_WAIT: Duration = Duration::from_secs(10);
 /// machine is taken to have slept: a time service steps the clock by less.
 const ASLEEP: Duration = Duration::from_secs(5);
 
+/// An input as the hub last told it, and when it was heard, on this machine's clock: none for the first
+/// told, which may be old.
+type HeardInput = (u64, Option<u64>);
+
 /// How the daemon sees its hub.
 struct Seen {
     state: &'static str,
@@ -81,6 +85,9 @@ pub struct Control {
     /// What the hub last told of the presence of the members' clients (`docs/remote.md`,
     /// "Notifications"): sent to a runner.
     presence: Mutex<Vec<PresenceOf>>,
+    /// Each member's last input as the hub first told it here, and when, on this machine's clock,
+    /// it told another: when it was given, whatever the clock of that member.
+    heard: Mutex<HashMap<[u8; 32], HeardInput>>,
     /// What this machine's clients last said of the user: whether one is focused, and when the
     /// last input was (the daemon's clock, in milliseconds), told to the hub in each session.
     here: Mutex<Option<(bool, Option<u64>)>>,
@@ -106,6 +113,7 @@ impl Control {
             list: tokio::sync::watch::Sender::new(MemberList::default()),
             facts: Mutex::new(Vec::new()),
             presence: Mutex::new(Vec::new()),
+            heard: Mutex::new(HashMap::new()),
             here: Mutex::new(None),
             pairing: tokio::sync::Mutex::new(None),
             hub_shared: Mutex::new(None),
@@ -335,6 +343,30 @@ impl Control {
         let mut presence = self.presence.lock().unwrap().clone();
         presence.retain(|told| !phone(&told.key));
         presence
+    }
+
+    /// Whether the device of the member of `key` says that it is a phone.
+    pub fn is_phone(&self, key: &PublicKey) -> bool {
+        let facts = self.facts.lock().unwrap();
+        (facts.iter()).any(|facts| facts.key == *key && facts.kind.as_deref() == Some("phone"))
+    }
+
+    /// The hub told the presence of the members' clients.
+    fn told_presence(&self, presence: Vec<PresenceOf>) {
+        let mut heard = self.heard.lock().unwrap();
+        for told in presence.iter().filter(|told| told.last_input > 0) {
+            let entry = (heard.entry(*told.key.as_bytes())).or_insert((told.last_input, None));
+            if entry.0 != told.last_input {
+                *entry = (told.last_input, Some(flottille_core::store::now_ms()));
+            }
+        }
+        *self.presence.lock().unwrap() = presence;
+    }
+
+    /// When the hub told of an input given since this daemon started at a client of the member of
+    /// `key`, on this machine's clock.
+    pub fn heard_input(&self, key: &PublicKey) -> Option<u64> {
+        self.heard.lock().unwrap().get(key.as_bytes())?.1
     }
 
     /// When a client of this machine last had an input, on the daemon's clock.
@@ -1128,7 +1160,7 @@ async fn keep_session(
                     },
                     // Read when the phones are told (`crate::phone`).
                     Pushed::Presence(presence) => {
-                        *control.presence.lock().unwrap() = presence;
+                        control.told_presence(presence);
                         continue;
                     }
                     // Told to the phones only.
