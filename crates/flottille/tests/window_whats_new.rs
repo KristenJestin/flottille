@@ -414,10 +414,13 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     settle(cx);
 
     click(cx, "update");
-    // The panel's row comes with the notes' state: clicked before it is drawn, it is missed.
+    // The panel's row comes with the notes' state, which may come once the panel is open: the row
+    // then unfolds, and a click at the middle of one still folded is the button's under it
+    // (Version settings, which closes the panel).
     until(&shell, cx, "the panel has What's new", |cx| {
         visible(cx, "update-whats-new")
     });
+    settle(cx);
     click(cx, "update-whats-new");
 
     // The line and its button are one block that unfolds: the line is seen a frame or two before
@@ -521,6 +524,7 @@ fn an_answer_older_than_the_failure_does_not_take_it_back(cx: &mut TestAppContex
     until(&shell, cx, "the panel has What's new", |cx| {
         visible(cx, "update-whats-new")
     });
+    settle(cx);
     click(cx, "update-whats-new");
     until(&shell, cx, "it is told as seen", |_| {
         answer.came.load(Ordering::SeqCst)
