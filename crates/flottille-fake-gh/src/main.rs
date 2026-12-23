@@ -68,7 +68,8 @@
 //! A `--search` of `pr list` and `issue list` keeps, for each `updated:>=<time>` it holds, the
 //! objects whose `updatedAt` is that time or later (compared as the RFC 3339 texts they are, as
 //! GitHub's search reads the qualifier), with `--state all` too; `pr list` reads no other word
-//! of it. `api user` prints the script's `user` (`{"login": "someone"}` without), or fails saying
+//! of it; a `merged:<from>..<to>` or `closed:<from>..<to>` keeps those whose `mergedAt` or `closedAt`
+//! is within, both ends included. `api user` prints the script's `user` (`{"login": "someone"}` without), or fails saying
 //! `user_fail` when the script has it. `unlisted` (`{"acme/app": [5]}`) keeps those numbers out
 //! of `pr list` and `issue list`, while `pr view` and `issue view` still answer them: an issue
 //! transferred elsewhere, which GitHub still answers by its old number with its new url.
@@ -88,6 +89,11 @@
 //!
 //! The review threads of a pull request (#359): `api graphql`, its queries and mutations described
 //! at `graphql`.
+//!
+//! `commit_pulls` (`{"acme/app": {"<sha>": [{"number": 12, "merged": true, "base": "main"}]}}`)
+//! gives the pull requests `api repos/<owner>/<name>/commits/<sha>/pulls` lists: the numbers of the
+//! merged ones whose base its `--jq` names, one a line; `commit_logins` (`{"acme/app": {"<sha>": "maya"}}`) the login `…/commits/<sha>` says of its
+//! author, an empty answer for another.
 //!
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
 //! lists (`{"acme/app": {"7": [{"event": "merged", "actor": {"login": "bob"}, "created_at":
@@ -634,6 +640,18 @@ fn updated_since(object: &Value, search: Option<&str>) -> bool {
         .into_iter()
         .flat_map(str::split_whitespace)
         .all(|word| {
+            let within = |key: &str, range: &str| {
+                let (from, to) = range.split_once("..").unwrap_or((range, range));
+                object[key]
+                    .as_str()
+                    .is_some_and(|at| (from..=to).contains(&at))
+            };
+            if let Some(range) = word.strip_prefix("merged:") {
+                return within("mergedAt", range);
+            }
+            if let Some(range) = word.strip_prefix("closed:") {
+                return within("closedAt", range);
+            }
             word.strip_prefix("updated:>=")
                 .is_none_or(|since| object["updatedAt"].as_str().is_some_and(|at| at >= since))
         })
@@ -1079,6 +1097,42 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 }
             }
         }
+        ["api", path, ..] if path.starts_with("repos/") && path.contains("/commits/") => {
+            // The pull requests a commit came with, or the login of its author, as the `--jq` of
+            // each prints them.
+            let (repository, commit) = path["repos/".len()..]
+                .split_once("/commits/")
+                .unwrap_or_default();
+            if let Some(failure) = script["fail"][repository].as_str() {
+                eprintln!("{failure}");
+                return 1;
+            }
+            match commit.strip_suffix("/pulls") {
+                Some(sha) => {
+                    let pulls = script["commit_pulls"][repository][sha].as_array();
+                    let jq = words
+                        .iter()
+                        .position(|w| *w == "--jq")
+                        .and_then(|at| words.get(at + 1))
+                        .copied()
+                        .unwrap_or_default();
+                    for pull in pulls.into_iter().flatten() {
+                        // The filter Flottille gives keeps those merged into one base.
+                        let base = format!(".base.ref == {}", pull["base"]);
+                        if pull["merged"] == true && jq.contains(&base) {
+                            println!("{}", pull["number"]);
+                        }
+                    }
+                }
+                None => println!(
+                    "{}",
+                    script["commit_logins"][repository][commit]
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+            }
+            0
+        }
         ["api", path, ..] if path.starts_with("repos/") && path.contains("/issues/") => {
             // `repos/<owner>/<name>/issues/<number>/events`, the events of an issue or pull
             // request, oldest first.
@@ -1321,7 +1375,9 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                         words
                             .split_whitespace()
                             .filter(|word| {
-                                !word.starts_with("updated:") && !word.starts_with("in:")
+                                !["updated:", "closed:", "in:"]
+                                    .iter()
+                                    .any(|qualifier| word.starts_with(qualifier))
                             })
                             .all(|word| text.contains(&word.to_lowercase()))
                     })

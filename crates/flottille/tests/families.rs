@@ -305,7 +305,7 @@ fn forge_list_lists_the_pull_requests_by_state_and_branch() {
     assert!(
         calls.contains(
             &"pr list -R github.com/acme/app --state merged --limit 100 --json \
-              number,title,state,isDraft,headRefName,baseRefName,url"
+              number,title,state,isDraft,headRefName,baseRefName,url,author,mergedAt,mergedBy"
                 .to_owned()
         ),
         "{calls:?}"

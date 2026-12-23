@@ -282,6 +282,8 @@ pub enum Then {
     Memory(crate::memory::Then),
     /// A bot's (`bots`): the shell takes it.
     Bot(crate::bots::Then),
+    /// What was done (`done`): the shell gives the answer to the project's tab or the bot's dialog.
+    Done(crate::done::Then),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -648,6 +650,7 @@ impl Registry {
             | Then::Tunnels(_)
             | Then::Routines(_)
             | Then::Memory(_)
+            | Then::Done(_)
             | Then::Bot(_) => {}
         }
     }

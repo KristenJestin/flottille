@@ -43,6 +43,7 @@ pub(crate) mod events;
 pub(crate) mod followed;
 mod logs;
 mod markdown;
+pub(crate) mod merged;
 pub(crate) mod people;
 mod pipelines;
 mod review;
@@ -118,6 +119,19 @@ impl Forge {
     /// sends the call to another host than the one the declaration was checked against.
     pub fn gh_repository(&self) -> String {
         format!("{}/{}", declared::GITHUB, self.slug())
+    }
+
+    /// The page of a commit; none on a Data Center, whose pages' address its host alone does not
+    /// say.
+    pub(crate) fn commit_url(&self, sha: &str) -> Option<String> {
+        match self {
+            Forge::GitHub { .. } => Some(format!("https://{}/commit/{sha}", self.gh_repository())),
+            Forge::Bitbucket { .. } if bitbucket::cloud(self) => Some(format!(
+                "https://bitbucket.org/{}/commits/{sha}",
+                self.slug()
+            )),
+            Forge::Bitbucket { .. } => None,
+        }
     }
 }
 
@@ -1481,6 +1495,11 @@ pub(crate) struct ForgeCall {
     labels_remove: Option<Vec<String>>,
     /// edit: the branch it goes into.
     base: Option<String>,
+    /// list: whose pull requests, as the forge names them.
+    author: Option<String>,
+    /// list: the first and the last day they were merged.
+    since: Option<String>,
+    until: Option<String>,
     /// merge: why the user lets a pull request whose checks or review block it be merged; the
     /// gate held the call for them.
     waive: Option<String>,
@@ -2622,13 +2641,68 @@ pub(crate) struct Listed {
     pub branch: String,
     pub base: String,
     pub url: String,
+    pub author: Option<String>,
+    /// When it was merged, in milliseconds, and by whom, when the forge's list says it.
+    pub merged_at: Option<u64>,
+    pub merged_by: Option<String>,
+}
+
+impl Listed {
+    /// Its line in `forge list`.
+    fn said(&self) -> String {
+        let mut line = format!(
+            "- #{} {}, {} into {}: {}  {}",
+            self.number, self.state, self.branch, self.base, self.title, self.url
+        );
+        if let Some(author) = &self.author {
+            line.push_str(&format!(" · by {author}"));
+        }
+        let at = self
+            .merged_at
+            .map(|at| format!(" {}", crate::session_read::shown_date(at)));
+        let by = self.merged_by.as_ref().map(|by| format!(" by {by}"));
+        if at.is_some() || by.is_some() {
+            line.push_str(&format!(
+                " · merged{}{}",
+                at.unwrap_or_default(),
+                by.unwrap_or_default()
+            ));
+        }
+        line.push('\n');
+        line
+    }
+}
+
+/// What `forge list` keeps beside the state and the branch.
+#[derive(Default)]
+struct ListFilter {
+    /// Whose it is, as the forge names them, folded.
+    author: Option<String>,
+    /// Merged from the first on and before the second, in milliseconds.
+    merged: Option<(u64, u64)>,
+    /// Those days as they are said, the ones left out included.
+    days: Option<String>,
 }
 
 /// `forge list`: the pull requests of the place's repositories, by state and source branch, as
 /// the items' rounds keep them, with their age; read from the forge for a repository no round read
 /// yet, and with `fresh`.
 async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome {
-    let state = asked.state.as_deref().unwrap_or("open");
+    let filter = match ListFilter::of(&asked) {
+        Ok(filter) => filter,
+        Err(why) => return Outcome::Refused(format!("refused: forge list: {why}")),
+    };
+    // Dates are those of the merge: they ask for the merged ones.
+    let state = match (asked.state.as_deref(), &filter.merged) {
+        (None | Some("all" | "merged"), Some(_)) => "merged",
+        (Some(state), Some(_)) => {
+            return Outcome::Refused(format!(
+                "refused: forge list: since and until are the days a pull request was merged: \
+                 leave state out, not {state}"
+            ));
+        }
+        (state, None) => state.unwrap_or("open"),
+    };
     if !["open", "closed", "merged", "all"].contains(&state) {
         return Outcome::Refused(format!(
             "refused: forge list has no state {state:?}: its states are open (the default), \
@@ -2650,9 +2724,13 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
         format!("{state} ")
     };
     let mut text = match branch {
-        Some(branch) => format!("The {kind}pull requests of {branch}:\n"),
-        None => format!("The {kind}pull requests:\n"),
+        Some(branch) => format!("The {kind}pull requests of {branch}"),
+        None => format!("The {kind}pull requests"),
     };
+    if let Some(days) = &filter.days {
+        text.push_str(&format!(" {days}, both days included"));
+    }
+    text.push_str(":\n");
     let mut contexts = bitbucket::Contexts::default();
     let cursors = daemon
         .read(|store| store.cursors(&place.project))
@@ -2662,27 +2740,58 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
             .iter()
             .find(|c| c.kind == "pull" && c.target == checkout.path)
             .filter(|c| !asked.fresh && c.cursor.is_some() && checkout.declared.is_some());
-        if let Some(cursor) = cursor {
-            text.push_str(&stored_list(daemon, place, checkout, cursor, state, branch));
+        if let Some(cursor) = cursor.filter(|_| filter.merged.is_none()) {
+            text.push_str(&stored_list(
+                daemon, place, checkout, cursor, state, branch, &filter,
+            ));
             continue;
         }
-        let listed = match declared_forge(checkout).await {
-            Err(None) => Err(NO_FORGE.to_owned()),
-            Err(Some(why)) => Err(why),
-            Ok(forge @ Forge::GitHub { .. }) => match signed_in().await {
+        let listed = match (declared_forge(checkout).await, filter.merged) {
+            (Err(None), _) => Err(NO_FORGE.to_owned()),
+            (Err(Some(why)), _) => Err(why),
+            // A period is read on the forge, whatever was stored: the read `done` makes.
+            (Ok(forge), Some((from, to))) => merged::between(&forge, from, to)
+                .await
+                .map(|(pulls, note)| (pulls.into_iter().rev().map(Listed::from).collect(), note)),
+            (Ok(forge @ Forge::GitHub { .. }), None) => match signed_in().await {
                 Err(problem) => Err(problem),
-                Ok(()) => gh_list(&forge, state, branch)
-                    .await
-                    .map(|pulls| (pulls, false)),
+                Ok(()) => gh_list(&forge, state, branch).await.map(|pulls| {
+                    // `gh` keeps by no author here: those it lists are looked through.
+                    let cut = filter.author.is_some() && pulls.len().to_string() == LISTED;
+                    let note = cut.then(|| {
+                        format!(
+                            "Only the newest {LISTED} pull requests were looked through; \
+                                 older ones, if any, are not listed."
+                        )
+                    });
+                    (pulls, note)
+                }),
             },
-            Ok(forge @ Forge::Bitbucket { .. }) => match contexts.of(&forge).await {
+            (Ok(forge @ Forge::Bitbucket { .. }), None) => match contexts.of(&forge).await {
                 Err(problem) => Err(problem),
-                Ok(context) => bitbucket::pulls_in(&forge, &context, state, branch).await,
+                // `bkt` lists one page, and the repository may hold more pull requests than it.
+                Ok(context) => bitbucket::pulls_in(&forge, &context, state, branch)
+                    .await
+                    .map(|(pulls, cut)| {
+                        let note = cut.then(|| {
+                            format!(
+                                "Only the newest {} pull requests are read; older ones, if any, \
+                                 are not listed.",
+                                bitbucket::PAGE
+                            )
+                        });
+                        (pulls, note)
+                    }),
             },
         };
         match listed {
             Err(why) => text.push_str(&format!("\n{}: {why}.\n", checkout.path)),
-            Ok((pulls, cut)) => {
+            Ok((pulls, note)) => {
+                let pulls: Vec<Listed> = pulls
+                    .into_iter()
+                    .filter(|pull| branch.is_none_or(|branch| pull.branch == branch))
+                    .filter(|pull| filter.keeps(pull.author.as_deref()))
+                    .collect();
                 if pulls.is_empty() {
                     text.push_str(&format!("\n{}: none.\n", checkout.path));
                 } else {
@@ -2690,24 +2799,60 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
                 }
                 for pull in pulls {
                     crate::web::shown(&pull.url, crate::web::Source::Link);
-                    text.push_str(&format!(
-                        "- #{} {}, {} into {}: {}  {}\n",
-                        pull.number, pull.state, pull.branch, pull.base, pull.title, pull.url
-                    ));
+                    text.push_str(&pull.said());
                 }
-                // `bkt` lists one page, and the repository may hold more pull requests than it.
-                if cut {
-                    text.push_str(&format!(
-                        "Only the newest {} pull requests are read; older ones, if any, are not \
-                         listed.\n",
-                        bitbucket::PAGE
-                    ));
+                if let Some(note) = note {
+                    text.push_str(&format!("{note}\n"));
                 }
             }
         }
     }
     text.push_str("\nforge {\"action\": \"show\", \"repository\": …, \"number\": …} reads one.");
     Outcome::Done(text)
+}
+
+impl ListFilter {
+    fn of(asked: &ForgeCall) -> Result<ListFilter, String> {
+        let author = asked
+            .author
+            .as_deref()
+            .map(crate::people::fold)
+            .filter(|author| !author.is_empty());
+        let (merged, days) = match (&asked.since, &asked.until) {
+            (None, None) => (None, None),
+            (since, until) => {
+                let (merged, days) = crate::done::days(since.as_deref(), until.as_deref())?;
+                (Some(merged), Some(days))
+            }
+        };
+        Ok(ListFilter {
+            author,
+            merged,
+            days,
+        })
+    }
+
+    fn keeps(&self, author: Option<&str>) -> bool {
+        self.author
+            .as_ref()
+            .is_none_or(|asked| author.is_some_and(|author| crate::people::fold(author) == *asked))
+    }
+}
+
+impl From<merged::Merged> for Listed {
+    fn from(pull: merged::Merged) -> Listed {
+        Listed {
+            number: pull.number,
+            title: pull.title,
+            state: "merged",
+            branch: pull.head,
+            base: pull.base,
+            url: pull.url,
+            author: pull.author.handle(),
+            merged_at: Some(pull.at),
+            merged_by: pull.by.and_then(|by| by.handle()),
+        }
+    }
 }
 
 /// `forge people`: who can be named as a reviewer in the place's repositories.
@@ -2731,6 +2876,7 @@ fn stored_list(
     cursor: &flottille_core::item::Cursor,
     state: &str,
     branch: Option<&str>,
+    kept: &ListFilter,
 ) -> String {
     let filter = flottille_core::item::Filter {
         kind: Some("pull".into()),
@@ -2747,6 +2893,7 @@ fn stored_list(
             state => pull.state == state,
         })
         .filter(|pull| branch.is_none_or(|b| pull.details["head"] == b))
+        .filter(|pull| kept.keeps(pull.author.as_deref()))
         .take(LISTED.parse().unwrap_or(100))
         .collect();
     let mut age = format!(
@@ -2761,17 +2908,25 @@ fn stored_list(
     }
     let mut text = format!("\n{} ({}, {age}):\n", checkout.path, pulls.len());
     for pull in pulls {
-        let url = pull.url.unwrap_or_default();
-        crate::web::shown(&url, crate::web::Source::Link);
         let detail = |key: &str| pull.details[key].as_str().unwrap_or_default().to_owned();
-        text.push_str(&format!(
-            "- #{} {}, {} into {}: {}  {url}\n",
-            pull.key,
-            pull.state,
-            detail("head"),
-            detail("base"),
-            pull.title
-        ));
+        let listed = Listed {
+            number: pull.key.parse().unwrap_or_default(),
+            title: pull.title.clone(),
+            state: match pull.state.as_str() {
+                "draft" => "draft",
+                "merged" => "merged",
+                "closed" => "closed",
+                _ => "open",
+            },
+            branch: detail("head"),
+            base: detail("base"),
+            merged_at: merged_at(&pull),
+            merged_by: pull.details["merged_by"].as_str().map(str::to_owned),
+            author: pull.author.clone(),
+            url: pull.url.clone().unwrap_or_default(),
+        };
+        crate::web::shown(&listed.url, crate::web::Source::Link);
+        text.push_str(&listed.said());
     }
     text
 }
@@ -2790,7 +2945,7 @@ async fn gh_list(forge: &Forge, state: &str, branch: Option<&str>) -> Result<Vec
     }
     args.extend([
         "--json",
-        "number,title,state,isDraft,headRefName,baseRefName,url",
+        "number,title,state,isDraft,headRefName,baseRefName,url,author,mergedAt,mergedBy",
     ]);
     let listed = gh_json(&args).await?;
     Ok(listed
@@ -2806,6 +2961,11 @@ async fn gh_list(forge: &Forge, state: &str, branch: Option<&str>) -> Result<Vec
                 branch: text("headRefName"),
                 base: text("baseRefName"),
                 url: text("url"),
+                author: merged::github_who(&pull["author"]).and_then(|who| who.handle()),
+                merged_at: pull["mergedAt"]
+                    .as_str()
+                    .and_then(crate::session_read::form),
+                merged_by: merged::github_who(&pull["mergedBy"]).and_then(|who| who.handle()),
             })
         })
         .collect())
@@ -4625,7 +4785,8 @@ fn threads_text(text: &mut String, pull: &Pull, full: bool, again: &str) {
 /// alone. The checks, reviews and comments nested in a list of a whole history are what makes
 /// GitHub's GraphQL time out; they are read one pull request at a time (`Pulls::detail`).
 const LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
-    mergeCommit,isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests";
+    mergeCommit,isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests,\
+    mergedAt,mergedBy";
 /// The most pull requests or issues one list asks `gh` for.
 pub(crate) const ALL: &str = "1000";
 const ALL_COUNT: usize = 1000;
@@ -4798,6 +4959,7 @@ impl Pulls {
         if !requested.is_null() {
             fetched.item.details["requested"] = requested;
         }
+        say_merge(&mut fetched.item, &viewed);
         fetched.item.checks = github_checks(&viewed);
         fetched.comments = read.comments;
         fetched.reviews = read.reviews;
@@ -4848,10 +5010,25 @@ fn listed_pull(path: &str, value: &Value) -> Option<crate::items::Fetched> {
     item.labels = names_of(&value["labels"], "name");
     item.updated_at = value["updatedAt"].as_str().map(masked);
     item.details["requested"] = requested(&value["reviewRequests"]).into();
+    say_merge(item, value);
     fetched.created_at = value["createdAt"]
         .as_str()
         .and_then(crate::session_read::form);
     Some(fetched)
+}
+
+/// When `item` was merged and by whom, as `gh` says it of a pull request: kept as null when it says
+/// no date, so that one stored before the date was kept is told from it.
+fn say_merge(item: &mut flottille_core::item::Item, value: &Value) {
+    if item.state == "merged" {
+        item.details["merged_at"] = json!(value["mergedAt"].as_str().map(masked));
+        item.details["merged_by"] = json!(value["mergedBy"]["login"].as_str().map(masked));
+    }
+}
+
+/// When a stored pull request was merged, in milliseconds, when its forge said it.
+pub(crate) fn merged_at(item: &flottille_core::item::Item) -> Option<u64> {
+    crate::session_read::form(item.details["merged_at"].as_str()?)
 }
 
 /// The people a review is asked of and not given yet, as `gh pr list --json reviewRequests` says
@@ -4951,6 +5128,10 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
     });
     if let Some(merge) = &pull.merge_commit {
         details["merge_commit"] = json!(merge);
+    }
+    if let Some((by, at)) = &pull.ended {
+        details["merged_at"] = json!(crate::session_read::shown_date(*at));
+        details["merged_by"] = json!(by);
     }
     // Bitbucket's list says the description, GitHub's does not.
     if detailed || source == "bitbucket" {

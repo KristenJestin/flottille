@@ -368,6 +368,9 @@ const SERVED: [Definition; 42] = [
                 "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's. merge finds your branch's by itself; name it only when Bitbucket's newest 50 do not hold it."},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
                 "branch": {"type": "string", "description": "list: its source branch. pipelines, runs, run: the branch to read or run on; left out, your workspace's, in main the project folder's, which a run says; with a pull request of your own in main, name its branch."},
+                "author": {"type": "string", "description": "list: whose pull requests, as the forge names them."},
+                "since": {"type": "string", "description": "list: those merged from this day on (2026-12-14), read on the forge."},
+                "until": {"type": "string", "description": "list: those merged up to this day, included."},
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
                 "fresh": {"type": "boolean", "description": "list: read the forge now, for a pull request just opened; the last round's list otherwise. show: read the pull request again; one read in the last 30 s is given again otherwise (detail full and checks always read)."},
                 "title": {"type": "string", "description": "create, edit: the pull request's title. create needs the branch pushed first (git push -u origin <branch>)."},
@@ -548,7 +551,7 @@ const SERVED: [Definition; 42] = [
         title: "The project's settings",
         description: "This project's settings: settings reads each repository's forge and the \
             tracker, rules how agents are told to work, about what they are told of the user, \
-            machines the user's machines. set_settings is judged; the tracker, set_rules and \
+            machines the user's machines, done what was done between two days (from, to). set_settings is judged; the tracker, set_rules and \
             set_about are the user's to allow. set_rules replaces the project's text whole (text, \
             at most 8000 characters): send every rule, never one alone. set_about {name?, \
             pronouns?, notes?, all?}: each field whole, on this machine, or on all machines with \
@@ -561,7 +564,7 @@ const SERVED: [Definition; 42] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about", "machines"]},
+                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about", "machines", "done"]},
                 "repositories": {"type": "array", "items": {"type": "object", "properties": {
                     "path": {"type": "string"},
                     "forge": {"type": ["object", "null"], "description": "{kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, repository}."},
@@ -574,7 +577,12 @@ const SERVED: [Definition; 42] = [
                 "name": {"type": "string", "description": "set_about: what agents call the user, one line, at most 100 characters; empty clears it."},
                 "pronouns": {"type": "string", "description": "set_about: how to refer to the user, one line, at most 100 characters; empty clears it."},
                 "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."},
-                "all": {"type": "boolean", "description": "set_about: true to change the values of all machines, which the user's device signs when they allow it (refused on a machine with no hub); left out, this machine's own."}
+                "all": {"type": "boolean", "description": "set_about: true to change the values of all machines, which the user's device signs when they allow it (refused on a machine with no hub); left out, this machine's own."},
+                "from": {"type": "string", "description": "done: the first day, 2026-12-14; the last seven days when left out."},
+                "to": {"type": "string", "description": "done: the last day, included; today when left out."},
+                "by": {"type": "string", "description": "done: one person's alone: me (the user), a login, an e-mail or a name."},
+                "by_ticket": {"type": "boolean", "description": "done: the lines of one ticket together rather than those of one day."},
+                "fresh": {"type": "boolean", "description": "done: read the forge and the tracker again; what they said is kept 5 minutes otherwise, its age said."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1297,7 +1305,10 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     values of all machines instead, which the user's device signs when they allow it \
     (refused on a machine with no hub). machines lists the user's machines, whatever the \
     project: each one's name (what agent_launch and bot_create take as machine), its role (only a \
-    runner runs agents), whether it is online and the agent providers signed in there. A forge is \
+    runner runs agents), whether it is online and the agent providers signed in there. done says what was done \
+    between two days, the totals first, from the forge, the tracker, git and Flottille: pull \
+    requests merged, tickets closed or moved, time logged, commits with no pull request, sessions \
+    that reported, bots' tasks done, decisions noted, and what could not be read. A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
@@ -1358,19 +1369,26 @@ pub const BOT_LAUNCH: Definition = Definition {
     },
 };
 
-/// `project` as a bot has it: it has no project of its own, so the user's machines are all it can
-/// read of it (`actions::lists_machines`).
+/// `project` as a bot has it: it has no project of its own, so the user's machines and what was
+/// done in its scope are all it can read of it (`actions::lists_machines`, `actions::says_done`).
 const BOT_PROJECT: Definition = Definition {
     name: "project",
-    title: "The user's machines",
-    description: "The user's machines, whatever the project: each one's name, its role (only a \
-        runner runs agents), whether it is online and the agent providers signed in there.",
+    title: "The user's machines, what was done",
+    description: "machines: the user's: name, role (only a runner runs agents), online or not, \
+        agent providers. done: what was merged, closed, logged and decided in your scope, or in \
+        project, from a day to another (2026-12-14; else the last 7), by all or one (me: the user).",
     read_only: true,
     idempotent: true,
     destructive: false,
     schema: || {
         json!({"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["machines"]}
+            "action": {"type": "string", "enum": ["machines", "done"]},
+            "project": {"type": "string"},
+            "from": {"type": "string"},
+            "to": {"type": "string"},
+            "by": {"type": "string"},
+            "by_ticket": {"type": "boolean"},
+            "fresh": {"type": "boolean"}
         }, "required": ["action"], "additionalProperties": false})
     },
 };
@@ -1585,7 +1603,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 8] = [
+const BOT_ON_DEMAND: [(&str, &str); 9] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1623,10 +1641,16 @@ const BOT_ON_DEMAND: [(&str, &str); 8] = [
         "Writes to an agent of yours (kind child), to answer its question.",
     ),
     (
+        "agent_stop",
+        "Ends an agent of yours, or a session of your scope, which is your leave, once its \
+         report is acted on.",
+    ),
+    (
         "bot_create",
-        "Creates a bot of the user's: theirs, it does not report to you. Its scope and mode are \
-         at most yours, and yours when left out. look: {\"face\": {\"head\": \"dome\", \
-         \"colour\": \"teal\"}}. machine: one of project machines.",
+        "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
+         projects) and mode are at most yours, and yours when left out. machine: as project \
+         machines names it. {\"name\": \"Iris\", \"instructions\": \"Keeps the docs.\", \
+         \"look\": {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}}.",
     ),
 ];
 
