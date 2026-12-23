@@ -440,8 +440,12 @@ fn line(agent: &Agent, now: u64) -> String {
 /// leads answers it with `report` and `ask`, which wake it; any other in its turn, which the bot
 /// reads; another bot with `bot_send`.
 pub(crate) fn way_to_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
-    let led = crate::bot_sessions::bot_of(daemon, caller)
-        .and_then(|pilot| crate::bot_sessions::bot_named(daemon, &pilot))
+    // Named as this machine knows it: a bot of another machine by its stand-in here.
+    let led = caller
+        .launched_by
+        .as_deref()
+        .filter(|_| crate::bot_sessions::led_by_bot(daemon, caller))
+        .and_then(|pilot| crate::bot_sessions::bot_named(daemon, pilot))
         .is_some_and(|pilot| pilot.trim().eq_ignore_ascii_case(bot.trim()));
     match led {
         _ if crate::bots::is_bot(daemon, &caller.id) => "bot_send writes to it.".to_owned(),
