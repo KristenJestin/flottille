@@ -5931,8 +5931,8 @@ const PROOF: &str = "task-proof";
 
 /// The fields of an event of a file or a folder shown that another machine is told: where it is
 /// there and what it is.
-const SHOWN_FIELDS: [&str; 8] = [
-    "kind", "target", "shown", "title", "dev", "ino", "size", "program",
+const SHOWN_FIELDS: [&str; 9] = [
+    "kind", "target", "shown", "title", "dev", "ino", "size", "program", "masked",
 ];
 
 /// What `stand_in` showed here by its event `seq`, as its machine is answered it.
@@ -6044,12 +6044,14 @@ async fn file_here(daemon: &Arc<Daemon>, from: &PublicKey, call: &Call) -> Resul
 
 /// What the paths `named` of a message of the bot `agent` lead to in `project` of the machine
 /// `(key, name)`, where it read them, in their order: the data of the event that says each, or why
-/// it opens nothing.
+/// it opens nothing. With `masked`, that machine masks what it sends of them, and says so in the
+/// data (`masked`); one of before does neither.
 pub(crate) async fn paths_there(
     daemon: &Daemon,
     agent: &str,
     (key, name, project): &(String, String, String),
     named: &[&str],
+    masked: bool,
 ) -> Result<Vec<Result<Value, String>>, String> {
     let caller = daemon
         .read(|store| store.agent(agent))
@@ -6069,7 +6071,7 @@ pub(crate) async fn paths_there(
         ),
         ("", agent),
         PATHS,
-        &json!({"project": project, "paths": named}),
+        &json!({"project": project, "paths": named, "masked": masked}),
     );
     let answer = asked_there(daemon, &name, call)
         .await
@@ -6154,11 +6156,12 @@ async fn paths_here(
     }
     let (placed, _) = crate::bots::placed(daemon, grant, "fs_read", &read)
         .ok_or_else(|| "a path of a message is in a project".to_owned())?;
-    let daemon = daemon.clone();
-    let paths =
-        crate::timings::spawn_blocking(move || crate::show::paths_for(&daemon, &placed, &named))
-            .await
-            .map_err(|_| Refused::Now("the paths could not be read".to_owned()))?;
+    let (daemon, masked) = (daemon.clone(), args["masked"] == true);
+    let paths = crate::timings::spawn_blocking(move || {
+        crate::show::paths_for(&daemon, &placed, &named, masked)
+    })
+    .await
+    .map_err(|_| Refused::Now("the paths could not be read".to_owned()))?;
     Ok(json!({"paths": paths}))
 }
 

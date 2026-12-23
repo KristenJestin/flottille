@@ -76,6 +76,13 @@ async fn file(daemon: &Arc<Daemon>, grant: &Grant, given: &str) -> Result<Eviden
     let bytes = crate::show::whole(daemon, &grant.agent, &found, most)
         .await
         .map_err(refused)?;
+    if left_unmasked(&found, &bytes) {
+        return Err(format!(
+            "refused: {given}: {} does not mask the secrets of what it sends: update Flottille \
+             there, or give a link, a report or a run",
+            found["machine"].as_str().unwrap_or("its machine")
+        ));
+    }
     let bytes = {
         let (daemon, grant, found) = (daemon.clone(), grant.clone(), found.clone());
         crate::timings::spawn_blocking(move || masked(&daemon, &grant, &found, bytes))
@@ -94,9 +101,19 @@ async fn file(daemon: &Arc<Daemon>, grant: &Grant, given: &str) -> Result<Eviden
     })
 }
 
+/// Whether `bytes` are a text of a machine of before, which sent it without masking it: this one
+/// does not know the values of that one's files of secrets.
+fn left_unmasked(found: &Value, bytes: &[u8]) -> bool {
+    found["there"].is_object()
+        && !found["masked"].is_string()
+        && !crate::attached::is_pdf(bytes)
+        && std::str::from_utf8(bytes).is_ok()
+}
+
 /// The bytes of the file `found` as they are kept: a text masked as all that is stored is, anything
-/// else as it came. A PDF may be made of text alone, which masking would break.
-fn masked(daemon: &Daemon, grant: &Grant, found: &Value, bytes: Vec<u8>) -> Vec<u8> {
+/// else as it came. A PDF may be made of text alone, which masking would break. The machine that has
+/// the file does it before it sends it (`show::serve_file`), with the values of its own places.
+pub fn masked(daemon: &Daemon, grant: &Grant, found: &Value, bytes: Vec<u8>) -> Vec<u8> {
     if crate::attached::is_pdf(&bytes) {
         return bytes;
     }
@@ -248,5 +265,23 @@ pub fn forget(daemon: &Daemon, bot: &str, file: &ProofFile) {
         && attached::is_file_name(name)
     {
         let _ = std::fs::remove_file(daemon.paths.images(bot).join(name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_a_machine_of_before_sent_unmasked_is_not_kept() {
+        let there = json!({"key": "ab", "shown": 4});
+        let before = json!({"there": there});
+        assert!(left_unmasked(&before, b"DB_PASSWORD was used\n"));
+        // What is never masked is kept, whichever machine it is of.
+        assert!(!left_unmasked(&before, b"\x89PNG\xff\x00"));
+        assert!(!left_unmasked(&before, b"%PDF-1.7\n"));
+        let now = json!({"there": there, "masked": "site"});
+        assert!(!left_unmasked(&now, b"DB_PASSWORD was used\n"));
+        assert!(!left_unmasked(&json!({"target": "/w/a.log"}), b"here\n"));
     }
 }

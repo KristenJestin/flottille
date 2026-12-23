@@ -208,6 +208,66 @@ fn a_file_of_a_session_s_workspace_proves_a_task() {
 }
 
 #[test]
+fn a_file_of_a_workspace_of_a_project_out_of_its_scope_is_refused() {
+    let user = user();
+    project(&user, "kit");
+    let made = user
+        .call(
+            "workspace.create",
+            json!({"project": "kit", "name": "logo", "offline": true}),
+        )
+        .unwrap();
+    let folder = made["folder"].as_str().unwrap_or_else(|| panic!("{made}"));
+    let logo = PathBuf::from(folder).join("logo.svg");
+    std::fs::write(&logo, "<svg>drawn</svg>").unwrap();
+    let (bot, mcp, id) = bot(&user, "ask");
+
+    let answer = done(&mcp, id, logo.to_str().unwrap());
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("outside what this agent may show"),
+        "{}",
+        answer.text
+    );
+    assert!(task(&user, &bot)["proof"].is_null());
+}
+
+#[test]
+fn a_workspace_path_in_a_bot_s_message_opens() {
+    use base64::Engine as _;
+    let user = user();
+    let made = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "logo", "offline": true}),
+        )
+        .unwrap();
+    let folder = made["folder"].as_str().unwrap_or_else(|| panic!("{made}"));
+    let logo = PathBuf::from(folder).join("logo.svg");
+    std::fs::write(&logo, "<svg>drawn</svg>").unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": format!("Drawn: `{}`.", logo.display())}]}
+    ]}));
+    let (bot, _, _) = bot(&user, "ask");
+
+    let events = user.call("agent.show", json!({"agent": bot})).unwrap()["events"].clone();
+    let shown = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["name"] == "agent.path_shown")
+        .unwrap_or_else(|| panic!("no path said: {events}"));
+    let answer = user
+        .call("agent.file", json!({"agent": bot, "shown": shown["seq"]}))
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(answer["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes, b"<svg>drawn</svg>");
+}
+
+#[test]
 fn the_text_of_a_file_is_kept_masked_and_a_binary_as_it_is() {
     use base64::Engine as _;
     let user = user();
@@ -276,6 +336,8 @@ fn a_file_outside_its_scope_is_refused() {
         assert!(answer.error, "{}", answer.text);
         assert!(answer.text.starts_with("refused: "), "{}", answer.text);
         assert!(answer.text.contains(why), "{}", answer.text);
+        // The user has one machine: no other is spoken of.
+        assert!(!answer.text.contains("another machine"), "{}", answer.text);
     }
 
     let task = task(&user, &bot);

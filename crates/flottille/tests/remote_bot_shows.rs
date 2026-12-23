@@ -375,6 +375,130 @@ fn a_file_of_another_machine_proves_a_task_and_is_kept_here() {
 }
 
 #[test]
+fn a_proof_of_another_machine_is_masked_there_with_its_own_values() {
+    let (_hub, pc, server) = machines();
+    // Invented, plain, and in the server's file of secrets alone.
+    let secret = "invented-pass-42";
+    std::fs::write(
+        site(&server).join(".env"),
+        format!("DB_PASSWORD={secret}\n"),
+    )
+    .unwrap();
+    let log = site(&server).join("check.log");
+    std::fs::write(&log, format!("signed in with {secret}\nall is well\n")).unwrap();
+    // One sent in two chunks, the value cut by the end of the first.
+    let chunk = 512 * 1024;
+    let long = site(&server).join("long.log");
+    let mut text = "all is well\n".repeat(chunk / 12);
+    text.truncate(chunk - 9);
+    text.push(' ');
+    text.push_str(secret);
+    text.push_str("\nthe end\n");
+    std::fs::write(&long, &text).unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    passed(&mcp.call("fs_list", json!({"project": "site", "path": "."})));
+
+    let done = proved(&pc, &ada, &mcp, log.to_str().unwrap());
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    let short = String::from_utf8(file(&pc, &ada, &kept).unwrap()).unwrap();
+    assert!(short.starts_with("signed in with "), "{short}");
+    assert!(short.ends_with("\nall is well\n"), "{short}");
+    assert!(!short.contains(secret), "{short}");
+
+    let done = proved(&pc, &ada, &mcp, long.to_str().unwrap());
+    let shown = done["proof_file"]["shown"].clone();
+    let rest = pc
+        .user
+        .call(
+            "agent.file",
+            json!({"agent": ada, "shown": shown, "offset": chunk - 100}),
+        )
+        .unwrap();
+    use base64::Engine as _;
+    let rest = base64::engine::general_purpose::STANDARD
+        .decode(rest["data"].as_str().unwrap())
+        .unwrap();
+    let rest = String::from_utf8(rest).unwrap();
+    assert!(rest.ends_with("\nthe end\n"), "{rest}");
+    assert!(!rest.contains("invented"), "{rest}");
+    assert!(!rest.contains("pass-42"), "{rest}");
+}
+
+#[test]
+fn a_file_of_another_machine_not_read_yet_is_refused_with_what_to_do() {
+    let (_hub, pc, server) = machines();
+    let log = site(&server).join("check.log");
+    std::fs::write(&log, "all is well\n").unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let task = task_for(&mcp, "Check the site");
+    let given = |proof: &str| {
+        mcp.call(
+            "bot_task",
+            json!({"action": "update", "task": task, "state": "done", "proof": proof}),
+        )
+    };
+    let hint = "if it is on another machine, read it there first";
+
+    let unread = given(log.to_str().unwrap());
+    assert!(refused(&unread).contains(hint), "{}", unread.text);
+    // In Full, where any path may be looked at: it is not here.
+    pc.user
+        .call("bot.set", json!({"bot": ada, "mode": "full"}))
+        .unwrap();
+    let missing = given("/nowhere/check.log");
+    assert!(
+        refused(&missing).contains("it is not a file"),
+        "{}",
+        missing.text
+    );
+    assert!(refused(&missing).contains(hint), "{}", missing.text);
+    pc.user
+        .call("bot.set", json!({"bot": ada, "mode": "ask"}))
+        .unwrap();
+
+    // Done as it says, it proves the task; what is not there either is that machine's to say.
+    passed(&mcp.call("fs_read", json!({"project": "site", "path": "check.log"})));
+    passed(&given(log.to_str().unwrap()));
+    passed(&mcp.call("fs_list", json!({"project": "site", "path": "."})));
+    let again = task_for(&mcp, "Check it again");
+    let gone = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": again, "proof": site(&server).join("none.log")}),
+    );
+    assert!(refused(&gone).contains("it is not a file"), "{}", gone.text);
+    assert!(!refused(&gone).contains(hint), "{}", gone.text);
+}
+
+#[test]
+fn a_machine_that_answers_later_is_said_not_to_have_answered() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let task = task_for(&mcp, "Check the site");
+    let given = || {
+        mcp.call(
+            "bot_task",
+            json!({"action": "update", "task": task, "state": "done", "proof": "0123456789ab"}),
+        )
+    };
+    let answered = given();
+    assert!(
+        !refused(&answered).contains("did not answer"),
+        "{}",
+        answered.text
+    );
+
+    std::fs::write(server.user.path("stopping"), "").unwrap();
+    let later = given();
+
+    assert!(
+        refused(&later)
+            .contains("0123456789ab is no session nor run of your scope (server did not answer)"),
+        "{}",
+        later.text
+    );
+}
+
+#[test]
 fn a_report_and_a_run_of_another_machine_prove_a_task_as_those_of_this_one() {
     let (_hub, pc, server) = machines();
     script(
