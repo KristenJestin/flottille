@@ -23,10 +23,15 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-fn user() -> User {
+/// A user whose fake agent has its script, their daemon not started yet.
+fn scripted() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        // It answers the user with `tell`: no reminder wakes it again.
+        {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
+            {"say": "Reading the export."}, {"hold": "release"},
+            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"questions": [
                 {"question": "Merge now?", "options": [{"label": "Merge"}, {"label": "Wait"}]}
@@ -35,6 +40,11 @@ fn user() -> User {
         {"when": "Merge", "do": [{"say": "Merging."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
+fn user() -> User {
+    let user = scripted();
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -853,4 +863,88 @@ fn the_page_avatar_stands_from_the_name_as_the_prototype_s(cx: &mut TestAppConte
         8.,
         "a face's frame, 8 px away"
     );
+}
+
+/// The faces of the bot `id` on its row and on its page's header, and the one the bell and the
+/// switcher draw it with.
+fn faces(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> [Option<String>; 3] {
+    use flottille_window::bots::{face_expression, page_face_id, row_face_id};
+    let said = shell.read_with(cx, |shell, _| {
+        let bot = shell.snapshot().bot(id)?;
+        Some(format!("{:?}", face_expression(bot.expression.as_deref()?)))
+    });
+    [
+        label(cx, row_face_id(id)),
+        label(cx, page_face_id(id)),
+        said,
+    ]
+}
+
+/// Follows the bot `id`, its page open, until its faces are `word`, its row and its header the
+/// same on every frame; then the machines say news, and its page is left for the bot `other`'s and
+/// opened again: it still shows the face its row does.
+fn the_same_face(
+    shell: &Entity<Shell>,
+    (id, other): (&str, &str),
+    word: &str,
+    cx: &mut VisualTestContext,
+) {
+    use flottille_window::bots::page_face_id;
+    let all = [(); 3].map(|()| Some(word.to_owned()));
+    until(shell, cx, word, |cx| {
+        let faces = faces(shell, id, cx);
+        assert_eq!(
+            faces[0], faces[1],
+            "its row, its header, on its way to {word}"
+        );
+        faces == all
+    });
+    shell.read_with(cx, |shell, cx| {
+        let read = shell.machines().read(cx).machines().cloned().expect("read");
+        let news = flottille_window::machines::News::Read(Box::new(read));
+        shell.send_update(flottille_window::link::Update::Machines(Box::new(news)));
+    });
+    step(shell, cx);
+    assert_eq!(faces(shell, id, cx), all, "after news of the machines");
+    for open in [other, id] {
+        shell.update_in(cx, |shell, window, cx| shell.open_bot(open, window, cx));
+        until(shell, cx, "the page opened", |cx| {
+            present(cx, page_face_id(open))
+        });
+    }
+    assert_eq!(faces(shell, id, cx), all, "its page opened again");
+}
+
+#[gpui_kit::test]
+fn a_bot_s_header_and_its_row_show_the_same_face(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    use flottille_window::bots::page_face_id;
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(scripted()), scripted());
+    let face = |user: &User, name: &str| {
+        let look = json!({"face": {"head": "egg", "colour": "purple", "mouth": true}});
+        let made = user.call("bot.create", json!({"name": name, "look": look}));
+        made.unwrap()["bot"]["id"].as_str().unwrap().to_owned()
+    };
+    let (here, there) = (face(&pc.user, "Ada"), face(&server.user, "Grace"));
+    let (shell, cx) = window_signing(&pc, cx);
+    for id in [&here, &there] {
+        until(&shell, cx, "its row", |cx| present(cx, bot_row_id(id)));
+    }
+    until(&shell, cx, "the machines read", |cx| {
+        shell.read_with(cx, |s, cx| s.machines().read(cx).machines().is_some())
+    });
+
+    // One of this machine, then one of another: to work (a thought, then an act) and back to rest.
+    for (user, id, other) in [(&pc.user, &here, &there), (&server.user, &there, &here)] {
+        shell.update_in(cx, |shell, window, cx| shell.open_bot(id, window, cx));
+        until(&shell, cx, "its page", |cx| present(cx, page_face_id(id)));
+        the_same_face(&shell, (id, other), "Awake", cx);
+        user.call("bot.send", json!({"bot": id, "message": "ponder"}))
+            .unwrap();
+        the_same_face(&shell, (id, other), "Thinking", cx);
+        std::fs::write(user.path("fake").join("thought"), "").unwrap();
+        the_same_face(&shell, (id, other), "Busy", cx);
+        std::fs::write(user.path("fake").join("release"), "").unwrap();
+        the_same_face(&shell, (id, other), "Awake", cx);
+    }
 }

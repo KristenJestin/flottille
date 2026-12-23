@@ -1076,8 +1076,10 @@ impl SessionPage {
             .collect();
         self.queued
             .update(cx, |queued, cx| queued.set_pending(waiting, cx));
-        // A bot's face listens while what was sent waits to be read.
+        // A bot's face listens while what was sent waits to be read: busy, as in a turn, wherever it
+        // is drawn. Only the face moves, its state stays the one the daemon gives.
         if self.bot.is_some() {
+            crate::bots::say_listening(self.id(), self.bot_listening(cx), cx);
             cx.notify();
         }
     }
@@ -1205,6 +1207,11 @@ impl SessionPage {
             });
         }
         let at_once = head.is_some();
+        // Its page left, nothing says when what it sent is read: its face is its daemon's alone.
+        if at_once && self.bot.is_none() {
+            cx.on_release(|page, cx| crate::bots::say_listening(&page.opened.id, false, cx))
+                .detach();
+        }
         self.queued
             .update(cx, |queued, cx| queued.set_at_once(at_once, cx));
         self.bot = head;
@@ -4996,41 +5003,30 @@ impl Render for SessionPage {
             .map(|head| self.rail_toggle(&head.bot.id, rail_open, rail_shown, window, cx));
         // A bot's page says its name and its avatar, its rail's toggle, Settings and its ⋯:
         // nothing more.
-        let listening = self.bot.is_some() && self.bot_listening(cx);
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
-            Some(mut head) => {
-                // Its face reads the message with the expression of a turn, busy: only the face
-                // moves, its state stays the one the daemon gives.
-                if listening
-                    && crate::bots::face_of(&head.bot, head.waiting)
-                        == crate::face::Expression::Awake
-                {
-                    head.bot.expression = Some("busy".into());
-                }
-                div()
-                    .id("session-header")
-                    .flex_none()
-                    .py(space::SM)
-                    .pl(if narrow { space::MD } else { space::XL })
-                    .pr(space::MD)
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(crate::bots::header(
-                        self.shell.clone(),
-                        &head.bot,
-                        head.picture,
-                        head.waiting,
-                        head.home.as_ref(),
-                        Some(head.menu),
-                        rail_toggle,
-                        window,
-                        cx,
-                    ))
-                    .test_support()
-            }
+            Some(head) => div()
+                .id("session-header")
+                .flex_none()
+                .py(space::SM)
+                .pl(if narrow { space::MD } else { space::XL })
+                .pr(space::MD)
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(p.line)
+                .child(crate::bots::header(
+                    self.shell.clone(),
+                    &head.bot,
+                    head.picture,
+                    head.waiting,
+                    head.home.as_ref(),
+                    Some(head.menu),
+                    rail_toggle,
+                    window,
+                    cx,
+                ))
+                .test_support(),
             None => header,
         };
         let root = self.shown == self.opened.id;
