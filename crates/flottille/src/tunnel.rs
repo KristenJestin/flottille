@@ -848,13 +848,25 @@ struct Listener {
 /// What the run whose session `pid` leads, and that reports `url`, reaches. Reads `/proc`.
 fn reached(pid: u32, url: Option<&str>) -> Reached {
     let inodes = sockets_of(&crate::children::session_members(pid));
+    reach(url, &inodes, &every_listener())
+}
+
+/// The machine's listening TCP sockets.
+fn every_listener() -> Vec<Listener> {
     let mut all = Vec::new();
     for (table, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
         if let Ok(text) = std::fs::read_to_string(table) {
             all.extend(listeners(&text, v6));
         }
     }
-    reach(url, &inodes, &all)
+    all
+}
+
+/// Those of `pids` that listen on a TCP port, on whatever address.
+pub(crate) fn listening(pids: impl Iterator<Item = u32>) -> HashSet<u32> {
+    let inodes: HashSet<u64> = every_listener().iter().map(|one| one.inode).collect();
+    pids.filter(|pid| !sockets_of(&[*pid]).is_disjoint(&inodes))
+        .collect()
 }
 
 /// The ports of the run (the sockets `inodes`) among every `listeners` of the machine.

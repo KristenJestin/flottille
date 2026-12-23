@@ -290,6 +290,121 @@ fn in_full_the_bus_and_ssh_agent_a_run_gets_are_the_test_s_own() {
     }
 }
 
+fn alive(pid: i32) -> bool {
+    // A zombie is gone for this purpose: it runs nothing.
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        !stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .trim_start()
+            .starts_with('Z')
+    })
+}
+
+/// The processes a run left, ended with the test.
+struct Left(Vec<i32>);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        for pid in self.0.iter().filter(|pid| alive(**pid)) {
+            // SAFETY: kill has no memory precondition; the process is one the test had started.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// In Full, a stopped run ends the servers it started, and leaves what may be the user's by now.
+#[test]
+fn a_run_stopped_in_full_ends_its_server_and_no_application_terminal_or_helper_it_opened() {
+    let user = full_user();
+    let (id, mcp) = session(&user);
+    set_mode(&user, &id, "full");
+    let folder = user.path("work/app");
+    let server = common::fake_server();
+    // A library any program can load, under the name of the one a program with a window loads.
+    let library = std::fs::read_to_string("/proc/self/maps")
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.contains("/libgcc_s.so"))
+        .expect("the test loads no libgcc_s")
+        .to_owned();
+    let window = user.path("libwayland-client.so.0");
+    std::fs::copy(library, &window).unwrap();
+    // Each writes its pid, then its address once it listens.
+    let listens = |name: &str| {
+        format!(
+            "echo $$ > {name}.pid; exec {} --listen 0 > {name}.out",
+            server.display()
+        )
+    };
+    for (name, script) in [
+        ("server", listens("server")),
+        (
+            "editor",
+            format!(
+                "export LD_PRELOAD={}\n{}",
+                window.display(),
+                listens("editor")
+            ),
+        ),
+        // A server the user starts in the terminal the run opened, in a session of its own.
+        (
+            "terminal",
+            "exec python3 -c \"import pty; pty.spawn(['sh', 'shell.sh'])\"".into(),
+        ),
+        (
+            "shell",
+            "setsid -f sh typed_daemon.sh\nexec setsid -w sh typed.sh".into(),
+        ),
+        ("typed", listens("typed")),
+        // `redis-server --daemonize yes`, typed there; and a daemon a tool of the run's started.
+        ("typed_daemon", listens("typed_daemon")),
+        ("tool_daemon", listens("tool_daemon")),
+        ("helper", "echo $$ > helper.pid; exec sleep 300".into()),
+    ] {
+        std::fs::write(folder.join(format!("{name}.sh")), format!("{script}\n")).unwrap();
+    }
+    std::fs::write(
+        folder.join("dev.sh"),
+        "setsid -f sh tool_daemon.sh\nfor one in server editor terminal helper; do setsid sh $one.sh & done\nexec sleep 300\n",
+    )
+    .unwrap();
+
+    let ran = done(mcp.call("run", json!({"line": "sh dev.sh", "timeout": 1})));
+    let run = ran
+        .strip_prefix("run ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {ran}"));
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let names = [
+        "server",
+        "editor",
+        "typed",
+        "typed_daemon",
+        "tool_daemon",
+        "helper",
+    ];
+    eventually("what the run opened", || {
+        names
+            .iter()
+            .all(|name| read(&format!("{name}.pid")).ends_with('\n'))
+            && names[..5]
+                .iter()
+                .all(|name| read(&format!("{name}.out")).contains("listening on"))
+    });
+    let pids = names.map(|name| read(&format!("{name}.pid")).trim().parse::<i32>().unwrap());
+    let _left = Left(pids.to_vec());
+
+    done(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+
+    eventually("the server to be ended", || !alive(pids[0]));
+    for (name, pid) in names.iter().zip(pids).skip(1) {
+        assert!(alive(pid), "the {name} the run opened was ended");
+    }
+}
+
 #[test]
 fn a_run_in_auto_is_still_confined() {
     let socket = tempfile::Builder::new()
