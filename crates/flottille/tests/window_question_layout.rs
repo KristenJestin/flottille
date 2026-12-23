@@ -19,10 +19,11 @@ use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::seen;
+use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollWheelEvent,
-    TestAppContext, VisualTestContext, point, px, size,
+    AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta,
+    ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 
@@ -112,7 +113,14 @@ fn asked_by<'a>(message: &str, cx: &'a mut TestAppContext) -> Asked<'a> {
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(user.connector());
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    // Under the root the real window has, which moves the focus on Tab.
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        built = Some(shell.clone());
+        Root::new(shell, window, cx)
+    });
+    let shell = built.unwrap();
     cx.simulate_resize(size(px(1280.), px(1100.)));
     until(&shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
@@ -222,18 +230,9 @@ impl Asked<'_> {
         self.cx.run_until_parked();
     }
 
-    /// The Tab key, or Shift+Tab when `back`: the window's root is what moves the focus with it,
-    /// and there is none around the shell here.
+    /// The Tab key, or Shift+Tab when `back`.
     fn tab(&mut self, back: bool) {
-        let key = if back { "shift-tab" } else { "tab" };
-        self.cx.update(|window, cx| {
-            window.press(key, cx);
-            match back {
-                true => window.focus_prev(cx),
-                false => window.focus_next(cx),
-            }
-        });
-        rest(self.cx);
+        self.press(if back { "shift-tab" } else { "tab" });
     }
 
     fn press(&mut self, key: &str) {
@@ -966,4 +965,61 @@ fn the_choice_that_has_the_focus_is_whole_in_sight(cx: &mut TestAppContext) {
             whole(&mut t, stop);
         }
     }
+}
+
+/// A dialog open over the card holds the keys: Tab goes round its stops, and no key answers the
+/// question behind it.
+#[gpui_kit::test]
+fn space_behind_an_open_dialog_answers_nothing(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    // Every question answered: Answer is a stop too, one Space away from sending.
+    t.click("question-0-option-0");
+    rest(t.cx);
+    t.click("question-1-option-0");
+    rest(t.cx);
+    t.focus_card();
+    let answers = |t: &mut Asked| {
+        let card = t.shown();
+        card.read_with(t.cx, |card, cx| (card.answers(cx), card.is_sent(cx)))
+    };
+    let before = answers(&mut t);
+    assert!(!before.1);
+    t.cx.update(|window, cx| window.click(flottille_window::bots::new_bot_id(), cx));
+    rest(t.cx);
+    let within = |t: &mut Asked| {
+        let found = |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+            window.find("new-bot-dialog").focused()
+        };
+        t.cx.update(found) == Some(true)
+    };
+    assert!(within(&mut t), "the dialog has the focus");
+
+    // As many times as it has stops: back on the first.
+    let mut stops = Vec::new();
+    loop {
+        t.tab(false);
+        assert!(within(&mut t), "in the dialog after {} stops", stops.len());
+        let on = t.cx.update(|window, cx| window.focused(cx)).unwrap();
+        if stops.first() == Some(&on) {
+            break;
+        }
+        assert!(!stops.contains(&on) && stops.len() < 100, "round its stops");
+        stops.push(on);
+    }
+    assert!(stops.len() > 3, "its fields and its modes");
+    t.press("space");
+    t.tab(true);
+    assert!(within(&mut t), "Shift+Tab too");
+    // The focus put behind it by something else: still nothing is pressed there.
+    t.focus_card();
+    t.press("ctrl-enter");
+    assert!(within(&mut t));
+    assert_eq!(answers(&mut t), before, "nothing picked nor sent");
+
+    t.press("escape");
+    let card = t.shown();
+    assert!(
+        t.cx.update(|window, cx| card.read(cx).has_focus(window)),
+        "closed, the card has the focus back"
+    );
 }
