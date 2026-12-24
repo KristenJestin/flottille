@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -30,7 +31,9 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
@@ -44,12 +47,13 @@ private const val SHOW_QUOTED = "Show where it was written"
 /** What the page says when the message a quote was written in is gone: the window's words. */
 internal const val QUOTED_GONE = "That message is no longer in the conversation"
 
-/** The widest a chip's first words are drawn. */
+/** The widest a chip's first words are drawn, in the composer beside what is typed and in a message sent. */
 private val WORDS_MOST = 96.dp
+private val SENT_WORDS_MOST = 160.dp
 
 /** What a quote's chip says, in the composer and in a message sent: its number and the passage's first words. */
 @Composable
-internal fun QuoteFace(number: Int, passage: String) {
+internal fun QuoteFace(number: Int, passage: String, most: Dp = WORDS_MOST) {
     val palette = LocalPalette.current
     // The number changes as one before it goes: it fades from one to the other.
     Crossfade(targetState = number, animationSpec = Motion.spec(Motion.HOVER), label = "quote number") {
@@ -57,7 +61,7 @@ internal fun QuoteFace(number: Int, passage: String) {
     }
     BasicText(
         firstWords(passage),
-        Modifier.widthIn(max = WORDS_MOST),
+        Modifier.widthIn(max = most),
         style = Type.Label.copy(color = palette.faint),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -70,10 +74,11 @@ internal fun QuoteFace(number: Int, passage: String) {
  * to [onPassage], which shows where the passage was written.
  */
 @Composable
-internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null) {
+internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null) = BoxWithConstraints {
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
+    val most = constraints.maxWidth
     val text = buildAnnotatedString {
         parts.forEach { if (it.number == 0) append(it.words) else appendInlineContent("${it.number}", "Quote ${it.number}") }
     }
@@ -83,9 +88,11 @@ internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null) 
         val words = measurer.measure(firstWords(part.quote), Type.Label, maxLines = 1).size
         val room = with(density) {
             // A pixel more for each: a room is cut to whole pixels.
-            val width = number.width + minOf(words.width, WORDS_MOST.roundToPx()) + (Space.Sm * 2 + Space.Xs).roundToPx() + 2
-            val height = maxOf(number.height, words.height) + 6.dp.roundToPx() + 1
-            Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.TextCenter)
+            val width = number.width + minOf(words.width, SENT_WORDS_MOST.roundToPx()) + (Space.Sm * 2 + Space.Xs).roundToPx() + 2
+            val height = maxOf(number.height, words.height) + 4.dp.roundToPx() + 1
+            // A placeholder's sp are scaled as they are, where `toSp` bends the large ones of a large text.
+            val sp = this.density * fontScale
+            Placeholder((minOf(width, most) / sp).sp, (height / sp).sp, PlaceholderVerticalAlign.TextCenter)
         }
         "${part.number}" to InlineTextContent(room) { DisableSelection { SentQuote(part, onPassage) } }
     }
@@ -119,5 +126,5 @@ private fun SentQuote(part: Part, onPassage: ((Part) -> Unit)?) {
             .padding(horizontal = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Xs),
         verticalAlignment = Alignment.CenterVertically,
-    ) { QuoteFace(part.number, part.quote) }
+    ) { QuoteFace(part.number, part.quote, SENT_WORDS_MOST) }
 }

@@ -305,7 +305,7 @@ class PhoneViewTest {
                 child = false, ended = false, more = false,
                 entries = listOf(
                     org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo"))),
+                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo")), parts = emptyList()),
                 ),
                 children = emptyList(), runs = emptyList(), bot = true,
                 tasks = listOf(
