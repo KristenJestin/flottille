@@ -926,3 +926,31 @@ fn an_hour_already_tried_is_never_tomorrow_s() {
     eventually("it runs", || resumes(&user) == 5);
     eventually("it waits no more", || quota(&user, &id).is_null());
 }
+
+#[test]
+fn another_hour_said_after_the_reset_is_a_reset_to_come() {
+    let user = user_with(json!([{"when": GO_ON, "times": 4, "do": [
+        limit("You've hit your session limit · resets 6pm (Europe/Paris)")]}]));
+    let id = session(&user, "hello");
+    let first = reset_at(&user, &id);
+    past_the_reset(&user, &id);
+    eventually("the resume", || resumes(&user) == 1);
+    eventually("it is refused", || quota(&user, &id).is_object());
+
+    // One o'clock has passed, six has not.
+    assert_eq!(quota(&user, &id)["reset_at"], first + 5 * 60 * MINUTE);
+    advance(&user, 4 * 60 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(resumes(&user), 1, "nothing before six");
+
+    // Six has passed in its turn: it is the hour said again, even an hour later.
+    past_the_reset(&user, &id);
+    for (tries, minutes) in [(2, 21), (3, 41), (4, 61)] {
+        eventually("it goes on", || resumes(&user) == tries);
+        eventually("it is refused", || quota(&user, &id).is_object());
+        assert_eq!(quota(&user, &id)["reset_at"], Value::Null, "try {tries}");
+        advance(&user, minutes * MINUTE);
+    }
+    eventually("it runs", || resumes(&user) == 5);
+    eventually("it waits no more", || quota(&user, &id).is_null());
+}

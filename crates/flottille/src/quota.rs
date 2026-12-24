@@ -617,6 +617,11 @@ fn dated(text: &str) -> bool {
         .is_some_and(|(_, when)| when.split([' ', ',']).any(|word| month(word).is_some()))
 }
 
+/// Whether `at` is the hour of `past` on the next day, an hour off at most when the clocks change.
+fn a_day_after(at: u64, past: u64) -> bool {
+    (23 * HOUR_MS..=25 * HOUR_MS).contains(&at.saturating_sub(past))
+}
+
 /// The turn of `agent` was refused with `text`, said by the event `seq`, its reset `reset` when the
 /// words say it. It is its account's limit when they are a usage limit's, say a reset, or one of
 /// its windows is full: told once, and those that wait on it already follow its reset. Anything else
@@ -669,7 +674,7 @@ fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: 
         .and_then(|known| known.reset_at.filter(|at| *at <= now).or(known.passed_at));
     let said = match (said, past) {
         (Some(at), Some(past))
-            if at > now && reset.is_some() && !dated(text) && at.abs_diff(past) <= 25 * HOUR_MS =>
+            if at > now && reset.is_some() && !dated(text) && a_day_after(at, past) =>
         {
             Some(past)
         }
@@ -1291,6 +1296,19 @@ mod tests {
         assert_eq!(full_until(&json!([window(100, NOW)]), NOW), None);
         assert_eq!(full_until(&json!([window(99, soon)]), NOW), None);
         assert_eq!(full_until(&Value::Null, NOW), None);
+    }
+
+    #[test]
+    fn only_the_same_hour_of_the_next_day_is_the_one_that_passed() {
+        // One o'clock has passed: what "1pm" and "6pm" are at half past two.
+        let past = reset_at("1pm (Europe/Paris)", NOW).unwrap();
+        let later = past + 90 * MINUTE_MS;
+        let again = |when: &str| a_day_after(reset_at(when, later).unwrap(), past);
+        assert!(again("1pm (Europe/Paris)"));
+        assert!(!again("6pm (Europe/Paris)"));
+        assert!(!again("11am (Europe/Paris)"));
+        // The night the clocks go forward or back.
+        assert!(a_day_after(past + 23 * HOUR_MS, past) && a_day_after(past + 25 * HOUR_MS, past));
     }
 
     #[test]
