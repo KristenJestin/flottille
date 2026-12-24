@@ -259,6 +259,11 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             say(json, &sent, || match sent["waits"].as_str() {
                 // Its machine is off: the message waits here, sent once that machine is back.
                 Some(why) => format!("Kept here until its machine is back: {why}."),
+                None if sent["waits_for"] == "memory" => format!(
+                    "Sent to {}. {}: follow its answer with `flottille watch`.",
+                    sent["bot"]["name"].as_str().unwrap_or_default(),
+                    flottille_protocol::words::READ_ONCE_TIDIED
+                ),
                 None => format!(
                     "Sent to {}: follow its answer with `flottille watch`.",
                     sent["bot"]["name"].as_str().unwrap_or_default()
@@ -395,7 +400,7 @@ fn still_of(
     let state = bot["state"].as_str().unwrap_or_default();
     let expression = expression
         .or_else(|| bot["expression"].as_str())
-        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false, false, false));
+        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
     Ok(flottille_window::face::Still::named(
         text("head"),

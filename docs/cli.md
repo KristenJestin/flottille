@@ -159,6 +159,7 @@ missing an event, and never brings back a Flottille the user stopped:
 |---|---|
 | `bot.created`, `bot.updated` | Read `bot list` again: a bot was made, or its name, its look or another setting changed, or one of another machine was removed there. |
 | `bot.state` | The bot `bot` has this `state` and this `expression`, and its face changes (`flottille bot face`). |
+| `bot.reaction` | Something of the bot `bot` went well (`done`) or wrong (`error`): its face may play it once, over its expression. |
 | `bot.removed` | The bot `bot` is gone. |
 | `bot.hidden_changed` | The user hides these bots on this machine, `hidden`, and no other: each bot's `hidden` of the list. |
 | `remote.connected`, `remote.disconnected` | Read `bot list` again: another machine came or left, and its bots with it. |
@@ -1803,7 +1804,8 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 ### `flottille bot send <bot> <message>`
 
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
-its answer, which is its conversation.
+its answer, which is its conversation. When the bot reads it only once it has tidied its memory
+(`docs/bots.md`, "Its compaction"), the command says so.
 
 ### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
 
@@ -1828,8 +1830,9 @@ Removes the bot, its conversation and its settings.
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
 and their glints, and its mouth when its look has one, in the expression it shows now
-(`expression` of `bot show --json`) or the one `--expression` names (`asleep`, `thinking`, `busy`,
-`asking`, `offline`, `loading`, `done`, `error`, `blocked`, `awake`). It is the frame the window
+(`expression` of `bot show --json`) or the one `--expression` names (`awake`, `asleep`, `busy`,
+`waiting`, `unread`, `asking`, `error`, `blocked`, `loading`, `offline`, `done`; `thinking`, of
+before 0.7.4, is `busy`). It is the frame the window
 draws with reduced motion, by the window's own code, tuned for its size as the window's (one
 glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is

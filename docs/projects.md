@@ -951,7 +951,8 @@ has no workspace, so its templates fill only `{url}`, in `ready`'s `url` and `li
   them in its folder, as is the `ready` and `url` of a service an agent wrote and starts itself.
   One seen running outside Flottille is judged too: it is started if it no longer answers. A
   service the user wrote is not judged again: the user decided what it runs. The request of a
-  held call says the services it starts first, their lines and folders. The call then starts
+  held call says the services it starts first, their lines and folders, and one of them edited
+  before the Allow makes the request ask again (`docs/tools.md`, "What a call names"). The call then starts
   only the services it was judged on: one that Flottille ran when it was judged and that has
   stopped since refuses it (`the service S stopped since the call was judged: call again`).
   What the user starts ("Run a task here", Run again, `service start`, a setup step of a

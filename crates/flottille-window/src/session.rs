@@ -44,12 +44,12 @@ use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::base::{ElementExt as _, TextSelection, TextSelectionScopeId};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FollowMode, ImageCacheError, ImageSource, InteractiveElement,
-    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SharedUri, Stateful, StatefulInteractiveElement, Styled,
-    StyledImage as _, Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window,
-    canvas, div, list, px, radians,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FollowMode, ImageCacheError, ImageSource,
+    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, SharedUri, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Transformation, WeakEntity, Window, canvas, div, list, point, px, radians,
 };
 
 use crate::actions::{
@@ -57,6 +57,7 @@ use crate::actions::{
 };
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::browsers::{BrowserCard, BrowserList};
+use crate::clock;
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
@@ -95,7 +96,9 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
-use flottille_protocol::words::{forwarded, judged, sentences, source as source_line};
+use flottille_protocol::words::{
+    READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
+};
 use gpui_design_system::drawer::Closed;
 
 /// Width of the session page's right rail.
@@ -747,10 +750,10 @@ pub struct SessionPage {
     quoted_wanted: Option<QuoteSource>,
     /// The message sought is no quote's: not finding it says nothing.
     quietly_sought: bool,
-    /// Where a selection in the conversation ended, and what it selected in which row (its
+    /// Where in the conversation's text a selection ended, and what it selected in which row (its
     /// event): Quote stands there until it is used or the selection goes. The passage is kept
     /// here, as a press on Quote clears the selection before its click arrives.
-    quote_at: Option<gpui_kit::Point<Pixels>>,
+    quote_at: Option<QuoteAt>,
     quote_passage: Option<(u64, String)>,
     /// A press begun while Quote stood is still down: the press cleared the selection, but Quote
     /// stays until the press is released, so that a click on it held longer than its fade still
@@ -938,7 +941,6 @@ impl SessionPage {
         let says = crate::ask_dock::Says {
             conversation: conversation.clone(),
             starting: None,
-            quote_at: None,
             behind: None,
             unread: None,
             checks: None,
@@ -1042,9 +1044,10 @@ impl SessionPage {
         page
     }
 
-    /// Shows the messages being sent where they are to be: in the conversation, or under it
-    /// with the waiting ones when a turn ran as they were sent. One the daemon put in the queue
-    /// is the waiting one now, in its place.
+    /// Shows the messages being sent where they are to be, each in the place it was sent to until
+    /// the agent reads it (#2439): in the conversation, or under it with the waiting ones
+    /// (`Pending::queued`). One under it that the daemon put in the queue is the waiting one now;
+    /// one in the conversation stays there, whatever holds it.
     fn sync_pending(&mut self, cx: &mut Context<Self>) {
         let queued: Vec<String> = self
             .queued
@@ -1053,26 +1056,25 @@ impl SessionPage {
             .iter()
             .map(|m| m.delivery.clone())
             .collect();
-        let waiting: Vec<(u64, String, bool)> = self
+        let under: Vec<(u64, String)> = self
             .reply
             .read(cx)
             .pending()
             .iter()
-            .filter(|p| p.refused.is_none())
+            .filter(|p| p.queued && p.refused.is_none())
             .filter_map(|p| {
                 let delivery = &p.accepted.as_ref()?.delivery;
-                queued
-                    .contains(delivery)
-                    .then(|| (p.key, delivery.clone(), p.queued))
+                queued.contains(delivery).then(|| (p.key, delivery.clone()))
             })
             .collect();
-        for (key, delivery, here) in waiting {
-            if here {
-                self.queued
-                    .update(cx, |queued, cx| queued.alias(delivery, key, cx));
-            }
+        for (key, delivery) in under {
+            self.queued
+                .update(cx, |queued, cx| queued.alias(delivery, key, cx));
             self.reply.update(cx, |reply, cx| reply.resolve(key, cx));
         }
+        let hidden = self.drawn_as_sent(&queued, cx);
+        self.queued
+            .update(cx, |queued, cx| queued.set_drawn_as_sent(hidden, cx));
         // What was sent is recorded after the last event the root's conversation shows now.
         if self.shown == self.opened.id {
             let last = self.conversation.read(cx).model.last_seq();
@@ -1091,12 +1093,58 @@ impl SessionPage {
             .collect();
         self.queued
             .update(cx, |queued, cx| queued.set_pending(waiting, cx));
+        self.say_what_waits(cx);
         // A bot's face listens while what was sent waits to be read: busy, as in a turn, wherever it
         // is drawn. Only the face moves, its state stays the one the daemon gives.
         if self.bot.is_some() {
             crate::bots::say_listening(self.id(), self.bot_listening(cx), cx);
             cx.notify();
         }
+    }
+
+    /// Which of the messages the daemon lists as waiting (`queued`) are drawn already as the ones
+    /// sent from here: those of the conversation, and those under it the daemon has not answered yet.
+    fn drawn_as_sent(&self, queued: &[String], cx: &App) -> HashSet<String> {
+        let root = self.shown == self.opened.id;
+        self.reply
+            .read(cx)
+            .pending()
+            .iter()
+            // Another agent's conversation is shown: what waits for the root is said under it.
+            .filter(|p| p.refused.is_none() && (root || p.queued))
+            .flat_map(|p| {
+                let accepted = p.accepted.as_ref().map(|a| a.delivery.clone());
+                accepted.into_iter().chain([p.delivery.clone()])
+            })
+            .filter(|delivery| queued.contains(delivery))
+            .collect()
+    }
+
+    /// What the root's events say of what waits: what it was given leaves the list over the composer
+    /// as the conversation draws it, what a turn that failed gave back is there again.
+    fn note_read(&mut self, event: &flottille_protocol::Event, cx: &mut Context<Self>) {
+        let read = match event.name.as_str() {
+            "agent.prompted" => true,
+            "delivery.given_back" => false,
+            _ => return,
+        };
+        let ids: Vec<String> = event.data["deliveries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        self.queued.update(cx, |queued, cx| match read {
+            true => queued.read(ids, cx),
+            false => queued.given_back(&ids, cx),
+        });
+        self.say_what_waits(cx);
+    }
+
+    /// Tells the composer whether something waits over it: what is sent next goes after it.
+    fn say_what_waits(&self, cx: &mut Context<Self>) {
+        let waits = self.queued.read(cx).holds_any();
+        self.reply.update(cx, |reply, _| reply.waits = waits);
     }
 
     /// What the root's events say of its prompt cache: expired, the composer offers to compact
@@ -1266,6 +1314,7 @@ impl SessionPage {
             .iter()
             .any(|p| p.refused.is_none())
             || !self.queued.read(cx).messages().is_empty()
+            || self.queued.read(cx).holds_any()
     }
 
     /// Shows the bot's work or folds it away, at once, before the daemon keeps the choice.
@@ -2271,9 +2320,16 @@ impl SessionPage {
     /// A press of the mouse in the conversation ended at `at`: Quote stands there when it ended
     /// a selection, and goes when it did not.
     fn selection_ended(&mut self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
-        self.quote_passage = self.conversation.read(cx).selected_passage(cx);
-        let quote_at = self.quote_passage.is_some().then_some(at);
+        let conversation = self.conversation.read(cx);
+        self.quote_passage = conversation.selected_passage(cx);
+        let quote_at = match self.quote_passage {
+            Some(_) => conversation.quote_at(at, cx),
+            None => None,
+        };
         if self.quote_at != quote_at {
+            if let Some(quote) = &quote_at {
+                conversation.keep_drawn(quote, cx);
+            }
             self.quote_at = quote_at;
             cx.notify();
         }
@@ -2303,11 +2359,6 @@ impl SessionPage {
         cx: &mut Context<Self>,
     ) {
         self.selection_ended(event.position, cx);
-    }
-
-    /// Whether Quote stands by a selection, and where.
-    pub fn quote_offered(&self) -> Option<gpui_kit::Point<Pixels>> {
-        self.quote_at
     }
 
     /// Quotes what is selected in the conversation into the session's composer (Quote, or
@@ -3130,12 +3181,12 @@ impl SessionPage {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         if self.opened.project == project && self.opened.place.as_deref() == Some(name) {
             self.rail
-                .update(cx, |rail, cx| rail.removal_answered(refused, warned, cx));
+                .update(cx, |rail, cx| rail.removal_answered(refused, done, cx));
         }
     }
 
@@ -3236,6 +3287,11 @@ impl SessionPage {
                 for event in &events {
                     self.note_decision(event);
                 }
+                if self.shown == self.opened.id {
+                    for event in &events {
+                        self.note_read(event, cx);
+                    }
+                }
                 // What the root's cache last said, in the latest events.
                 for event in &events {
                     self.cache_news(event, cx);
@@ -3287,6 +3343,7 @@ impl SessionPage {
                 self.note_decision(&event);
                 if self.shown == self.opened.id {
                     self.sending_left(&event, cx);
+                    self.note_read(&event, cx);
                 }
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
@@ -4058,6 +4115,13 @@ impl SessionPage {
             .any(|a| a.parent.as_deref() == Some(&self.shown))
     }
 
+    /// Whether a message written to the bot now waits for it to have tidied its memory.
+    fn holds_for_memory(&self) -> bool {
+        self.tree
+            .iter()
+            .any(|agent| agent.parent.is_none() && agent.tidying == Some(true))
+    }
+
     /// What the root does, for the line above the composer: read from its conversation, which is
     /// the shown one only while the root is shown.
     fn note_activity(&self, cx: &mut Context<Self>) {
@@ -4207,6 +4271,11 @@ impl SessionPage {
             let images = root.images;
             let queued = root.queued.clone();
             self.queued.update(cx, |list, cx| list.set(queued, cx));
+            let tidying = root.tidying;
+            self.queued
+                .update(cx, |list, cx| list.set_tidying(tidying == Some(true), cx));
+            self.conversation
+                .update(cx, |view, cx| view.set_tidying(tidying == Some(true), cx));
             let compacting = root.compacting;
             self.queued
                 .update(cx, |list, cx| list.set_compacting(compacting, cx));
@@ -4224,6 +4293,7 @@ impl SessionPage {
                 reply.set_quota(quota, cx);
                 reply.set_images(images);
                 reply.set_stayed(stayed, cx);
+                reply.set_tidying(tidying.is_some(), cx);
                 reply.set_running(running, cx)
             });
         }
@@ -4410,7 +4480,6 @@ impl SessionPage {
         crate::ask_dock::Says {
             conversation: self.conversation.clone(),
             starting: self.starting.clone(),
-            quote_at: self.quote_at,
             behind: self.behind.clone(),
             unread: self.unread_line(),
             checks: crate::extensions::review::waiting_for(&self.tree, &self.shown)
@@ -4419,15 +4488,14 @@ impl SessionPage {
         }
     }
 
-    /// `conversation` with what the page draws over it: a session that starts, and Quote where a
-    /// selection ends (#1933).
+    /// `conversation` with what the page draws over it, a session that starts, and what follows
+    /// the selections in it: Quote stands by where one ends (#1933).
     pub(crate) fn over_conversation(
         page: WeakEntity<Self>,
         conversation: Div,
         starting: Option<Entity<SessionStarting>>,
-        quote_at: Option<gpui_kit::Point<Pixels>>,
     ) -> Div {
-        let (begun, released, quote) = (page.clone(), page.clone(), page.clone());
+        let (begun, released) = (page.clone(), page.clone());
         conversation
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 begun
@@ -4441,16 +4509,6 @@ impl SessionPage {
             })
             .child(quote_hold(page))
             .children(starting)
-            .child(
-                gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
-                    .leading(Icon::Quote)
-                    .at(quote_at)
-                    .on_click(move |_, window, cx| {
-                        quote
-                            .update(cx, |page, cx| page.quote_offer(window, cx))
-                            .ok();
-                    }),
-            )
     }
 
     /// The dock of the asks that wait.
@@ -4559,6 +4617,7 @@ impl SessionPage {
                 when: waiting.when.clone(),
                 questions: waiting.questions.clone(),
                 answers: waiting.answers.clone()?,
+                at_once: self.bot.is_some() && asks.asker == self.opened.id,
             })
         });
         Some(given.collect())
@@ -4922,6 +4981,7 @@ impl Render for SessionPage {
         if self.quote_at.is_some() && !self.quote_held && !TextSelection::has_selection(window, cx)
         {
             self.quote_at = None;
+            self.conversation.update(cx, |_, cx| cx.notify());
         }
         if !self.memory_started {
             self.memory_started = true;
@@ -4947,6 +5007,7 @@ impl Render for SessionPage {
             let dock = self.ask_dock.downgrade();
             self.queued
                 .update(cx, |queued, cx| queued.set_answers(given, dock, cx));
+            self.say_what_waits(cx);
         }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
@@ -6174,6 +6235,14 @@ impl ConversationView {
         self.item_of(self.segments.len())
     }
 
+    /// Whether the messages being sent wait for the bot to have tidied its memory. One recorded
+    /// keeps what it said while its line folds away.
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        for shown in &self.pending {
+            shown.row.update(cx, |row, cx| row.set_tidying(tidying, cx));
+        }
+    }
+
     /// Follows the messages being sent: the ones drawn in the conversation (not `queued`) enter
     /// at the end, fold away when gone, say a refusal on their own. One whose record is here
     /// already is that record: in its place when the record was held for it.
@@ -6763,6 +6832,130 @@ impl ConversationView {
         })
     }
 
+    /// The list's item that holds the piece `piece` of row `at`; none while it is folded away.
+    fn item_of_piece(&self, at: usize, piece: usize) -> Option<usize> {
+        match &self.segments[*self.segment_of.get(at)?] {
+            Segment::Group(group) => {
+                let shown = group.items.iter().any(|shown| shown.at == at);
+                shown.then(|| self.item(at))
+            }
+            Segment::Row(_) => Some(self.item(at) + piece.min(self.more[at])),
+        }
+    }
+
+    /// The place of the text selected that is the nearest to `at`, a point of the window: where
+    /// Quote stands by it.
+    fn quote_at(&self, at: gpui_kit::Point<Pixels>, cx: &App) -> Option<QuoteAt> {
+        let row =
+            (self.rows.iter()).position(|row| !row.read(cx).selected_text(cx).trim().is_empty())?;
+        let pieces = self.rows[row].read(cx).markdown.iter().enumerate();
+        let (_, piece, item, text) = pieces
+            .filter_map(|(piece, markdown)| {
+                let state = markdown.read(cx).state.read(cx);
+                if state.selected_text().trim().is_empty() {
+                    return None;
+                }
+                let item = self.list.bounds_for_item(self.item_of_piece(row, piece)?)?;
+                let away = (item.top() - at.y).max(at.y - item.bottom()).max(px(0.));
+                Some((away, piece, item, state.bounds()))
+            })
+            .min_by_key(|(away, ..)| *away)?;
+        let y = at.y.clamp(item.top(), item.bottom());
+        let head = text.top() - item.top();
+        Some(QuoteAt {
+            row: self.rows[row].downgrade(),
+            piece,
+            head,
+            at: point(at.x - text.left(), y - item.top() - head),
+            text: text.size,
+            under: y - quote_height() < self.list.viewport_bounds().top(),
+        })
+    }
+
+    /// The row Quote stands in now, and the list's item that holds its text.
+    fn place_of(&self, quote: &QuoteAt) -> Option<(usize, usize)> {
+        let row = (self.rows.iter()).position(|row| row.entity_id() == quote.row.entity_id())?;
+        Some((row, self.item_of_piece(row, quote.piece)?))
+    }
+
+    /// Has the list go on drawing the text Quote stands by once it is scrolled out of sight: a
+    /// text no longer drawn loses its selection. The list does it for the item that holds the
+    /// focus, which a press on a text gives it.
+    fn keep_drawn(&self, quote: &QuoteAt, cx: &App) {
+        let Some((row, item)) = self.place_of(quote) else {
+            return;
+        };
+        let Some(piece) = self.rows[row].read(cx).markdown.get(quote.piece) else {
+            return;
+        };
+        let focus = piece.read(cx).state.read(cx).focus_handle().clone();
+        let top = self.list.logical_scroll_top();
+        self.list.splice_focusable(item..item + 1, [Some(focus)]);
+        // An item replaced at the top of the list is shown from its start.
+        if top.item_ix == item && !self.list.is_following_tail() {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// The point of the window Quote stands over now, inside the list: none while its passage is
+    /// out of the list's sight. Read once the list is laid out.
+    fn quote_stands(&self, quote: &QuoteAt, cx: &App) -> Option<gpui_kit::Point<Pixels>> {
+        let (row, item) = self.place_of(quote)?;
+        let item = self.list.bounds_for_item(item)?;
+        let piece = self.rows[row].read(cx).markdown.get(quote.piece)?;
+        // Only its sides and its size: a row the list scrolls as it was painted keeps the height
+        // it was painted at.
+        let text = piece.read(cx).state.read(cx).bounds();
+        let mut at = quote.at;
+        // The text is wrapped anew in another width, and nothing says where its passage went:
+        // it is about as far along.
+        if (text.size.width - quote.text.width).abs() > px(0.5) {
+            at.x *= text.size.width / quote.text.width.max(px(1.));
+            at.y *= text.size.height / quote.text.height.max(px(1.));
+        }
+        let (x, y) = (text.left() + at.x, item.top() + quote.head + at.y);
+        let view = self.list.viewport_bounds();
+        if y > item.bottom() || y < view.top() || y > view.bottom() {
+            return None;
+        }
+        let height = quote_height();
+        let bottom = match quote.under {
+            true => y + QUOTE_UNDER + height,
+            false => y,
+        };
+        // Never over the header nor the composer.
+        let bottom = bottom.min(view.bottom()).max(view.top() + height);
+        Some(point(x, bottom))
+    }
+
+    /// Quote, by the passage it is offered for. It is placed once the list is laid out, so that it
+    /// moves in the very frame its passage does.
+    fn quote(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (view, page) = (cx.entity(), self.page.clone());
+        canvas(
+            move |_, window, cx| {
+                let offered = page
+                    .upgrade()
+                    .and_then(|page| page.read(cx).quote_at.clone());
+                let at = offered.and_then(|quote| view.read(cx).quote_stands(&quote, cx));
+                let mut quote = gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
+                    .leading(Icon::Quote)
+                    .at(at)
+                    .on_click(move |_, window, cx| {
+                        page.update(cx, |page, cx| page.quote_offer(window, cx))
+                            .ok();
+                    })
+                    .into_any_element();
+                let room = window.viewport_size().map(AvailableSpace::Definite);
+                quote.prepaint_as_root(point(px(0.), px(0.)), room, window, cx);
+                quote
+            },
+            |_, mut quote, window, cx| quote.paint(window, cx),
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// Where the list is drawn, in the window: what is inside it is in sight.
     pub fn viewport(&self) -> Bounds<Pixels> {
         self.list.viewport_bounds()
@@ -7232,6 +7425,9 @@ impl ConversationView {
             // Earlier pages read: the rows shown before stay where they were, below them.
             false => {
                 self.list.reset(items);
+                if let Some(quote) = &page.quote_at {
+                    self.keep_drawn(quote, cx);
+                }
                 match anchor {
                     Some(anchor) => self.restore(&anchor),
                     None if at_end => self.list.scroll_to_end(),
@@ -8386,6 +8582,7 @@ impl Render for ConversationView {
                 .size_full(),
             )
             .children(measure)
+            .child(self.quote(cx))
             .child(self.to_end.clone())
             .child(self.loading.clone())
             .test_support();
@@ -8697,6 +8894,8 @@ struct Sent {
     sending: Motion,
     /// Its machine is off: why, which the line says in place of `Sending…`.
     waits: Option<String>,
+    /// The bot tidies its memory and reads it right after, which the line says then.
+    tidying: bool,
     sending_height: Rc<Cell<Pixels>>,
     /// 1 while refused: its reason, Retry and Edit.
     failed: Motion,
@@ -8814,6 +9013,7 @@ impl Row {
                 ink: Motion::settled(0.0),
                 sending: Motion::settled(if pending.refused.is_some() { 0.0 } else { 1.0 }),
                 waits: pending.accepted.as_ref().and_then(|a| a.waits.clone()),
+                tidying: page.holds_for_memory(),
                 sending_height: Rc::default(),
                 failed: Motion::settled(if pending.refused.is_some() { 1.0 } else { 0.0 }),
                 failed_height: Rc::default(),
@@ -8843,6 +9043,16 @@ impl Row {
             && sent.waits != waits
         {
             sent.waits = waits;
+            cx.notify();
+        }
+    }
+
+    /// The bot tidies its memory, and reads the message being sent right after; or no longer.
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        if let Some(sent) = self.sent.as_mut()
+            && sent.tidying != tidying
+        {
+            sent.tidying = tidying;
             cx.notify();
         }
     }
@@ -8916,11 +9126,11 @@ impl Row {
             }
         };
         // Its machine off, it waits on this one: the line says it, as a waiting message does.
-        let said = SharedString::from(
-            sent.waits
-                .as_deref()
-                .map_or_else(|| SENDING.to_owned(), crate::queued::waits_for_machine),
-        );
+        let said = SharedString::from(match sent.waits.as_deref() {
+            Some(why) => crate::queued::waits_for_machine(why),
+            None if sent.tidying => READ_ONCE_TIDIED.to_owned(),
+            None => SENDING.to_owned(),
+        });
         let sending = div().pt(space::XS).flex().justify_end().child(changing(
             pending_part(key, "sending-said"),
             said,
@@ -9360,7 +9570,7 @@ impl Row {
                                 cx,
                             )
                         });
-                        let timer = cx.new(|cx| ThinkingTimer::new(since, until, cx));
+                        let timer = cx.new(|_| ThinkingTimer::new(since, until));
                         self.thinking = Some((label, timer));
                     }
                     Some((label, timer)) if until.is_some() => {
@@ -9382,7 +9592,7 @@ impl Row {
                 match &self.thinking {
                     None => {
                         let label = cx.new(|cx| PulsingLabel::new(said, until.is_none(), cx));
-                        let timer = cx.new(|cx| ThinkingTimer::new(since, until, cx));
+                        let timer = cx.new(|_| ThinkingTimer::new(since, until));
                         self.thinking = Some((label, timer));
                     }
                     Some((label, timer)) if until.is_some() => {
@@ -9699,6 +9909,32 @@ fn quote_hold(page: WeakEntity<SessionPage>) -> impl IntoElement {
     .size_0()
 }
 
+/// Where Quote stands: a place in the text of the conversation, not in the window, so that it goes
+/// wherever the conversation takes that text (#2440).
+#[derive(Clone, PartialEq)]
+struct QuoteAt {
+    row: WeakEntity<Row>,
+    /// Which piece of the row's Markdown.
+    piece: usize,
+    /// How far under the top of its item in the list the piece's text starts.
+    head: Pixels,
+    /// From the corner of the piece's text, and how large that text was.
+    at: gpui_kit::Point<Pixels>,
+    text: gpui_kit::Size<Pixels>,
+    /// It stands under the passage: there was no room over it when it was selected.
+    under: bool,
+}
+
+/// How far under the end of a selection Quote stands when it has no room over it: its line, which
+/// the next click of a sequence is still for.
+const QUOTE_UNDER: Pixels = px(14.);
+
+/// How tall Quote is: the kit's floating button, its frame and the gap under it.
+fn quote_height() -> Pixels {
+    let look = gpui_design_system::look();
+    look.sizes.button + (space::XS + look.border) * 2. + space::XS
+}
+
 /// The button that stands by a selection in the conversation: `quote-selection`, its button
 /// `quote-selection-button`.
 pub const QUOTE_ID: &str = "quote-selection";
@@ -9771,7 +10007,7 @@ fn markdown_view(
 ) -> impl IntoElement {
     text_region(id)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            TextSelection::activate_scope(scope, window, cx)
+            crate::text_scope::press(scope, window, cx)
         })
         .flex()
         .flex_col()
@@ -9880,9 +10116,9 @@ impl Render for MarkdownPiece {
                 ..Default::default()
             });
         }
-        div()
+        let text = div()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                TextSelection::activate_scope(scope, window, cx)
+                crate::text_scope::press(scope, window, cx)
             })
             .child({
                 let mut view = TextView::new(&self.state)
@@ -9924,8 +10160,12 @@ impl Render for MarkdownPiece {
                     }
                     None => view,
                 }
-            })
-            .text_selection_scope(scope)
+            });
+        // In its scope only while a text of another message is being selected (`text_scope.rs`).
+        match crate::text_scope::scoped(scope, cx) {
+            true => text.text_selection_scope(scope).into_any_element(),
+            false => text.into_any_element(),
+        }
     }
 }
 
@@ -12204,7 +12444,6 @@ pub use flottille_protocol::words::{BASE_SAYS, EXCEPTION_SAYS, LEAVE_SAYS};
 pub struct ThinkingTimer {
     since: u64,
     until: Option<u64>,
-    _ticker: Option<Task<()>>,
 }
 
 /// A thought shorter than this has no measure worth showing (`0.0s`): it says no time.
@@ -12215,37 +12454,18 @@ fn timed(since: u64, until: Option<u64>) -> bool {
     until.is_none_or(|until| until.saturating_sub(since) >= SHORTEST_THOUGHT)
 }
 
-/// How often a running thought's time is drawn again.
-const TICK: Duration = Duration::from_millis(100);
-
 impl ThinkingTimer {
-    fn new(since: u64, until: Option<u64>, cx: &mut Context<Self>) -> Self {
-        let mut timer = Self {
-            since,
-            until: None,
-            _ticker: None,
-        };
-        timer.end(until, cx);
-        timer
+    fn new(since: u64, until: Option<u64>) -> Self {
+        Self { since, until }
     }
 
     fn end(&mut self, until: Option<u64>, cx: &mut Context<Self>) {
         self.until = until;
-        self._ticker = until.is_none().then(|| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TICK).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-        });
         cx.notify();
     }
 
     pub fn is_ticking(&self) -> bool {
-        self._ticker.is_some()
+        self.until.is_none()
     }
 
     /// The time the thought took, or has taken so far.
@@ -12256,7 +12476,19 @@ impl ThinkingTimer {
 }
 
 impl Render for ThinkingTimer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_ticking() {
+            // Ten times a second, on the window's clock.
+            let now = cx.background_executor().now();
+            clock::draw_at(
+                cx.weak_entity(),
+                cx.entity_id(),
+                now,
+                clock::EVERY_THIRD,
+                window,
+                cx,
+            );
+        }
         div().mono(12.).child(SharedString::from(self.time()))
     }
 }
@@ -12985,6 +13217,12 @@ impl SessionRail {
         cx.notify();
     }
 
+    /// Where the workspace's files stay, when its removal waits for a disk that is not mounted.
+    fn left(&self) -> Option<&str> {
+        let place = self.place.as_ref().filter(|place| place.waits_for_disk)?;
+        place.folder.as_deref()
+    }
+
     /// The workspace's teardown steps, as its facts last said.
     fn teardown(&self) -> &[crate::teardown::TeardownBox] {
         self.place
@@ -13026,14 +13264,14 @@ impl SessionRail {
     fn removal_answered(
         &mut self,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         if !std::mem::take(&mut self.removing) {
             return;
         }
         let name = self.workspace.clone().unwrap_or_default();
-        toast(removal_toast(&name, refused, warned), cx);
+        toast(removal_toast(&name, refused, done), cx);
         self.removed = refused.is_none();
         cx.notify();
     }
@@ -15663,16 +15901,15 @@ impl Render for SessionRail {
             .test_support();
         // Removed, the whole section folds away; the page and the rest of the rail stay.
         let workspace = presence("rail-workspace-block", !self.removed, workspace);
-        let confirm =
-            self.workspace.clone().map(|name| {
-                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-                crate::dialogs::confirm(
+        let confirm = self.workspace.clone().map(|name| {
+            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+            crate::dialogs::confirm(
                 "rail-workspace-removal",
-                format!("Remove the workspace {name}?"), self.confirming, cx)
-            .sentence(
-                "Its folder goes, and each repository's branch that holds no commit of its own. \
-                 Flottille removes it only once all its work is committed and pushed.",
+                format!("Remove the workspace {name}?"),
+                self.confirming,
+                cx,
             )
+            .sentence(crate::project::removal_sentence(self.left()))
             .action("Remove workspace")
             .refused({
                 let living = self
@@ -15682,19 +15919,23 @@ impl Render for SessionRail {
                 let statuses = self.place.as_ref().map(|place| &place.statuses[..]);
                 removal_refused(&self.project, statuses.unwrap_or_default(), &living)
             })
-            .when(!self.teardown().is_empty(), |confirm| {
-                let rail = cx.entity().downgrade();
-                confirm.child(crate::teardown::boxes(
-                    "rail",
-                    self.teardown(),
-                    &self.teardown_checked,
-                    0,
-                    move |index, _, cx| {
-                        rail.update(cx, |rail, cx| rail.toggle_teardown(index, cx)).ok();
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                !self.teardown().is_empty() && self.left().is_none(),
+                |confirm| {
+                    let rail = cx.entity().downgrade();
+                    confirm.child(crate::teardown::boxes(
+                        "rail",
+                        self.teardown(),
+                        &self.teardown_checked,
+                        0,
+                        move |index, _, cx| {
+                            rail.update(cx, |rail, cx| rail.toggle_teardown(index, cx))
+                                .ok();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .on_confirm(move |_, cx| {
                 this.update(cx, |rail, cx| rail.remove_workspace(cx)).ok();
             })
@@ -15706,7 +15947,7 @@ impl Render for SessionRail {
                     })
                     .ok();
             })
-            });
+        });
         div()
             .id("rail")
             .size_full()
@@ -16289,21 +16530,32 @@ pub struct WorkspaceActions {
 
 pub type WorkspaceAction = Box<dyn Fn(&mut App)>;
 
+/// What a removal that went through says beside it.
+#[derive(Clone, Copy, Default)]
+pub struct Removed<'a> {
+    /// The teardown steps that failed, the removal having gone on.
+    pub warned: Option<&'a str>,
+    /// Where its files stay, when it was forgotten without its disk.
+    pub left: Option<&'a str>,
+}
+
 /// What a toast says of a workspace's removal, from the project page's place or the session's
 /// rail: removed, or not removed with the refusal's detail.
-/// `warned`: the teardown steps that failed, the removal having gone on.
-pub(crate) fn removal_toast(name: &str, refused: Option<&str>, warned: Option<&str>) -> Toast {
-    match refused {
-        None => match warned {
-            None => Toast::success(format!("Workspace {name} removed"))
-                .detail("Its folder is gone; a branch with commits of its own stays."),
-            Some(failed) => Toast::failure(format!(
-                "Workspace {name} removed, but a teardown step failed"
-            ))
-            .detail(failed.to_owned()),
-        },
-        Some(why) => {
+pub(crate) fn removal_toast(name: &str, refused: Option<&str>, done: Removed<'_>) -> Toast {
+    let removed = || Toast::success(format!("Workspace {name} removed"));
+    match (refused, done.warned, done.left) {
+        (Some(why), ..) => {
             Toast::failure(format!("Workspace {name} was not removed")).detail(why.to_owned())
+        }
+        (None, Some(failed), _) => Toast::failure(format!(
+            "Workspace {name} removed, but a teardown step failed"
+        ))
+        .detail(failed.to_owned()),
+        (None, None, Some(left)) => removed().detail(format!(
+            "Its files stay in {left} if its disk comes back; its branches are kept."
+        )),
+        (None, None, None) => {
+            removed().detail("Its folder is gone; a branch with commits of its own stays.")
         }
     }
 }
@@ -16417,7 +16669,8 @@ pub struct Pending {
     /// Why the daemon refused it: it stays, with Retry and Edit.
     pub refused: Option<String>,
     pub accepted: Option<Accepted>,
-    /// A turn ran as it was sent: it is to wait under the conversation.
+    /// A turn ran as it was sent, the bot tidied its memory or something waited already: it is under
+    /// the conversation, over the composer, until it is read. Chosen once, as it is sent.
     pub queued: bool,
     /// The last event of the conversation shown as it was sent: its record comes after.
     pub since: Option<u64>,
@@ -16500,6 +16753,10 @@ pub struct Reply {
     sending: bool,
     /// The root runs a turn: the composer offers to interrupt it.
     running: bool,
+    /// The bot tidies its memory: the bar says it, with nothing to interrupt.
+    tidying: bool,
+    /// Something waits over the composer, the messages being sent there included.
+    waits: bool,
     /// An interruption was asked and not answered yet.
     interrupting: bool,
     /// The root's prompt cache expired (`agent.cache_expired`): the composer offers Compact
@@ -16635,6 +16892,8 @@ impl Reply {
             focused: false,
             sending: false,
             running: false,
+            tidying: false,
+            waits: false,
             interrupting: false,
             pending: Vec::new(),
             next_pending: 0,
@@ -16933,12 +17192,22 @@ impl Reply {
         self.attached.is_scaling()
     }
 
-    /// The line above the field: what the root does while a turn runs, else why its last turn
+    /// The line above the field: what the root does while a turn runs, that a bot tidies its
+    /// memory, else why its last turn
     /// failed while its session stayed.
     pub fn status(&self) -> Option<String> {
         match self.running {
             true => self.activity.as_ref().map(Activity::line),
+            false if self.tidying => Some(TIDIES_MEMORY.to_owned()),
             false => self.stayed.clone(),
+        }
+    }
+
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        if self.tidying != tidying {
+            self.tidying = tidying;
+            self.sync_status(cx);
+            cx.notify();
         }
     }
 
@@ -17646,7 +17915,7 @@ impl Reply {
             files: self.attached.take_files(cx),
             refused: None,
             accepted: None,
-            queued: self.running,
+            queued: self.running || self.tidying || self.waits || self.sends_under(),
             since: None,
             delivery: format!(
                 "user-{}{}",
@@ -17663,6 +17932,11 @@ impl Reply {
         // not bring the sent words back.
         self.keep_draft_now(cx);
         self.ask(key, cx);
+    }
+
+    /// Whether a message being sent goes over the composer: the next goes after it.
+    fn sends_under(&self) -> bool {
+        self.pending.iter().any(|p| p.queued && p.refused.is_none())
     }
 
     /// Asks the daemon to take the message `key`.
@@ -17709,7 +17983,6 @@ impl Reply {
         }
         pending.accepted = None;
         pending.since = None;
-        pending.queued = self.running;
         self.ask(key, cx);
     }
 
@@ -18294,6 +18567,7 @@ mod tests {
             tools_reload: false,
             extensions: serde_json::Value::Null,
             compacting: false,
+            tidying: None,
             quota: None,
             led_by: None,
             lasting: false,

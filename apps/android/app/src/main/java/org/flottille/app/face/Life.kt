@@ -3,113 +3,71 @@ package org.flottille.app.face
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.hypot
 import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.sin
 
 /*
  * What a face is at a time, as the window's (`face/life.rs`): its expression's pose, a change
- * under way, the entry beat of the new expression, the blinks and the idle life. Time is in seconds
- * since the face was first drawn. [Life.draw] gives the outlines to paint, in the 32-unit square of
- * the head, and the head's transform. A mouth, when the look has one, is part of it: each
- * expression's own, with its own motion, mixed from the mouth on screen as the eyes are.
+ * under way, the entry beat of the new expression, the blinks and the acts it lives by (Acts.kt).
+ * Time is in seconds since the face was first drawn. [Life.draw] gives the outlines to paint, in
+ * the 32-unit square of the head, and the head's transform. A mouth, when the look has one, is part
+ * of it: each expression's own, mixed from the mouth on screen as the eyes are.
  */
 
 private const val TAU = 2.0 * PI
 
-/**
- * The numbers of a pose: yaw, pitch, roll, gx, gy, bob, hx, sx, sy, drop (the head and the gaze),
- * then lid, alpha, grey, weight, glint, load (the tones). A resting pose has `sx = sy = 1`; an
- * offset (the idle life, an entry beat) is added to it, zero where it says nothing.
- */
-internal class Pose(val v: DoubleArray = DoubleArray(16)) {
-    var yaw by Field(0)
-    var pitch by Field(1)
-    var roll by Field(2)
-    var gx by Field(3)
-    var gy by Field(4)
-    var bob by Field(5)
-    var hx by Field(6)
-    var sx by Field(7)
-    var sy by Field(8)
-    var drop by Field(9)
-    var lid by Field(10)
-    var alpha by Field(11)
-    var grey by Field(12)
-    var weight by Field(13)
-    var glint by Field(14)
-    var load by Field(15)
+private operator fun DoubleArray.get(key: Key): Double = this[key.ordinal]
 
-    fun copy() = Pose(v.copyOf())
-
-    class Field(private val at: Int) {
-        operator fun getValue(pose: Pose, property: kotlin.reflect.KProperty<*>): Double = pose.v[at]
-
-        operator fun setValue(pose: Pose, property: kotlin.reflect.KProperty<*>, value: Double) {
-            pose.v[at] = value
-        }
-    }
-
-    companion object {
-        /** The head and gaze numbers come first, then the tones. */
-        private const val HEAD = 10
-
-        fun of(e: ExpressionDef): Pose {
-            val l = e.look
-            return Pose(
-                doubleArrayOf(
-                    l.yaw, l.pitch, l.roll, l.gx, l.gy, l.bob, l.hx, l.sx, l.sy, l.drop,
-                    0.0, e.alpha, e.grey, e.weight, e.glint, l.load,
-                ),
-            )
-        }
-
-        /** `from` towards `to`: the head and gaze numbers by `kb`, the tones by `ks`, then `life` weighted by `ks` and `entry` on top. */
-        fun mix(from: Pose, to: Pose, kb: Double, ks: Double, life: Pose, entry: Pose): Pose =
-            Pose(DoubleArray(16) { i -> lerp(from.v[i], to.v[i], if (i < HEAD) kb else ks) + life.v[i] * ks + entry.v[i] })
-    }
+private operator fun DoubleArray.set(key: Key, value: Double) {
+    this[key.ordinal] = value
 }
+
+private fun poseOf(e: ExpressionDef): DoubleArray = DoubleArray(POSE_KEYS).also { p ->
+    val l = e.look
+    p[Key.Yaw] = l.yaw
+    p[Key.Pitch] = l.pitch
+    p[Key.Roll] = l.roll
+    p[Key.Gx] = l.gx
+    p[Key.Gy] = l.gy
+    p[Key.Bob] = l.bob
+    p[Key.Sx] = 1.0
+    p[Key.Sy] = l.sy
+    p[Key.Drop] = l.drop
+    p[Key.Alpha] = e.alpha
+    p[Key.Grey] = e.grey
+    p[Key.Weight] = e.weight
+    p[Key.Glint] = e.glint
+    p[Key.Squint] = l.squint
+    p[Key.EyL] = l.left
+    p[Key.EyR] = l.right
+}
+
+private fun mixPoints(from: List<P>, to: List<P>, k: Double): List<P> =
+    List(from.size) { i -> P(lerp(from[i].x, to[i].x, k), lerp(from[i].y, to[i].y, k)) }
 
 /** A mouth as a change mixes it: its outline about its centre, in units, its opacity and its stroke's weight. */
-internal data class Mouth(val points: List<P>, val alpha: Double, val weight: Double) {
-    fun mix(to: Mouth, ko: Double, ks: Double) = Mouth(
-        points.zip(to.points) { p, q -> P(lerp(p.x, q.x, ko), lerp(p.y, q.y, ko)) },
-        lerp(alpha, to.alpha, ks),
-        lerp(weight, to.weight, ks),
-    )
-}
-
-/** A mouth's shape moved, at a size: × (sx, sy), moved by (dx, dy), all × `detail.mouth`. */
-private class Moved(var dx: Double = 0.0, var dy: Double = 0.0, var sx: Double = 1.0, var sy: Double = 1.0)
-
-private fun mouthOf(shape: MouthShape, moved: Moved, alpha: Double, weight: Double, d: Detail): Mouth {
-    val z = d.mouth
-    return Mouth(
-        shape.copy(wave = shape.wave * d.mouthWave).outline().map { P((it.x * moved.sx + moved.dx) * z, (it.y * moved.sy + moved.dy) * z) },
-        alpha,
-        weight * minOf(moved.sx, 1.0),
-    )
-}
+internal data class Mouth(val points: List<P>, val alpha: Double, val weight: Double)
 
 /** A pose, the eye outline and the mouth it has. */
-private class Target(val pose: Pose, val eye: List<P>, val mouth: Mouth)
+private class Target(val pose: DoubleArray, val eye: List<P>, val mouth: Mouth)
 
 private fun target(expression: Expression, d: Detail): Target {
     val e = expressionDef(expression)
     val m = mouthDef(expression)
-    return Target(Pose.of(e), e.eye.outline(d.lid), mouthOf(m.shape, Moved(), m.alpha, m.weight, d))
+    val points = m.shape.copy(wave = m.shape.wave * d.mouthWave).outline().map { P(it.x * d.mouth, it.y * d.mouth) }
+    return Target(poseOf(e), e.eye.outline(d.lid), Mouth(points, m.alpha, m.weight))
 }
 
-/** What the face is at a time but the blink, and how far the change is: `ko` for the outlines, `ks` for the tones. */
-private class Now(val pose: Pose, val eye: List<P>, val ko: Double, val ks: Double)
+/** What the face is at a time but the blink: its pose, its eyes, what its act does to its mouth, and how far the change is, `ko` for the outlines, `ks` for the tones. */
+private class Now(val pose: DoubleArray, val eye: List<P>, val act: DoubleArray, val ko: Double, val ks: Double)
 
-/**
- * A number of the look that eases to a new one from wherever it was, over `VARIANT` on smoothstep,
- * as the window's: the mouth turned on or off, done's face.
- */
-private class Ease(var from: Double, var to: Double, var t0: Double = Double.NEGATIVE_INFINITY) {
-    fun value(t: Double): Double = lerp(from, to, smoothstep((t - t0) / Timing.VARIANT))
+/** A number of the look that eases to a new one from wherever it was, over [len] on smoothstep, as the window's: the mouth turned on or off, done's face, a tired one that sinks. */
+private class Ease(var from: Double, private val len: Double) {
+    var to = from
+    private var t0 = Double.NEGATIVE_INFINITY
+
+    fun value(t: Double): Double = lerp(from, to, smoothstep((t - t0) / len))
 
     fun set(to: Double, t: Double, jump: Boolean) {
         if (to == this.to) return
@@ -118,18 +76,40 @@ private class Ease(var from: Double, var to: Double, var t0: Double = Double.NEG
         t0 = if (jump) Double.NEGATIVE_INFINITY else t
     }
 
-    fun running(t: Double): Boolean = t - t0 < Timing.VARIANT
+    fun running(t: Double): Boolean = t - t0 < len
 }
 
 /** The head's outline and where its eyes and its mouth sit, mixed as a whole when the head changes. */
 internal data class Shape(val points: List<P>, val eyesY: Double, val spread: Double, val base: Double, val mouthY: Double) {
     fun mix(other: Shape, k: Double) = Shape(
-        points.zip(other.points) { p, q -> P(lerp(p.x, q.x, k), lerp(p.y, q.y, k)) },
+        mixPoints(points, other.points, k),
         lerp(eyesY, other.eyesY, k),
         lerp(spread, other.spread, k),
         lerp(base, other.base, k),
         lerp(mouthY, other.mouthY, k),
     )
+
+    /** The y of its upper edge at [x]. */
+    fun topAt(x: Double): Double {
+        var top = Double.POSITIVE_INFINITY
+        for (i in points.indices) {
+            val a = points[i]
+            val b = points[(i + 1) % points.size]
+            if ((a.x - x) * (b.x - x) <= 0.0 && a.x != b.x) top = minOf(top, lerp(a.y, b.y, (x - a.x) / (b.x - a.x)))
+        }
+        return top
+    }
+
+    /** Its half width at [y]. */
+    fun halfAt(y: Double): Double {
+        var half = 0.0
+        for (i in points.indices) {
+            val a = points[i]
+            val b = points[(i + 1) % points.size]
+            if ((a.y - y) * (b.y - y) <= 0.0 && a.y != b.y) half = maxOf(half, abs(lerp(a.x, b.x, (y - a.y) / (b.y - a.y)) - 16.0))
+        }
+        return half
+    }
 
     companion object {
         fun of(head: Head): Shape {
@@ -150,8 +130,6 @@ private class Tween<T>(val from: T, val to: T, val t0: Double) {
     fun running(t: Double): Boolean = t - t0 < Timing.COVER
 }
 
-private class Blink(var next: Double, var start: Double, var double: Boolean)
-
 private const val ONE_BLINK = Timing.BLINK_CLOSE + Timing.BLINK_HOLD + Timing.BLINK_OPEN
 
 /** One blink's lid, `d` seconds after it began. */
@@ -164,8 +142,29 @@ private fun oneBlink(d: Double): Double =
         else -> 0.0
     }
 
+/** The face's blinks: which eye ([late], 0 the left one) blinks [lag] seconds after the other. */
+private class Blink(var next: Double) {
+    var start = -10.0
+    var double = false
+    var late = 1
+    var lag = 0.0
+
+    private fun lid(d: Double): Double = maxOf(oneBlink(d), if (double) oneBlink(d - (ONE_BLINK + Timing.BLINK_DOUBLE_GAP)) else 0.0)
+
+    /** The lid of the eye [slot] at [t]. */
+    fun lid(slot: Int, t: Double): Double = lid(t - start - if (slot == late) lag else 0.0)
+
+    fun running(t: Double): Boolean = t - start < ONE_BLINK + (if (double) Timing.BLINK_DOUBLE_GAP + ONE_BLINK else 0.0) + lag
+}
+
+private val AHEAD = P(0.0, 0.0)
+
 /** Where the eyes look and where the head follows: a saccade, then the head after it. */
-private class Gaze(var from: P, var to: P, var headFrom: P, var t0: Double, var at: Double) {
+private class Gaze(var t0: Double) {
+    private var from = AHEAD
+    private var to = AHEAD
+    private var headFrom = AHEAD
+
     fun eyes(t: Double): P {
         val k = outBack((t - t0) / Timing.SACCADE, Timing.SACCADE_S)
         return P(lerp(from.x, to.x, k), lerp(from.y, to.y, k))
@@ -176,79 +175,47 @@ private class Gaze(var from: P, var to: P, var headFrom: P, var t0: Double, var 
         return P(lerp(headFrom.x, to.x, k), lerp(headFrom.y, to.y, k))
     }
 
-    /** Looks at `to` from where the eyes are; gives where they were. */
-    fun retarget(to: P, t: Double): P {
+    /** Looks at `to` from where the eyes are. */
+    fun retarget(to: P, t: Double) {
         headFrom = head(t)
-        val now = eyes(t)
-        from = now
+        from = eyes(t)
         this.to = to
         t0 = t
-        return now
     }
 }
 
-/** The state of an expression's idle life, drawn afresh at each change. */
-private class Idling(
-    val gaze: Gaze,
-    var line: Int,
-    var stop: Int,
-    var stops: Int,
-    var stopAt: Double,
-    var eventAt: Double,
-    var eventStart: Double,
-    var phase: Double,
-    var tiltAt: Double,
-    var tilt: Triple<Double, Double, Double>,
-    /** When a still face glances next. */
-    var glanceAt: Double,
-)
+/** How long the start of a change moves at the most, but done's: blocked's fume. */
+private const val STARTS = Timing.FUME_TREMBLE_TO + Timing.FUME_POP_RISE + Timing.FUME_POP_FALL
 
 /** How long a glance moves: the head arrives after the eyes. */
 private const val GLANCE = Timing.HEAD_FOLLOW_DELAY + Timing.HEAD_FOLLOW
-
-/** How long a fume lasts from its tremble. */
-private const val FUME_LENGTH = Timing.FUME_TREMBLE_TO + Timing.FUME_POP_RISE + Timing.FUME_POP_FALL
-
-private fun fresh(rand: Rng, t: Double): Idling {
-    val at = t + rand.within(doubleArrayOf(0.3, 1.2))
-    val eventAt = t + rand.within(doubleArrayOf(2.0, 5.0))
-    val tiltAt = t + rand.within(doubleArrayOf(3.0, 6.0))
-    val zero = P(0.0, 0.0)
-    return Idling(
-        // Long settled: a fresh gaze is at rest where it is.
-        gaze = Gaze(zero, zero, zero, t - GLANCE, at),
-        line = 0, stop = 0, stops = 4, stopAt = t + 0.4,
-        eventAt = eventAt, eventStart = -10.0, phase = 0.0, tiltAt = tiltAt, tilt = Triple(1.0, 1.0, t),
-        glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY),
-    )
-}
 
 /**
  * What a face's drawing is built from at one time: two equal sketches build the same drawing, so a
  * face whose sketch did not change keeps the drawing it has.
  */
 class Sketch internal constructor(
-    internal val pose: Pose,
+    internal val pose: DoubleArray,
     internal val eye: List<P>,
-    internal val blink: Double,
+    /** Each eye's lid of the blink. */
+    internal val left: Double,
+    internal val right: Double,
     internal val shape: Shape,
     internal val rgb: DoubleArray,
-    /** The time, while the loading's wave and shimmer move with it. */
-    internal val wave: Double?,
     /** The mouth, and its share, while it shows. */
     internal val mouth: Pair<Mouth, Double>?,
 ) {
     override fun equals(other: Any?): Boolean =
         other is Sketch &&
-            pose.v.contentEquals(other.pose.v) &&
-            eye == other.eye &&
-            blink == other.blink &&
-            shape == other.shape &&
+            pose.contentEquals(other.pose) &&
+            left == other.left &&
+            right == other.right &&
             rgb.contentEquals(other.rgb) &&
-            wave == other.wave &&
-            mouth == other.mouth
+            mouth == other.mouth &&
+            eye == other.eye &&
+            shape == other.shape
 
-    override fun hashCode(): Int = pose.v.contentHashCode() * 31 + blink.hashCode()
+    override fun hashCode(): Int = pose.contentHashCode() * 31 + left.hashCode()
 }
 
 /** What the face is drawn as at one time: outlines in the 32-unit square of the head, before the head's transform, which [place] applies. */
@@ -257,8 +224,6 @@ class Drawing internal constructor(
     /** The head's colour, 0–255 sRGB, and the opacity of the whole face. */
     val rgb: DoubleArray,
     val alpha: Double,
-    /** The loading's shimmer: slices of the head and their white's opacity. */
-    val shimmer: List<Pair<List<P>, Double>>,
     /** Each eye as filled and stroked. */
     val eyes: List<List<P>>,
     /** The glints, with their white's opacity and their eye. */
@@ -274,6 +239,16 @@ class Drawing internal constructor(
     private val scale: P,
     private val base: Double,
 ) {
+    /**
+     * The head as it is filled, even-odd: whole, or, of a face that lets what is behind it show, with
+     * its eyes and its mouth cut out of it, so that they are as dim as it is and not dimmer.
+     */
+    fun ground(): List<List<P>> = if (alpha < 1.0) listOf(head) + eyes + listOf(mouth).filter { it.isNotEmpty() } else listOf(head)
+
+    /** The mouth's colour, 0–255 sRGB, and its opacity: over a head cut out under it, its ink is mixed with the head's colour. */
+    fun mouthInk(): Pair<DoubleArray, Double> =
+        if (alpha < 1.0) DoubleArray(3) { lerp(rgb[it], EYE_INK[it], mouthAlpha) } to 1.0 else EYE_INK to mouthAlpha
+
     /** A point of the head's square where it is drawn: scaled and tilted about the base, moved. */
     fun place(p: P): P {
         val cx = 16.0
@@ -287,24 +262,7 @@ class Drawing internal constructor(
     }
 }
 
-/** Whether a still face glances now and then in `e`: its eyes are open and nothing else moves. */
-private fun glancesWhenStill(e: Expression): Boolean =
-    e == Expression.Thinking || e == Expression.Busy || e == Expression.Asking || e == Expression.Done ||
-        e == Expression.Error || e == Expression.Awake
-
 private fun sleepy(e: Expression): Boolean = e == Expression.Asleep || e == Expression.Offline
-
-/** How long the entry beat of a change lasts. */
-private fun entryLength(from: Expression, to: Expression): Double {
-    val beat = when (to) {
-        Expression.Done -> Timing.HOP_ANTICIPATE + Timing.HOP_RISE + Timing.HOP_FALL + Timing.HOP_LAND + Timing.HOP_SETTLE
-        Expression.Error -> Timing.SHAKE
-        Expression.Asking -> Timing.ALERT
-        Expression.Blocked -> FUME_LENGTH
-        else -> 0.0
-    }
-    return if (sleepy(from) && !sleepy(to)) maxOf(beat, Timing.WAKE) else beat
-}
 
 /** How much the fume's tremble is on, `d` seconds into it. */
 private fun fumeOn(d: Double): Double =
@@ -321,28 +279,9 @@ private fun fumePop(d: Double): Double {
     }
 }
 
-/** The breath of asleep, shared by the head and its mouth, -1 to 1. */
-private fun breath(t: Double, seed: Int): Double = sin(TAU * t / Timing.BREATH_PERIOD + Timing.BREATH_DRIFT * fbm(t * 0.12, seed + 5))
-
-/** The blocked beat, `d` seconds in: a tremble while the eyes settle, then a quick puff. */
-private fun fume(d: Double, phase: Double): Pose {
-    val out = Pose()
-    val on = fumeOn(d)
-    if (on > 0.0) {
-        out.yaw = Timing.FUME_YAW * sin(TAU * Timing.FUME_YAW_HZ * d + phase) * on
-        out.roll = Timing.FUME_ROLL * sin(TAU * Timing.FUME_ROLL_HZ * d + 1.3 * phase) * on
-    }
-    val pop = fumePop(d)
-    if (pop > 0.0) {
-        out.sx = Timing.FUME_POP * pop
-        out.sy = Timing.FUME_POP * pop
-    }
-    return out
-}
-
 /** What a change says on the way, `d` seconds after it began: offsets that are nothing at both ends. */
-private fun entryBeat(from: Expression, to: Expression, d: Double): Pose {
-    var out = Pose()
+private fun entryBeat(from: Expression, to: Expression, d: Double): DoubleArray {
+    val out = DoubleArray(POSE_KEYS)
     if (d < 0.0) return out
     when (to) {
         Expression.Done -> {
@@ -351,43 +290,37 @@ private fun entryBeat(from: Expression, to: Expression, d: Double): Pose {
             val f = r + Timing.HOP_FALL
             val l = f + Timing.HOP_LAND
             val s = l + Timing.HOP_SETTLE
-            var sy = 0.0
-            var sx = 0.0
-            var bob = 0.0
             if (d < a) {
                 val e = smoothstep(d / a)
-                sy = -0.12 * e
-                sx = 0.08 * e
-                bob = 0.4 * e
+                out[Key.Sy] = -0.12 * e
+                out[Key.Sx] = 0.08 * e
+                out[Key.Bob] = 0.4 * e
             } else if (d < r) {
                 val e = outCubic((d - a) / Timing.HOP_RISE)
-                sy = lerp(-0.12, 0.08, e)
-                sx = lerp(0.08, -0.05, e)
-                bob = lerp(0.4, -Timing.HOP_HEIGHT, e)
+                out[Key.Sy] = lerp(-0.12, 0.08, e)
+                out[Key.Sx] = lerp(0.08, -0.05, e)
+                out[Key.Bob] = lerp(0.4, -Timing.HOP_HEIGHT, e)
             } else if (d < f) {
                 val e = inCubic((d - r) / Timing.HOP_FALL)
-                sy = lerp(0.08, 0.0, e)
-                sx = lerp(-0.05, 0.0, e)
-                bob = lerp(-Timing.HOP_HEIGHT, 0.0, e)
+                out[Key.Sy] = lerp(0.08, 0.0, e)
+                out[Key.Sx] = lerp(-0.05, 0.0, e)
+                out[Key.Bob] = lerp(-Timing.HOP_HEIGHT, 0.0, e)
             } else if (d < l) {
                 val e = outCubic((d - f) / Timing.HOP_LAND)
-                sy = -0.1 * e
-                sx = 0.07 * e
+                out[Key.Sy] = -0.1 * e
+                out[Key.Sx] = 0.07 * e
             } else if (d < s) {
                 val e = outBack((d - l) / Timing.HOP_SETTLE, 1.6)
-                sy = lerp(-0.1, 0.0, e)
-                sx = lerp(0.07, 0.0, e)
+                out[Key.Sy] = lerp(-0.1, 0.0, e)
+                out[Key.Sx] = lerp(0.07, 0.0, e)
             }
-            out.sy = sy
-            out.sx = sx
-            out.bob = bob
         }
         Expression.Error -> {
             val x = d / Timing.SHAKE
             if (x < 1.0) {
                 val w = sin(TAU * Timing.SHAKE_HZ * d) * (1.0 - x).pow(2) * smoothstep(d / Timing.SHAKE_EASE_IN)
-                out.hx = Timing.SHAKE_X * w
-                out.roll = Timing.SHAKE_ROLL * w
+                out[Key.Hx] = Timing.SHAKE_X * w
+                out[Key.Roll] = Timing.SHAKE_ROLL * w
             }
         }
         Expression.Asking -> {
@@ -395,127 +328,261 @@ private fun entryBeat(from: Expression, to: Expression, d: Double): Pose {
             if (x < 1.0) {
                 val dip = if (x < 0.17) smoothstep(x / 0.17) else 1.0 - smoothstep((x - 0.17) / 0.2)
                 val up = if (x < 0.17) 0.0 else bump((x - 0.17) / 0.83)
-                out.sy = -0.05 * dip + 0.07 * up
-                out.sx = 0.04 * dip - 0.03 * up
-                out.bob = -1.3 * up
+                out[Key.Sy] = -0.05 * dip + 0.07 * up
+                out[Key.Sx] = 0.04 * dip - 0.03 * up
+                out[Key.Bob] = -1.3 * up
             }
         }
-        Expression.Blocked -> out = fume(d, 0.0)
+        // A tremble while the eyes settle, then a quick puff.
+        Expression.Blocked -> {
+            val on = fumeOn(d)
+            val pop = Timing.FUME_POP * fumePop(d)
+            out[Key.Yaw] = Timing.FUME_YAW * sin(TAU * Timing.FUME_YAW_HZ * d) * on
+            out[Key.Roll] = Timing.FUME_ROLL * sin(TAU * Timing.FUME_ROLL_HZ * d) * on
+            out[Key.Sx] = pop
+            out[Key.Sy] = pop
+        }
         else -> {}
     }
     if (sleepy(from) && !sleepy(to)) {
         val q = bump(d / Timing.WAKE)
-        out.sy += 0.07 * q
-        out.sx -= 0.03 * q
+        out[Key.Sy] += 0.07 * q
+        out[Key.Sx] -= 0.03 * q
     }
     return out
 }
 
-/** Done's mouth, `d` seconds after done began: a puff or a press after the hop, wider on its squash, breathing when `live`. */
-private fun settle(def: DoneDef, d: Double, t: Double, live: Boolean, seed: Int): MouthShape {
-    var w = def.shape.w
-    var top = def.shape.top
-    var bottom = def.shape.bottom
-    var curve = def.shape.curve
-    def.press?.let { press ->
-        val k = if (d < 0.0) 0.0 else 1.0 - smoothstep((d - press.at) / press.len)
-        w *= lerp(1.0, press.a, k)
-        top *= lerp(1.0, press.b, k)
-        bottom *= lerp(1.0, press.b, k)
+/** What the act [act] adds to [out] at [d] of its own seconds. */
+private fun play(act: Playing, d: Double, out: DoubleArray) {
+    val score = act.score
+    val side = act.side
+    if (score.gaze.isNotEmpty()) {
+        var eyesX = 0.0
+        var eyesY = 0.0
+        var slowX = 0.0
+        var headX = 0.0
+        var headY = 0.0
+        for (look in score.gaze) {
+            val x = look.x * (if (score.aside) 0.5 else 1.0) * side
+            val y = if (!score.aside) look.y else if (look.x != 0.0) score.height else 0.0
+            val u = d - look.at
+            if (u >= 0.0) {
+                val k = outBack(u / Timing.SACCADE, Timing.SACCADE_S)
+                val q = smoothstep((u - act.follow) / Timing.FOLLOW_ACT)
+                eyesX = lerp(eyesX, x, k)
+                eyesY = lerp(eyesY, y, k)
+                headX = lerp(headX, x, q)
+                headY = lerp(headY, y, q)
+            }
+            if (u - act.lag >= 0.0) slowX = lerp(slowX, x, outBack((u - act.lag) / Timing.SACCADE, Timing.SACCADE_S))
+        }
+        out[Key.Gx] += eyesX
+        out[Key.Gy] += eyesY
+        out[act.late] += (slowX - eyesX) * 1.6
+        out[Key.Yaw] += headX * 0.45
+        out[Key.Pitch] += headY * 0.25
+        out[Key.Roll] += headX * if (score.aside) 6.0 else 2.0
     }
-    def.puff?.let { puff ->
-        val k = if (d < 0.0) 0.0 else bump((d - puff.at) / puff.len)
-        w = lerp(w, puff.a, k)
-        top = lerp(top, puff.b, k)
-        bottom = lerp(bottom, puff.b, k)
-        curve *= 1.0 - k
+    fun put(key: Key, v: Double) {
+        out[key] += if (key == Key.Roll) v * side else v
     }
-    val hop = if (d >= 0.0) entryBeat(Expression.Done, Expression.Done, d).sy else 0.0
-    w *= 1.0 - def.squash * hop
-    if (live) {
-        val b = breath(t, seed)
-        top *= 1.0 + def.breathe * b
-        bottom *= 1.0 + def.breathe * b
-        w *= 1.0 - def.narrow * b
+    for (e in score.env) {
+        val u = d - e.at
+        if (u <= 0.0 || u >= e.rise + e.hold + e.fall) continue
+        val share = when {
+            u < e.rise -> smoothstep(u / e.rise)
+            u < e.rise + e.hold -> 1.0
+            else -> 1.0 - smoothstep((u - e.rise - e.hold) / e.fall)
+        }
+        put(e.key, e.v * share)
     }
-    return def.shape.copy(w = w, top = top, bottom = bottom, curve = curve)
+    for (o in score.osc) {
+        val u = d - o.at
+        if (u > 0.0 && u < o.len) put(o.key, o.v * sin(TAU * o.hz * u) * (1.0 - u / o.len).pow(2) * smoothstep(u / 0.08))
+    }
 }
 
-/** What the rest of the face does in done, `d` seconds in (`still`: at rest). */
-private class DoneFace(var pitch: Double = 0.0, var bob: Double = 0.0, var sy: Double = 0.0, val squint: Double)
-
-private fun doneFace(def: DoneDef, d: Double, still: Boolean): DoneFace {
-    val out = DoneFace(squint = def.squint * if (still) 1.0 else smoothstep((d - def.squintAt) / def.squintIn))
-    if (still) return out
-    def.nod?.let { nod ->
-        val k = bump((d - nod.at) / nod.len)
-        out.pitch += nod.a * k
-        out.bob += nod.b * k
-    }
-    def.sigh?.let { sigh ->
-        val k = bump((d - sigh.at) / sigh.len)
-        out.sy -= sigh.a * k
-        out.bob += sigh.b * k
-    }
-    return out
-}
+/**
+ * What a size changes of a life: the outlines of its eyes and its mouth, tuned for it. What the face
+ * does, and when, is the same at every size.
+ */
+private class Tuned(val detail: Detail, var from: Target, var to: Target, var mouthNow: Mouth)
 
 /** What a face is, over time. */
-class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArray, val size: FaceSize) {
+class Life(seed: Int, state: Expression, head: Head, rgb: DoubleArray, private var size: FaceSize) {
     private val rand = Rng(seed)
-    private val tuning = detail(size)
+    private var detail = detail(size)
+
+    /** The other sizes it is drawn at ([tune]). */
+    private val others = HashMap<FaceSize, Tuned>()
+
+    /** What it shows now: the state said, or the reaction that plays over it. */
     var state: Expression = state
         private set
     private var prev = state
-    private var from: Target
-    private var to: Target
+    private var from = target(state, detail)
+    private var to = from
+
+    /** The mouth as it was last drawn, which a change starts from. */
+    private var mouthNow = from.mouth
     private var t0 = -100.0
     private var len = 0.001
-    private val blink: Blink
-    private var idling: Idling
+
+    /** Until when the last change moves. */
+    private var busyTill = 0.0
+    private val blink = Blink(if (expressionDef(state).blink != null) rand.within(0.4, 3.0) else Double.POSITIVE_INFINITY)
+
+    /** Asking's glance, and when it glances next. */
+    private var gaze = Gaze(-10.0)
+    private var glanceAt = 0.0
+    private val acts = Acts()
+    internal var playing: Playing? = null
+        private set
+    private var actAt = Double.POSITIVE_INFINITY
+    private var opening: Act? = null
+
+    /** How far and to which side the start of this change goes: never quite the same. */
+    private var startSize = 1.0
+    private var startSide = 1.0
+
+    /** When the expression began: for an unread message, when it came, which may be before the face was drawn. */
+    private var since = 0.0
     private var head = Tween(Shape.of(head), Shape.of(head), Double.NEGATIVE_INFINITY)
     private var headNow = head
     private var colour = Tween(rgb, rgb, Double.NEGATIVE_INFINITY)
 
     /** The mouth's share, 0 (none) to 1, eased when it is turned on or off. */
-    private val mouth = Ease(0.0, 0.0)
+    private val mouth = Ease(0.0, Timing.VARIANT)
 
-    /** Done's share of the face (its squint and nod), eased in on entering done and out on leaving it, and when done began. */
-    private val done = Ease(if (state == Expression.Done) 1.0 else 0.0, if (state == Expression.Done) 1.0 else 0.0)
+    /** Done's share of the face, eased in on entering done and out on leaving it, and when done began. */
+    private val done = Ease(if (state == Expression.Done) 1.0 else 0.0, Timing.VARIANT)
     private var doneT0 = -100.0
+    private val tired = Ease(0.0, Timing.TIRED_IN)
+
+    /** The state said, which a reaction plays over, when it began, and until when the reaction plays. */
+    private var said = state
+    private var saidSince = 0.0
+    private var reactsTill: Double? = null
 
     init {
-        val first = target(state, tuning)
-        from = first
-        to = first
-        val next = if (expressionDef(state).blink != null) rand.within(doubleArrayOf(0.4, 2.5)) else Double.POSITIVE_INFINITY
-        blink = Blink(next, -10.0, false)
-        idling = fresh(rand, 0.0)
+        begin(0.0, first = true)
     }
 
-    /** Changes to `state` at `t`, from what is on screen; `jump` (reduced motion) is there at once. */
-    fun set(state: Expression, t: Double, alive: Boolean, jump: Boolean) {
+    /**
+     * Draws it at [size] from here on: one life is drawn at each size its faces have, one after the
+     * other at the same time.
+     */
+    fun tune(size: FaceSize) {
+        if (size == this.size) return
+        val next = others.remove(size) ?: detail(size).let { d ->
+            val to = target(state, d)
+            Tuned(d, Target(from.pose, target(prev, d).eye, target(prev, d).mouth), to, to.mouth)
+        }
+        others[this.size] = Tuned(detail, from, to, mouthNow)
+        this.size = size
+        detail = next.detail
+        from = next.from
+        to = next.to
+        mouthNow = next.mouthNow
+    }
+
+    /** The expression's life from [t]: its first act and its glances drawn anew. */
+    private fun begin(t: Double, first: Boolean) {
+        // Long settled: a fresh gaze is at rest where it is.
+        gaze = Gaze(t - 10.0)
+        glanceAt = t + rand.within(Timing.GLANCE_EVERY)
+        playing = null
+        acts.changed()
+        since = t
+        // Asking's start is always the same.
+        startSize = 1.0
+        startSide = 1.0
+        if (state != Expression.Asking) {
+            startSize = rand.within(0.75, 1.2)
+            startSide = if (rand.next() < 0.5) -1.0 else 1.0
+        }
+        opening = null
+        val life = expressionDef(state).life
+        actAt = when {
+            life == null -> Double.POSITIVE_INFINITY
+            first -> t + rand.within(0.3, life.every[1])
+            else -> {
+                opening = life.start
+                t + len + life.first + rand.within(0.0, if (life.start != null) 0.1 else minOf(1.6, life.every[1] * 0.6))
+            }
+        }
+    }
+
+    /**
+     * The state said is [state], since [since] (which only an unread message's face reads). A reaction that
+     * plays holds it back, but asking and what stops the bot are shown at once. [jump] (reduced motion) is there
+     * at once.
+     */
+    fun say(state: Expression, since: Double, t: Double, jump: Boolean) {
+        val same = state == said
+        said = state
+        if (state == Expression.Unread && since != saidSince) {
+            saidSince = since
+            if (this.state == state) this.since = since
+        }
+        if (same) return
+        val atOnce = state == Expression.Asking || state == Expression.Offline || state == Expression.Loading
+        if (reactsTill?.let { t < it } == true && !atOnce) return
+        reactsTill = null
+        set(state, t, jump)
+    }
+
+    /** Whether it was said [state] last. */
+    fun says(state: Expression): Boolean = said == state
+
+    /**
+     * Something of the bot's went well ([Expression.Done]) or wrong ([Expression.Error]): a few seconds of it over
+     * its state, never over asking, nor a bot that is off.
+     */
+    fun react(kind: Expression, t: Double, jump: Boolean) {
+        if (said == Expression.Asking || said == Expression.Offline) return
+        set(kind, t, jump)
+        reactsTill = t + if (kind == Expression.Done) Timing.DONE_PLAYS else Timing.ERROR_PLAYS
+    }
+
+    /** A reaction that is over leaves the state it played over. */
+    fun settle(t: Double, jump: Boolean) {
+        if (reactsTill?.let { t >= it } == true) {
+            reactsTill = null
+            set(said, t, jump)
+        }
+    }
+
+    /** Changes to [state] at [t], from what is on screen. */
+    private fun set(state: Expression, t: Double, jump: Boolean) {
         if (state == this.state) return
-        val now = pose(t, false, alive)
-        // The mouth starts from the mouth on screen, its own motion included.
-        val mouth = mouthNow(t, false, alive, now, blinkValue(t))
-        from = Target(now.pose, now.eye, mouth)
+        if (!jump) {
+            val now = now(t)
+            from = Target(now.pose, now.eye, mouthNow)
+            for (other in others.values) {
+                other.from = Target(now.pose, mixPoints(other.from.eye, other.to.eye, now.ko), other.mouthNow)
+            }
+        }
         prev = this.state
         this.state = state
-        to = target(state, tuning)
+        to = target(state, detail)
+        for (other in others.values) other.to = target(state, other.detail)
         t0 = if (jump) -100.0 else t
         len = changeLength(prev, state)
-        idling = fresh(rand, t)
-        blink.next = if (expressionDef(state).blink != null) t + rand.within(doubleArrayOf(0.5, 1.8)) else Double.POSITIVE_INFINITY
+        begin(t, first = false)
+        if (state == Expression.Unread) since = saidSince
+        blink.next = if (expressionDef(state).blink != null) t + rand.within(0.5, 1.8) else Double.POSITIVE_INFINITY
         val isDone = state == Expression.Done
-        if (isDone) doneT0 = t
+        if (isDone) doneT0 = if (jump) -100.0 else t
         done.set(if (isDone) 1.0 else 0.0, t, jump)
+        // Done's nod outlasts its hop; no other start is as long.
+        busyTill = maxOf(busyTill, t + maxOf(len, if (isDone) START else STARTS))
     }
 
-    /** Turns the mouth on or off at `t`: it grows in and fades in, or out, while the eyes rise or sink; `jump` is there at once. */
+    /** Turns the mouth on or off at `t`: it grows in and fades in, or out; `jump` (reduced motion) is there at once. */
     fun setMouth(on: Boolean, t: Double, jump: Boolean) = mouth.set(if (on) 1.0 else 0.0, t, jump)
 
-    /** Whether it has a mouth, or grows one. */
+    /** Whether its mouth is on already. */
     fun mouthIs(on: Boolean): Boolean = mouth.to == if (on) 1.0 else 0.0
 
     fun setHead(head: Head, t: Double, jump: Boolean) {
@@ -527,15 +594,15 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
 
     fun setColour(rgb: DoubleArray, t: Double, jump: Boolean) {
         if (rgb.contentEquals(colour.to)) return
-        val k = colour.share(t)
-        val now = DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
-        colour = Tween(now, rgb, if (jump) Double.NEGATIVE_INFINITY else t)
+        this.colour = Tween(colourAt(t), rgb, if (jump) Double.NEGATIVE_INFINITY else t)
     }
 
-    /** Whether its head is [head], or morphs towards it. */
+    private fun colourAt(t: Double): DoubleArray = colour.share(t).let { k -> DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) } }
+
+    /** Whether its head is [head] already. */
     fun headIs(head: Head): Boolean = head == headNow
 
-    /** Whether its colour is [rgb], or eases towards it. */
+    /** Whether its colour is [rgb] already. */
     fun colourIs(rgb: DoubleArray): Boolean = rgb.contentEquals(colour.to)
 
     /** How far the change under way is, 0 to 1. */
@@ -544,534 +611,326 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
     /** How far the head's last change is, 0 to 1. */
     fun headProgress(t: Double): Double = head.share(t)
 
-    /**
-     * Whether anything moves at `t` and needs the next frame. A still face moves only while it
-     * changes, blinks or loads; an alive one too while its expression has an idle life.
-     */
-    fun moving(t: Double, alive: Boolean): Boolean {
-        val e = expressionDef(state)
-        val beat = entryLength(prev, state)
-        val blinking = t - blink.start < ONE_BLINK + if (blink.double) Timing.BLINK_DOUBLE_GAP + ONE_BLINK else 0.0
-        val stillLife = when (e.idle) {
-            Idle.Fume -> fuming(t)
-            Idle.Breathe -> breathing(t)
-            else -> glancesWhenStill(state) && t - idling.gaze.t0 < GLANCE
-        }
-        return t - t0 < maxOf(len, beat) ||
-            blinking ||
-            stillLife ||
-            head.running(t) ||
-            colour.running(t) ||
-            mouth.running(t) ||
-            done.running(t) ||
-            (mouth.to > 0.0 && t - doneT0 < DONE.def.length) ||
-            to.pose.load > 0.0 ||
-            (alive && e.idle != Idle.None) ||
-            (alive && drifts())
+    /** Whether anything moves at [t] and needs the next frame: nothing does between two acts, nor while a held part of one holds. */
+    fun moving(t: Double): Boolean =
+        changing(t) || acting(t) || blink.running(t) || (glances() && t - gaze.t0 < GLANCE) || tired.running(t)
+
+    /** Whether a change moves at [t], which ends, and not only its life, which never does. */
+    fun changing(t: Double): Boolean = t < busyTill || head.running(t) || colour.running(t) || mouth.running(t) || done.running(t)
+
+    private fun acting(t: Double): Boolean {
+        val act = playing ?: return false
+        val d = (t - act.t0) * act.speed
+        val moves = act.score.moves
+        for (i in moves.indices step 2) if (d >= moves[i] && d <= moves[i + 1]) return true
+        return false
     }
 
-    /** Whether it moves for ever (an alive face's life, a loading), not only for a while. */
-    fun endless(alive: Boolean): Boolean = to.pose.load > 0.0 || (alive && (expressionDef(state).idle != Idle.None || drifts()))
-
-    /** Whether its mouth drifts with no idle life of its expression to draw it: offline's, on an alive face. */
-    private fun drifts(): Boolean = mouth.to > 0.0 && mouthDef(state).motion is MouthMotion.Still
-
-    /** When a still face's next event is due (a blink, a glance, a fume, a breath), if it has one. */
-    fun nextEvent(): Double? {
-        val e = expressionDef(state)
-        val life = when {
-            e.idle == Idle.Fume || e.idle == Idle.Breathe -> idling.eventAt
-            glancesWhenStill(state) -> idling.glanceAt
-            else -> Double.POSITIVE_INFINITY
-        }
-        val next = minOf(blink.next, life)
-        return if (next.isFinite()) next else null
-    }
-
-    /** Everything the face is at `t` but the blink: what a change starts from. `still` is the expression at rest, with no life. */
-    private fun pose(t: Double, still: Boolean, alive: Boolean): Now {
-        if (still) return Now(to.pose, to.eye, 1.0, 1.0)
-        val e = expressionDef(state)
-        val x = (t - t0) / len
-        val kb = if (e.calm) smoothstep(x) else inOutBack(x, Timing.POSE_C)
-        val ko = if (e.calm) smoothstep(x) else outBack(x, Timing.SHAPE_S)
-        val ks = smoothstep(x)
-        var rollMul: Double? = null
-        val life = if (alive) {
-            val (pose, mul) = idle(t)
-            rollMul = mul
-            pose
-        } else {
-            stillLife(t)
-        }
-        val entry = entryBeat(prev, state, t - t0)
-        val pose = Pose.mix(from.pose, to.pose, kb, ks, life, entry)
-        // The asking tilt flips side now and then: a multiplier on the resting roll alone.
-        rollMul?.let { pose.roll += to.pose.roll * (it - 1.0) * ks }
-        val eye = from.eye.zip(to.eye) { p, q -> P(lerp(p.x, q.x, ko), lerp(p.y, q.y, ko)) }
-        return Now(pose, eye, ko, ks)
-    }
-
-    /** The mouth on screen at `t`, before it grows in with its share: the expression's own, mixed in from the mouth on screen at the change. */
-    private fun mouthNow(t: Double, still: Boolean, alive: Boolean, now: Now, blinkLid: Double): Mouth {
-        val goal = mouthGoal(t, still, alive && !still, now.pose, blinkLid)
-        return if (still) goal else from.mouth.mix(goal, now.ko, now.ks)
-    }
-
-    /** The expression's own mouth at `t`, with its motion (`live`: the idle part of it) and the blink's nudge. */
-    private fun mouthGoal(t: Double, still: Boolean, live: Boolean, q: Pose, blinkLid: Double): Mouth {
-        val def = mouthDef(state)
-        var m = def.shape
-        val moved = Moved()
-        val since = t - t0
-        val gx = q.gx.coerceIn(-1.0, 1.0)
-        val load = clamp01(q.load)
-        val s = seed
+    /** When the next event of a face at rest is due (a blink, an act or the next move of one, a glance, the end of a reaction), if it has one. With reduced motion only a reaction ends. */
+    fun nextEvent(t: Double, still: Boolean): Double? {
+        var next = reactsTill ?: Double.POSITIVE_INFINITY
         if (!still) {
-            when (val motion = def.motion) {
-                is MouthMotion.Breathe -> {
-                    // Still, the "o" opens with the slow breath now and then, as the head does.
-                    val b = if (live) breath(t, s) else stillBreath(t)
-                    m = m.copy(top = m.top * (1.0 + motion.open * b), bottom = m.bottom * (1.0 + motion.open * b), w = m.w * (1.0 - motion.narrow * b))
+            playing?.let { act ->
+                for (i in act.score.moves.indices step 2) {
+                    val at = act.t0 + act.score.moves[i] / act.speed
+                    if (at > t) next = minOf(next, at)
                 }
-                is MouthMotion.Purse -> {
-                    moved.dx = motion.follow * gx
-                    if (live) {
-                        val p = smoothstep((fbm(t * motion.rate, s + 21) - motion.from) / motion.band)
-                        m = m.copy(
-                            w = lerp(m.w, motion.pursedW, p),
-                            top = lerp(m.top, motion.pursedH, p),
-                            bottom = lerp(m.bottom, motion.pursedH, p),
-                            tilt = m.tilt * (1.0 - p),
-                        )
-                    }
-                }
-                is MouthMotion.Mutter -> {
-                    moved.dx = motion.follow * gx
-                    if (live) {
-                        val k = bump((t - idling.gaze.t0) / motion.tick)
-                        m = m.copy(top = m.top + motion.open * k, bottom = m.bottom + motion.open * k, w = m.w * (1.0 - motion.narrow * k))
-                    }
-                }
-                is MouthMotion.Pop -> {
-                    var scale = lerp(motion.from, 1.0, outBack(since / motion.duration, motion.s))
-                    if (live) {
-                        val flipped = idling.tilt.third
-                        if (flipped > t0) scale *= 1.0 + motion.flip * bump((t - flipped) / motion.flipDuration)
-                        val b = sin(TAU * t / motion.breath)
-                        m = m.copy(top = m.top * (1.0 + motion.breathe * b), bottom = m.bottom * (1.0 + motion.breathe * b))
-                    }
-                    moved.sx = scale
-                    moved.sy = scale
-                }
-                is MouthMotion.Still -> if (live) {
-                    m = m.copy(w = m.w * (1.0 - motion.narrow * (0.5 - 0.5 * cos(TAU * t / motion.period))))
-                }
-                is MouthMotion.Ride -> {
-                    val phase = TAU * (t / Timing.WAVE_PERIOD - motion.lag)
-                    val opened = 1.0 + load * motion.open * -sin(phase)
-                    m = m.copy(top = m.top * opened, bottom = m.bottom * opened)
-                    moved.dy = load * motion.bob * Timing.WAVE_AMPLITUDE * sin(phase)
-                }
-                is MouthMotion.Wobble -> {
-                    var wave = m.wave
-                    val x = since / Timing.SHAKE
-                    if (x < 1.0) wave += motion.shake * (1.0 - x).pow(2) * smoothstep(since / Timing.SHAKE_EASE_IN)
-                    if (live) {
-                        val y = (t - idling.eventStart) / motion.trembleFor
-                        if (y > 0.0 && y < 1.0) wave += motion.tremble * (1.0 - y).pow(2)
-                    }
-                    m = m.copy(wave = wave, phase = TAU * motion.drift * mouthClock(t, live))
-                }
-                is MouthMotion.Clench -> {
-                    // The fume at rest, a still face's too: its head fumes.
-                    val u = t - idling.eventStart + Timing.FUME_TREMBLE_FROM
-                    val on = maxOf(fumeOn(since), 0.7 * fumeOn(u))
-                    val pop = maxOf(fumePop(since), 0.6 * fumePop(u))
-                    m = m.copy(wave = m.wave + motion.jitter * on, phase = TAU * motion.jitterHz * mouthClock(t, live), w = m.w * (1.0 - motion.squeeze * pop))
-                    moved.dy = motion.press * on
-                }
-                MouthMotion.Settle -> m = settle(DONE.def, since, t, live, s + 3)
             }
-            moved.dy += Timing.MOUTH_BLINK_NUDGE * blinkLid
-            moved.sy *= 1.0 - Timing.MOUTH_BLINK_SQUASH * blinkLid
+            if (state == Expression.Unread && since + Timing.TIRED_AFTER > t) next = minOf(next, since + Timing.TIRED_AFTER)
+            next = minOf(next, blink.next, actAt)
+            if (glances()) next = minOf(next, glanceAt)
         }
-        return mouthOf(m, moved, def.alpha, def.weight, tuning)
+        return next.takeIf { it.isFinite() }
     }
 
-    /** The clock of a mouth's drift and jitter: the face's own when alive; on a still face, the change's, stopped when its entry beat ends. */
-    private fun mouthClock(t: Double, live: Boolean): Double = if (live) t else (t - t0).coerceIn(0.0, entryLength(prev, state))
-
-    /** The blink's lid at `t`. Blinks belong to the face, not the state: a change never cuts one. */
-    private fun blinkAt(t: Double): Double {
-        val b = expressionDef(state).blink
-        if (b != null && t >= blink.next) {
-            blink.start = t
-            blink.double = rand.next() < b.double
-            blink.next = t + lerp(b.between[0], b.between[1], rand.next().pow(Timing.BLINK_INTERVAL_BIAS))
-        }
-        return blinkValue(t)
-    }
-
-    /** The blink's lid at `t`, drawing no new blink. */
-    private fun blinkValue(t: Double): Double {
-        val d = t - blink.start
-        val second = if (blink.double) oneBlink(d - (ONE_BLINK + Timing.BLINK_DOUBLE_GAP)) else 0.0
-        return maxOf(oneBlink(d), second)
-    }
-
-    /** The idle life of the expression at `t`, as offsets to its resting pose, and the asking tilt's multiplier. */
-    private fun idle(t: Double): Pair<Pose, Double?> {
+    /** It is seen again after a while: its events start again from now, not all at once. */
+    fun wake(t: Double) {
         val e = expressionDef(state)
-        val s = seed
-        val out = Pose()
-        var rollMul: Double? = null
-        // A living face is never quite still: a drift of roll and gaze on smooth noise.
-        if (e.idle != Idle.None && e.idle != Idle.Breathe) {
-            out.roll = 0.8 * fbm(t * 0.35, s + 1)
-            out.gx = 0.05 * fbm(t * 0.5, s + 2)
-            out.gy = 0.04 * fbm(t * 0.5, s + 3)
-        }
-        val blinks = e.blink != null
-        when (e.idle) {
-            Idle.Breathe -> {
-                val b = breath(t, s)
-                out.sy = 0.028 * b
-                out.sx = -0.012 * b
-                out.bob = -0.3 * b
-                out.pitch = 0.04 * b
-                out.roll = 0.6 * fbm(t * 0.08, s + 6)
-            }
-            Idle.Ponder -> {
-                saccade(t, doubleArrayOf(-0.5, 0.28), doubleArrayOf(-0.35, 0.3), doubleArrayOf(1.6, 4.2), blinks)
-                val g = idling.gaze.eyes(t)
-                val h = idling.gaze.head(t)
-                out.gx += g.x
-                out.gy += g.y
-                out.yaw = h.x * 0.45
-                out.pitch = h.y * 0.25
-            }
-            Idle.Scan -> {
-                val l = idling
-                if (t >= l.stopAt) {
-                    l.stop += 1
-                    if (l.stop > l.stops) {
-                        l.stop = 0
-                        l.line = (l.line + 1) % 4
-                        l.stops = 3 + floor(rand.next() * 3.0).toInt()
-                    }
-                    l.stopAt = t + if (l.stop == 0) 0.36 else rand.within(doubleArrayOf(0.22, 0.45))
-                    val to = P(-0.6 + 1.2 * l.stop / l.stops, -0.15 + 0.12 * l.line)
-                    l.gaze.retarget(to, t)
-                }
-                val g = l.gaze.eyes(t)
-                val h = l.gaze.head(t)
-                out.gx += g.x
-                out.gy += g.y
-                out.yaw = h.x * 0.2
-            }
-            Idle.Ask -> {
-                out.bob = 0.3 * fbm(t * 0.4, s + 7)
-                fun tilt(v: Triple<Double, Double, Double>) = lerp(v.first, v.second, inOutBack((t - v.third) / 0.7, 1.0))
-                if (t >= idling.tiltAt) {
-                    val now = tilt(idling.tilt)
-                    idling.tilt = Triple(now, -idling.tilt.second, t)
-                    idling.tiltAt = t + rand.within(doubleArrayOf(3.5, 7.5))
-                }
-                rollMul = tilt(idling.tilt)
-                saccade(t, doubleArrayOf(-0.2, 0.2), doubleArrayOf(-0.15, 0.05), doubleArrayOf(1.2, 3.0), blinks)
-                val g = idling.gaze.eyes(t)
-                out.gx += g.x
-                out.gy += g.y
-            }
-            Idle.Sway -> {
-                out.roll += 2.5 * fbm(t * 0.3, s + 8)
-                out.bob = 0.3 * fbm(t * 0.45, s + 9)
-            }
-            Idle.Tremble -> {
-                if (t >= idling.eventAt) {
-                    idling.eventStart = t
-                    idling.eventAt = t + rand.within(doubleArrayOf(3.0, 6.5))
-                }
-                val x = (t - idling.eventStart) / 0.45
-                if (x > 0.0 && x < 1.0) {
-                    val w = sin(6.0 * PI * x) * (1.0 - x).pow(2)
-                    out.hx = 0.5 * w
-                    out.roll += 1.5 * w
-                }
-            }
-            Idle.Fume -> {
-                val f = fumeAgain(t)
-                out.yaw += f.yaw
-                out.roll += f.roll
-                out.sx += f.sx
-                out.sy += f.sy
-            }
-            Idle.Wave -> out.sy = 0.015 * sin(TAU * t / Timing.WAVE_PERIOD)
-            Idle.Glance -> {
-                val g = glance(t)
-                out.gx += g.gx
-                out.gy += g.gy
-                out.yaw = g.yaw
-                out.pitch = g.pitch
-                out.roll += g.roll
-            }
-            Idle.None -> {}
-        }
-        return out to rollMul
+        if (e.life != null && t > actAt) actAt = t + rand.within(0.2, e.life.every[1])
+        if (e.blink != null && t > blink.next) blink.next = t + rand.within(0.3, 3.0)
+        if (t > glanceAt) glanceAt = t + rand.within(0.5, 6.0)
     }
 
-    /** Blocked's fume at rest, every 2.6 to 5 s: a smaller tremble and puff than its entry's. */
-    private fun fumeAgain(t: Double): Pose {
-        if (t >= idling.eventAt) {
-            idling.eventStart = t
-            idling.eventAt = t + rand.within(Timing.FUME_EVERY)
-            idling.phase = rand.next() * TAU
+    /** Whether it glances instead of playing acts: asking, which lives as it always did. */
+    private fun glances(): Boolean = state == Expression.Asking
+
+    private fun isTired(t: Double): Boolean = state == Expression.Unread && t - since >= Timing.TIRED_AFTER
+
+    /** Everything the face is at [t] but the blink: what a change starts from. */
+    private fun now(t: Double): Now {
+        val x = (t - t0) / len
+        val ks = smoothstep(x)
+        val calm = expressionDef(state).calm
+        val kb = if (calm) ks else inOutBack(x, Timing.POSE_C)
+        val ko = if (calm) ks else outBack(x, Timing.SHAPE_S)
+        val act = idle(t)
+        val entry = entryBeat(prev, state, t - t0)
+        entry[Key.Bob] *= startSize
+        entry[Key.Hx] *= startSize * startSide
+        entry[Key.Roll] *= startSize * startSide
+        val pose = DoubleArray(POSE_KEYS) { i ->
+            lerp(from.pose[i], to.pose[i], if (i < BACK_KEYS) kb else ks) + act[i] * ks + entry[i]
         }
-        val out = Pose()
-        val d = t - idling.eventStart + Timing.FUME_TREMBLE_FROM
-        if (d < FUME_LENGTH) {
-            val f = fume(d, idling.phase)
-            out.yaw = f.yaw * 0.7
-            out.roll = f.roll * 0.7
-            out.sx = f.sx * 0.6
-            out.sy = f.sy * 0.6
+        return Now(pose, mixPoints(from.eye, to.eye, ko), act, ko, ks)
+    }
+
+    /** What moves over the resting look at [t], the pose's keys and the mouth's: an act, or asking's glance. */
+    private fun idle(t: Double): DoubleArray {
+        val out = DoubleArray(KEYS)
+        if (glances()) {
+            if (t >= glanceAt) {
+                val x = rand.within(Timing.GLANCE_AREA[0])
+                gaze.retarget(P(x, rand.within(Timing.GLANCE_AREA[1])), t)
+                glanceAt = t + rand.within(Timing.GLANCE_EVERY)
+            }
+            val eyes = gaze.eyes(t)
+            val head = gaze.head(t)
+            out[Key.Gx] = eyes.x
+            out[Key.Gy] = eyes.y
+            out[Key.Yaw] = head.x * 0.45
+            out[Key.Pitch] = head.y * 0.25
+            out[Key.Roll] = head.x * Timing.GLANCE_ROLL
+            return out
+        }
+        val life = expressionDef(state).life ?: return out
+        if (t >= actAt) {
+            val (act, next) = acts.next(state, life, opening, t - since, t, rand)
+            opening = null
+            playing = act
+            actAt = next
+        }
+        playing?.let { act ->
+            val d = (t - act.t0) * act.speed
+            if (d < act.score.len) play(act, d, out)
         }
         return out
     }
 
-    /** Whether the fume at rest is under way at `t`. */
-    private fun fuming(t: Double): Boolean = t - idling.eventStart + Timing.FUME_TREMBLE_FROM < FUME_LENGTH
-
-    /** Asleep and still, one slow breath every 7 to 13 s: in and out, nothing at both ends. */
-    private fun breatheAgain(t: Double): Pose {
-        if (t >= idling.eventAt) {
-            idling.eventStart = t
-            idling.eventAt = t + rand.within(Timing.STILL_BREATH_EVERY)
+    /** The expression's own mouth at [t], with its entry, what its act does to it and the blink's nudge. */
+    private fun mouthGoal(t: Double, still: Boolean, gx: Double, lid: Double, act: DoubleArray): Mouth {
+        val def = mouthDef(state)
+        val d = if (still) 100.0 else t - t0
+        var w = def.shape.w
+        var curve = def.shape.curve
+        var top = def.shape.top
+        var bottom = def.shape.bottom
+        var wave = def.shape.wave
+        var phase = def.shape.phase
+        var dx = 0.0
+        var size = 1.0
+        when (val motion = def.motion) {
+            MouthMotion.Still -> {}
+            is MouthMotion.Follow -> dx = motion.follow * gx
+            is MouthMotion.Pop -> size = lerp(motion.from, 1.0, outBack(d / motion.duration, motion.s))
+            is MouthMotion.Wobble -> if (d < Timing.SHAKE) {
+                wave += motion.shake * (1.0 - d / Timing.SHAKE).pow(2) * smoothstep(d / Timing.SHAKE_EASE_IN)
+                phase = TAU * d / Timing.SHAKE
+            }
+            is MouthMotion.Clench -> {
+                val on = fumeOn(d)
+                wave += motion.jitter * on
+                phase = TAU * motion.hz * (d - Timing.FUME_TREMBLE_FROM) * on
+            }
+            MouthMotion.Settle -> {
+                val puff = bump((d - DONE.puffAt) / DONE.puffFor)
+                w = lerp(w, DONE.puffW, puff)
+                top = lerp(top, DONE.puffH, puff)
+                bottom = lerp(bottom, DONE.puffH, puff)
+                curve *= 1.0 - puff
+                w *= 1.0 - DONE.squash * entryBeat(Expression.Done, Expression.Done, d)[Key.Sy]
+            }
         }
-        val out = Pose()
-        val b = stillBreath(t)
-        if (b > 0.0) {
-            out.sy = 0.028 * b
-            out.sx = -0.012 * b
-            out.bob = -0.3 * b
-            out.pitch = 0.04 * b
-        }
-        return out
+        val round = clamp01(act[Key.MRound])
+        val shape = MouthShape(
+            w = lerp(w * (1.0 + act[Key.MWide]), 0.6, round),
+            curve = curve * (1.0 - round),
+            tilt = def.shape.tilt * (1.0 - round),
+            top = lerp(top, 0.5, round) + act[Key.MOpen],
+            bottom = lerp(bottom, 0.5, round) + act[Key.MOpen],
+            wave = wave * detail.mouthWave,
+            freq = def.shape.freq,
+            phase = phase + act[Key.MPhase],
+        )
+        dx += act[Key.MDx]
+        val dy = act[Key.MDy] + Timing.MOUTH_BLINK_NUDGE * lid
+        val z = detail.mouth
+        val squash = 1.0 - Timing.MOUTH_BLINK_SQUASH * lid
+        return Mouth(shape.outline().map { P((it.x * size + dx) * z, (it.y * size * squash + dy) * z) }, def.alpha, def.weight * minOf(size, 1.0))
     }
 
-    /** A still face's slow breath at `t`, as deep as an alive face's: from its bottom (0) to its top (2) and back. */
-    private fun stillBreath(t: Double): Double =
-        if (breathing(t)) 2.0 * bump((t - idling.eventStart) / Timing.BREATH_PERIOD) else 0.0
-
-    /** Whether a still face's breath is under way at `t`. */
-    private fun breathing(t: Double): Boolean {
-        val d = t - idling.eventStart
-        return d >= 0.0 && d < Timing.BREATH_PERIOD
-    }
-
-    /**
-     * The life of a still face: no drift and no breathing, which would draw every frame, but now
-     * and then a glance with the head following (an expression with open eyes), the fume
-     * (blocked) or a slow breath (asleep). Between them it is at rest.
-     */
-    private fun stillLife(t: Double): Pose {
+    /** Draws the blink that is due at [t]. Blinks belong to the face, not the state: a change never cuts one. */
+    private fun blinkAt(t: Double) {
         val e = expressionDef(state)
-        return when {
-            e.idle == Idle.Fume -> fumeAgain(t)
-            e.idle == Idle.Breathe -> breatheAgain(t)
-            glancesWhenStill(state) -> glance(t)
-            else -> Pose()
-        }
+        if (e.blink == null || t < blink.next) return
+        blink.start = t
+        blink.lag = if (e.life != null) rand.within(0.0, Timing.BLINK_LAG) else 0.0
+        blink.late = if (rand.next() < 0.5) 0 else 1
+        blink.double = rand.next() < e.blink.double
+        val next = lerp(e.blink.between[0], e.blink.between[1], rand.next().pow(Timing.BLINK_INTERVAL_BIAS))
+        blink.next = t + next * if (isTired(t)) 3.0 else 1.0
     }
 
-    /** A glance now and then, every 3 to 8 s: the eyes elsewhere, the head following and tilting. */
-    private fun glance(t: Double): Pose {
-        val out = Pose()
-        if (t >= idling.glanceAt) {
-            val to = P(rand.within(Timing.STILL_GLANCE_AREA[0]), rand.within(Timing.STILL_GLANCE_AREA[1]))
-            idling.gaze.retarget(to, t)
-            idling.glanceAt = t + rand.within(Timing.STILL_GLANCE_EVERY)
-        }
-        val g = idling.gaze.eyes(t)
-        val h = idling.gaze.head(t)
-        out.gx = g.x
-        out.gy = g.y
-        out.yaw = h.x * 0.45
-        out.pitch = h.y * 0.25
-        out.roll = h.x * Timing.STILL_GLANCE_ROLL
-        return out
-    }
-
-    /** A glance to a point drawn within the area, every `every` seconds; a wide one may bring a blink. */
-    private fun saccade(t: Double, areaX: DoubleArray, areaY: DoubleArray, every: DoubleArray, blinks: Boolean) {
-        if (t < idling.gaze.at) return
-        val to = P(rand.within(areaX), rand.within(areaY))
-        val now = idling.gaze.retarget(to, t)
-        idling.gaze.at = t + rand.within(every)
-        if (blinks && hypot(to.x - now.x, to.y - now.y) > 0.5 && rand.next() < Timing.BLINK_ON_SACCADE && t - blink.start > 0.6) {
-            blink.next = t
-        }
-    }
-
-    /**
-     * The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no life,
-     * the loading at rest); `alive` adds the idle life.
-     */
-    fun draw(t: Double, still: Boolean, alive: Boolean): Drawing = build(sketch(t, still, alive))
+    /** The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no act). */
+    fun draw(t: Double, still: Boolean): Drawing = build(sketch(t, still))
 
     /**
      * What the face is at `t`, cheaply: the numbers its drawing is built from. The life moves on
-     * (blinks drawn, glances retargeted) as it is asked. Two equal sketches build the same drawing.
+     * (blinks and acts drawn) as it is asked.
      */
-    fun sketch(t: Double, still: Boolean, alive: Boolean): Sketch {
-        val now = pose(t, still, alive)
-        val blinkLid = if (still) 0.0 else blinkAt(t)
-        val share = if (still) mouth.to else mouth.value(t)
-        val mouthShown = if (share > 0.0) mouthNow(t, still, alive, now, blinkLid) to share else null
-        val q = now.pose.copy()
-        var eyeShape = now.eye
-        // Done's face (with a mouth): the head nods or sighs, the lower lids rise into a squint.
-        val doneShare = share * if (still) done.to else done.value(t)
-        if (doneShare > 1e-4) {
-            val f = doneFace(DONE.def, t - doneT0, still)
-            q.pitch += doneShare * f.pitch
-            q.bob += doneShare * f.bob
-            q.sy += doneShare * f.sy
-            val squint = doneShare * f.squint
-            if (squint > 1e-4) {
-                eyeShape = eyeShape.map { P(it.x, it.y - squint * maxOf(it.y - (DONE_SQUINT[0] + DONE_SQUINT[1] * it.x * it.x), 0.0)) }
-            }
+    fun sketch(t: Double, still: Boolean): Sketch {
+        val now = if (still) Now(to.pose.copyOf(), to.eye, DoubleArray(KEYS), 1.0, 1.0) else now(t)
+        val pose = now.pose.copyOf()
+        // Tired: the whole face sinks and stays down, the lids half closed.
+        tired.set(if (!still && isTired(t)) 1.0 else 0.0, t, still)
+        val low = tired.value(t)
+        if (low > 1e-4) {
+            pose[Key.Bob] += 1.3 * low
+            pose[Key.Sy] -= 0.06 * low
+            pose[Key.Sx] += 0.02 * low
+            pose[Key.Roll] += 3.0 * low
+            pose[Key.Pitch] += 0.3 * low
+            pose[Key.Lid] += 0.38 * low
         }
-        val shape = if (still) head.to else head.from.mix(head.to, head.share(t))
-        val base = if (still) {
-            colour.to
+        // Done's face: the head nods, the lower lids rise into a squint.
+        val done = if (still) done.to else done.value(t)
+        if (done > 1e-4) {
+            val d = if (still) 100.0 else t - doneT0
+            val nod = done * bump((d - DONE.nodAt) / DONE.nodFor)
+            pose[Key.Pitch] += DONE.nodPitch * nod
+            pose[Key.Bob] += DONE.nodBob * nod
+            pose[Key.Squint] += done * DONE.squint * smoothstep((d - DONE.squintAt) / DONE.squintIn)
+        }
+        val squint = pose[Key.Squint]
+        val eye = if (squint > 1e-4) {
+            now.eye.map { P(it.x, it.y - minOf(squint, 1.0) * maxOf(0.0, it.y - (SQUINT[0] + SQUINT[1] * it.x * it.x))) }
         } else {
-            val k = colour.share(t)
-            DoubleArray(3) { lerp(colour.from[it], colour.to[it], k) }
+            now.eye
         }
-        // The time moves the drawing only through the loading's wave and shimmer.
-        val wave = if (still || clamp01(q.load) < 0.001) null else t
-        return Sketch(q, eyeShape, blinkLid, shape, base, wave, mouthShown)
+        if (!still) blinkAt(t)
+        val left = if (still) 0.0 else blink.lid(0, t)
+        val right = if (still) 0.0 else blink.lid(1, t)
+        // The mouth follows the first eye's lid.
+        val goal = mouthGoal(t, still, pose[Key.Gx].coerceIn(-1.0, 1.0), if (blink.late == 0) right else left, now.act)
+        mouthNow = if (still) {
+            goal
+        } else {
+            Mouth(
+                mixPoints(from.mouth.points, goal.points, now.ko),
+                lerp(from.mouth.alpha, goal.alpha, now.ks),
+                lerp(from.mouth.weight, goal.weight, now.ks),
+            )
+        }
+        val share = if (still) mouth.to else mouth.value(t)
+        val shape = if (still || !head.running(t)) head.to else head.from.mix(head.to, head.share(t))
+        val rgb = if (still || !colour.running(t)) colour.to else colourAt(t)
+        return Sketch(pose, eye, left, right, shape, rgb, if (share > 0.0) mouthNow to share else null)
     }
 
-    /** The drawing of [sketch]: the outlines, smoothed, stroked and clipped, which costs. */
+    /** The drawing of [sketch]: the outlines, smoothed and stroked, which costs. */
     fun build(sketch: Sketch): Drawing {
         val q = sketch.pose
-        val eyeShape = sketch.eye
-        val blinkLid = sketch.blink
         val shape = sketch.shape
-        val base = sketch.rgb
-        val still = sketch.wave == null
-        val t = sketch.wave ?: 0.0
-        val d = tuning
-        val lid = clamp01(q.lid + blinkLid)
-        val grey = clamp01(q.grey)
-        val rgb = DoubleArray(3) { lerp(base[it], NEUTRAL[it], grey) }
+        val d = detail
+        val grey = clamp01(q[Key.Grey])
+        val rgb = DoubleArray(3) { lerp(sketch.rgb[it], NEUTRAL[it], grey) }
+        val lids = doubleArrayOf(clamp01(q[Key.Lid] + sketch.left), clamp01(q[Key.Lid] + sketch.right))
 
-        val yaw = (q.yaw * d.gain).coerceIn(-1.0, 1.0)
-        val pitch = (q.pitch * d.gain).coerceIn(-1.0, 1.0)
-        val roll = q.roll * d.gain
-        val gx = q.gx.coerceIn(-1.0, 1.0)
-        val gy = q.gy.coerceIn(-1.0, 1.0)
-        val headOutline = smooth(shape.points)
+        val yaw = (q[Key.Yaw] * d.gain).coerceIn(-1.0, 1.0)
+        val pitch = (q[Key.Pitch] * d.gain).coerceIn(-1.0, 1.0)
+        val gx = q[Key.Gx].coerceIn(-1.0, 1.0)
+        val gy = q[Key.Gy].coerceIn(-1.0, 1.0)
         val share = sketch.mouth?.second ?: 0.0
 
-        // Loading: the wave moves the round eyes up and down, the right one a beat behind.
-        val load = clamp01(q.load)
-        val waving = !still
-        fun wave(side: Double): Double {
-            if (!waving) return 0.0
-            val lag = if (side > 0.0) Timing.WAVE_RIGHT_LAG else 0.0
-            return load * Timing.WAVE_AMPLITUDE * sin(TAU * (t / Timing.WAVE_PERIOD - lag))
+        // The eyes sit round the head: turned aside, one comes nearer the middle, the other goes round it, narrower.
+        val turned = yaw * TURN
+        val reach = shape.spread * d.spread / sin(EYE_ANGLE)
+        fun stroke(lid: Double) = lerp(q[Key.Weight], CLOSED_WEIGHT, lid) * d.weight
+        val widest = stroke(maxOf(lids[0], lids[1]))
+        val round = Eye.Round.outline(1.0)
+        val half = 0.5 * (sketch.eye.maxOf { it.x } - sketch.eye.minOf { it.x })
+        val size = (1.0 + q[Key.Grow]) * d.eye
+        val centres = arrayOf(AHEAD, AHEAD)
+        val narrow = DoubleArray(2)
+        val eyes = List(2) { slot ->
+            val side = if (slot == 0) -1.0 else 1.0
+            val angle = side * EYE_ANGLE + turned
+            val thin = maxOf(cos(angle) / cos(EYE_ANGLE), 0.3)
+            narrow[slot] = thin
+            val cx = 16.0 + sin(angle) * reach + gx * 1.6 + q[if (slot == 0) Key.LagL else Key.LagR]
+            val cy = shape.eyesY - Timing.MOUTH_EYES_UP * share + pitch * 1.6 + gy * 1.3 + q[Key.Drop] + q[if (slot == 0) Key.EyL else Key.EyR]
+            // A lid that lifts: this eye goes towards the open one.
+            val open = mixPoints(sketch.eye, round, clamp01(q[if (slot == 0) Key.OpL else Key.OpR]))
+            val lo = open.minOf { it.y * size }
+            val hi = open.maxOf { it.y * size }
+            val mid = lo + 0.62 * (hi - lo)
+            val lid = lids[slot]
+            val outline = open.map { P(cx + it.x * side * size * thin, cy + mid + (it.y * size - mid) * (1.0 - lid)) }
+            // Nor over the top of a low head, when an eye hops.
+            val sink = maxOf(0.0, shape.topAt(cx.coerceIn(8.0, 24.0)) + 0.5 + widest / 2.0 - outline.minOf { it.y })
+            centres[slot] = P(cx, cy + sink + mid * lid)
+            if (sink > 0.0) outline.map { P(it.x, it.y + sink) } else outline
+        }
+        // Whatever the head and the gaze, the eyes stay inside the outline: both slide back by what would leave it.
+        var over = 0.0
+        for (eye in eyes) for (p in eye) {
+            val by = abs(p.x - 16.0) - (shape.halfAt(p.y) - widest / 2.0 - 0.3)
+            if (by > abs(over)) over = by * sign(p.x - 16.0)
         }
 
-        val rx = 0.5 * (eyeShape.maxOf { it.x } - eyeShape.minOf { it.x }) * d.eye
-        val width = maxOf(lerp(q.weight, CLOSED_WEIGHT, lid), 0.1) * d.weight
-        val eyes = ArrayList<List<P>>(2)
-        val glints = ArrayList<Triple<List<P>, Double, Int>>()
-        for ((slot, side) in listOf(-1.0, 1.0).withIndex()) {
-            val cx = 16.0 + side * shape.spread * d.spread + yaw * 1.6 + gx * 1.6
-            val cy = shape.eyesY - Timing.MOUTH_EYES_UP * share + pitch * 1.6 + gy * 1.3 + q.drop + wave(side)
-            val scaled = eyeShape.map { P(it.x * side * d.eye, it.y * d.eye) }
-            val lo = scaled.minOf { it.y }
-            val hi = scaled.maxOf { it.y }
-            val mid = lo + 0.62 * (hi - lo)
-            val outline = smooth(scaled.map { P(cx + it.x, cy + mid + (it.y - mid) * (1.0 - lid)) })
-            eyes.add(grow(outline, width))
+        val inked = ArrayList<List<P>>(2)
+        val glints = ArrayList<Triple<List<P>, Double, Int>>(4)
+        for (slot in 0..1) {
+            val lid = lids[slot]
+            val outline = smooth(if (over == 0.0) eyes[slot] else eyes[slot].map { P(it.x - over, it.y) })
+            inked.add(grow(outline, maxOf(stroke(lid), 0.1)))
 
-            // The glints: up and right on the round eye, sliding a little against the gaze,
-            // smaller as the lids close, fitted to what the lids leave of the eye (fitGlint):
-            // moved off the edge, shrunk to the room left, faded when too little shows. Never a
-            // sliver cut by a lid.
-            val gcx = cx
-            val gcy = cy + mid * lid
-            val ry = rx * 1.03 * (1.0 - lid)
-            val amount = clamp01(q.glint)
-            val size = lerp(Glint.DIM_SIZE, 1.0, amount) * maxOf(q.glint, 1.0) * d.glint
+            // The glints: up and right on the round eye, sliding a little against the gaze, smaller as the lids close,
+            // fitted to what the lids leave of the eye ([fitGlint]). Never a sliver cut by a lid.
+            val whole = half * size
+            val rx = whole * narrow[slot]
+            val ry = whole * 1.03 * (1.0 - lid)
+            val amount = clamp01(q[Key.Glint])
             val open = (1.0 - lid).pow(Glint.LID_POWER)
             val show = if (d.glint > 0.0) Glint.OPACITY * amount * clamp01(open * 3.0) else 0.0
-            val r = rx * Glint.RADIUS * size * open
-            val fx = gx * Glint.FOLLOW
-            val fy = gy * Glint.FOLLOW
-            val margin = rx * Glint.FIT_MARGIN
-            if (show > 0.0 && r > 0.0) {
-                val main = fitGlint(outline, P(gcx + rx * (Glint.AT[0] - fx), gcy + ry * (Glint.AT[1] - fy)), r, margin)
-                glints.add(Triple(circle(main.centre, main.radius), show * main.shown, slot))
-                if (d.glint2) {
-                    val at = P(gcx + rx * (Glint.SECOND_AT[0] - fx), gcy + ry * (Glint.SECOND_AT[1] - fy))
-                    val second = fitGlint(outline, at, r * Glint.SECOND_RADIUS, margin)
-                    glints.add(Triple(circle(second.centre, second.radius), show * Glint.SECOND_OPACITY * second.shown, slot))
-                }
+            val r = rx * Glint.RADIUS * lerp(Glint.DIM_SIZE, 1.0, amount) * maxOf(q[Key.Glint], 1.0) * d.glint * open
+            if (show <= 0.0 || r <= 0.0) continue
+            fun put(at: DoubleArray, r: Double, share: Double) {
+                val from = P(
+                    centres[slot].x - over + rx * (at[0] - gx * Glint.FOLLOW),
+                    centres[slot].y + ry * (at[1] - gy * Glint.FOLLOW),
+                )
+                val (c, radius, shown) = fitGlint(outline, from, r, rx * Glint.FIT_MARGIN)
+                glints.add(Triple(circle(c, radius), show * share * shown, slot))
             }
+            put(Glint.AT, r, 1.0)
+            if (d.glint2) put(Glint.SECOND_AT, r * Glint.SECOND_RADIUS, Glint.SECOND_OPACITY)
         }
 
         // The mouth: inside the head's transform, so it turns, tilts, bobs and squashes with it; it grows in with its share.
-        var mouthOutline: List<P> = emptyList()
+        var mouth = emptyList<P>()
         var mouthAlpha = 0.0
-        sketch.mouth?.let { (m, mouthShare) ->
-            val shown = clamp01(mouthShare * m.alpha)
-            if (shown > 0.001) {
-                val grown = lerp(Timing.MOUTH_GROW_FROM, 1.0, mouthShare)
-                val mx = 16.0 + yaw * 1.6 + gx * 0.6
-                val my = shape.mouthY + pitch * 2.2
-                val width = maxOf(m.weight * grown, 0.1) * d.weight
-                mouthOutline = grow(smooth(m.points.map { P(mx + it.x * grown, my + it.y * grown) }), width)
-                mouthAlpha = shown
-            }
-        }
-
-        // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
-        val shimmer = ArrayList<Pair<List<P>, Double>>()
-        if (load > 0.001) {
-            val slices = 16
-            val u = if (!waving) 0.5 else ((t / Timing.SHIMMER) % 1.0 + 1.0) % 1.0
-            val k = 0.5 - 0.5 * cos(PI * u)
-            val c = lerp(-6.0, 38.0, k)
-            val w = Timing.SHIMMER_WIDTH / 2.0
-            for (i in 0 until slices) {
-                val a = i.toDouble() / slices
-                val b = (i + 1).toDouble() / slices
-                val middle = (a + b) / 2.0
-                val opacity = Timing.SHIMMER_ALPHA * load * (1.0 - abs(2.0 * middle - 1.0))
-                val slice = band(headOutline, c - w + 2.0 * w * a, c - w + 2.0 * w * b)
-                if (slice.isNotEmpty()) shimmer.add(slice to opacity)
-            }
+        sketch.mouth?.let { (m, share) ->
+            if (clamp01(share * m.alpha) <= 0.001) return@let
+            val grown = lerp(Timing.MOUTH_GROW_FROM, 1.0, share)
+            val mx = 16.0 + sin(turned) * shape.spread * 1.15 + gx * 0.6
+            val my = shape.mouthY + pitch * 2.2
+            val thin = maxOf(cos(turned), 0.6)
+            mouth = grow(smooth(m.points.map { P(mx + it.x * grown * thin, my + it.y * grown) }), maxOf(m.weight * grown, 0.1) * d.weight)
+            mouthAlpha = clamp01(share * m.alpha)
         }
 
         return Drawing(
-            head = headOutline,
+            head = smooth(shape.points),
             rgb = rgb,
-            alpha = clamp01(q.alpha),
-            shimmer = shimmer,
-            eyes = eyes,
+            alpha = clamp01(q[Key.Alpha]),
+            eyes = inked,
             glints = glints,
-            mouth = mouthOutline,
+            mouth = mouth,
             mouthAlpha = mouthAlpha,
-            blink = blinkLid,
-            translate = P(q.hx + yaw * 0.5, q.bob + pitch * 0.6),
-            roll = roll,
-            scale = P(q.sx, q.sy),
+            blink = maxOf(sketch.left, sketch.right),
+            translate = P(q[Key.Hx] + yaw * 0.9, q[Key.Bob] + pitch * 0.6),
+            roll = q[Key.Roll] * d.gain,
+            scale = P(q[Key.Sx], q[Key.Sy]),
             base = shape.base,
         )
     }

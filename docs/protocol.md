@@ -620,7 +620,8 @@ ended, `runs` its command runs still running, `workspaces` by name, each `state`
 `unknown` (its state could not be read, `losses` saying why), `losses` the sentences
 `workspace.remove` would refuse with, `digest` an opaque string for the state its worktrees were
 read in (each one's commit, `git status` and the content of each file that names), empty when it
-could not be read. `not-found` when there is no such project.
+could not be read. A workspace whose removal waits for a disk that is not mounted has `left`, the folder
+its files stay in: it is forgotten without its disk. `not-found` when there is no such project.
 
 #### `project.remove`
 
@@ -646,7 +647,7 @@ back during the wait (put back by hand, or by `project.add`) is kept with its fi
 then `{"removed": null, "project_kept": "…", "stopped", "workspaces"}`, what was asked of the agents,
 runs and workspaces done.
 
-`branches` as `workspace.remove` gives them. The folder and its repositories' checkouts are never
+`branches`, and `left` for one forgotten without its disk, as `workspace.remove` gives them. The folder and its repositories' checkouts are never
 touched. Meanwhile nothing starts in the project: `agent.run`, `agent.start`, `agent.resume`,
 `workspace.create`, `task.run` and every edit of the project's file are `refused`, "project
 <name> is being removed". `not-found`
@@ -2247,7 +2248,8 @@ worktrees inside it left out), each `null` when its worktree is not there.
 `ready_at` is when its last preparation ended, the time of its newest `workspace.ready` event
 (`docs/events.md`), kept with the workspace; `null` while it is not `ready`. `total_ms` is
 the time from the request to then, `ready_at` less `created_at`, `null` as long as it is not
-`ready`. `workspace.list` leaves both out.
+`ready`. `workspace.list` leaves both out. `waits_for_disk` is `true`, in both, while its removal waits for a disk
+that is not mounted; absent otherwise.
 
 #### `workspace.step_output`
 
@@ -2380,7 +2382,9 @@ gone: `branches` says, for each repository that still had the workspace's local 
 was deleted because its work landed and why (`"it has no commit of its own"`, `"its pull request
 #12 is merged"`), or why it is kept (`"its pull request #12 is open, not merged"`, `"the forge
 cannot say whether it is merged: …"`); the remote branch is never deleted (`docs/workspaces.md`,
-"Removal"). `refused`, with nothing touched, while it is being prepared or removed, while an agent
+"Removal"). While its removal, cut by a restart, waits for a disk that is not mounted, asked again it ends
+the wait: the workspace is forgotten without its disk, `left` in the answer is the folder its files stay in,
+and no branch is deleted. `refused`, with nothing touched, while it is being prepared or removed, while an agent
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
@@ -3192,7 +3196,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `tidying`: only while a bot tidies its memory (`docs/bots.md`, "Its compaction"), `{"holds"}`, whether what the user writes now waits for it, and `bot.tidying` says each change; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -3936,6 +3940,7 @@ not offered is absent, and `{}` is only opened:
 | `failure` | `Failed` | its reason | never |
 | `failure` | `The workspace login is not removed` | why its removal, which went on after its answer, did not finish (`workspace.removal_failed`) | never |
 | `failure` | `The folder of app is kept, its launch did not start` | what was found in the folder, and its path (`project.folder_kept`) | never |
+| `failure` | `The folder of app is not deleted yet, its launch did not start` | what it waits for, its disk or a look that failed (`project.folder_kept` with `why`) | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
@@ -4109,16 +4114,19 @@ result:
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
   has and this one does not know.
-- `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
-  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
-  streams a thought, `asking` while something of its tree waits for the user (a question, a
-  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
-  state not read. The one answer every client shows, and computes none. A bot of another machine
-  has the one its machine says; `null` for one of a machine of before, which says none: a client
-  gives it by its state and what its bell counts of it. Given
-  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
-  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
+- `expression`: what the bot's face shows now, the first that holds of (`docs/bots.md`, "Its face";
+  `flottille_core::bot::FaceMoment`): `offline` while its machine is off, `loading` while its process starts or its context
+  is compacted, `asking` while something of its tree waits for the user, `error` after a turn that
+  failed or with its account signed out, `blocked` at its usage limit, `busy` in its turn, `unread`
+  while the user has not seen a message of it, `waiting` while a session it launched works, `asleep`
+  after ten minutes at rest, else `awake`. The one answer every client shows, and computes none; a
+  client shows a face it knows for a name it does not. A bot of another machine has the one its
+  machine says, one of 0.7.3 or before `thinking` too (busy now); `null` for one of a machine of
+  before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
+  over it (`done`, which is no expression of a state, and `error`).
+- `unread_since`: for `unread`, when the newest message not seen came; else `null`. Its face is
+  tired ten minutes after.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.
@@ -4192,7 +4200,9 @@ tasks with `bot_task`, and no method changes one for the user.
 #### `bot.send`
 
 `{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
-message, delivered as a session's is; its process starts in its own folder.
+message, delivered as a session's is; its process starts in its own folder. The result has
+`waits_for`, `"memory"`, only when the bot reads it once it has tidied its memory (`tidying` of
+`agent.tree`), as that of `agent.answer` for a bot does: any other message or answer is taken at once, the step under way cut.
 
 #### `bot.set`
 

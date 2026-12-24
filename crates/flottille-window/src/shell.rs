@@ -1266,6 +1266,7 @@ impl Shell {
         // The daemon sends the desktop a notification only while nobody looks, and tells the
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
+        crate::text_scope::begin(window, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
@@ -5052,20 +5053,26 @@ impl Shell {
                 let its = |bot: &&mut crate::model::Bot| {
                     bot.id == face.bot
                         && bot.machine == face.machine
-                        && bot.expression.as_deref() != Some(face.expression.as_str())
+                        && (bot.expression.as_deref(), bot.unread_since)
+                            != (Some(face.expression.as_str()), face.unread_since)
+                };
+                let set = |bot: &mut crate::model::Bot| {
+                    bot.expression = Some(face.expression.clone());
+                    bot.unread_since = face.unread_since;
                 };
                 // In the last read too, which the next news of the machines shows again: it would
                 // else put back the face of before, for a page opened then to show (#2317).
                 if let Some(bot) = (self.read.as_mut()).and_then(|r| r.bots.iter_mut().find(its)) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                 }
                 if let Some(bot) = self.snapshot.bots.iter_mut().find(its) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                     self.sync_bots(window, cx);
                     // The bell's groups draw their bots' faces.
                     self.ring(cx);
                 }
             }
+            Update::BotReaction(reaction) => crate::bots::say_reaction(reaction, cx),
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
@@ -6682,9 +6689,17 @@ impl Shell {
                 project,
                 name,
                 warned,
-            } => self.workspace_answered(&project, &name, None, warned.as_deref(), window, cx),
+                left,
+            } => {
+                let done = crate::session::Removed {
+                    warned: warned.as_deref(),
+                    left: left.as_deref(),
+                };
+                self.workspace_answered(&project, &name, None, done, window, cx)
+            }
             Outcome::WorkspaceRefused { project, name, why } => {
-                self.workspace_answered(&project, &name, Some(&why), None, window, cx)
+                let done = crate::session::Removed::default();
+                self.workspace_answered(&project, &name, Some(&why), done, window, cx)
             }
         }
     }
@@ -6868,7 +6883,7 @@ impl Shell {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6885,11 +6900,11 @@ impl Shell {
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
-            block.update(cx, |block, cx| block.answered(refused, warned, cx));
+            block.update(cx, |block, cx| block.answered(refused, done, cx));
         } else if let Some(page) = self.session_page.clone() {
             // A removal asked from the session's rail.
             page.update(cx, |page, cx| {
-                page.removal_answered(project, name, refused, warned, cx)
+                page.removal_answered(project, name, refused, done, cx)
             });
         }
     }
@@ -6984,6 +6999,7 @@ impl Shell {
             made: Vec::new(),
             preparation: Preparation::Ready,
             teardown: Vec::new(),
+            waits_for_disk: false,
             sessions: read
                 .sessions_in(&name, &None)
                 .filter(|s| !s.ended)
@@ -7015,6 +7031,7 @@ impl Shell {
                 made: workspace.made.clone(),
                 preparation: workspace.preparation.clone(),
                 teardown: workspace.teardown.clone(),
+                waits_for_disk: workspace.waits_for_disk,
                 sessions: read
                     .sessions_in(&name, &place)
                     .filter(|s| !s.ended)
@@ -10137,6 +10154,8 @@ impl Render for Shell {
         div()
             .id("shell")
             .track_focus(&self.focus)
+            // Wherever a text selection ends (`text_scope.rs`).
+            .capture_any_mouse_up(|_, _, cx| crate::text_scope::release(cx))
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);

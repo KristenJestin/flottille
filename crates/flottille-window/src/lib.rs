@@ -17,6 +17,7 @@ pub mod browsers;
 pub mod chart;
 pub mod check;
 pub mod claude;
+mod clock;
 pub mod commands;
 pub mod commit_checks;
 pub mod composer;
@@ -99,6 +100,7 @@ mod stream_markdown;
 pub mod subscriptions;
 pub mod tasks;
 pub mod teardown;
+mod text_scope;
 pub mod text_viewer;
 pub mod timings;
 pub mod to_end;
@@ -150,6 +152,9 @@ pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_ki
     gpui_design_system::init(identity(env), cx);
     // The window's own timings, which its views and its connections record to.
     timings::window(cx);
+    clock::init(cx);
+    face::init(cx);
+    text_scope::init(cx);
 }
 
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.

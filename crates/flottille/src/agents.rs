@@ -96,6 +96,11 @@ pub enum Order {
     Ring,
     /// Answered whether a turn was running.
     Cancel(oneshot::Sender<bool>),
+    /// The turn that runs is cancelled when it was given this delivery: never the one after it.
+    Cut(String),
+    /// The turn that runs is cancelled for this delivery, unless it was given it: a turn that
+    /// started meanwhile with it goes on.
+    CutFor(String),
     Stop,
     /// Its session is let go and a new one replaces it, for this reason. The parent was told.
     Replace(String),
@@ -179,6 +184,8 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &agent.id,
         asked.question,
         &crate::commands::Message::plain(&message),
+        // A bot's is the same as a message to it: taken at once (#2439).
+        deliveries::user_urgency(daemon, &agent),
     )?;
     user_wrote(daemon, &agent.id);
     // Its pilot was woken with the question and may answer it too: it is told at its next wake.
@@ -205,7 +212,17 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         )?;
         Ok(((), event))
     })?;
-    Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
+    let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": delivery});
+    say_what_it_waits_for(daemon, &agent.id, &mut sent);
+    Ok(sent)
+}
+
+/// Says in `sent`, the answer to a message of the user's, that the bot reads it once it has tidied
+/// its memory, when it does.
+fn say_what_it_waits_for(daemon: &Daemon, agent: &str, sent: &mut Value) {
+    if crate::compaction::bot::holds(daemon, agent) {
+        sent["waits_for"] = "memory".into();
+    }
 }
 
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
@@ -427,7 +444,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             user_wrote(daemon, &agent.id);
             crate::quota::user_wrote(daemon, &agent.id);
-            Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
+            let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": delivery});
+            say_what_it_waits_for(daemon, &agent.id, &mut sent);
+            Ok(sent)
         }
         "agent.answer" => answer(daemon, serde_json::from_value(params)?),
         "agent.quota_resume" => {
@@ -1983,7 +2002,7 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
                         let _ = answer.send(false);
                         continue;
                     }
-                    Some(Order::Ring) => continue,
+                    Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => continue,
                     Some(Order::Replace(reason)) => {
                         if !fresh(&daemon, &id, &reason, true, false, &mut orders).await {
                             return;
@@ -2068,17 +2087,31 @@ pub(crate) fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
 fn started_with(
     daemon: &Daemon,
     agent: &Agent,
-    mut woke: deliveries::Prompt,
-) -> deliveries::Prompt {
+    woke: deliveries::Prompt,
+) -> Option<deliveries::Prompt> {
     // Given before what waits is taken: it supersedes one a failed turn left queued, which would
     // otherwise go with the rest.
     let notebook = crate::bots::notebook_given(daemon, agent);
-    if let Some(more) = deliveries::pump_joining(daemon, &agent.id, Some(&woke), None) {
-        woke = woke.then(more);
-    }
-    match notebook {
-        Some(notebook) => notebook.then(woke),
-        None => woke,
+    let woke = match crate::compaction::bot::given_up(daemon, &agent.id, &woke.deliveries) {
+        true => deliveries::pump(daemon, &agent.id),
+        false => Some(
+            match deliveries::pump_joining(daemon, &agent.id, Some(&woke), None) {
+                Some(more) => woke.then(more),
+                None => woke,
+            },
+        ),
+    };
+    one_prompt(notebook, woke)
+}
+
+/// The notebook, then the prompt after it, as one.
+fn one_prompt(
+    notebook: Option<deliveries::Prompt>,
+    prompt: Option<deliveries::Prompt>,
+) -> Option<deliveries::Prompt> {
+    match (notebook, prompt) {
+        (Some(notebook), Some(prompt)) => Some(notebook.then(prompt)),
+        (notebook, prompt) => prompt.or(notebook),
     }
 }
 
@@ -2091,6 +2124,7 @@ async fn process(
     turns: &mut Turns,
 ) -> Result<bool, String> {
     change(daemon, &agent.id, AgentState::Starting, None, None);
+    crate::bots::starting(daemon, &agent.id);
     let provider = providers::of(agent)?;
     // Checked at every start, a replacement's included: the user may have disabled the provider
     // since the agent was made.
@@ -2108,8 +2142,10 @@ async fn process(
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;
     let token = mcp::mint(daemon, grant, provider)?;
-    if let Some(woke) = turns.queued.pop_front() {
-        turns.queued.push_front(started_with(daemon, agent, woke));
+    if let Some(woke) = turns.queued.pop_front()
+        && let Some(woke) = started_with(daemon, agent, woke)
+    {
+        turns.queued.push_front(woke);
     }
     let mut command = Command::new(&launch.program);
     // The daemon's environment, less what the agent has no business with; what Flottille sets
@@ -2524,7 +2560,7 @@ async fn summarised(
                 Some(Order::Ring) if waits && !crate::compaction::running(daemon, id) => {
                     return Some(None);
                 }
-                Some(Order::Compact(_) | Order::Ring | Order::Replace(_)) => {}
+                Some(Order::Compact(_) | Order::Ring | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
             },
         }
     }
@@ -2724,8 +2760,6 @@ pub fn change(
     reason: Option<String>,
     event: Option<(&str, Value)>,
 ) {
-    // A turn starts or ends: what a bot thought is behind it, before its state is said.
-    crate::bots::turn_bound(daemon, id);
     let result = daemon.write(|store| {
         let event = event.map(|(name, mut data)| {
             data["agent"] = id.into();
@@ -3085,7 +3119,6 @@ impl acp::Events for Recorder {
             providers::limited(&self.daemon, self.provider, account, &data["limits"]);
             return;
         }
-        crate::bots::heard(&self.daemon, &self.agent, name);
         {
             let mut waiting = self.daemon.waiting_provider.lock().unwrap();
             if name == "agent.provider_wait" {
@@ -3264,6 +3297,22 @@ impl acp::Events for Recorder {
     fn pump(&self) -> Option<deliveries::Prompt> {
         crate::compaction::before_turn(&self.daemon, &self.agent);
         deliveries::pump(&self.daemon, &self.agent)
+    }
+
+    fn still_asked(&self, prompt: deliveries::Prompt) -> Option<deliveries::Prompt> {
+        if !crate::compaction::bot::given_up(&self.daemon, &self.agent, &prompt.deliveries) {
+            return Some(prompt);
+        }
+        // The notebook this process was to be given with it goes with what is next.
+        let own = format!("{}-{}-", crate::bots::NOTEBOOK_KIND, self.agent);
+        let notebook = prompt
+            .deliveries
+            .iter()
+            .any(|id| id.starts_with(&own))
+            .then(|| find(&self.daemon, &self.agent).ok())
+            .flatten()
+            .and_then(|agent| crate::bots::notebook_given(&self.daemon, &agent));
+        one_prompt(notebook, deliveries::pump(&self.daemon, &self.agent))
     }
 
     fn reloading(&self) -> bool {
@@ -3606,6 +3655,26 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_first_message_the_user_overtook_during_a_start_is_not_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+        let mut woke = woken_by("Before Flottille compacts your conversation");
+        // Asked no more: the bot gave way to the user.
+        woke.deliveries = vec!["remember-b1-1".into()];
+
+        let started = started_with(&daemon, &agent, woke).unwrap();
+
+        assert_eq!(started.deliveries.len(), 2, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1], "user-during");
+        assert!(!started.text.contains("Before Flottille compacts"));
+    }
+
+    #[test]
     fn a_message_arriving_during_a_start_keeps_its_deliveries_and_places_after_the_notebook() {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
@@ -3614,7 +3683,7 @@ mod tests {
             .write(|store| Ok(((), store.deliver(&message)?)))
             .unwrap();
 
-        let started = started_with(&daemon, &agent, woken_by("Hello."));
+        let started = started_with(&daemon, &agent, woken_by("Hello.")).unwrap();
 
         assert_eq!(started.deliveries.len(), 3, "{:?}", started.deliveries);
         assert!(started.deliveries[0].starts_with("notebook-b1-"));
@@ -3656,7 +3725,7 @@ mod tests {
             })
             .unwrap();
 
-        let started = started_with(&daemon, &agent, woken_by("Hello."));
+        let started = started_with(&daemon, &agent, woken_by("Hello.")).unwrap();
 
         let notebooks: Vec<&String> = started
             .deliveries
@@ -3692,7 +3761,7 @@ mod tests {
             .map(|at| format!("{at}.png"))
             .collect();
 
-        let started = started_with(&daemon, &agent, woke);
+        let started = started_with(&daemon, &agent, woke).unwrap();
 
         // Already full, the prompt leaves it for the next one.
         assert!(!started.deliveries.contains(&"user-during".to_owned()));

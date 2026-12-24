@@ -163,7 +163,7 @@ pub fn ask(
             .map(|reason| mcp::masked(reason, &grant.place))
             .collect(),
         base: ask.class == gate::Class::Base,
-        kind: ask.kind,
+        kind: kind_of(&card, ask.kind),
         says: card.says,
         judgement,
         held_by: holder(daemon, &grant.agent),
@@ -258,6 +258,15 @@ pub fn ask(
                 None,
             )
         }
+    }
+}
+
+/// The kind of a request with this card: what a call names is said in words, which every client
+/// shows in place of the bare name.
+fn kind_of(card: &actions::Card, asked: Kind) -> Kind {
+    match card.pin {
+        Some(_) => Kind::Action,
+        None => asked,
     }
 }
 
@@ -1015,6 +1024,8 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
             (reasons, ask.class == gate::Class::Base, digest)
         }
     };
+    let kind = kind_of(&card, request.kind);
+    let digest = card.pin.or(digest);
     reasons.retain(|reason| !reason.starts_with(ASKED_AGAIN));
     // For whom it is asked, as when it was held.
     if let Some(by) = crate::bot_talk::held_by(daemon, &agent.id)
@@ -1026,6 +1037,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     Ok(Request {
         says: card.says,
         does: Some(card.does),
+        kind,
         reasons,
         base,
         digest,
@@ -1093,6 +1105,7 @@ async fn refused_or_asked_again(
             let card = actions::Card {
                 says: now.says,
                 does: now.does.unwrap_or_default(),
+                pin: None,
             };
             does_otherwise(request, &card) || now.digest != request.digest
         });
@@ -1195,6 +1208,17 @@ async fn performed(
         }
         Verdict::Allow => None,
     };
+    // What the user allowed is the line it named as they read it, whatever the gate says of the one
+    // it names now. One asked before that was kept has none, and is asked again too.
+    if let Some(card) = &card
+        && actions::renamed(request.digest.as_deref(), card.pin.as_deref())
+    {
+        let why = format!(
+            "{} changed since the user allowed it",
+            actions::names(tool, &arguments)
+        );
+        return ask_again(daemon, number, tool, true, why).await;
+    }
     if let Some(why) = changed {
         return ask_again(daemon, number, tool, false, why).await;
     }
@@ -1305,7 +1329,10 @@ async fn performed(
     {
         tree::grant_leave(daemon, &request.agent, session, number);
     }
-    let approved = "was approved by the user";
+    let approved = match asked_again(&request.reasons) {
+        true => "was approved by the user as it is now, changed since they first allowed it",
+        false => "was approved by the user",
+    };
     let (word, body) = match outcome {
         Outcome::Done(text) => (
             "done",

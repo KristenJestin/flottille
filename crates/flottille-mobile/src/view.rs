@@ -234,9 +234,21 @@ pub struct BotView {
     /// What its face shows, as its machine says it (`expression`, `docs/bots.md`, "Its face"):
     /// `offline` while its machine is not linked.
     pub expression: String,
+    /// When the message its face says is not seen came, in ms after the epoch.
+    pub unread_since: Option<u64>,
+    /// What its face plays once, the last that came while the phone was there.
+    pub reaction: Option<BotReactionView>,
     /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
     /// sees"): its ⋯'s switch, remembered per bot.
     pub show_work: bool,
+}
+
+/// Something of a bot's that went well, or wrong when `error` (`bot.reaction`), `nth` telling it
+/// from the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BotReactionView {
+    pub error: bool,
+    pub nth: u64,
 }
 
 /// A task of a bot's (`docs/bots.md`, "Its tasks"), as `bot.tasks` and `bot_task.changed` give it
@@ -315,6 +327,10 @@ pub struct ConversationView {
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
+    /// What its composer says while a bot tidies its memory, as the window's; none otherwise.
+    pub tidying: Option<String>,
+    /// What a message sent to the bot says, in place of `Sending…`, while it waits for that.
+    pub waits: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -674,6 +690,12 @@ struct Followed {
     /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
     tasks: BTreeMap<u64, Value>,
     tasks_read: bool,
+    /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
+    /// `bot.tidying`).
+    tidying: Option<bool>,
+    /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
+    /// no longer does.
+    tidying_heard: bool,
 }
 
 impl Followed {
@@ -694,12 +716,17 @@ fn expression_of(bot: &Value) -> String {
     bot["expression"].as_str().unwrap_or("loading").to_owned()
 }
 
+/// How old a reaction may be to be played.
+const FRESH_MS: u64 = 5_000;
+
 /// A bot as a machine listed it (`bot.list`) or its events said it since.
 struct BotHeld {
     name: String,
     look: Value,
     state: String,
     expression: String,
+    unread_since: Option<u64>,
+    reaction: Option<BotReactionView>,
     default: bool,
     show_work: bool,
     created: u64,
@@ -714,6 +741,8 @@ impl BotHeld {
             look: bot["look"].clone(),
             state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
             expression: expression_of(bot),
+            unread_since: bot["unread_since"].as_u64(),
+            reaction: None,
             default: bot["default"] == true,
             show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
@@ -1098,6 +1127,8 @@ impl View {
             bot: self.is_bot(machine, agent),
             tasks: BTreeMap::new(),
             tasks_read: false,
+            tidying: None,
+            tidying_heard: false,
         });
     }
 
@@ -1122,8 +1153,13 @@ impl View {
             };
             match bot["machine"].as_str() {
                 None => {
-                    self.bots
-                        .insert((machine.to_owned(), id.to_owned()), BotHeld::of(bot, true));
+                    let key = (machine.to_owned(), id.to_owned());
+                    let reaction = self.bots.get(&key).and_then(|was| was.reaction);
+                    let held = BotHeld {
+                        reaction,
+                        ..BotHeld::of(bot, true)
+                    };
+                    self.bots.insert(key, held);
                 }
                 // Another machine's, as this one lists it: never over what its own machine said.
                 Some(other) if other != machine => {
@@ -1286,6 +1322,13 @@ impl View {
                 continue;
             }
             let root = text(&entry["agent"]["id"]);
+            if root == agent
+                && let Some(followed) = &mut self.followed
+                && !followed.tidying_heard
+            {
+                let tidying = &entry["agent"]["tidying"];
+                followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
+            }
             let mut before: HashMap<u64, u64> = HashMap::new();
             self.asks.retain(|(at, asked), ask| {
                 let kept = at != machine || ask.agent != root;
@@ -1382,11 +1425,14 @@ impl View {
                     let held = BotHeld::of(&data["bot"], true);
                     let key = (machine.to_owned(), id.to_owned());
                     // `default: true` unmarks the bot that was: its machine says each one.
-                    let created = self.bots.get(&key).map(|was| was.created);
+                    let was = self.bots.get(&key);
+                    let created = was.map(|was| was.created);
+                    let reaction = was.and_then(|was| was.reaction);
                     self.bots.insert(
                         key,
                         BotHeld {
                             created: created.unwrap_or(held.created),
+                            reaction,
                             ..held
                         },
                     );
@@ -1399,6 +1445,7 @@ impl View {
                 {
                     held.state = text(&data["state"]);
                     held.expression = expression_of(data);
+                    held.unread_since = data["unread_since"].as_u64();
                 }
                 if let Some(followed) = &mut self.followed
                     && followed.machine == machine
@@ -1410,6 +1457,26 @@ impl View {
                         _ => "idle",
                     }
                     .to_owned();
+                }
+            }
+            "bot.tidying" => {
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && data["bot"].as_str() == Some(followed.agent.as_str())
+                {
+                    followed.tidying = (data["tidying"] == true).then(|| data["holds"] == true);
+                    followed.tidying_heard = true;
+                }
+            }
+            // A moment: one read late, as the phone catches up, is not played.
+            "bot.reaction" if now_millis().saturating_sub(at) <= FRESH_MS => {
+                if let Some(held) = data["bot"]
+                    .as_str()
+                    .and_then(|id| self.bots.get_mut(&(machine.to_owned(), id.to_owned())))
+                {
+                    let nth = held.reaction.map_or(1, |last| last.nth + 1);
+                    let error = data["reaction"] == "error";
+                    held.reaction = Some(BotReactionView { error, nth });
                 }
             }
             "bot.removed" => {
@@ -1997,6 +2064,9 @@ impl View {
                     bot: followed.bot,
                     tasks: task_views(&followed.machine, &followed.tasks),
                     tasks_read: followed.tasks_read,
+                    tidying: followed.tidying.map(|_| words::TIDIES_MEMORY.to_owned()),
+                    waits: (followed.tidying == Some(true))
+                        .then(|| words::READ_ONCE_TIDIED.to_owned()),
                 }
             }),
             requests: self
@@ -2065,6 +2135,8 @@ impl View {
                     } else {
                         "offline".to_owned()
                     },
+                    unread_since: held.unread_since.filter(|_| linked),
+                    reaction: held.reaction,
                 }
             })
             .collect()
@@ -4799,15 +4871,40 @@ mod tests {
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
-                "state": "working", "expression": "thinking"}}),
+                "state": "at_rest", "expression": "unread", "unread_since": 29}}),
         );
-        assert_eq!(faces(&view)[0], "thinking");
+        assert_eq!(faces(&view)[0], "unread");
+        assert_eq!(view.state().bots[0].unread_since, Some(29));
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
                 "state": "at_rest", "expression": "awake"}}),
         );
         assert_eq!(faces(&view)[0], "awake");
+        assert_eq!(view.state().bots[0].unread_since, None);
+    }
+
+    #[test]
+    fn a_bot_s_reaction_is_told_once_and_one_read_late_is_not() {
+        let mut view = linked_to(&["server"]);
+        let listed = serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]});
+        view.bots("server", &listed);
+        let reacts = |view: &mut View, at: u64, reaction: &str| {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": "bot.reaction", "at": at,
+                    "data": {"bot": "b1", "reaction": reaction}}),
+            );
+            view.state().bots[0].reaction
+        };
+        assert_eq!(reacts(&mut view, now_millis() - 60_000, "done"), None);
+        let done = reacts(&mut view, now_millis(), "done").unwrap();
+        assert!(!done.error);
+        let error = reacts(&mut view, now_millis(), "error").unwrap();
+        assert!(error.error && error.nth != done.nth);
+        // Listed again, it is the same one.
+        view.bots("server", &listed);
+        assert_eq!(view.state().bots[0].reaction, Some(error));
     }
 
     /// A bot's page, followed, with `events` as its machine gives them.
@@ -4825,6 +4922,48 @@ mod tests {
                 "state": "idle"}, "events": events, "more": false}),
         );
         view.state().conversation.unwrap()
+    }
+
+    #[test]
+    fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        use serde_json::json;
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        let said = |view: &View| {
+            let page = view.state().conversation.unwrap();
+            (page.tidying, page.waits, page.working)
+        };
+        let tidies = Some("Tidying its memory…".to_owned());
+        let waits = Some("Tidying its memory, reads this right after".to_owned());
+        // Opened while it does, on a machine that says it.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": false}}}]}),
+        );
+        assert_eq!(said(&view), (tidies.clone(), None, false));
+        let tell = |view: &mut View, tidying: bool, holds: bool| {
+            view.apply(
+                "server",
+                &json!({"name": "bot.tidying", "at": 30, "data": {"bot": "b1", "agent": "b1",
+                    "tidying": tidying, "holds": holds}}),
+            );
+        };
+        tell(&mut view, true, true);
+        assert_eq!(said(&view), (tidies, waits, false));
+        tell(&mut view, false, false);
+        assert_eq!(said(&view), (None, None, false));
+        // A tree its machine gave before that, read late.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": true}}}]}),
+        );
+        assert_eq!(said(&view), (None, None, false));
     }
 
     /// What a bot did in one conversation: each kind of row the window hides or keeps.

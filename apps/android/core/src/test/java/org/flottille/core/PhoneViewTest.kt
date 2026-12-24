@@ -222,7 +222,7 @@ class PhoneViewTest {
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
-                bot = false, tasks = emptyList(), tasksRead = false,
+                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null,
             ),
             requests = listOf(
                 RequestView(
@@ -291,12 +291,12 @@ class PhoneViewTest {
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
                     state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
-                    showWork = false, expression = "thinking",
+                    showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL),
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
                     state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
-                    showWork = true, expression = "awake",
+                    showWork = true, expression = "awake", unreadSince = null, reaction = null,
                 ),
             ),
         ).copy(
@@ -320,18 +320,19 @@ class PhoneViewTest {
                         proofFile = org.flottille.core.ffi.FileLink(src = "logo.svg", shown = 12uL, name = "logo.svg", folder = false, program = false, refused = "", machine = ""),
                     ),
                 ),
-                tasksRead = true,
+                tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
             ),
         ).toPhoneView()
         assertEquals(
             listOf(
-                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "thinking"),
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2)),
                 Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
             ),
             view.bots,
         )
         val page = view.conversation!!
         assertTrue(page.bot && page.tasksRead)
+        assertEquals("Tidying its memory…" to "Read right after", page.tidying to page.waits)
         // A bot's work is the core's to say, carried as it is.
         assertEquals(
             listOf(

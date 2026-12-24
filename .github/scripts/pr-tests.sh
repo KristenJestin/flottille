@@ -51,6 +51,7 @@ valid='^[A-Za-z0-9_][A-Za-z0-9_-]*$'
 # The tests of `group_daemon` that read the sources and start nothing.
 source_rules=(
   protocol::every_method_the_sources_name_is_catalogued
+  protocol::no_source_prunes_the_worktrees
   protocol::every_method_has_a_class
   release::every_test_file_is_declared_by_exactly_one_group
   release::every_path_a_group_declares_is_a_file_that_exists
