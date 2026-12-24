@@ -1238,6 +1238,28 @@ fn a_service_marked_to_ask(machine: &Machine) {
     .unwrap();
 }
 
+/// The MCP session of a session of `machine` working in its workspace `workspace`, in `mode`.
+fn root_in(machine: &Machine, workspace: &str, mode: &str) -> Mcp {
+    let opened = machine.user.received_requests("session/new").len();
+    let started = machine
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": workspace, "message": "hello"}),
+        )
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap();
+    let (url, authorization) = server_of(&machine.user, opened);
+    eventually("the root's first turn", || {
+        machine.agent(id)["state"] == "idle"
+    });
+    machine
+        .user
+        .call("agent.mode", json!({"agent": id, "mode": mode}))
+        .unwrap();
+    Mcp::initialize(&url, &authorization)
+}
+
 /// The reasons of `request` that are of its setup's steps.
 fn setup_reasons(request: &Value) -> Vec<String> {
     request["reasons"]
@@ -1253,6 +1275,11 @@ fn setup_reasons(request: &Value) -> Vec<String> {
 #[test]
 fn a_launch_from_another_machine_whose_setup_starts_an_agent_s_service_is_judged_on_its_line() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let folder = server.folder();
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    server.git(&folder, &["add", "."]);
+    server.git(&folder, &["commit", "--quiet", "-m", "first"]);
     // Only the user's word lets this line run there, never the judge's.
     let (_writer, services) = server.root("full");
     done(&services.call(
@@ -1332,7 +1359,16 @@ fn a_launch_asks_the_user_as_often_and_for_the_same_setup_here_and_on_another_ma
     pc.wait_for_offer("server", 12);
 
     for (mode, cards) in [("ask", 1), ("auto", 0), ("full", 0)] {
-        let (_root, mcp) = pc.root(mode);
+        // A caller in a workspace, as the copy of its place is there: one in `main` also reads here
+        // that the setup's lines run in the user's own checkout. Its own setup is left out.
+        let place = format!("place-{mode}");
+        pc.user
+            .call(
+                "workspace.create",
+                json!({"project": "app", "name": place, "steps": []}),
+            )
+            .unwrap();
+        let mcp = root_in(&pc, &place, mode);
         let asked = |machine: &Machine, args: Value| {
             let count = || [pc.requests().len(), server.requests().len()];
             let before = count();
