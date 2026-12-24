@@ -10174,11 +10174,10 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
+            .on_scroll_wheel(cx.listener(|this, _, window, cx| {
+                crate::sight::scrolled(cx);
+                this.tell_presence(window.is_window_active(), true)
+            }))
             .size_full()
             .relative()
             .bg(p.bg)
