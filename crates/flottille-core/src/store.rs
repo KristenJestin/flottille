@@ -7718,6 +7718,16 @@ impl Store {
         Ok(found)
     }
 
+    /// The bots with a message the user has not seen, each with when the newest one came.
+    pub fn unread_told(&self) -> Result<std::collections::BTreeMap<String, u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session, MAX(at) FROM notifications \
+             WHERE kind = 'told' AND read_at IS NULL AND session IS NOT NULL GROUP BY session",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The notifications numbered `ids`, oldest first, each with its `source` (what it is about:
     /// `request:3`), which the rows say no more of.
     pub fn notifications_of(&self, ids: &[u64]) -> Result<Vec<(Notification, String)>> {

@@ -10,7 +10,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * The phone's face is held to the fixture the window makes (`crates/flottille-window/src/face/phone.txt`,
+ * The phone's face is held to the fixture the window made up to 0.7.3 (`src/test/resources/face-0.7.3.txt`): it draws the
+ * faces of then until it follows the window's of 0.7.4 (`crates/flottille-window/src/face/phone.txt`,
  * `phone.rs`): every number of the model, by name, and the frames of scenarios through each
  * expression's entry beat and idle life (wake, alert, hop, shake, fume, breathing, pondering,
  * scanning, sway, tremble, loading, a morph, each mouth and the mouth turned on and off). The window's test holds the window to the same file;
@@ -21,7 +22,7 @@ class FaceFixtureTest {
     private val root: File = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
         .first { File(it, "crates/flottille-window/src/face/phone.txt").isFile }
 
-    private val fixture = File(root, "crates/flottille-window/src/face/phone.txt").readLines()
+    private val fixture = File(root, "apps/android/app/src/test/resources/face-0.7.3.txt").readLines()
 
     private val teal = doubleArrayOf(57.0, 197.0, 187.0)
 

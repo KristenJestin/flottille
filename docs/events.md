@@ -700,14 +700,22 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 ### `bot.state`
 
-`{"bot", "state", "expression"}`, and `machine` for a bot of another machine: `working`,
-`at_rest` or `offline`, and the expression its face shows (`docs/protocol.md`, "The bot
-methods"). Said when either changes: something of the bot's that waits for the user (a question,
-a request held for them, a vault entry asked) that comes or is settled, a thought
-that starts or ends in its turn (held about a second, the last change winning), a session it
-launched that starts or stops working, changes the expression alone. A client that holds the bot
+`{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine:
+`working`, `at_rest` or `offline`, the expression its face shows and, for `unread`, when the
+newest message not seen came, else `null` (`docs/protocol.md`, "The bot methods"). Said when one
+changes: something of the bot's that waits for the user (a question, a request held for them, a
+vault entry asked) that comes or is settled, a message of it that comes or is seen, a session it
+launched that starts or stops working, ten minutes at rest, change the expression alone. A client that holds the bot
 in the same state changes its face alone. Its conversation's events are an agent's
 (`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
+
+### `bot.reaction`
+
+`{"bot", "reaction"}`, and `machine` for a bot of another machine: something of the bot's went well
+(`done`) or wrong (`error`), just now (`docs/bots.md`, "Its face"). Its face plays it once, over its
+state, for a few seconds (3.4 s and 3.8 s in the window). Two of one bot are thirty seconds apart.
+It is a moment and not a state: no answer says it, and a client that reads it late (its `at`) plays
+nothing.
 
 ### `bot_task.changed`
 

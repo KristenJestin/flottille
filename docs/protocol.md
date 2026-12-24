@@ -4114,16 +4114,19 @@ result:
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
   has and this one does not know.
-- `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
-  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
-  streams a thought, `asking` while something of its tree waits for the user (a question, a
-  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
-  state not read. The one answer every client shows, and computes none. A bot of another machine
-  has the one its machine says; `null` for one of a machine of before, which says none: a client
-  gives it by its state and what its bell counts of it. Given
-  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
-  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
+- `expression`: what the bot's face shows now, the first that holds of (`docs/bots.md`, "Its face";
+  `flottille_core::bot::FaceMoment`): `offline` while its machine is off, `loading` while its process starts or its context
+  is compacted, `asking` while something of its tree waits for the user, `error` after a turn that
+  failed or with its account signed out, `blocked` at its usage limit, `busy` in its turn, `unread`
+  while the user has not seen a message of it, `waiting` while a session it launched works, `asleep`
+  after ten minutes at rest, else `awake`. The one answer every client shows, and computes none; a
+  client shows a face it knows for a name it does not. A bot of another machine has the one its
+  machine says, one of 0.7.3 or before `thinking` too (busy now); `null` for one of a machine of
+  before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
+  over it (`done`, which is no expression of a state, and `error`).
+- `unread_since`: for `unread`, when the newest message not seen came; else `null`. Its face is
+  tired ten minutes after.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.
