@@ -937,9 +937,8 @@ built drawing when its pose did not change. A page with a composer is such a vie
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
 in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a session's
-row it leads (14 px, the slot's own size). New bot and its settings choose the head in a picker,
-the colour in the palette's swatches or the custom one after them and the mouth with a switch
-beside the head (it unfolds with a face), the face chosen shown beside them.
+row it leads (14 px, the slot's own size). New bot and its settings show the face being
+chosen, large, over the grids that choose it ("Choosing a face").
 
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
 (`#rrggbb`) is drawn by one rule, the face model's `free_shade`, which the phone's follows: its
@@ -1020,26 +1019,62 @@ With the system's animations off it is a still, and it stops when they are turne
 
 The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
 store and in the protocol, by the names `flottille bot looks` lists (those of
-`flottille-face`, written nowhere else). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
-`--mark`, `--temper`, or `--surprise` with what `--keep` names), and `bot_create` takes them. The
-window draws them and does not choose them yet (#2429).
+`flottille-face`, written nowhere else, each beside what the user reads for it). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
+`--mark`, `--temper`, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
+window chooses them ("Choosing a face").
 
 - **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
-  the command line or by a bot says all four, and so does one of which any is chosen. A face that
-  says none of them is a bot's of before, or one made in the window, which does not choose them yet.
+  the command line, by a bot or by the window says all four, and so does one of which any is chosen.
+  A face that says none of them is a bot's of before, or one a client of before chose.
 - **What a look does not say, the bot keeps**: a client of before that saves another head says a
   head, a colour and a mouth alone, and loses nothing of the rest. The mouth is the exception: left
-  out it is none, as that client says it.
+  out it is none, as that client says it. A face said without its head or its colour is a part of
+  one: all it leaves out is kept, the mouth too (`{"face": {"top": "none"}}` takes the hat off alone).
+- **What its face wears is kept beside its look too** (`bots.worn`): a bot that is an icon or a
+  picture for a while wears it again once it is a face (`bot set --look face:egg:teal` too), and so does one whose machine ran a former
+  build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
+- **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
+  of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
   characters at most in another machine's list of bots and refuses the whole list for a longer one:
-  the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone.
-- **A bot of before gets a face of its own once**: a face with no temper is given its eyes and its
-  temper, drawn from its id, and the hat of its role, at the start of its daemon; its head, its
-  colour and its mouth are kept. They are written then, so never again.
-  A look that is no face is left alone. **Off** until the window lets the user change it
-  (`OWN_FACES`, `crates/flottille/src/bots.rs`; #2429).
+  the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone. A
+  machine of before takes a face saved for one of its bots and keeps the three: the window compares
+  what comes back with what it sent, and says that Flottille has to be updated there to keep the rest.
+- **A bot of before gets a face of its own once**, at the first start of its daemon that knows them:
+  its eyes and its temper, drawn from its id, and the hat of its role; its head, its colour and its
+  mouth are kept, and all of it can be changed in its settings. The user is told once, in What's new.
+  The store keeps that it was given one (`bots.worn` is no longer null), so never again, and a face
+  anyone chose is never one of before. A look that is no face is left alone.
+
+### Choosing a face
+
+**The maker** (`crates/flottille-window/src/face_maker.rs`), in New bot and in a bot's settings when
+the look is a face, is the validated prototype's:
+
+- **The large face** lives and shows what is chosen at once, with the change of its own ("What tells
+  one bot from another"). Beside it, **Surprise me** and what it keeps.
+- **A grid a family**, in this order: on the head, the head, the colour (then any other colour, in the
+  custom swatch), the eyes, the mark, the temper; then the mouth, a switch. Each option is drawn on
+  the bot's own face: its head, its colour, its eyes and its mouth, and what is on its head and its
+  mark in the grids of the head and of the colour. The one chosen is ringed. The name of the option
+  under the pointer, else of the one chosen, is on the family's line, and each says its own to a
+  screen reader.
+- **The hat of the role** ("Suggested") slides to the first place as the role is written. It is never
+  put on by itself.
+- **A padlock a family**: closed, "Surprise me" keeps it. What is chosen by hand locks itself. In a
+  bot's settings the head and the colour start locked: it is known by them.
+- **Surprise me** gives a face never given before, unlike those of the user's bots on every machine;
+  when nothing new is left with what is locked, it says so.
+- **The keyboard** goes through a grid as through a group of choices: one stop of the Tab key, the
+  arrows, Home and End choosing. The option chosen is brought in sight; where none is, a screen reader
+  is given the first.
+- **It costs no frame at rest**: an option is a still picture, built again only when the head, the
+  colour, the eyes or the mouth under it change (`face/picture.rs`; once a colour being picked rests),
+  each family is a view of its own, only the large face lives, and the temper looked at, which shows
+  its habits. Nothing of it is built once the dialog is closed.
+- It is kept with Create or Save, as the rest of the form.
 
 ## Machines are one
 
@@ -1108,7 +1143,7 @@ what waits for it waits there; it comes back by itself with its machine.
   front in a focused window) until its page is seen, its row shows the small dot a session's row
   shows for something new, when no other mark takes its place. It is the notification centre's
   unread, counted once: seeing its page reads both.
-- **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
+- **New bot** asks a name, a look (a colour, an icon, a face made as "Choosing a face" says, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another

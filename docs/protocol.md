@@ -4107,7 +4107,9 @@ result:
   as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
   `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
   `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
-  keeps what the bot has (`mouth` left out is none). A client shows nothing for a name it does not
+  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). In `bot.set`
+  a face without its `head` or its `colour` says a part of one: all it leaves out is kept, `mouth` too (`null` beside both keeps it);
+  `invalid-params` for a bot that has no face. A client shows nothing for a name it does not
   know. Carried between machines as the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
   machine is off: it comes back by itself).
@@ -4165,7 +4167,9 @@ another answer or an event has no `hidden`.
 
 `{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one, and `compacted_at`, when
 it was last compacted (milliseconds since the epoch; `null` before its first compaction): its
-conversation never shows it (`docs/bots.md`, "Its compaction").
+conversation never shows it (`docs/bots.md`, "Its compaction"). `worn`: the
+`eyes`, `top`, `mark` and `temper` its face wears, or takes again when its look is no face now; `null`
+when it never had any. A daemon that says no `worn` takes no part of a face (`look`).
 
 #### `bot.notebook`
 
