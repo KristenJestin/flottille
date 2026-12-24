@@ -663,11 +663,15 @@ session resumed after its cache expired**).
 - **It waits for a quiet moment** (#2436): **3 minutes** (`QUIET`, `compaction/bot.rs`) since the last
   word either way, what the user wrote or answered and what the bot told or asked them: they are
   reading it, and may write again. A message of another bot or a session's report is no word of the
-  user's. The sweep looks again while it is at rest.
+  user's. The sweep looks again while it is at rest. **Each memory-first turn the user cuts since its
+  last compaction doubles the wait** (3, 6, 12, 24 minutes…), so that a bot cut again and again does
+  not lose one at each rest; before its cache goes cold it waits 3 minutes whatever was cut, which
+  fit in the shortest cache's life (five minutes, on an API key).
 - **The user comes first** (#2436): a message of theirs, or an answer to a question, that comes
   while the bot files its memory, from any machine or the phone, is taken at once: that turn is cut,
   its message taken back if it was not read yet, and the bot answers in the conversation it has, that
-  message its next prompt alone. It is no failure: the compaction starts again once the user is
+  message its next prompt alone. The cut turn stays at the end of the same session, whose tools and
+  instructions do not change: the next prompt extends the prefix its cache holds. It is no failure: the compaction starts again once the user is
   quiet, whatever its context grew. What was filed is kept, and the next memory-first message lists
   it (`<filed>`, read from the calls the cut turn made) and says not to file it again. A quiet
   `agent.compaction_cut` keeps the cut.

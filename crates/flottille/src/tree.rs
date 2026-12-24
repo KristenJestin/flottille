@@ -4030,7 +4030,7 @@ pub(crate) fn summary_known(
     let hushed = agent.role == crate::roles::BOT.name
         && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
     let bot = crate::bot_sessions::bot_of(daemon, agent);
-    json!({
+    let mut said = json!({
         "id": agent.id,
         "provider": agent.provider,
         // The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts").
@@ -4100,11 +4100,6 @@ pub(crate) fn summary_known(
         // Flottille's compaction of it runs (`docs/design.md` §5.8): the compactor at work, or the
         // agent writing its handoff.
         "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
-        // A bot that tidies its memory, which its composer says, and whether what the user writes
-        // waits for it (`docs/bots.md`, "Its compaction"); `null` otherwise.
-        "tidying": crate::compaction::bot::tidying(daemon, &agent.id)
-            .filter(|_| !agent.state.is_final())
-            .map(|holds| json!({"holds": holds})),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said
@@ -4122,7 +4117,15 @@ pub(crate) fn summary_known(
             }
             Some(_) => 0,
         },
-    })
+    });
+    // A bot that tidies its memory, which its composer says, and whether what the user writes
+    // waits for it (`docs/bots.md`, "Its compaction"): only then, every other row goes without.
+    if let Some(holds) = crate::compaction::bot::tidying(daemon, &agent.id)
+        && !agent.state.is_final()
+    {
+        said["tidying"] = json!({"holds": holds});
+    }
+    said
 }
 
 /// What `agent.status` gives of one agent: what it is and does, what it waits on, its last

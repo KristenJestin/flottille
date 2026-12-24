@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Delivery};
-use flottille_core::store::now_ms;
+use flottille_core::protocol::Event;
+use flottille_core::store::{Store, now_ms};
 use serde_json::{Value, json};
 
 use super::{
@@ -176,9 +177,25 @@ pub(super) fn grew(daemon: &Daemon, agent: &str, used: u64, size: Option<u64>) {
     }
 }
 
+/// The memory-first turns the user cut since the bot's last compaction.
+fn cuts(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
+    let compacted = store.last_agent_events(agent, "agent.compacted", 1)?;
+    let since = compacted.first().map_or(0, |event| event.seq);
+    let mut cuts = store.last_agent_events(agent, "agent.compaction_cut", CUTS)?;
+    cuts.retain(|cut| cut.seq > since);
+    Ok(cuts)
+}
+
+/// How many times [`QUIET`] a bot due for its compaction waits: twice as long after each
+/// memory-first turn the user cut, so that one cut again and again does not lose one at each rest.
+fn patience(daemon: &Daemon, agent: &str) -> u64 {
+    let cuts = daemon.read(|store| cuts(store, agent)).unwrap_or_default();
+    1 << cuts.len()
+}
+
 /// Whether the user is quiet at `now`: they wrote nothing to the bot, and it told and asked them
-/// nothing, for [`QUIET`].
-fn is_quiet_time(daemon: &Daemon, agent: &str, now: u64) -> bool {
+/// nothing, for `times` [`QUIET`].
+fn is_quiet_time(daemon: &Daemon, agent: &str, now: u64, times: u64) -> bool {
     let spoke = daemon.read(|store| {
         let wrote = store
             .last_deliveries_of(agent, approval::USER, 1)?
@@ -190,7 +207,7 @@ fn is_quiet_time(daemon: &Daemon, agent: &str, now: u64) -> bool {
         };
         Ok(wrote.max(last("agent.told")?).max(last("agent.asked")?))
     });
-    spoke.is_ok_and(|spoke| now >= spoke + quiet_for())
+    spoke.is_ok_and(|spoke| now >= spoke + quiet_for() * times)
 }
 
 /// The user wrote to the bot, or answered it (`queued`, what waits for it), while it files its
@@ -302,7 +319,8 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
     say_tidying(daemon, agent, None);
     let starts = due(daemon, agent)
         && (nearly_full(daemon, agent)
-            || (nothing_waits(daemon, agent) && is_quiet_time(daemon, agent, now_ms())));
+            || (nothing_waits(daemon, agent)
+                && is_quiet_time(daemon, agent, now_ms(), patience(daemon, agent))));
     if starts {
         start(daemon, agent);
     }
@@ -348,19 +366,22 @@ fn resting(daemon: &Daemon, agent: &Agent) -> bool {
 }
 
 /// The bot at rest (`super::at_rest`): once the user is quiet it compacts when it is due, or the
-/// margin before its cache expires, as a session would, when its context is worth it. The quiet
-/// time is shorter than any cache's life.
+/// margin before its cache expires, as a session would, when its context is worth it: one
+/// [`QUIET`] then, whatever was cut, which fits in any cache's life.
 pub(super) fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64, settings: &Settings) {
     let signed_out = agent
         .state_reason
         .as_deref()
         .is_some_and(crate::turn_failures::is_login);
-    if signed_out || !resting(daemon, agent) || !is_quiet_time(daemon, &agent.id, now) {
+    if signed_out || !resting(daemon, agent) || !is_quiet_time(daemon, &agent.id, now, 1) {
         return;
     }
     let goes_cold = super::cache_expires(daemon, agent)
         .is_some_and(|expires| super::inside_margin(settings, expires, now));
-    if due(daemon, &agent.id) || (goes_cold && worth_it(daemon, &agent.id, settings)) {
+    let is_due = || {
+        due(daemon, &agent.id) && is_quiet_time(daemon, &agent.id, now, patience(daemon, &agent.id))
+    };
+    if (goes_cold && worth_it(daemon, &agent.id, settings)) || is_due() {
         start(daemon, &agent.id);
     }
 }
@@ -680,10 +701,7 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
 /// call; `None` when none was cut.
 fn filed(daemon: &Daemon, agent: &str) -> Option<String> {
     let calls = daemon.read(|store| {
-        let compacted = store.last_agent_events(agent, "agent.compacted", 1)?;
-        let since = compacted.first().map_or(0, |event| event.seq);
-        let mut cuts = store.last_agent_events(agent, "agent.compaction_cut", CUTS)?;
-        cuts.retain(|cut| cut.seq > since);
+        let cuts = cuts(store, agent)?;
         if cuts.is_empty() {
             return Ok(None);
         }
@@ -1185,6 +1203,18 @@ mod tests {
         assert_eq!(within(&texts, 100), (0, &texts[..]));
         // A newest message larger than the budget leaves every one to history.
         assert_eq!(within(&texts, 0), (4, &texts[4..]));
+    }
+
+    #[test]
+    fn the_quiet_time_fits_in_every_cache_s_life_before_the_least_margin() {
+        let claude = crate::providers::get("claude").unwrap();
+        // An hour on a subscription, five minutes on an API key: this machine's is one of them.
+        let lives = [5 * 60, 60 * 60];
+        assert!(lives.contains(&(claude.cache_lifetime)().unwrap()));
+        for life in lives.map(Duration::from_secs) {
+            let last = life - Duration::from_secs(60 * super::super::MARGINS.start());
+            assert!(QUIET + crate::sweep::EVERY <= last, "{life:?}");
+        }
     }
 
     #[test]

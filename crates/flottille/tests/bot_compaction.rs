@@ -1667,12 +1667,12 @@ fn a_memory_turn_that_was_cut_starts_again_at_rest_and_files_nothing_twice() {
     eventually("its answer", || said(&user, &id).contains("Here again."));
     eventually("the turn's end", || turns_ended(&user, &id) == 3);
 
-    // Not while the user may write again, then once they are quiet, though its context did not
-    // grow.
-    advance(&user, 2 * MINUTE);
+    // Not while the user may write again, then once they are quiet, twice as long as before,
+    // though its context did not grow.
+    advance(&user, 4 * MINUTE);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(times_asked(&user), 1);
-    advance(&user, 2 * MINUTE);
+    advance(&user, 3 * MINUTE);
     compacted(&user, &id);
 
     assert_eq!(times_asked(&user), 2);
@@ -1690,6 +1690,77 @@ fn a_memory_turn_that_was_cut_starts_again_at_rest_and_files_nothing_twice() {
         "{filed}"
     );
     assert_eq!(sessions_opened(&user), 2);
+}
+
+#[test]
+fn a_bot_cut_again_and_again_waits_longer_each_time_and_never_past_its_cache() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    // The quiet minutes that do not start its next memory-first turn, then the ones that do.
+    for (cut, still_waits) in [(1, 5), (2, 11), (3, 23)] {
+        send(&user, &id, "again");
+        eventually("the turn's end", || turns_ended(&user, &id) == 2 + cut);
+        advance(&user, still_waits * MINUTE);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(times_asked(&user), cut, "after {cut} cuts");
+        advance(&user, 2 * MINUTE);
+        eventually("its next memory-first turn", || {
+            times_asked(&user) == cut + 1
+        });
+    }
+    for cut in [4, 5] {
+        send(&user, &id, "again");
+        eventually("the turn's end", || turns_ended(&user, &id) == 2 + cut);
+        // 48 minutes, then 96: the margin before its cache expires comes first, at 55.
+        advance(&user, 56 * MINUTE);
+        eventually("its next memory-first turn", || {
+            times_asked(&user) == cut + 1
+        });
+    }
+}
+
+#[test]
+fn a_cut_memory_turn_keeps_the_prefix_the_prompt_cache_holds() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    send(&user, &id, "again");
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+
+    // The cached prefix is the tools, the instructions, then the conversation: from the
+    // memory-first prompt on, its one process was sent a cancel and the next prompt of the same
+    // session, and nothing that opens one, sets it or lists its tools again.
+    let received = user.received();
+    let methods = |from: usize| -> Vec<(String, Value)> {
+        received[from..]
+            .iter()
+            .filter_map(|entry| {
+                let message = &entry["received"];
+                Some((
+                    message["method"].as_str()?.to_owned(),
+                    message["params"]["sessionId"].clone(),
+                ))
+            })
+            .collect()
+    };
+    let asked = received
+        .iter()
+        .position(|entry| entry["received"].to_string().contains(MEMORY_FIRST))
+        .unwrap();
+    let after = methods(asked);
+    let session = after[0].1.clone();
+    assert_eq!(
+        after,
+        ["session/prompt", "session/cancel", "session/prompt"]
+            .map(|method| (method.to_owned(), session.clone()))
+    );
+    let opened: Vec<String> = methods(0)
+        .into_iter()
+        .map(|(method, _)| method)
+        .filter(|method| ["session/new", "session/load", "session/resume"].contains(&&**method))
+        .collect();
+    assert_eq!(opened, ["session/new"]);
 }
 
 #[test]
