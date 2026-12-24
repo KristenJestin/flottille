@@ -197,14 +197,19 @@ impl Place {
         repository: Option<&str>,
         field: Folder,
     ) -> Result<(&str, &Path), String> {
+        self.known_base(repository)
+            .ok_or_else(|| self.not_a_repository(repository.unwrap_or_default(), field))
+    }
+
+    /// [`Place::base_for`] without its refusal, which looks at the disk: nothing is read here.
+    pub fn known_base(&self, repository: Option<&str>) -> Option<(&str, &Path)> {
         let Some(asked) = repository else {
-            return Ok((".", &self.root));
+            return Some((".", &self.root));
         };
         self.repositories
             .iter()
             .find(|(path, _)| path == asked)
             .map(|(path, folder)| (path.as_str(), folder.as_path()))
-            .ok_or_else(|| self.not_a_repository(asked, field))
     }
 
     /// The refusal of a `repository` that is none: a folder of one, with the field that takes a
@@ -610,7 +615,7 @@ mod tests {
         (
             "services.rs",
             include_str!("services.rs"),
-            &["load", "reaches", "rewrite"],
+            &["load", "named", "reaches", "rewrite"],
         ),
         ("tasks.rs", include_str!("tasks.rs"), &[]),
     ];

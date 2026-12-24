@@ -45,7 +45,9 @@ pub struct Request {
     /// A workspace's removal: the workspace's state when it was asked (`workspaces::digest`),
     /// read before its card. The answer to discard removes it only while it is still that;
     /// `None` when it could not be read. An exception's ask: what it covers, as read when it was
-    /// asked (`Scope`, in JSON). `None` for any other call.
+    /// asked (`Scope`, in JSON). A call that names what it runs (a task, a service, a setup's tasks):
+    /// a digest of the lines, the folders and the services it named then. `None` for any other
+    /// call.
     pub digest: Option<String>,
     /// What the call does, as compared when it is performed: what of `says` a change of voids the
     /// answer. A title, or how two sessions stand to each other, is only how the card names it.

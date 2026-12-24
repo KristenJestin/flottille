@@ -163,7 +163,7 @@ pub fn ask(
             .map(|reason| mcp::masked(reason, &grant.place))
             .collect(),
         base: ask.class == gate::Class::Base,
-        kind: ask.kind,
+        kind: kind_of(&card, ask.kind),
         says: card.says,
         judgement,
         held_by: holder(daemon, &grant.agent),
@@ -258,6 +258,15 @@ pub fn ask(
                 None,
             )
         }
+    }
+}
+
+/// The kind of a request with this card: what a call names is said in words, which every client
+/// shows in place of the bare name.
+fn kind_of(card: &actions::Card, asked: Kind) -> Kind {
+    match card.pin {
+        Some(_) => Kind::Action,
+        None => asked,
     }
 }
 
@@ -1021,6 +1030,8 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
             (reasons, ask.class == gate::Class::Base, digest)
         }
     };
+    let kind = kind_of(&card, request.kind);
+    let digest = card.pin.or(digest);
     reasons.retain(|reason| !reason.starts_with(ASKED_AGAIN));
     // For whom it is asked, as when it was held.
     if let Some(by) = crate::bot_talk::held_by(daemon, &agent.id)
@@ -1032,6 +1043,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     Ok(Request {
         says: card.says,
         does: Some(card.does),
+        kind,
         reasons,
         base,
         digest,
@@ -1099,6 +1111,7 @@ async fn refused_or_asked_again(
             let card = actions::Card {
                 says: now.says,
                 does: now.does.unwrap_or_default(),
+                pin: None,
             };
             does_otherwise(request, &card) || now.digest != request.digest
         });
@@ -1152,9 +1165,6 @@ async fn performed(
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
     let about = actions::sets_about_for_all(tool, &arguments);
-    // As it is when the user allows it: its card names it alone, so nothing else tells that it was
-    // edited while what follows waits.
-    let task = crate::runs::task_named(daemon, &grant.place, tool, &arguments);
     let (card, verdict, first, scope, masks) = match about {
         // Its card says what the values were, which the user's device changed already.
         true => {
@@ -1208,6 +1218,17 @@ async fn performed(
         }
         Verdict::Allow => None,
     };
+    // What the user allowed is the line it named as they read it, whatever the gate says of the one
+    // it names now. One asked before that was kept has none, and is asked again too.
+    if let Some(card) = &card
+        && actions::renamed(request.digest.as_deref(), card.pin.as_deref())
+    {
+        let why = format!(
+            "{} changed since the user allowed it",
+            actions::names(tool, &arguments)
+        );
+        return ask_again(daemon, number, tool, true, why).await;
+    }
     if let Some(why) = changed {
         return ask_again(daemon, number, tool, false, why).await;
     }
@@ -1225,10 +1246,6 @@ async fn performed(
         };
         let why = format!("{why}; it would now: {}", card.says.join("; "));
         return ask_again(daemon, number, tool, false, why).await;
-    }
-    if task != crate::runs::task_named(daemon, &grant.place, tool, &arguments) {
-        let why = "the task it runs changed as the user allowed it".to_owned();
-        return ask_again(daemon, number, tool, true, why).await;
     }
     if pin.is_some() && pin != request.digest {
         let why = "what it acts on changed since the user allowed it".to_owned();
@@ -1334,7 +1351,10 @@ async fn performed(
         true => Ok(masks),
         false => mcp::Masks::read(&grant.place).await,
     };
-    let approved = "was approved by the user";
+    let approved = match asked_again(&request.reasons) {
+        true => "was approved by the user as it is now, changed since they first allowed it",
+        false => "was approved by the user",
+    };
     let (word, body) = match outcome {
         Outcome::Done(text) => (
             "done",

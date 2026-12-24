@@ -22,6 +22,7 @@ use flottille_core::command::split_line;
 use flottille_core::project::{Down, Ready, TaskUrl};
 use flottille_core::run::{Readiness, Run, RunState};
 use flottille_core::secrets;
+use flottille_core::service::Service;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use serde::Deserialize;
@@ -385,6 +386,28 @@ struct Request {
     url: Option<Box<TaskUrl>>,
     /// The services its task needs.
     needs: Vec<String>,
+    /// The tasks it restarts once it succeeds.
+    restarts: Vec<String>,
+}
+
+impl Request {
+    /// The task it runs, as it runs it: `None` for a line.
+    fn named(&self) -> Option<NamedTask> {
+        Some(NamedTask {
+            name: self.name.clone()?,
+            words: [self.words.clone(), self.args.clone()].concat(),
+            folder: self.folder.clone(),
+            service: Service {
+                folder: None,
+                line: flottille_core::params::shown(&self.line, &self.args),
+                needs: self.needs.clone(),
+                ready: self.ready.clone(),
+                url: self.url.clone(),
+                ask_before_running: false,
+            },
+            restarts: self.restarts.clone(),
+        })
+    }
 }
 
 fn request(daemon: &Daemon, place: &Place, args: RunArguments) -> Result<Request, Outcome> {
@@ -399,8 +422,31 @@ fn request_of(
     place: &Place,
     args: RunArguments,
 ) -> Result<impl FnOnce(&Place) -> Result<Request, Outcome> + Send + use<>, Outcome> {
+    let (repository, made) = taken(daemon, place, args)?;
+    Ok(move |place: &Place| {
+        let (repository, base) = place
+            .base_for(repository.as_deref(), Folder::Line)
+            .map_err(Outcome::Refused)?;
+        Ok(made(repository.to_owned(), place.resolve(base, ".")))
+    })
+}
+
+/// What a call asks, its task as the project declares it now, with nothing read of the place: the
+/// repository it names, and the request it is, once that one's folder is known.
+#[allow(clippy::type_complexity)]
+fn taken(
+    daemon: &Daemon,
+    place: &Place,
+    args: RunArguments,
+) -> Result<
+    (
+        Option<String>,
+        impl FnOnce(String, Resolved) -> Request + Send + use<>,
+    ),
+    Outcome,
+> {
     let params = args.params.unwrap_or_default();
-    let mut extra = Vec::new();
+    let (mut extra, mut restarts) = (Vec::new(), Vec::new());
     let (name, line, repository, serve, ready, down, url, needs) = match (args.task, args.line) {
         (Some(name), None) => {
             let project = match projects::load_project(daemon, &place.project) {
@@ -415,6 +461,7 @@ fn request_of(
             };
             extra = flottille_core::params::arguments(&name, &task.params, Some(&params))
                 .map_err(Outcome::Refused)?;
+            restarts = task.restarts().to_vec();
             let repository = args.repository.or(task.repository.clone());
             (
                 Some(name),
@@ -447,27 +494,22 @@ fn request_of(
         }
     };
     let words = split_line(&line).map_err(Outcome::Refused)?;
-    Ok(move |place: &Place| {
-        let (repository, base) = match place.base_for(repository.as_deref(), Folder::Line) {
-            Ok((repository, base)) => (repository.to_owned(), base.to_owned()),
-            Err(refusal) => return Err(Outcome::Refused(refusal)),
-        };
-        let folder = place.resolve(&base, ".");
-        Ok(Request {
-            name,
-            line,
-            words,
-            args: extra,
-            params,
-            repository,
-            serve,
-            folder,
-            ready,
-            down,
-            url,
-            needs,
-        })
-    })
+    let made = move |repository, folder| Request {
+        name,
+        line,
+        words,
+        args: extra,
+        params,
+        repository,
+        serve,
+        folder,
+        ready,
+        down,
+        url,
+        needs,
+        restarts,
+    };
+    Ok((repository, made))
 }
 
 /// [`request`], the place's folders read off the runtime's thread, its task taken before the wait.
@@ -612,20 +654,6 @@ pub fn reaches(
         })
 }
 
-/// The task a call to `run` names, as the project declares it now; none for a line, a task that is
-/// not there and any other tool.
-pub fn task_named(
-    daemon: &Daemon,
-    place: &Place,
-    tool: &str,
-    args: &Value,
-) -> Option<flottille_core::project::Task> {
-    let args = serde_json::from_value::<RunArguments>(args.clone()).ok()?;
-    let name = args.task.filter(|_| tool == "run")?;
-    let mut project = projects::load_project(daemon, &place.project).ok()?;
-    project.tasks.remove(&name)
-}
-
 /// The arguments the values of a call to `run` put after its task's line, as the run will have
 /// them; none for a call without values or that does not fit (the tool refuses it).
 pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
@@ -640,6 +668,41 @@ pub fn values_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
         .map_or_else(Vec::new, |request| request.args)
 }
 
+/// The task a call to `run` names, as it would run now.
+pub struct NamedTask {
+    pub name: String,
+    /// The words it starts, its values after its line.
+    pub words: Vec<String>,
+    pub folder: Resolved,
+    /// Its line, its needs and the rest, as a service says them.
+    pub service: Service,
+    /// The tasks it restarts once it succeeds.
+    pub restarts: Vec<String>,
+}
+
+/// The task a call to `run` names, its folder as `resolved` knows it: the folder to resolve when it
+/// does not, since nothing is read of the place here. `None` for a line, and for a call that does
+/// not fit.
+pub fn named(
+    daemon: &Daemon,
+    place: &Place,
+    args: &Value,
+    resolved: impl FnOnce(&Path) -> Option<Resolved>,
+) -> Result<Option<NamedTask>, std::path::PathBuf> {
+    let args = serde_json::from_value::<RunArguments>(args.clone()).ok();
+    let Some(args) = args.filter(|args| args.task.is_some()) else {
+        return Ok(None);
+    };
+    let Ok((repository, made)) = taken(daemon, place, args) else {
+        return Ok(None);
+    };
+    let Some((repository, base)) = place.known_base(repository.as_deref()) else {
+        return Ok(None);
+    };
+    let folder = resolved(base).ok_or_else(|| base.to_owned())?;
+    Ok(made(repository.to_owned(), folder).named())
+}
+
 /// The services a call to `run` would start first: those its task needs; none for a call that does
 /// not fit.
 pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
@@ -650,7 +713,9 @@ pub fn needs_of(daemon: &Daemon, place: &Place, args: &Value) -> Vec<String> {
 }
 
 /// `approved` when the user or the judge let the call through: it may then run outside the place.
-/// `judged`, the services the gate judged it to start first (`services::start_needed`).
+/// `judged`, the services the gate judged it to start first (`services::start_needed`). `read`, what
+/// the task it names ran as the user or the judge read it (`services::pin`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     daemon: &Arc<Daemon>,
     agent: &str,
@@ -658,8 +723,10 @@ pub async fn run(
     args: Value,
     approved: bool,
     judged: &[String],
+    read: &[String],
     cancelled: CancellationToken,
 ) -> Outcome {
+    let call = args.clone();
     let args: RunArguments = match arguments("run", args) {
         Ok(args) => args,
         Err(refusal) => return refusal,
@@ -681,6 +748,11 @@ pub async fn run(
              keeps going, read it with run_status"
         ));
     }
+    let request = match request_aside(daemon, place, args).await {
+        Ok(request) => request,
+        Err(refusal) => return refusal,
+    };
+    let named = request.named();
     let Request {
         name,
         line,
@@ -694,10 +766,8 @@ pub async fn run(
         down,
         url,
         needs,
-    } = match request_aside(daemon, place, args).await {
-        Ok(request) => request,
-        Err(refusal) => return refusal,
-    };
+        restarts: _,
+    } = request;
     // A parameter's value is a whole argument as it was given: never split nor templated.
     let line = flottille_core::params::shown(&line, &args);
     // Whether it pushes, and so is lent the user's credentials, is the task's as declared: a
@@ -788,6 +858,18 @@ pub async fn run(
         () = cancelled.cancelled() => {
             return Outcome::Failed("the call was stopped before it ended".into());
         }
+    }
+    // The task taken above is the one that runs. What it needs is read from its file now, and may
+    // have changed while it waited and was checked.
+    let changed = |task: &NamedTask| {
+        let (_, now) = crate::services::task_said(daemon, place, task);
+        !crate::services::same(read, &now)
+    };
+    if !read.is_empty() && named.as_ref().is_none_or(changed) {
+        return Outcome::Refused(format!(
+            "refused: {} changed since it was allowed, so nothing ran: call again",
+            crate::actions::names("run", &call)
+        ));
     }
     let needed = tokio::select! {
         needed = crate::services::start_needed(daemon, &needs, Some(judged)) => needed,
@@ -1302,6 +1384,23 @@ fn user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, Strin
     })
 }
 
+/// Whether a character of a line does not show, or turns the text around it.
+fn unseen(c: char) -> bool {
+    flottille_link::hidden(c)
+        || (c.is_control() && !matches!(c, '\n' | '\t'))
+        || (c.is_whitespace() && !c.is_ascii())
+}
+
+/// What a card says of a line someone else wrote, each `unseen` character by its number.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match unseen(c) {
+            true => format!("[U+{:04X}]", u32::from(c)),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
 /// The words of a line of the user's, or why it is not read.
 fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
     if line.contains(secrets::MASK) {
@@ -1311,11 +1410,6 @@ fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
         ));
     }
     // What the user reads must be what is there: nothing invisible, nothing that turns the text.
-    let unseen = |c: char| {
-        flottille_link::hidden(c)
-            || (c.is_control() && !matches!(c, '\n' | '\t'))
-            || (c.is_whitespace() && !c.is_ascii())
-    };
     if let Some(c) = line.chars().find(|c| unseen(*c)) {
         return Err(format!(
             "It holds a character that does not show (U+{:04X}): what you read is not what would \

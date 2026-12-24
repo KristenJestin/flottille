@@ -4100,6 +4100,19 @@ async fn played_through(
                                 }
                             }
                             Some(judged) if judged.verdict == "allow" => {
+                                // First, since it may wait: whether a task, or a service, is
+                                // no longer the line the judge read.
+                                let renamed = card.pin.is_some() && {
+                                    let now = Box::pin(crate::actions::prepared(
+                                        daemon, grant, tool, &args,
+                                    ));
+                                    !now.await.is_ok_and(|now| {
+                                        !crate::actions::renamed(
+                                            card.pin.as_deref(),
+                                            now.pin.as_deref(),
+                                        )
+                                    })
+                                };
                                 // The judge takes seconds: a leave the user withdrew meanwhile,
                                 // or a session ended, stops the message it was judging. A
                                 // session on another machine is no session here: the check
@@ -4115,6 +4128,11 @@ async fn played_through(
                                     (_, Some(refused)) => refused,
                                     (Some(Err(why)), _) => Outcome::Refused(why),
                                     (Some(Ok(true)), _) => Outcome::Refused(LEAVE_WITHDRAWN.into()),
+                                    _ if renamed => Outcome::Refused(format!(
+                                        "refused: {} changed since the call was judged, so nothing \
+                                         was done: call again",
+                                        crate::actions::names(tool, &args)
+                                    )),
                                     _ if read_lost => Outcome::Refused(READ_LEAVE_WITHDRAWN.into()),
                                     _ if no_longer_led(daemon, grant, tool, &args) => {
                                         Outcome::Refused(NO_LONGER_LED.into())
@@ -4129,7 +4147,9 @@ async fn played_through(
                                             args,
                                             cancelled,
                                             approved,
-                                            &gate::pinned(ask.pin.as_deref()),
+                                            &gate::pinned(
+                                                ask.pin.as_deref().or(card.pin.as_deref()),
+                                            ),
                                             &first,
                                             key,
                                             &reads,
@@ -4140,7 +4160,9 @@ async fn played_through(
                             }
                             judged => {
                                 // What the call acts on is pinned with its request.
-                                let digest = digest.or_else(|| ask.pin.clone());
+                                let digest = digest
+                                    .or_else(|| ask.pin.clone())
+                                    .or_else(|| card.pin.clone());
                                 let (outcome, number) = approvals::ask(
                                     daemon, grant, tool, &args, key, ask, card, judged, digest,
                                 );
@@ -4563,7 +4585,7 @@ fn verdict_of(
         let verdict = classified(daemon, grant, "setup", &write);
         let verdict = match step.kind() {
             flottille_core::project::StepKind::Task(task) => {
-                let run = json!({"task": task});
+                let run = json!({"task": task, "params": step.params});
                 let first = crate::services::started_first(daemon, &grant.place, "run", &run);
                 with_services(daemon, grant, "run", &run, &first, verdict)
             }
@@ -5457,6 +5479,7 @@ async fn performed_once(
                 args,
                 approved.is_some(),
                 first,
+                pinned,
                 cancelled,
             )
             .await;
