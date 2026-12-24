@@ -208,6 +208,11 @@ pub fn face(
         .mouth(*mouth)
         .since(bot.unread_since)
         .reaction(reaction_of(bot, cx))
+        .life(format!(
+            "{}/{}",
+            bot.machine.as_deref().unwrap_or_default(),
+            bot.id
+        ))
         .view(window, cx);
     Some(face)
 }
