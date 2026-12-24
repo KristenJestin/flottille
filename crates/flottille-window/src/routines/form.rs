@@ -19,7 +19,7 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::tab::Then;
-use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, schedule_said};
+use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, once_said, schedule_said};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
@@ -590,18 +590,22 @@ impl RoutineForm {
         let typed = Self::typed(&self.f().texts.source, cx).to_lowercase();
         let programs: Vec<&str> = self.heard.iter().map(|(name, _)| name.as_str()).collect();
         let source_hint = match programs.is_empty() {
-            true => "The name the program says with flottille signal.".to_owned(),
-            false => format!("Heard: {}.", programs.join(", ")),
+            true => "The first word after “flottille signal”: “trainer” in “flottille signal \
+                     trainer exercise-ended”."
+                .to_owned(),
+            false => format!("Heard: {}.", last_heard(&programs)),
         };
         let heard = self
             .heard
             .iter()
             .find(|(name, _)| *name == typed)
-            .map(|(_, signals)| signals.join(", "))
+            .map(|(_, signals)| signals.iter().map(String::as_str).collect::<Vec<_>>())
             .filter(|signals| !signals.is_empty());
         let signals_hint = match heard {
-            Some(heard) => format!("Heard: {heard}. A comma between several."),
-            None => "A comma between several.".to_owned(),
+            Some(heard) => format!("Heard: {}. A comma between several.", last_heard(&heard)),
+            None => "The word after the program's: “exercise-ended” in “flottille signal trainer \
+                     exercise-ended”. A comma between several."
+                .to_owned(),
         };
         let source = Field::new(
             "routine-event-source",
@@ -653,12 +657,7 @@ impl RoutineForm {
             let titled = choices.clone().into_iter().map(|once| {
                 let title = match once.as_str() {
                     "" => "As often as it happens".to_owned(),
-                    "day" => "A day".to_owned(),
-                    "hour" => "An hour".to_owned(),
-                    minutes => match minutes.trim_end_matches('m') {
-                        "1" => "A minute".to_owned(),
-                        minutes => format!("{minutes} minutes"),
-                    },
+                    once => format!("At most once {}", once_said(once)),
                 };
                 SelectOption::new(once, title)
             });
@@ -675,8 +674,7 @@ impl RoutineForm {
                 },
             )
         };
-        let once =
-            Field::new("routine-event-at-most-once-field", "At most once in", once).optional();
+        let once = Field::new("routine-event-at-most-once-field", "How often", once).optional();
         let this = cx.entity().downgrade();
         let new_session = Switch::new(
             "routine-event-new-session",
@@ -820,6 +818,18 @@ impl RoutineForm {
                 }
             },
         }
+    }
+}
+
+/// How many of the names heard a hint tells.
+const HEARD_TOLD: usize = 5;
+
+/// The names heard, the last heard first, as a hint tells them: a few, and how many more.
+fn last_heard(names: &[&str]) -> String {
+    let told = names[..names.len().min(HEARD_TOLD)].join(", ");
+    match names.len().saturating_sub(HEARD_TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
     }
 }
 
@@ -1011,5 +1021,17 @@ impl Render for RoutineForm {
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hint_tells_the_last_five_heard_and_how_many_more() {
+        assert_eq!(last_heard(&["trainer"]), "trainer");
+        assert_eq!(last_heard(&["a", "b", "c", "d", "e"]), "a, b, c, d, e");
+        assert_eq!(last_heard(&["a"; 17]), "a, a, a, a, a and 12 more");
     }
 }
