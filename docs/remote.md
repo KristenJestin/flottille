@@ -877,8 +877,8 @@ to update rather than refuse each other's frames without saying why.
   `the watch asked by <device> ended`.
 - **What the user writes to a machine that is off waits on the machine that sends it** (#2043,
   the rule "Machines are one"; it said "refused, never kept" before): a message to a session or a
-  bot (`agent.send`, `bot.send`), or a correction of a document that says the text it was written
-  from (`document.edit`, `docs/documents.md`), signed by the user's device, is kept in the sending machine's
+  bot (`agent.send`, `bot.send`), or what the user writes in a document (`document.edit` that says
+  the text it was written from, `document.choose`, `document.restore`: `docs/documents.md`), signed by the user's device, is kept in the sending machine's
   outbox and sent once the other links again, in order, 30 days at most, as a close is
   (`MachineMessage::Write`). It is answered at once `{"waits": "server is offline since 22:14"}`,
   and the window draws the message where it was written, marked `Queued · server is offline since

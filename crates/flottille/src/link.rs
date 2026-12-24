@@ -3378,26 +3378,49 @@ impl Remote {
         })
         .await
         .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
+        let mut params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
+        let document = crate::documents_away::is_document_s(&request)
+            .then(|| params["document"].as_str().map(str::to_owned))
+            .flatten();
+        // Until which copy of the document its sender shows what it wrote as its own.
+        let taken = || {
+            let mark = document.as_deref().and_then(|id| {
+                let daemon = self.daemon()?;
+                daemon.read(|store| store.document_revision(id)).ok()?
+            });
+            Ok(mark.map_or_else(|| json!({}), |mark| json!({"mark": mark})))
+        };
+        // Sent again: what the user wrote in a document is merged, and theirs to lose otherwise.
+        let not_now = |why: String| {
+            self.writes.lock().unwrap().release(&request);
+            Err(Refused::Now(why))
+        };
         if !self.writes.lock().unwrap().serve(&request, wall_now()) {
-            return Ok(json!({}));
+            return taken();
+        }
+        // It waited: whatever its client asked, the words before it stay in a version.
+        if request.signed.method == "document.edit" {
+            params["apart"] = json!(true);
         }
         let from = self.name_of(from).unwrap_or_default();
         let accepted = flottille_link::Accepted {
             device: member,
             id: request.id.clone(),
             method: request.signed.method.clone(),
-            params: serde_json::from_str(&request.signed.params).unwrap_or_default(),
+            params,
         };
         let signed = serde_json::to_string(&request).unwrap_or_default();
         let mut serving = match self.start(accepted, signed, &from).await {
             Ok(serving) => serving,
             Err(refused) => {
-                return Err(Refused::Never(
-                    serde_json::to_value(&*refused)
-                        .ok()
-                        .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
-                        .unwrap_or_else(|| "the message could not be served".to_owned()),
-                ));
+                let why = serde_json::to_value(&*refused)
+                    .ok()
+                    .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "the message could not be served".to_owned());
+                return match document {
+                    Some(_) => not_now(why),
+                    None => Err(Refused::Never(why)),
+                };
             }
         };
         let line = serving.lines.next_line().await.ok().flatten();
@@ -3406,31 +3429,57 @@ impl Remote {
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or_default();
         if answer["error"].is_null() && line.is_some() {
-            return Ok(json!({}));
+            return taken();
         }
-        Err(Refused::Never(
-            answer["error"]["message"]
-                .as_str()
-                .map_or_else(|| "the message was not answered".to_owned(), str::to_owned),
-        ))
+        let why = answer["error"]["message"]
+            .as_str()
+            .map_or_else(|| "the message was not answered".to_owned(), str::to_owned);
+        // This daemon stopped as it served it, or was too busy: no refusal of the document's.
+        let refused = line.is_some() && answer["error"]["code"] != "unavailable";
+        match document {
+            Some(_) if !refused => not_now(why),
+            _ => Err(Refused::Never(why)),
+        }
     }
 }
 
 impl Remote {
-    /// Forgets the list of each machine that is no runner among the members any more (removed, or
-    /// added again as another role): what it told before is no one's to show. Left as it is when
-    /// the member list cannot be read now.
-    fn unlist(&self, daemon: &Arc<Daemon>) {
-        let Ok((members, _)) = self.listed() else {
+    /// Forgets the last copies of the documents of each machine that is no runner among the members
+    /// any more; of every one once this machine `left` the hub.
+    pub(crate) fn cut_documents(self: &Arc<Self>, left: bool) {
+        let Some(daemon) = self.daemon() else {
             return;
         };
-        let runners: Vec<String> = members
+        let remote = self.clone();
+        crate::timings::spawn_blocking(move || {
+            let runners = match (left, remote.runner_keys()) {
+                (true, _) => Vec::new(),
+                (false, Some(runners)) => runners,
+                (false, None) => return,
+            };
+            crate::documents_away::forget_but(&daemon, &runners);
+        });
+    }
+
+    /// The key of each runner of the member list; none while it cannot be read.
+    fn runner_keys(&self) -> Option<Vec<String>> {
+        let (members, _) = self.listed().ok()?;
+        let runners = members
             .members()
             .iter()
             .filter(|member| member.role == Role::Runner)
             .filter_map(|member| member.machine.as_ref().map(hex_of))
             .collect();
-        self.unlist_but(daemon, runners);
+        Some(runners)
+    }
+
+    /// Forgets the list of each machine that is no runner among the members any more (removed, or
+    /// added again as another role): what it told before is no one's to show. Left as it is when
+    /// the member list cannot be read now.
+    fn unlist(&self, daemon: &Arc<Daemon>) {
+        if let Some(runners) = self.runner_keys() {
+            self.unlist_but(daemon, runners);
+        }
     }
 
     /// After a list or a ghost of the machine of key `key` was kept: when it is no runner by the
@@ -4555,13 +4604,21 @@ pub(crate) async fn forward(
         // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
         // cannot now: one that names an upload is refused, as before.
         if let Some(kept) = kept_write(&request) {
-            let waits =
-                match crate::across::keep_write(&daemon, &hex_of(&peer.key), &peer.name, kept) {
-                    Ok(()) => {
-                        Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
-                    }
-                    Err(why) => error("unavailable", format!("{offline}: {why}")),
-                };
+            let (key, name) = (hex_of(&peer.key), peer.name.clone());
+            let keeping = daemon.clone();
+            let kept = crate::timings::spawn_blocking(move || {
+                crate::documents_away::may_wait(&keeping, &key, &name, &kept)
+                    .map_err(|why| (flottille_protocol::code::NOT_FOUND, why))?;
+                crate::across::keep_write(&keeping, &key, &name, kept)
+                    .map_err(|why| ("unavailable", why))
+            });
+            let waits = match kept.await {
+                Ok(Ok(())) => {
+                    Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
+                }
+                Ok(Err((code, why))) => error(code, format!("{offline}: {why}")),
+                Err(_) => error("unavailable", offline),
+            };
             send(waits).await;
             return false;
         }

@@ -4384,9 +4384,10 @@ Every change emits `routine.changed`, each run's outcome `routine.ran`, each res
 
 The documents bots and sessions hand their user (`docs/documents.md`). `document.list` and
 `document.show` give those of the user's other machines too, from their last copy here, with
-`machine`, its name, and `waiting`, how many corrections wait for it; any other method is asked of
-the document's machine, and refused here naming it. A correction sent to a machine that is off, its
-`from` given, waits here and is answered `{"waits": why}`. A
+`machine`, its name, and `waiting`, how many of the user's writes wait for it; any other method is
+asked of the document's machine, and refused here naming it. `document.edit` with its `from`,
+`document.choose` and `document.restore` sent to a machine that is off wait here and are answered
+`{"waits": why}`; a choice its last copy here does not have is `not-found` at once. A
 **document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
 "created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
 null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
@@ -4427,7 +4428,8 @@ written from: when the document says something else by now, the two are merged a
 is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
 "masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text
 looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
-when the user's own words are past the bounds of `docs/documents.md`.
+when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
+machine is always `apart`.
 
 #### `document.choose`
 

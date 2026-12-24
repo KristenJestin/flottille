@@ -1923,7 +1923,7 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 
 What your bots and sessions hand you to keep and correct (`docs/documents.md`), on every machine of
 yours: each command is asked of the document's own. While that one is off, `show` and `export` read
-its last copy here, and `edit --file` waits here until it is back.
+its last copy here, and what `edit` and `restore` write waits here until it is back.
 
 ### `flottille document list [--agent <id>] [--project <project>] [--json]`
 

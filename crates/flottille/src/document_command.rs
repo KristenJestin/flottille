@@ -230,7 +230,10 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 "document.restore",
                 json!({"document": document, "version": version}),
             )?;
-            say(json, &restored, || line(&restored["document"]));
+            say(json, &restored, || match kept(&restored) {
+                Some(kept) => kept,
+                None => line(&restored["document"]),
+            });
         }
         DocumentAction::Export {
             document,
@@ -284,9 +287,8 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 )?,
             };
             say(json, &edited, || {
-                // Its machine is off: the correction waits here, merged there once it is back.
-                if let Some(why) = edited["waits"].as_str() {
-                    return format!("Kept here until its machine is back: {why}.");
+                if let Some(kept) = kept(&edited) {
+                    return kept;
                 }
                 let mut said = line(&edited["document"]);
                 if edited["masked"] == true {
@@ -306,6 +308,13 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What is said when the document's machine is off: what the user wrote waits here, and is made
+/// there once it is back.
+fn kept(answer: &Value) -> Option<String> {
+    let why = answer["waits"].as_str()?;
+    Some(format!("Kept here until its machine is back: {why}."))
 }
 
 /// Writes the file the user named, and no other: one that is there stays unless they said so.

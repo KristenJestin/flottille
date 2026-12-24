@@ -782,6 +782,22 @@ fn note(
                 data["folder"].as_str().unwrap_or_default()
             )),
         )?,
+        // The document in the title and the file whole: a line cut short would lose its name.
+        "remote.delivery_dropped" if data["file"].is_string() => add(
+            daemon,
+            event,
+            "dropped",
+            format!("event:{}", event.seq),
+            None,
+            notification::excerpt(&format!(
+                "Your correction of \"{}\" was dropped",
+                data["title"].as_str().unwrap_or_default()
+            )),
+            format!(
+                "Your text is in {}",
+                data["file"].as_str().unwrap_or_default()
+            ),
+        )?,
         "remote.delivery_dropped" => add(
             daemon,
             event,

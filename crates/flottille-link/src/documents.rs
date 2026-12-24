@@ -11,13 +11,15 @@ use crate::sessions::an_id;
 
 /// The most documents of one machine another keeps a copy of: the last changed.
 pub const MOST_DOCUMENTS: usize = 500;
+/// The most bytes of the texts of those copies.
+pub const MOST_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Asks a runner for the documents its bots and sessions handed: each one this machine holds, with
 /// the mark that says how it was, so that one that did not change is not sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentsAsk {
-    pub held: BTreeMap<String, String>,
+    pub held: BTreeMap<String, u64>,
 }
 
 impl DocumentsAsk {
@@ -31,7 +33,9 @@ impl DocumentsAsk {
     }
 }
 
-/// One document as its machine has it now, or that it is gone.
+/// One document as its machine has it now, or that it is gone. Those that changed while the two
+/// machines were apart come first, each with `more`, then one that names none: what changed is
+/// said once to those who read the list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentNews {
     pub id: String,
@@ -46,18 +50,26 @@ pub struct DocumentNews {
     /// The passages left to choose.
     #[serde(default)]
     pub choices: Value,
-    /// What tells it from what it was.
+    /// How many times it was written: what tells it from what it was.
     #[serde(default)]
-    pub mark: String,
+    pub mark: u64,
+    /// Another follows at once, or the end of them.
+    #[serde(default)]
+    pub more: bool,
 }
 
 impl DocumentNews {
+    /// Whether it ends those that changed while the machines were apart.
+    pub fn ends(&self) -> bool {
+        self.id.is_empty() && self.document.is_none()
+    }
+
     pub fn check(&self) -> Result<(), String> {
         let named = self
             .document
             .as_ref()
             .is_none_or(|document| document["id"] == self.id.as_str());
-        match an_id(&self.id) && named {
+        match self.ends() || an_id(&self.id) && named {
             true => Ok(()),
             false => Err("a document is named by its id".to_owned()),
         }
@@ -76,14 +88,16 @@ mod tests {
             document: Some(json!({"id": "d1"})),
             ..DocumentNews::default()
         };
-        assert!(news.check().is_ok());
+        assert!(news.check().is_ok() && !news.ends());
+        let end = DocumentNews::default();
+        assert!(end.check().is_ok() && end.ends());
         let other = DocumentNews {
             id: "d2".to_owned(),
             ..news.clone()
         };
         assert!(other.check().is_err());
         let ask = DocumentsAsk {
-            held: [("../d1".to_owned(), String::new())].into(),
+            held: [("../d1".to_owned(), 1)].into(),
         };
         assert!(ask.check().is_err());
     }

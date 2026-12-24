@@ -2,6 +2,7 @@
 //! where their text is kept.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Store;
@@ -29,11 +30,24 @@ pub struct DocumentCopy {
     /// What its agent handed last.
     pub handed: String,
     pub choices: Vec<Choice>,
-    pub mark: String,
+    /// How many times it was written there.
+    pub mark: u64,
+    /// What the user wrote of it that its machine took, not in this copy yet.
+    pub taken: Vec<TakenWrite>,
+}
+
+/// What the user wrote of a document of another machine, and that machine took.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TakenWrite {
+    pub method: String,
+    pub params: Value,
+    /// The mark of the first copy that has it.
+    pub mark: u64,
 }
 
 fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<DocumentCopy> {
     let (document, choices): (String, String) = (row.get(2)?, row.get(5)?);
+    let taken: String = row.get(7)?;
     Ok(DocumentCopy {
         machine: row.get(0)?,
         id: row.get(1)?,
@@ -42,6 +56,7 @@ fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<DocumentCopy> {
         handed: row.get(4)?,
         choices: serde_json::from_str(&choices).unwrap_or_default(),
         mark: row.get(6)?,
+        taken: serde_json::from_str(&taken).unwrap_or_default(),
     })
 }
 
@@ -178,9 +193,10 @@ impl Store {
         let version = &document.version;
         transaction.execute(
             "INSERT INTO documents (id, agent, author, project, title, kind, known, choices, \
-             created_at, numbered) VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, ''), ?8, ?9, ?10) \
+             created_at, numbered, revision) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, ''), ?8, ?9, ?10, 1) \
              ON CONFLICT (id) DO UPDATE SET title = ?5, kind = ?6, known = coalesce(?7, known), \
-             choices = ?8, numbered = ?10",
+             choices = ?8, numbered = ?10, revision = revision + 1",
             params![
                 document.id,
                 document.agent,
@@ -215,24 +231,56 @@ impl Store {
     /// The passages left to choose of a document, in place of those it had.
     pub fn set_document_choices(&self, document: &Document) -> Result<()> {
         self.connection.execute(
-            "UPDATE documents SET choices = ?2 WHERE id = ?1",
+            "UPDATE documents SET choices = ?2, revision = revision + 1 WHERE id = ?1",
             params![document.id, serde_json::to_string(&document.choices)?],
         )?;
         Ok(())
     }
 
-    /// The copies of other machines' documents, only those named `id` when given.
-    pub fn document_copies(&self, id: Option<&str>) -> Result<Vec<DocumentCopy>> {
+    /// How many times the document was written: what tells it from what it was.
+    pub fn document_revision(&self, id: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT revision FROM documents WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The documents another machine keeps a copy of, the last changed first: `most` of them, and
+    /// `bytes` of what they say and what their agent handed.
+    pub fn documents_to_copy(&self, most: usize, bytes: usize) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
-            "SELECT machine, id, document, text, handed, choices, mark FROM document_copies \
+            "SELECT id FROM (SELECT d.id, row_number() OVER last AS place, \
+               sum(length(CAST(v.text AS BLOB)) + length(CAST(coalesce( \
+                 (SELECT coalesce(given, text) FROM document_versions WHERE document = d.id \
+                  AND writer = 'agent' ORDER BY number DESC LIMIT 1), '') AS BLOB))) \
+                 OVER last AS bytes \
+               FROM documents d JOIN document_versions v ON v.document = d.id AND v.number = \
+                 (SELECT max(number) FROM document_versions WHERE document = d.id) \
+               WINDOW last AS (ORDER BY v.at DESC, d.id)) \
+             WHERE place <= ?1 AND bytes <= ?2 ORDER BY place",
+        )?;
+        let rows = statement.query_map(params![most as u64, bytes as u64], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The copies of other machines' documents, only those named `id` when given; what each says
+    /// and what its agent handed are read with `texts` alone.
+    pub fn document_copies(&self, id: Option<&str>, texts: bool) -> Result<Vec<DocumentCopy>> {
+        let mut statement = self.connection.prepare(
+            "SELECT machine, id, document, CASE WHEN ?2 THEN text END, \
+             CASE WHEN ?2 THEN handed ELSE '' END, choices, mark, taken FROM document_copies \
              WHERE ?1 IS NULL OR id = ?1",
         )?;
-        let rows = statement.query_map(params![id], copy_row)?;
+        let rows = statement.query_map(params![id, texts], copy_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The mark of each copy of a document of `machine`, by its id.
-    pub fn document_marks(&self, machine: &str) -> Result<Vec<(String, String)>> {
+    pub fn document_marks(&self, machine: &str) -> Result<Vec<(String, u64)>> {
         let mut statement = self
             .connection
             .prepare("SELECT id, mark FROM document_copies WHERE machine = ?1")?;
@@ -240,13 +288,21 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keeps a copy in place of the one before, the `most` last changed of its machine.
-    pub fn keep_document_copy(&mut self, copy: &DocumentCopy, most: usize) -> Result<()> {
+    /// Keeps a copy in place of the one before, with what its machine took that is not in it yet:
+    /// the `most` last changed of its machine, and `bytes` of their texts.
+    pub fn keep_document_copy(
+        &mut self,
+        copy: &DocumentCopy,
+        most: usize,
+        bytes: usize,
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
+        let mut taken = taken_of(&transaction, &copy.machine, &copy.id)?.unwrap_or_default();
+        taken.retain(|write| write.mark > copy.mark);
         transaction.execute(
             "INSERT OR REPLACE INTO document_copies \
-             (machine, id, document, text, handed, choices, mark) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (machine, id, document, text, handed, choices, mark, taken) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 copy.machine,
                 copy.id,
@@ -255,16 +311,67 @@ impl Store {
                 copy.handed,
                 serde_json::to_string(&copy.choices)?,
                 copy.mark,
+                serde_json::to_string(&taken)?,
             ],
         )?;
+        // As `documents_to_copy` counts them.
         transaction.execute(
             "DELETE FROM document_copies WHERE machine = ?1 AND id NOT IN \
-             (SELECT id FROM document_copies WHERE machine = ?1 \
-              ORDER BY json_extract(document, '$.version.at') DESC LIMIT ?2)",
-            params![copy.machine, most as u64],
+             (SELECT id FROM (SELECT id, row_number() OVER last AS place, \
+                sum(length(CAST(coalesce(text, '') AS BLOB)) + length(CAST(handed AS BLOB))) \
+                  OVER last AS bytes FROM document_copies WHERE machine = ?1 \
+                WINDOW last AS (ORDER BY json_extract(document, '$.version.at') DESC, id)) \
+              WHERE place <= ?2 AND bytes <= ?3)",
+            params![copy.machine, most as u64, bytes as u64],
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The write of the user's kept as `outgoing` was taken by `machine`, whose document it is of:
+    /// it waits no more, and stays beside the copy until one that has it comes.
+    pub fn document_write_taken(
+        &mut self,
+        outgoing: &str,
+        machine: &str,
+        id: &str,
+        write: TakenWrite,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM outbox WHERE id = ?1", params![outgoing])?;
+        if let Some(mut taken) = taken_of(&transaction, machine, id)? {
+            taken.push(write);
+            transaction.execute(
+                "UPDATE document_copies SET taken = ?3 \
+                 WHERE machine = ?1 AND id = ?2 AND mark < ?4",
+                params![
+                    machine,
+                    id,
+                    serde_json::to_string(&taken)?,
+                    taken.last().map(|write| write.mark),
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forgets the copies of the documents of every machine but `machines`, and gives the keys of
+    /// those that had one.
+    pub fn forget_document_copies_except(&self, machines: &[String]) -> Result<Vec<String>> {
+        let but = serde_json::to_string(machines)?;
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT machine FROM document_copies \
+             WHERE machine NOT IN (SELECT value FROM json_each(?1))",
+        )?;
+        let gone = statement
+            .query_map(params![but], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        self.connection.execute(
+            "DELETE FROM document_copies WHERE machine NOT IN (SELECT value FROM json_each(?1))",
+            params![but],
+        )?;
+        Ok(gone)
     }
 
     pub fn forget_document_copy(&self, machine: &str, id: &str) -> Result<()> {
@@ -286,6 +393,18 @@ impl Store {
         transaction.commit()?;
         Ok(removed > 0)
     }
+}
+
+/// What `machine` took of its document `id` that the copy here does not have; none without a copy.
+fn taken_of(connection: &Connection, machine: &str, id: &str) -> Result<Option<Vec<TakenWrite>>> {
+    let taken: Option<String> = connection
+        .query_row(
+            "SELECT taken FROM document_copies WHERE machine = ?1 AND id = ?2",
+            params![machine, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(taken.map(|taken| serde_json::from_str(&taken).unwrap_or_default()))
 }
 
 /// Lets one version go when there are more than `MAX_VERSIONS`: the agent's oldest, else the
@@ -380,6 +499,7 @@ mod tests {
     #[test]
     fn the_last_copies_of_a_machine_are_kept_and_go_with_it() {
         let (_dir, mut store) = store();
+        const BYTES: usize = 1_000;
         let copy = |id: &str, at: u64| DocumentCopy {
             machine: "k1".into(),
             id: id.into(),
@@ -387,24 +507,76 @@ mod tests {
             text: Some("One.\n".into()),
             handed: "One.\n".into(),
             choices: Vec::new(),
-            mark: at.to_string(),
+            mark: at,
+            taken: Vec::new(),
         };
         for (id, at) in [("d1", 1), ("d2", 2), ("d3", 3), ("d1", 4)] {
-            store.keep_document_copy(&copy(id, at), 2).unwrap();
+            store.keep_document_copy(&copy(id, at), 2, BYTES).unwrap();
         }
         let mut marks = store.document_marks("k1").unwrap();
         marks.sort();
+        assert_eq!(marks, [("d1".into(), 4), ("d3".into(), 3)]);
         assert_eq!(
-            marks,
-            [("d1".into(), "4".into()), ("d3".into(), "3".into())]
+            store.document_copies(Some("d1"), true).unwrap(),
+            [copy("d1", 4)]
         );
-        assert_eq!(store.document_copies(Some("d1")).unwrap(), [copy("d1", 4)]);
+        let listed = store.document_copies(Some("d1"), false).unwrap();
+        assert_eq!((&listed[0].text, listed[0].handed.as_str()), (&None, ""));
+        // What its machine took stays beside it until a copy that has it comes.
+        let write = |mark: u64| TakenWrite {
+            method: "document.edit".into(),
+            params: serde_json::json!({"document": "d1"}),
+            mark,
+        };
+        for mark in [4, 5, 6] {
+            store
+                .document_write_taken("w1", "k1", "d1", write(mark))
+                .unwrap();
+        }
+        let taken = |store: &Store| {
+            store.document_copies(Some("d1"), false).unwrap()[0]
+                .taken
+                .clone()
+        };
+        assert_eq!(taken(&store), [write(5), write(6)]);
+        store.keep_document_copy(&copy("d1", 5), 2, BYTES).unwrap();
+        assert_eq!(taken(&store), [write(6)]);
+        // Past the bytes of a machine, the last changed alone.
+        store.keep_document_copy(&copy("d4", 7), 2, 15).unwrap();
+        assert_eq!(store.document_marks("k1").unwrap(), [("d4".into(), 7)]);
+        store.keep_document_copy(&copy("d1", 8), 2, BYTES).unwrap();
         store
             .forget_machine_sessions_except(&["k1".to_owned()])
             .unwrap();
-        assert_eq!(store.document_copies(None).unwrap().len(), 2);
-        store.forget_machine_sessions_except(&[]).unwrap();
-        assert_eq!(store.document_copies(None).unwrap(), []);
+        assert_eq!(store.document_copies(None, true).unwrap().len(), 2);
+        let kept = store.forget_document_copies_except(&["k1".to_owned()]);
+        assert!(kept.unwrap().is_empty());
+        assert_eq!(store.forget_document_copies_except(&[]).unwrap(), ["k1"]);
+        assert_eq!(store.document_copies(None, true).unwrap(), []);
+    }
+
+    #[test]
+    fn the_last_changed_are_copied_within_the_bounds_and_each_write_counts() {
+        let (_dir, mut store) = store();
+        for (id, at) in [("d1", 1), ("d2", 2), ("d3", 3)] {
+            let mut document = document(at, By::Agent);
+            document.id = id.into();
+            store
+                .write_document(&document, &text("é.\n"), None)
+                .unwrap();
+        }
+        // 8 bytes each: what it says and what its agent handed.
+        assert_eq!(store.documents_to_copy(5, 100).unwrap(), ["d3", "d2", "d1"]);
+        assert_eq!(store.documents_to_copy(2, 100).unwrap(), ["d3", "d2"]);
+        assert_eq!(store.documents_to_copy(5, 15).unwrap(), ["d3"]);
+
+        let mut first = document(1, By::Agent);
+        assert_eq!(store.document_revision("d1").unwrap(), Some(1));
+        first.title = "Our plan".into();
+        store.write_document(&first, &text("é.\n"), None).unwrap();
+        store.set_document_choices(&first).unwrap();
+        assert_eq!(store.document_revision("d1").unwrap(), Some(3));
+        assert_eq!(store.document_revision("d9").unwrap(), None);
     }
 
     #[test]

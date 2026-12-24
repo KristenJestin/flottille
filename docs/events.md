@@ -846,7 +846,9 @@ chosen, or the document removed.
 
 The copy of one of another machine says it too when it reads otherwise, a correction that starts to
 wait or no longer does included: its `document` as `document.list` gives it, with `machine` and
-`waiting`; removed, `id` and `machine` alone.
+`waiting`; removed, `id` and `machine` alone. When several of a machine's change at once (it is back,
+or it is no longer the user's), one event says it, with `machine` (its name) and no `document`: the
+list is read again.
 
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
@@ -898,7 +900,10 @@ machines"): that machine did not link for 30 days, or it refused the message, or
 not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the tool of a call),
 `agent` (the agent there it was for), `kept_at`, `refused` (that machine's reason, or `null`) and
 `unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
-delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
+delivery is too long; `null` otherwise). What the user wrote in a document of that machine has
+`kind` `correction`, `choice` or `restored version`, `document` (its id) and `title`, and a
+correction `file`: where the user's text was left on this machine (`docs/documents.md`, "Machines
+are one"). The inbox lists it, of kind `dropped`.
 
 ### `remote.mode_waiting`, `remote.mode_settled`
 
