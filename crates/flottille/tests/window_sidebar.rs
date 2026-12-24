@@ -316,6 +316,9 @@ fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut T
     until(&shell, cx, "its places", |cx| {
         block(cx, "main").is_some() && block(cx, "work-7").is_some()
     });
+    settle(cx);
+    let tall = block(cx, "main").expect("the first place").size.height;
+    assert!(tall > px(100.), "its three sessions: {tall:?}");
     cx.simulate_resize(size(px(1280.), px(240.)));
     settle(cx);
     let turn = |cx: &mut VisualTestContext, by: f32| {
@@ -327,8 +330,6 @@ fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut T
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
     };
-    let tall = block(cx, "main").expect("the first place").size.height;
-    assert!(tall > px(100.), "its three sessions: {tall:?}");
     turn(cx, -5000.);
     settle(cx);
     assert_eq!(block(cx, "main"), None, "out of sight, not built");
