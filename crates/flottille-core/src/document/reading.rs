@@ -16,74 +16,118 @@ const MAX_PAIRS: usize = 4_000_000;
 /// change reads as one, not as crumbs.
 const CRUMB: usize = 9;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shape {
     /// A title, of its level.
     Title(u8),
     /// An item of a list, with what is under it.
     Item,
     Table,
+    #[default]
     Other,
 }
 
 /// What a text is drawn by: Markdown that reads alone as it does in the text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Block {
     pub shape: Shape,
+    /// Its text; an item's own, without its mark nor what is under it.
     pub text: String,
+    /// How many items it is under.
+    pub level: usize,
+    /// The number of an item of an ordered list.
+    pub number: Option<usize>,
+    /// Whether an item is done, for one that says.
+    pub done: Option<bool>,
 }
 
 /// The blocks of `text`: a paragraph, a title, each item of a list, a whole table.
 pub fn blocks(text: &str) -> Vec<Block> {
     let text = merge::normal(text);
-    let Ok(root) = markdown::to_mdast(&text, &ParseOptions::gfm()) else {
-        let shape = Shape::Other;
-        return vec![Block { shape, text }];
-    };
-    let source = |node: &Node| {
-        let place = node.position();
-        place.map_or("", |at| text[at.start.offset..at.end.offset].trim_end())
-    };
     let mut found = Vec::new();
-    for node in root.children().into_iter().flatten() {
+    match markdown::to_mdast(&text, &ParseOptions::gfm()) {
+        Ok(root) => {
+            let children = root.children().map_or(&[][..], Vec::as_slice);
+            read(children, &text, 0, &mut found);
+        }
+        Err(_) => found.push(Block {
+            text,
+            ..Block::default()
+        }),
+    }
+    found
+}
+
+fn read(nodes: &[Node], text: &str, level: usize, found: &mut Vec<Block>) {
+    for node in nodes {
         let shape = match node {
             Node::Heading(title) => Shape::Title(title.depth),
             Node::Table(_) => Shape::Table,
             Node::List(list) => {
                 let first = list.start.unwrap_or(1) as usize;
-                found.extend(list.children.iter().enumerate().map(|(k, item)| Block {
-                    shape: Shape::Item,
-                    text: match list.ordered {
-                        true => numbered(source(item), first + k),
-                        false => source(item).to_owned(),
-                    },
-                }));
+                for (k, item) in list.children.iter().enumerate() {
+                    let children = item.children().map_or(&[][..], Vec::as_slice);
+                    // Its first paragraph is its own, the rest is under it.
+                    let (own, under) = match children.split_first() {
+                        Some((own @ Node::Paragraph(_), under)) => (alone(own, text), under),
+                        _ => (String::new(), children),
+                    };
+                    found.push(Block {
+                        shape: Shape::Item,
+                        text: own,
+                        level,
+                        number: list.ordered.then_some(first + k),
+                        done: match item {
+                            Node::ListItem(item) => item.checked,
+                            _ => None,
+                        },
+                    });
+                    read(under, text, level + 1, found);
+                }
                 continue;
             }
             _ => Shape::Other,
         };
-        let text = source(node).to_owned();
-        found.push(Block { shape, text });
+        found.push(Block {
+            shape,
+            text: alone(node, text),
+            level,
+            ..Block::default()
+        });
     }
-    found
 }
 
-/// An item of an ordered list as the one `number`, whatever number its author typed.
-fn numbered(item: &str, number: usize) -> String {
-    let typed = item.bytes().take_while(u8::is_ascii_digit).count();
-    let number = number.to_string();
-    // What is under it stays under it when its number is wider.
-    let wider = " ".repeat(number.len().saturating_sub(typed));
-    let mut lines = item[typed..].split('\n');
-    let mut said = format!("{number}{}", lines.next().unwrap_or_default());
+/// A block as it is written, without the indentation of the item it is under.
+fn alone(node: &Node, text: &str) -> String {
+    let Some(place) = node.position() else {
+        return String::new();
+    };
+    let written = text[place.start.offset..place.end.offset].trim_end();
+    let held = place.start.column.saturating_sub(1);
+    let mut lines = written.split('\n');
+    let mut said = lines.next().unwrap_or_default().to_owned();
     for line in lines {
+        let blank = line.len() - line.trim_start_matches(' ').len();
         said.push('\n');
-        if !line.is_empty() {
-            said.push_str(&wider);
-        }
-        said.push_str(line);
+        said.push_str(&line[blank.min(held)..]);
     }
     said
+}
+
+/// Whether the words of a link are a reference: `#12`, `site#31`, `ABC-12`.
+pub fn is_reference(words: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if let Some((of, number)) = words.split_once('#') {
+        let named = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+        return digits(number) && of.chars().all(named);
+    }
+    words.split_once('-').is_some_and(|(key, number)| {
+        digits(number)
+            && key.starts_with(|c: char| c.is_ascii_uppercase())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    })
 }
 
 /// The words of a Markdown text, without its marks.
@@ -282,8 +326,8 @@ pub struct Compared {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
-    /// The same in both: its Markdown.
-    Same(String),
+    /// The same in both: its Markdown, after the mark of its item when it is one, as below.
+    Same(Option<String>, String),
     /// What changed in it, after the mark of its item when it is one (`3.`, or nothing for a dot).
     Words(Option<String>, Vec<Run>),
     /// A table's row, cell by cell, changed or not.
@@ -342,14 +386,17 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
                     mark,
                     words(&plain(before.unwrap_or_default()), &plain(after)),
                 ),
-                None => Body::Same(match &mark {
-                    Some(number) => {
-                        let typed = passage.text.trim_start();
-                        let digits = typed.bytes().take_while(u8::is_ascii_digit).count();
-                        format!("{}{}", number.trim_end_matches('.'), &typed[digits..])
-                    }
-                    None => passage.text.trim_start().to_owned(),
-                }),
+                None => {
+                    let text = passage.text.trim_start();
+                    let own = match kind {
+                        // Without its mark, which is drawn beside it.
+                        Kind::Item => text
+                            .split_once(char::is_whitespace)
+                            .map_or("", |(_, own)| own),
+                        _ => text,
+                    };
+                    Body::Same(mark, own.trim_start().to_owned())
+                }
             },
         };
         made.push(Compared { kind, level, body });
@@ -507,10 +554,29 @@ mod tests {
                 Shape::Table
             ]
         );
-        assert_eq!(found[4].text, "2. Merge\n   the colours");
+        assert_eq!(found[4].text, "Merge\nthe colours");
+        assert_eq!(found[4].number, Some(2));
+        let nested = blocks("- [x] One\n  - Two\n\n    ```\n    a\n      b\n    ```\n");
+        let said: Vec<(usize, &str)> = nested.iter().map(|b| (b.level, b.text.as_str())).collect();
+        assert_eq!(said, [(0, "One"), (1, "Two"), (2, "```\na\n  b\n```")]);
+        assert_eq!((nested[0].done, nested[1].done), (Some(true), None));
         assert!(found[5].text.ends_with("| site | 3 |"));
         assert!(blocks("").is_empty());
-        assert_eq!(numbered("9. a\n   b", 10), "10. a\n    b");
+    }
+
+    #[test]
+    fn a_link_to_a_ticket_or_a_pull_request_is_a_reference() {
+        for (words, is) in [
+            ("#12", true),
+            ("site#31", true),
+            ("ABC-12", true),
+            ("the plan", false),
+            ("#", false),
+            ("x-ray", false),
+            ("abc-12", false),
+        ] {
+            assert_eq!(is_reference(words), is, "{words}");
+        }
     }
 
     #[test]
@@ -569,7 +635,7 @@ mod tests {
         let drawn: Vec<String> = compared(WEEK, &changes)
             .iter()
             .map(|passage| match &passage.body {
-                Body::Same(text) => text.clone(),
+                Body::Same(mark, text) => format!("{}{text}", mark.clone().unwrap_or_default()),
                 Body::Words(mark, runs) => {
                     format!("{}{}", mark.clone().unwrap_or_default(), said(runs))
                 }
@@ -580,7 +646,7 @@ mod tests {
             })
             .collect();
         assert_eq!(drawn[0], "# The week");
-        assert_eq!(drawn[3], "1. Decide");
+        assert_eq!(drawn[3], "1.Decide");
         assert!(
             drawn.contains(&"3.[-Write the notes]".to_owned())
                 || drawn.contains(&"1.[-Write the notes]".to_owned()),

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
+use flottille_window::conversation::Block;
 use flottille_window::document_page::{self as page, block_id, title_row_id, version_id};
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
@@ -265,6 +266,18 @@ fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestA
         Some("14 to 18 December: two incidents closed.")
     );
     assert!(!present(cx, card_part(&id, 1, "changes")), "the first one");
+    // Under the message it comes with, as far as any two things of the conversation are.
+    let page = session_page(&shell, cx);
+    let said = page.read_with(cx, |page, cx| {
+        let view = page.conversation().read(cx);
+        view.blocks()
+            .iter()
+            .rposition(|block| matches!(block, Block::Text { text } if text == "Here is the week."))
+    });
+    let under = found(cx, format!("row-{}-meta", said.unwrap())).unwrap();
+    let card = found(cx, card_id(&id, 1)).unwrap();
+    let gap = f32::from(card.top() - under.top());
+    assert!((16. ..=20.).contains(&gap), "{gap} under the message");
     let rail = width(cx, "session-rail");
     assert!(rail > 200., "the rail is a column: {rail}");
 
@@ -289,7 +302,7 @@ fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestA
     assert!((f32::from(text.right()) - 1440.).abs() < 1., "{text:?}");
     let said = lines(&shell, cx);
     assert_eq!(said[0], "# The week in app");
-    assert_eq!(said[3], "- Sign-in keeps the page you asked for.");
+    assert_eq!(said[3], "Sign-in keeps the page you asked for.");
 
     // Closed, the page is as it was.
     let closing = moving(&shell, cx, page::CLOSE, |cx| width(cx, "document-pane"));
@@ -401,7 +414,7 @@ fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
     let kept = user.call("document.show", json!({"document": id})).unwrap()["text"].clone();
     assert_eq!(kept, second.as_str());
     assert!(
-        lines(&shell, cx).contains(&"2. Write the notes.".to_owned()),
+        lines(&shell, cx).contains(&"Write the notes.".to_owned()),
         "its text again"
     );
 }
