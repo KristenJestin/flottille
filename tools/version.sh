@@ -15,10 +15,12 @@
 # dev it released; the two releases made by squash (0.1.0, 0.1.1) count from their mark
 # `released/vX.Y.Z`, the head of dev they squashed. `feat` bumps the minor from 1.0
 # on and the patch before it, `fix` and `perf` the patch, `!` or a `BREAKING CHANGE:` footer the
-# major (the minor before 1.0), and nothing that bumps is the next patch. A `Release-As: X.Y.Z`
-# footer in a commit of the line sets the next version when it is above the computed one, and is
-# refused (exit 1, naming the commit) when it is below or not X.Y.Z. The version is always above
-# every release of a stable line: the next minor above the highest one, when it would not be.
+# major (the minor before 1.0), and nothing that bumps is the next patch. The newest
+# `Release-As: X.Y.Z` footer of the line's commits sets the next version when it is above the
+# computed one, and is refused (exit 1, naming the commit) when it is below or not X.Y.Z. An older
+# footer, which the newest corrects, is ignored, with a warning when it is below or not X.Y.Z.
+# The version is always above every release of a stable line: the next minor above the highest
+# one, when it would not be.
 # The stable version is the beta's without its pre-release. N counts the commits since the mark;
 # on dev's beta, after the highest `vX.Y.Z-beta.M` tag of a commit the history does not hold: a
 # dev whose history was rewritten numbers its betas above the ones it replaced, whose tags stay.
@@ -111,6 +113,7 @@ FIX='^(fix|perf)(\([a-z0-9-]+\))?: '
 # through its second parent is main's, not dev's (docs/releases.md).
 # 3 a breaking change, 2 a feature, 1 a fix, 0 nothing that bumps.
 bump=0
+# What each `Release-As` asks and its commit, the newest first.
 declare -a requested=() requested_by=()
 while IFS= read -r -d '' record; do
   commit=${record%%$'\n'*}
@@ -125,12 +128,15 @@ while IFS= read -r -d '' record; do
     level=1
   fi
   if [ "$level" -gt "$bump" ]; then bump=$level; fi
+  # In one message the last is the newest: a squash's body lists its commits, the oldest first.
+  own=()
   while IFS= read -r line; do
     if [[ $line =~ $RELEASE_AS ]]; then
-      requested+=("${BASH_REMATCH[1]}")
+      own=("${BASH_REMATCH[1]}" "${own[@]}")
       requested_by+=("$commit")
     fi
   done <<<"$message"
+  requested+=("${own[@]}")
 done < <(git log -z --first-parent --no-merges --format=%H%n%B "$range")
 
 # Before 1.0, everything bumps one level less: a breaking change the minor, a feature the patch.
@@ -164,21 +170,25 @@ if [ -z "$maintenance" ] && [ "${#lines[@]}" -gt 0 ]; then
   fi
 fi
 
-# The highest of the requested versions wins, each of them above (or as high as) the computed one.
+# The newest of the requested versions applies, above (or as high as) the computed one. A wrong one
+# fails the build so that it is seen, until a later commit corrects it: a pushed commit never
+# changes, so an older one is only warned about.
 for i in "${!requested[@]}"; do
   wanted=${requested[$i]}
   if ! [[ $wanted =~ $SEMVER ]]; then
-    echo "version.sh: commit ${requested_by[$i]} says Release-As: '$wanted', which is not X.Y.Z" >&2
+    wrong="Release-As: '$wanted', which is not X.Y.Z"
+  elif [ "$(printf '%s\n%s\n' "$wanted" "$next" | sort -V | head -n 1)" != "$next" ]; then
+    wrong="Release-As: $wanted, below the computed $next"
+  else
+    continue
+  fi
+  if [ "$i" -eq 0 ]; then
+    echo "version.sh: commit ${requested_by[$i]} says $wrong" >&2
     exit 1
   fi
-  if [ "$(printf '%s\n%s\n' "$wanted" "$next" | sort -V | head -n 1)" != "$next" ]; then
-    echo "version.sh: commit ${requested_by[$i]} says Release-As: $wanted, below the computed $next" >&2
-    exit 1
-  fi
+  echo "version.sh: warning: commit ${requested_by[$i]} says $wrong: ignored, a later one applies" >&2
 done
-for wanted in "${requested[@]}"; do
-  if [ "$(printf '%s\n%s\n' "$wanted" "$next" | sort -V | tail -n 1)" = "$wanted" ]; then next=$wanted; fi
-done
+if [ "${#requested[@]}" -gt 0 ]; then next=${requested[0]}; fi
 
 # The version after dev's: always above it.
 if [ -n "$upcoming" ]; then

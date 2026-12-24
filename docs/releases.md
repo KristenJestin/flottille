@@ -109,10 +109,13 @@ for HEAD and its branch by default):
 - **`Release-As: X.Y.Z` moves the version by hand.** A footer of that form in the message of a
   commit of dev's own line since the last release (a squash's body) sets the next stable version,
   and the betas and alphas that follow it (`0.2.0-beta.N`). It applies when it is above the
-  computed one (equal changes nothing; with several, the highest wins), and it is forgotten once
-  released, the next release counting from its tag. A value below the computed version, or not
-  `X.Y.Z`, is refused: `tools/version.sh` exits 1 naming the commit, and so fails the build until
-  the commit is fixed. Example: the Specs pull request is developed on `feat/specs` and reaches
+  computed one (equal changes nothing), and it is forgotten once
+  released, the next release counting from its tag. **With several, the newest applies** (in one
+  message, the last), so a later commit corrects an earlier one, whose message stays for ever: after
+  `Release-As: 1.0.0` by mistake, a squash whose body ends with `Release-As: 0.10.0` gives `0.10.0`.
+  A newest value below the computed version, or not `X.Y.Z`, is refused: `tools/version.sh` exits 1
+  naming the commit, and so fails the build until the next squash corrects it. An older one that is
+  wrong so is ignored, with a warning in the build's log. Example: the Specs pull request is developed on `feat/specs` and reaches
   `dev` as one squash whose body ends with `Release-As: 0.2.0`; the next stable is `0.2.0`
   instead of `0.1.x`, the betas after it `0.2.0-beta.N`, and the release after that `0.2.1`.
 - **Dev's betas number above the ones a rewrite replaced.** A published release's tag stays
@@ -147,8 +150,10 @@ for HEAD and its branch by default):
   0.1.2.
 - **An alpha names its branch**: each byte of the name but ASCII letters, digits and dashes is a
   dash, `feat/46-packages` giving `alpha.feat-46-packages.<n>` (the branch's slug). CI, its
-  cleanup, `install.sh` and `flottille update` follow that one rule. Two names that give the same
-  one (`feat/a_b` and `feat/a-b`) share their alphas, both counting in the one series.
+  cleanup, `install.sh` and `flottille update` follow that one rule. **Only a branch named
+  `feat/` or `fix/` then ASCII letters, digits and dashes has alphas**, so that no two share a slug:
+  `feat/a_b` or `feat/a/b`, whose slug would be `feat/a-b`'s, gets its checks and no alpha, and its
+  run says why.
 - **An alpha's number can go down**: it counts the branch's commits, so a force-push with fewer
   of them gives a lower `N`: a new release, but the highest alpha of the branch (the one
   `install.sh` and `flottille update` take) stays the former one. A force-push with as many
@@ -324,7 +329,8 @@ warning: those tests are fixed, not absorbed. A test that fails every attempt fa
 On a push to `dev`, `stable/*` or `next/*`, on `main` or a stable line's release tag when the
 `Release` workflow starts it, and on `next/X.Y` when `forward.yml` merged `dev` into it,
 `.github/workflows/ci.yml` runs two jobs beside its checks. A pull request from a branch of the
-repository named `feat/…` or `fix/…` **that holds the label `alpha`** runs them too, for its alpha,
+repository named `feat/…` or `fix/…` (letters, digits and dashes after it, see "The version")
+**that holds the label `alpha`** runs them too, for its alpha,
 on the **head** commit of the branch, not on the merge commit GitHub makes for the tests (`changes`
 decides it: a fork's token cannot write, and a branch of another name never had an alpha).
 
@@ -362,7 +368,16 @@ The two jobs:
   takes what `build` made and alone holds the right to write releases and tags. It runs no git
   and never works inside the artifact's folder, whose files the branch's code made (a
   repository's layout left there would hand git its configuration): only `gh`, naming the files
-  it uploads. Right before writing, it reads the branch's tip again through GitHub's API: a
+  it uploads. **First of all, it checks what `build` says**: the branch's own `tools/version.sh`
+  computed it, and a broken one could name a stable tag, which every later version would count from.
+  The tag must have the one shape its event allows, read from the event alone, and the channel and
+  the version be that tag's; anything else fails the job, saying why, with nothing written:
+  - `main`: `vX.Y.Z`; a stable line's release tag: that very tag;
+  - a push to `dev`: `vX.Y.Z-beta.N`; to `stable/X.Y`: `vX.Y.Z-rc.N` of that `X.Y`; `next/X.Y`:
+    `vX.Y.0-next.N` of that `X.Y`;
+  - a pull request: `vX.Y.Z-alpha.<slug>.N`, the slug its own branch's.
+
+  Right before writing, it reads the branch's tip again through GitHub's API: a
   deleted branch publishes nothing. **A green run of `dev`, `stable/X.Y` or `next/X.Y` publishes
   its pre-release though the branch moved on** (the suite takes longer than the next merge),
   unless:
@@ -371,6 +386,10 @@ The two jobs:
     published). The run says `v0.3.0-beta.13 is already out: v0.3.0-beta.12 is not published`, and
     succeeds. `dev`'s are compared with every beta, a line's with those of its own `X.Y`; one
     `publish` at a time runs per branch;
+  - its version was released since the run computed it (the tag `vX.Y.Z` is there): it would hold
+    newer code than the release under a lower version, and whoever took it would be offered the
+    older code. The run says `v0.3.0 is already out: v0.3.0-beta.13 is not published`, and
+    succeeds; the next push gives the next version's. An alpha is held back the same way;
   - the branch no longer holds the commit (its history was rewritten).
 
   `main`, a line's release tag and an alpha's branch that moved on to another commit publish
@@ -394,21 +413,26 @@ The two jobs:
   draft by a failed upload is deleted and made again. No alpha is pruned while its branch lives:
   they pile up, one per push, until the branch is deleted.
 
-  **The betas are pruned**: one is published per merge into `dev`, and GitHub counts them all.
-  **`.github/workflows/beta-cleanup.yml`**, a workflow of its own, keeps the **last ten betas of
-  each version** (`vX.Y.Z-beta.N`, by `N`) and deletes the older, each with its tag
-  (`gh release delete --cleanup-tag`). It is never a job of `ci.yml`: a failure (a deletion the
-  settings refuse) or a cancellation there would fail or cancel the push run of `dev`, which
+  **The old pre-releases are pruned**: a beta is published per merge into `dev`, a next build or a
+  release candidate per push of its line, and the phone reads one page of a hundred releases.
+  **`.github/workflows/beta-cleanup.yml`**, a workflow of its own, keeps of each version **the last
+  ten betas, the last ten next builds and the last ten release candidates** (`vX.Y.Z-beta.N`,
+  `-next.N`, `-rc.N`, by `N`), and **the last two of each once `vX.Y.Z` is released** (a machine or
+  a phone may still be on one). It deletes the older, each with its tag
+  (`gh release delete --cleanup-tag`), the oldest version first. It is never a job of `ci.yml`: a
+  failure (a deletion the settings refuse) or a cancellation there would fail or cancel the push run of `dev`, which
   `verified-on-dev` reads to let `main` skip its verification. It runs every six hours and by
   hand (a release made with the workflow's token starts no `release` run, so there is none to
-  wait for), **deletes at most thirty betas per run, two seconds apart** (each is two writes, and
+  wait for), **deletes at most thirty per run, two seconds apart** (each is two writes, and
   GitHub's secondary rate limit refuses a burst), so a pile drains over a few runs and a run with
-  nothing to delete is a listing. It holds the token that deletes releases and nothing else (no
-  checkout, no action, nothing of a branch), lists the pre-releases whose tag is
-  `v<X.Y.Z>-beta.<N>` and no other: **a release, its release candidates, a next build or an alpha
-  is never deleted by it** (the alphas are `alpha-cleanup.yml`'s). A beta a newer one has replaced
-  is no longer a build anyone installs: `install.sh` and `flottille update` read the newest, and a
-  version is counted from the commits, not from the tags, so pruning moves no number.
+  nothing to delete is a listing. **A dry run** (`gh workflow run beta-cleanup.yml --ref dev -f
+  dry_run=true`) lists in its log every one that is old, and deletes none. It holds the token that
+  deletes releases and nothing else (no checkout, no action, nothing of a branch). **A release is never deleted, whatever its name**
+  (GitHub's own mark says what is a pre-release), nor is an alpha (`alpha-cleanup.yml`'s). A
+  pre-release a newer one has replaced is no longer a build anyone installs: `install.sh` and `flottille update` read the newest, and a
+  version is counted from the commits, not from the tags, so pruning moves no number. A stable
+  line's commit is released from its own candidate's tag ("Releasing"): one older than the last ten
+  can no longer be.
 
 ### The hub
 
@@ -478,11 +502,15 @@ check, fails when `hub` ran and failed (skipped is fine), so that a red hub is n
 not stop every release afterwards: `publish` waits for it and puts the archives in the same
 `gh release create`: a release is whole or is not made.
 
-`.github/workflows/alpha-cleanup.yml` deletes **every** alpha of a branch, with their tags, when
+`.github/workflows/alpha-cleanup.yml` deletes the alphas of a branch, with their tags, when
 the branch is deleted (an immutable release may be deleted), and the rolling `alpha-<branch>`
 release of the former design when one is still there. Its job runs for a `feat/*` or `fix/*` branch
 only: no other has alphas (a `try/*` branch, deleted after each try, takes no runner). It shares the branch's `publish` concurrency group, so it waits for one still running,
-which then finds the branch gone, or publishes what the cleanup then deletes.
+which then finds the branch gone, or publishes what the cleanup then deletes. As for the betas, a run
+**deletes at most thirty, two seconds apart**. **A sweep finishes what is left** (more than thirty, or a run
+that failed half-way), every six hours and by hand, with the same cap: it deletes the alphas whose
+slug is no living branch's, and nothing when GitHub does not say which branches live. A branch
+whose name has no alpha (`feat/a_b`) deletes none when it goes: its slug may be another's.
 
 Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS) come later. The hub's
 are both Linux architectures ("The hub").
@@ -583,11 +611,11 @@ as applied today):
   ones are merged with a merge commit, the others by squash.
 - **`dev`**: pull requests required (with `verify`, `commit-messages` and `shape`), squash only,
   no force-push, no deletion.
-- **Tags `v*`, but the alphas' and the betas'**: a ruleset on `refs/tags/v*`, excluding
-  `refs/tags/v*-alpha.*` and `refs/tags/v*-beta.*`, that lets nobody update or delete them. The
-  exclusions are the tags the workflows delete: `alpha-cleanup.yml` deletes a branch's alphas,
-  and `beta-cleanup.yml` the betas beyond the last ten of a version (a stable release and a release
-  candidate stay protected). **Creating a tag is not restricted**: a personal repository cannot
+- **Tags `v*`, but the pre-releases'**: a ruleset on `refs/tags/v*`, excluding
+  `refs/tags/v*-alpha.*`, `refs/tags/v*-beta.*`, `refs/tags/v*-next.*` and `refs/tags/v*-rc.*`, that
+  lets nobody update or delete them. The exclusions are the tags the workflows delete:
+  `alpha-cleanup.yml` deletes a branch's alphas, and `beta-cleanup.yml` the old betas, next builds
+  and release candidates of a version (a stable release stays protected). **Creating a tag is not restricted**: a personal repository cannot
   give GitHub Actions a bypass, and the CI creates the betas' tags (and `Release` the lines').
 - **Bypass**: the repository's admin (the maintainer) only.
 - **Labels** `backport X.Y`, one per line kept, and `alpha` ("What CI publishes").

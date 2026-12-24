@@ -610,6 +610,75 @@ fn a_malformed_release_as_is_refused() {
 }
 
 #[test]
+fn a_later_release_as_corrects_an_earlier_one() {
+    let repo = Repo::new();
+    repo.commit("feat(core): start");
+    repo.tag("v0.9.0");
+    repo.commit("feat(specs): the specs (#400)\n\nRelease-As: 1.0.0");
+    assert_eq!(repo.next(&["stable"]), "1.0.0");
+    repo.commit("docs(repo): the right version (#401)\n\nRelease-As: 0.10.0");
+    repo.commit("fix(cli): a typo (#402)");
+
+    let output = repo.version(&["stable"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0.10.0\n");
+    // A right one that a later one replaced is nothing to warn about.
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(repo.next(&["beta"]), "0.10.0-beta.3");
+
+    // In one message (a squash's body lists its commits, the oldest first), the last one.
+    repo.commit("chore(repo): twice (#403)\n\nRelease-As: 0.12.0\n\nRelease-As: 0.11.0");
+    assert_eq!(repo.next(&["stable"]), "0.11.0");
+}
+
+#[test]
+fn an_old_invalid_release_as_no_longer_fails_the_build() {
+    // Malformed, and below the computed 0.2.0.
+    for value in ["v0.3.0", "soon", "", "0.1.9"] {
+        let repo = Repo::new();
+        repo.commit("feat(core): start");
+        repo.tag("v0.1.1");
+        repo.commit("feat(cli)!: rename the commands (#1)");
+        repo.commit(&format!("fix(store): a lock (#2)\n\nRelease-As: {value}"));
+        let ignored = repo.head();
+        assert_eq!(repo.version(&["beta"]).status.code(), Some(1), "{value:?}");
+        repo.commit("docs(repo): the right version (#3)\n\nRelease-As: 0.3.0");
+
+        let output = repo.version(&["beta"]);
+
+        assert!(output.status.success(), "{value:?}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0.3.0-beta.3\n");
+        // The build's log says which one is ignored.
+        let warning = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            warning.contains("warning") && warning.contains(&ignored),
+            "{value:?}: {warning}"
+        );
+    }
+}
+
+#[test]
+fn the_newest_invalid_release_as_still_fails() {
+    for value in ["v0.3.0", "0.1.1"] {
+        let repo = Repo::new();
+        repo.commit("feat(core): start");
+        repo.tag("v0.1.1");
+        repo.commit("feat(specs): the specs (#400)\n\nRelease-As: 0.2.0");
+        repo.commit(&format!("fix(store): a lock (#401)\n\nRelease-As: {value}"));
+        let refused = repo.head();
+        repo.commit("fix(cli): a typo (#402)");
+
+        let output = repo.version(&["stable"]);
+
+        assert_eq!(output.status.code(), Some(1), "{value}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&refused), "{value}: {error}");
+    }
+}
+
+#[test]
 fn a_release_as_equal_to_the_computed_version_changes_nothing() {
     let repo = Repo::new();
     repo.commit("feat(core): start");
@@ -4890,13 +4959,18 @@ fn an_exact_alpha_version_is_read_under_its_own_tag() {
 // The workflows' scripts, run with a `gh` of their own.
 
 /// A `gh` that keeps the published tags in `$FAKE_GH_STATE` (one per line, `draft:` before a
-/// draft's) and notes each call in `$FAKE_GH_LOG`: what `publish` and `alpha-cleanup` ask of it.
+/// draft's, `tag:` before a tag with no release yet, `release:` before a release that is no
+/// pre-release though its name has a dash) and notes each call in `$FAKE_GH_LOG`: what `publish` and `alpha-cleanup` ask of it.
 const FAKE_RELEASES_GH: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "$FAKE_GH_LOG"
 touch "$FAKE_GH_STATE"
 case "$1 $2" in
   "api repos/o/r/git/ref/heads/"* | "api repos/o/r/commits/"*) echo "$FAKE_TIP" ;;
+  # A tag, exactly that name, or the API failing.
+  "api repos/o/r/git/ref/tags/"*)
+    if [ -n "${FAKE_TAG_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    if ! grep -qx "\(tag:\)\?${2##*/}" "$FAKE_GH_STATE"; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   # What the tip is to the commit built: ahead of it, or not on its history any more.
   "api repos/o/r/compare/"*) echo "${FAKE_COMPARE:-ahead}" ;;
   # The tag of the release marked latest, none, or the API failing.
@@ -4906,6 +4980,10 @@ case "$1 $2" in
       error) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
       *) echo "$FAKE_LATEST" ;;
     esac ;;
+  # The repository's branches, or the API failing.
+  "api repos/o/r/branches"*)
+    if [ "${FAKE_BRANCHES:-}" = error ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    echo "${FAKE_BRANCHES:-}" ;;
   "release view")
     tag=$3
     if grep -qx "$tag" "$FAKE_GH_STATE"; then echo false
@@ -4916,6 +4994,9 @@ case "$1 $2" in
   "release list")
     if [ -n "${FAKE_LIST_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     case "$*" in
+      # What the query of `beta-cleanup.yml` answers: what each release is, then its tag.
+      *isPrerelease*)
+        sed -E 's/^draft:(v[0-9.]+)$/draft \1/; t; s/^draft:/pre /; t; s/^release:/release /; t; s/^[^-]*$/release &/; t; s/^/pre /' "$FAKE_GH_STATE" ;;
       *--exclude-drafts*) sed '/^draft:/d' "$FAKE_GH_STATE" ;;
       *) sed 's/^draft://' "$FAKE_GH_STATE" ;;
     esac ;;
@@ -5016,6 +5097,213 @@ impl Fake {
         ];
         all.extend_from_slice(env);
         self.run(&step_script(".github/workflows/ci.yml", "publish"), &all)
+    }
+}
+
+/// `publish`'s check of what `build` computed, for a run of `event` on `git_ref`, a pull request's
+/// from `head_ref`.
+fn tag_shape(
+    event: &str,
+    git_ref: &str,
+    head_ref: &str,
+    channel: &str,
+    version: &str,
+    tag: &str,
+) -> Output {
+    Fake::new().run(
+        &step_script(".github/workflows/ci.yml", "shape"),
+        &[
+            ("GITHUB_EVENT_NAME", event),
+            ("GITHUB_REF", git_ref),
+            ("HEAD_REF", head_ref),
+            ("CHANNEL", channel),
+            ("VERSION", version),
+            ("TAG", tag),
+        ],
+    )
+}
+
+#[test]
+fn a_pull_request_cannot_publish_a_stable_tag() {
+    // The branch's own `version.sh` is broken: whatever channel it says, nothing is published.
+    for channel in ["alpha", "stable", "beta"] {
+        let output = tag_shape(
+            "pull_request",
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            channel,
+            "9.0.0",
+            "v9.0.0",
+        );
+        assert!(!output.status.success(), "{channel}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            said.contains("::error::")
+                && said.contains("v9.0.0")
+                && said.contains("vX.Y.Z-alpha.feat-12-topic.N"),
+            "{said}"
+        );
+    }
+
+    // The check comes first in the job, always runs, and stops it: nothing is written after it.
+    let publish = ci_job("publish");
+    let steps = &publish[publish.find("    steps:\n").expect("steps")..];
+    let first = steps.split("\n      - ").nth(1).expect("a first step");
+    assert!(first.contains("id: shape"), "{first}");
+    assert!(!first.contains("continue-on-error"), "{first}");
+    assert!(!first.contains("\n        if:"), "{first}");
+    // It runs no code of the branch: its lines are the workflow's own, and none is interpolated.
+    assert!(!publish.contains("actions/checkout"), "{publish}");
+    let script = step_script(".github/workflows/ci.yml", "shape");
+    assert!(!script.contains("${{"), "{script}");
+}
+
+#[test]
+fn each_event_accepts_only_its_own_tag_shape() {
+    // The event, its ref, the branch of the pull request, then the channel and the version it has.
+    let runs = [
+        ("push", "refs/heads/main", "", "stable", "0.8.0"),
+        (
+            "workflow_dispatch",
+            "refs/heads/main",
+            "",
+            "stable",
+            "0.8.0",
+        ),
+        ("push", "refs/heads/dev", "", "beta", "0.8.1-beta.12"),
+        ("push", "refs/heads/stable/0.6", "", "rc", "0.6.3-rc.1"),
+        (
+            "workflow_dispatch",
+            "refs/tags/v0.6.3",
+            "",
+            "stable",
+            "0.6.3",
+        ),
+        ("push", "refs/heads/next/0.9", "", "next", "0.9.0-next.7"),
+        (
+            "workflow_dispatch",
+            "refs/heads/next/0.9",
+            "",
+            "next",
+            "0.9.0-next.7",
+        ),
+        (
+            "pull_request",
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12-topic.4",
+        ),
+        (
+            "pull_request",
+            "refs/pull/13/merge",
+            "fix/7-bug",
+            "alpha",
+            "0.8.1-alpha.fix-7-bug.4",
+        ),
+    ];
+    for (event, git_ref, head_ref, channel, version) in runs {
+        let run = |channel: &str, version: &str, tag: &str| {
+            tag_shape(event, git_ref, head_ref, channel, version, tag)
+        };
+        let output = run(channel, version, &format!("v{version}"));
+        assert!(output.status.success(), "{git_ref} {version}: {output:?}");
+
+        // Another's shape is refused, with the channel it goes with.
+        for (_, _, _, other_channel, other) in runs {
+            if other == version || (git_ref == "refs/heads/main" && other_channel == "stable") {
+                continue;
+            }
+            let output = run(other_channel, other, &format!("v{other}"));
+            assert!(!output.status.success(), "{git_ref} took {other}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("nothing was published"),
+                "{output:?}"
+            );
+        }
+        // Nor the right tag with another channel (it says what is marked latest), another version
+        // (it names the image of the hub), or something around it.
+        let other_channel = if channel == "stable" {
+            "beta"
+        } else {
+            "stable"
+        };
+        let tag = format!("v{version}");
+        for (channel, version, tag) in [
+            (other_channel, version, tag.as_str()),
+            (channel, "9.0.0", tag.as_str()),
+            (channel, version, version),
+            (channel, version, ""),
+            (channel, &format!("{version} "), &format!("{tag} ")),
+            (channel, &format!("{version}\n"), &format!("{tag}\n")),
+            (channel, &format!("0{version}"), &format!("v0{version}")),
+        ] {
+            let output = run(channel, version, tag);
+            assert!(
+                !output.status.success(),
+                "{git_ref} took {tag:?}, {channel}"
+            );
+        }
+    }
+
+    // Another X.Y than the line's, another patch than a next line's 0, another branch's slug, and
+    // a dot that is a dot.
+    for (git_ref, head_ref, channel, version) in [
+        ("refs/heads/stable/0.6", "", "rc", "0.7.3-rc.1"),
+        ("refs/heads/stable/0.6", "", "rc", "0.60.3-rc.1"),
+        ("refs/heads/next/0.9", "", "next", "0.10.0-next.7"),
+        ("refs/heads/next/0.9", "", "next", "0.9.1-next.7"),
+        ("refs/tags/v0.6.3", "", "stable", "0.6.4"),
+        ("refs/heads/dev", "", "beta", "0.8x1-beta.12"),
+        (
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12.4",
+        ),
+        (
+            "refs/pull/12/merge",
+            "feat/12-topic",
+            "alpha",
+            "0.8.1-alpha.feat-12-topic-b.4",
+        ),
+    ] {
+        let event = if head_ref.is_empty() {
+            "push"
+        } else {
+            "pull_request"
+        };
+        let output = tag_shape(
+            event,
+            git_ref,
+            head_ref,
+            channel,
+            version,
+            &format!("v{version}"),
+        );
+        assert!(!output.status.success(), "{git_ref} took {version}");
+    }
+
+    // An event, or a branch, that publishes nothing.
+    for (event, git_ref, head_ref) in [
+        ("schedule", "refs/heads/dev", ""),
+        ("push", "refs/heads/stable/old", ""),
+        ("push", "refs/heads/feat/12-topic", ""),
+        ("workflow_dispatch", "refs/tags/v0.6.3-rc.1", ""),
+        ("pull_request", "refs/pull/12/merge", "ci/12-topic"),
+        ("pull_request", "refs/pull/12/merge", "feat/a_b"),
+    ] {
+        for (_, _, _, channel, version) in runs {
+            let output = tag_shape(
+                event,
+                git_ref,
+                head_ref,
+                channel,
+                version,
+                &format!("v{version}"),
+            );
+            assert!(!output.status.success(), "{event} {git_ref} took {version}");
+        }
     }
 }
 
@@ -5154,6 +5442,52 @@ fn a_run_whose_later_prerelease_is_out_publishes_nothing_and_says_it() {
             "{output:?}"
         );
         assert_eq!(fake.tags(), [later]);
+    }
+}
+
+#[test]
+fn a_beta_of_a_version_already_released_is_not_published() {
+    for (channel, branch, version) in [
+        ("beta", "dev", "0.7.3-beta.55"),
+        ("rc", "stable/0.7", "0.7.3-rc.2"),
+        ("next", "next/0.7", "0.7.3-next.4"),
+        ("alpha", "feat/x", "0.7.3-alpha.feat-x.2"),
+    ] {
+        // Its release is out, or only its tag is (a stable line's, put before its build).
+        for released in ["v0.7.3", "tag:v0.7.3"] {
+            let fake = Fake::new();
+            fake.state(&[released, "v0.7.3-beta.54"]);
+
+            let output = fake.publish(channel, branch, version);
+
+            // Green, with one sentence saying why.
+            assert!(output.status.success(), "{version}: {output:?}");
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                said.trim(),
+                format!("::notice::v0.7.3 is already out: v{version} is not published.")
+            );
+            assert!(!fake.log().contains("release create"), "{}", fake.log());
+        }
+
+        // Another version's release, an older one or one whose name only starts the same, and a
+        // draft of its own, hold nothing back.
+        let fake = Fake::new();
+        fake.state(&["v0.7.2", "v0.7.30", "draft:v0.7.3"]);
+        let output = fake.publish(channel, branch, version);
+        assert!(output.status.success(), "{version}: {output:?}");
+        assert!(fake.tags().contains(&format!("v{version}")), "{output:?}");
+
+        // Not knowing, it publishes nothing and is red.
+        let fake = Fake::new();
+        let output = fake.publish_with(
+            channel,
+            branch,
+            version,
+            &[("FAKE_TIP", "abc123"), ("FAKE_TAG_FAILS", "1")],
+        );
+        assert!(!output.status.success(), "{version}: {output:?}");
+        assert!(!fake.log().contains("release create"), "{}", fake.log());
     }
 }
 
@@ -6910,6 +7244,167 @@ fn the_ci_names_an_alpha_like_a_beta() {
     assert!(script.contains("tag=\"v$version\""), "{script}");
 }
 
+/// The values of an `env` entry in the steps of `alpha-cleanup.yml`, one per step that has it.
+fn alpha_cleanup_settings(name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(tool(".github/workflows/alpha-cleanup.yml")).unwrap();
+    let prefix = format!("{name}: ");
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix(&prefix).map(str::to_owned))
+        .collect()
+}
+
+/// A step of `alpha-cleanup.yml`, with the cap of the workflow and no pause.
+fn alpha_cleanup(fake: &Fake, step: &str, env: &[(&str, &str)]) -> Output {
+    let cap = alpha_cleanup_settings("MAX_DELETIONS")
+        .pop()
+        .unwrap_or_default();
+    let mut all = vec![
+        ("GH_TOKEN", "unused"),
+        ("MAX_DELETIONS", cap.as_str()),
+        ("PAUSE", "0"),
+    ];
+    all.extend_from_slice(env);
+    fake.run(
+        &step_script(".github/workflows/alpha-cleanup.yml", step),
+        &all,
+    )
+}
+
+/// The clean-up of the deleted branch `branch`.
+fn forget(fake: &Fake, branch: &str) -> Output {
+    alpha_cleanup(fake, "forget", &[("BRANCH", branch)])
+}
+
+/// The scheduled sweep, the repository holding these branches (one per line).
+fn sweep(fake: &Fake, branches: &str) -> Output {
+    alpha_cleanup(fake, "sweep", &[("FAKE_BRANCHES", branches)])
+}
+
+#[test]
+fn alpha_cleanup_paces_and_caps_its_deletions() {
+    // As the betas' clean-up: thirty per run, two seconds apart, in both jobs.
+    assert_eq!(alpha_cleanup_settings("MAX_DELETIONS"), ["30", "30"]);
+    assert_eq!(alpha_cleanup_settings("PAUSE"), ["2", "2"]);
+    for step in ["forget", "sweep"] {
+        let script = step_script(".github/workflows/alpha-cleanup.yml", step);
+        assert!(script.contains("sleep \"$PAUSE\""), "{script}");
+        // Nothing of the event reaches a command but through the environment.
+        assert!(!script.contains("${{"), "{script}");
+    }
+
+    let state: Vec<String> = (1..=70)
+        .map(|n| format!("v0.2.0-alpha.feat-a.{n}"))
+        .collect();
+    let fake = Fake::new();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+    // The branch's deletion takes thirty, and the sweeps finish what it left.
+    let output = forget(&fake, "feat/a");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags().len(), 40);
+    for left in [10, 0, 0] {
+        let output = sweep(&fake, "main\ndev");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fake.tags().len(), left);
+    }
+
+    // Every six hours and by hand, one sweep at a time, with no action and no code of a branch.
+    let workflow = std::fs::read_to_string(tool(".github/workflows/alpha-cleanup.yml")).unwrap();
+    let triggers = &workflow[..workflow.find("\npermissions:").expect("permissions")];
+    assert!(triggers.contains("*/6 * * *\""), "{triggers}");
+    assert!(triggers.contains("workflow_dispatch:"), "{triggers}");
+    assert!(workflow.contains("cancel-in-progress: false"), "{workflow}");
+    assert!(!workflow.contains("uses:"), "{workflow}");
+}
+
+#[test]
+fn the_sweep_deletes_alphas_of_gone_branches_only() {
+    let fake = Fake::new();
+    let kept = [
+        "v0.2.0-alpha.feat-a.1",
+        "v0.2.1-alpha.feat-a.12",
+        // Published before the names were held to the slug's alphabet: its branch is there.
+        "v0.2.0-alpha.fix-c-d.1",
+        "alpha-feat-a",
+        // Never anything but an alpha.
+        "v0.2.0-beta.4",
+        "v0.2.0-rc.1",
+        "v0.3.0-next.1",
+        "v0.2.0",
+        "released/v0.1.0",
+    ];
+    let gone = [
+        "v0.2.0-alpha.feat-a-b.3",
+        "v0.2.0-alpha.feat.1",
+        "draft:v0.2.1-alpha.feat-gone.13",
+        "alpha-feat-gone",
+    ];
+    fake.state(&[&kept[..], &gone[..]].concat());
+    let branches = "main\ndev\nfeat/a\nfix/c_d";
+
+    let output = sweep(&fake, branches);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), kept);
+    let log = fake.log();
+    let deletes: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("release delete"))
+        .collect();
+    assert_eq!(deletes.len(), gone.len(), "{log}");
+    for line in deletes {
+        assert!(line.contains("--cleanup-tag"), "{line}");
+    }
+    // The releases are read before the branches: an alpha published in between is of a branch
+    // the sweep then sees.
+    assert!(
+        log.find("release list").unwrap() < log.find("/branches").unwrap(),
+        "{log}"
+    );
+
+    // Not knowing the branches, nothing is deleted.
+    for branches in ["error", ""] {
+        let fake = Fake::new();
+        fake.state(&gone);
+        let output = sweep(&fake, branches);
+        assert!(!output.status.success(), "{branches:?}: {output:?}");
+        assert_eq!(fake.tags(), gone, "{branches:?}");
+    }
+}
+
+#[test]
+fn a_branch_name_outside_the_slug_alphabet_gets_no_alpha() {
+    for head_ref in ["feat/a_b", "feat/a/b", "fix/0.7", "feat/é", "feat/"] {
+        let (said, log) = alpha_decision("pull_request", head_ref, "o/r", "alpha");
+        assert_eq!(said, "alpha=false", "{head_ref}");
+        // The run says why.
+        assert!(
+            log.contains("::notice::") && log.contains(head_ref) && log.contains("no alpha"),
+            "{head_ref}: {log}"
+        );
+        // `publish` refuses it too.
+        let slug = head_ref.replace(['/', '_', '.'], "-");
+        let version = format!("0.2.0-alpha.{slug}.1");
+        let output = tag_shape(
+            "pull_request",
+            "refs/pull/12/merge",
+            head_ref,
+            "alpha",
+            &version,
+            &format!("v{version}"),
+        );
+        assert!(!output.status.success(), "{head_ref}: {output:?}");
+    }
+
+    // Deleting such a branch leaves the alphas of the one whose slug it shares.
+    for branch in ["feat/a_b", "feat/a/b"] {
+        let fake = Fake::new();
+        fake.state(&["v0.2.0-alpha.feat-a-b.1"]);
+        let output = forget(&fake, branch);
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert_eq!(fake.tags(), ["v0.2.0-alpha.feat-a-b.1"], "{branch}");
+    }
+}
+
 #[test]
 fn a_deleted_branch_takes_every_alpha_with_it_and_no_other() {
     let fake = Fake::new();
@@ -6927,10 +7422,7 @@ fn a_deleted_branch_takes_every_alpha_with_it_and_no_other() {
         "alpha-feat-a-b",
     ]);
 
-    let output = fake.run(
-        &step_script(".github/workflows/alpha-cleanup.yml", "forget"),
-        &[("GH_TOKEN", "unused"), ("BRANCH", "feat/a")],
-    );
+    let output = forget(&fake, "feat/a");
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -6958,10 +7450,7 @@ fn a_deleted_branch_with_no_alpha_is_not_an_error() {
     let fake = Fake::new();
     fake.state(&["v0.2.0"]);
 
-    let output = fake.run(
-        &step_script(".github/workflows/alpha-cleanup.yml", "forget"),
-        &[("GH_TOKEN", "unused"), ("BRANCH", "feat/none")],
-    );
+    let output = forget(&fake, "feat/none");
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fake.tags(), ["v0.2.0"]);
@@ -7028,6 +7517,11 @@ printf '%s\n' "$FAKE_LABELS"
 /// The `changes` step that says whether a pull request publishes an alpha, as GitHub runs it, for
 /// a pull request that holds these labels when it runs.
 fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str, labels: &str) -> String {
+    alpha_decision(event, head_ref, head_repo, labels).0
+}
+
+/// `publishes_an_alpha`, with what the step says in the run's log.
+fn alpha_decision(event: &str, head_ref: &str, head_repo: &str, labels: &str) -> (String, String) {
     let out = tempfile::tempdir().unwrap();
     let output_file = out.path().join("github-output");
     let gh = out.path().join("gh");
@@ -7056,15 +7550,16 @@ fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str, labels: &str
         .unwrap();
     // Its failure would stop `changes`, and the whole suite would run.
     assert!(output.status.success(), "{output:?}");
-    std::fs::read_to_string(&output_file)
-        .unwrap()
-        .trim()
-        .to_owned()
+    let said = std::fs::read_to_string(&output_file).unwrap();
+    (
+        said.trim().to_owned(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
 }
 
 #[test]
 fn a_pull_request_builds_an_alpha_only_with_its_label() {
-    for head_ref in ["feat/12-topic", "fix/7-bug", "feat/a/b"] {
+    for head_ref in ["feat/12-topic", "fix/7-bug", "feat/A-b"] {
         for (labels, said) in [
             ("alpha", "alpha=true"),
             ("type:feature\nalpha\narea:gui", "alpha=true"),
@@ -7816,21 +8311,51 @@ fn the_android_tests_never_fetch_at_test_time() {
     );
 }
 
-/// The `prune` step of `beta-cleanup.yml`, run against `FAKE_RELEASES_GH`, with no pause between
-/// two deletions: the other settings of the workflow (`env`) are the ones the tests below read.
+/// The steps of `beta-cleanup.yml`, run one after the other against `FAKE_RELEASES_GH` until one
+/// fails, with no pause between two deletions: the other settings of the workflow (`env`) are the
+/// ones the tests below read.
 fn prune(fake: &Fake) -> Output {
-    fake.run(
-        &step_script(".github/workflows/beta-cleanup.yml", "prune"),
-        &[
-            ("GH_TOKEN", "unused"),
-            ("KEEP", &prune_setting("KEEP")),
-            ("MAX_DELETIONS", &prune_setting("MAX_DELETIONS")),
-            ("PAUSE", "0"),
-        ],
-    )
+    prune_steps(fake, &["list", "old", "prune"])
 }
 
-/// The value of an `env` entry of the pruning step, as the workflow says it.
+fn prune_steps(fake: &Fake, steps: &[&str]) -> Output {
+    let mut last = None;
+    for step in steps {
+        let output = fake.run(
+            &step_script(".github/workflows/beta-cleanup.yml", step),
+            &[
+                ("GH_TOKEN", "unused"),
+                ("KEEP", &prune_setting("KEEP")),
+                ("KEEP_RELEASED", &prune_setting("KEEP_RELEASED")),
+                ("MAX_DELETIONS", &prune_setting("MAX_DELETIONS")),
+                ("PAUSE", "0"),
+            ],
+        );
+        let failed = !output.status.success();
+        last = Some(output);
+        if failed {
+            break;
+        }
+    }
+    last.expect("a step")
+}
+
+/// What the step `old` alone chooses of these releases (`release <tag>`, `pre <tag>`,
+/// `draft <tag>`): it reads a list and writes one, and calls nothing.
+fn old_prereleases(releases: &[String]) -> Vec<String> {
+    let fake = Fake::new();
+    std::fs::write(fake.dir.path().join("releases"), releases.join("\n") + "\n").unwrap();
+    let output = prune_steps(&fake, &["old"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.log(), "", "it calls no `gh`");
+    std::fs::read_to_string(fake.dir.path().join("old"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The value of an `env` entry of the pruning steps, as the workflow says it.
 fn prune_setting(name: &str) -> String {
     let text = std::fs::read_to_string(tool(".github/workflows/beta-cleanup.yml")).unwrap();
     let prefix = format!("{name}: ");
@@ -7845,13 +8370,11 @@ fn the_betas_of_a_version_keep_the_last_ten() {
     let mut state: Vec<String> = (1..=14).map(|n| format!("v0.4.0-beta.{n}")).collect();
     // Another version: eleven, and only the oldest goes.
     state.extend((1..=11).map(|n| format!("v0.5.0-beta.{n}")));
-    // Few of a version: kept. Never a stable release, a release candidate, a next build or an alpha,
-    // however many.
-    state.extend((1..=3).map(|n| format!("v0.3.0-beta.{n}")));
-    state.extend((1..=12).map(|n| format!("v0.4.1-rc.{n}")));
-    state.extend((1..=12).map(|n| format!("v0.6.0-next.{n}")));
+    // Few of a version: kept. Never an alpha, however many.
+    state.extend((1..=3).map(|n| format!("v0.5.1-beta.{n}")));
     state.extend((1..=12).map(|n| format!("v0.4.0-alpha.feat-a.{n}")));
-    state.extend(["v0.4.0".into(), "v0.3.0".into(), "v0.4.1".into()]);
+    // A release still a draft is not out: its version keeps ten.
+    state.extend(["v0.3.0".into(), "draft:v0.5.0".into()]);
     let before = state.clone();
     fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
 
@@ -7924,8 +8447,172 @@ fn the_pruning_of_the_betas_never_touches_a_release_run() {
     // One at a time, none cancelled half-way.
     assert!(workflow.contains("concurrency:"), "{workflow}");
     assert!(workflow.contains("cancel-in-progress: false"), "{workflow}");
-    // The betas' tags only: a release candidate, a release or an alpha is never listed.
-    assert!(script.contains("-beta\\."), "{script}");
+    // The step that chooses holds no token.
+    let old = &workflow[workflow.find("id: old").unwrap()..workflow.find("id: prune").unwrap()];
+    assert!(!old.contains("GH_TOKEN"), "{old}");
+}
+
+#[test]
+fn the_next_builds_and_the_candidates_are_pruned_as_the_betas_are() {
+    let pre = |kind: &str, version: &str, numbers: std::ops::RangeInclusive<u32>| {
+        numbers
+            .map(|n| format!("v{version}-{kind}.{n}"))
+            .collect::<Vec<_>>()
+    };
+    for kind in ["beta", "rc", "next"] {
+        let fake = Fake::new();
+        // Of a version not released the last ten stay; of a released one, the last two.
+        let state = [
+            pre(kind, "0.7.0", 1..=12),
+            vec!["v0.7.0".to_owned()],
+            pre(kind, "0.8.0", 1..=12),
+        ]
+        .concat();
+        fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+        let output = prune(&fake);
+
+        assert!(output.status.success(), "{kind}: {output:?}");
+        let kept = [
+            pre(kind, "0.7.0", 11..=12),
+            vec!["v0.7.0".to_owned()],
+            pre(kind, "0.8.0", 3..=12),
+        ]
+        .concat();
+        assert_eq!(fake.tags(), kept, "{kind}");
+    }
+
+    // Each kind of a version is counted apart.
+    let state = [
+        pre("beta", "0.7.0", 1..=2),
+        pre("next", "0.7.0", 30..=31),
+        pre("rc", "0.7.0", 5..=6),
+        vec!["v0.7.0".to_owned()],
+    ]
+    .concat();
+    let fake = Fake::new();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+    let output = prune(&fake);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), state);
+}
+
+#[test]
+fn a_release_is_never_deleted() {
+    let fake = Fake::new();
+    // Releases by what GitHub says they are, whatever their names look like.
+    let mut state: Vec<String> = (1..=15)
+        .map(|n| format!("release:v0.7.0-beta.{n}"))
+        .collect();
+    state.extend((1..=15).map(|n| format!("release:v0.7.0-next.{n}")));
+    state.extend((0..=15).map(|n| format!("v0.7.{n}")));
+    // A pre-release of a name that is none of the three.
+    state.extend((1..=15).map(|n| format!("v0.7.0-preview.{n}")));
+    state.extend((1..=15).map(|n| format!("v0.7.0-beta.{n}-x")));
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let output = prune(&fake);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), state);
+    assert!(!fake.log().contains("release delete"), "{}", fake.log());
+
+    // A listing that fails deletes nothing, and is red.
+    let steps = step_script(".github/workflows/beta-cleanup.yml", "list");
+    let output = fake.run(&steps, &[("FAKE_LIST_FAILS", "1")]);
+    assert!(!output.status.success(), "{output:?}");
+}
+
+/// The releases of the repository on 24 December 2026, the alphas left out: a version, whether it
+/// was released, a kind of pre-release and the numbers published.
+const RELEASES_OF_A_DAY: &str = "\
+0.1.0 released beta 145 146 148 149 151 152 154 157 159 162
+0.1.1 released beta 1 2 3
+0.1.2 released beta 113 116 117 120 124 125 127 137 140 141
+0.1.3 open beta 5 7
+0.2.0 released beta 5 8
+0.2.1 released beta 28 32 34 37 43 45 46 51 54 56
+0.2.2 open beta 2 3 4 5 8 9 11 15 16 17
+0.3.0 released beta 23 26
+0.3.1 open beta 3 4 5 6 9 10 11 25 26
+0.4.0 released beta 133 134 135 136 137 138 139 153 154 155
+0.4.1 released beta 27 32 33 34 40 41 46 49 54 55
+0.4.2 released beta 6 7 9
+0.4.3 released beta 26 32 33 34 36
+0.4.4 released beta 1 2 32 33 35 36
+0.4.5 released beta 20 21 22 23 24 26 29 31 32 33
+0.4.6 released beta 34 35 36 37 38 40 41 42 44 45
+0.4.7 released beta 8 9 10 11 12 13 14 16 17 18
+0.4.8 released beta 1 2 3
+0.4.9 released beta 1 2 3 4 5 6 7 8
+0.4.10 released beta 2 3 5 6 7 8 11
+0.4.11 released rc 1 3
+0.5.0 released beta 48 49 50 51 52 53 54 55 56 58
+0.5.0 released next 16 18 38 39 41 51 52 155 156
+0.5.1 open beta 13 14 15 16 17 18 19 20 26 34
+0.6.0 released beta 35 36
+0.6.1 released beta 45 46 48 49 50 51 52
+0.7.0 released beta 1 3 4 5
+0.7.0 released next 31 35 36 37 38 39 40 43 44 46 47 49 51 52 53 54 56 57 58 59 60 62 63 69 70 71
+0.7.1 released beta 1
+0.7.2 released beta 45 47 48 49 50 51 52 53 56 57
+0.7.3 released beta 15 22 28 33 36 42 43 46 54 55
+0.7.4 open beta 3 4 9 11 14 15 16 17 21";
+
+#[test]
+fn the_list_of_a_real_day_loses_its_old_prereleases_and_no_release() {
+    let mut releases = Vec::new();
+    let mut expected = Vec::new();
+    for line in RELEASES_OF_A_DAY.lines() {
+        let mut words = line.split(' ');
+        let (version, state) = (words.next().unwrap(), words.next().unwrap());
+        let kind = words.next().unwrap();
+        let tags: Vec<String> = words.map(|n| format!("v{version}-{kind}.{n}")).collect();
+        let release = format!("release v{version}");
+        if state == "released" && !releases.contains(&release) {
+            releases.push(release);
+        }
+        releases.extend(tags.iter().map(|tag| format!("pre {tag}")));
+        let keep = if state == "released" { 2 } else { 10 };
+        expected.extend_from_slice(&tags[..tags.len().saturating_sub(keep)]);
+    }
+    // The order GitHub lists them in does not count.
+    releases.reverse();
+
+    let mut old = old_prereleases(&releases);
+
+    // The oldest version goes first: a run that stops at its cap leaves the newest.
+    assert_eq!(old.first().map(String::as_str), Some("v0.1.0-beta.145"));
+    assert_eq!(old.last().map(String::as_str), Some("v0.7.3-beta.46"));
+    old.sort();
+    expected.sort();
+    assert_eq!(old, expected);
+    assert_eq!(old.len(), 147);
+}
+
+#[test]
+fn a_dry_run_says_what_would_go_and_deletes_nothing() {
+    let fake = Fake::new();
+    let state: Vec<String> = (1..=45).map(|n| format!("v0.8.0-next.{n}")).collect();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let output = prune_steps(&fake, &["list", "old"]);
+
+    // Every one, more than a run may delete.
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    let named: Vec<&str> = said.lines().filter(|l| l.starts_with('v')).collect();
+    assert_eq!(named, state[..35]);
+    assert_eq!(fake.tags(), state);
+    assert!(!fake.log().contains("release delete"), "{}", fake.log());
+
+    // Only the last step deletes, and a dry run, asked for by hand, leaves it out.
+    let workflow = std::fs::read_to_string(tool(".github/workflows/beta-cleanup.yml")).unwrap();
+    assert!(workflow.contains("      dry_run:\n"), "{workflow}");
+    let delete = &workflow[workflow.find("- name: Delete").expect("the step")..];
+    assert!(delete.contains("id: prune"), "{delete}");
+    assert!(delete.contains("if: ${{ !inputs.dry_run }}"), "{delete}");
+    assert_eq!(workflow.matches("release delete").count(), 1, "{workflow}");
 }
 
 #[test]
