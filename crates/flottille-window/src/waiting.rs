@@ -379,21 +379,19 @@ impl Waiting {
                 continue;
             }
             cards.insert(at.min(cards.len()), card.clone());
-            if !self.lingering.contains_key(&key) {
-                let folded = key.clone();
-                let folds = cx.spawn(async move |this, cx| {
+            self.lingering.entry(key.clone()).or_insert_with(|| {
+                cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(LINGER).await;
                     this.update(cx, |this, cx| {
-                        this.runs.remove(&folded);
-                        this.cards.retain(|card| card.key != folded);
+                        this.runs.remove(&key);
+                        this.cards.retain(|card| card.key != key);
                         cx.notify();
                         // Last: it is this very task.
-                        this.lingering.remove(&folded);
+                        this.lingering.remove(&key);
                     })
                     .ok();
-                });
-                self.lingering.insert(key, folds);
-            }
+                })
+            });
         }
         for card in &cards {
             // A daemon may list other files for the same card: its steps begin again, with none of
