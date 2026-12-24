@@ -92,7 +92,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
   the bot read it (`Tidying its memory, reads this right after` while it waits for that, "Its
   compaction"), and the bot's face listens (the expression of a turn), on its
-  row as on its page, from the moment it is sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
+  row as on its page, from the moment it is sent. **An answer to one of its questions is the same
+  thing** (#2439): taken at once, the step cut, with nothing to change under it. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
