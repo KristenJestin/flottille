@@ -1629,8 +1629,10 @@ const MIGRATIONS: &[&str] = &[
     "
     -- The block of a message the user ran it from, by the window's own name for it, and how many
     -- of its commands were started (`docs/protocol.md`, `run.check`): the block finds its last run
-    -- again.
+    -- again. `commands` is what it ran, the words and the folder of each command, as JSON: what a
+    -- restart runs, its line never read a second time.
     ALTER TABLE runs ADD COLUMN block TEXT;
+    ALTER TABLE runs ADD COLUMN commands TEXT;
     ALTER TABLE runs ADD COLUMN begun INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX runs_by_block ON runs (agent, block) WHERE block IS NOT NULL;
 ",
@@ -3707,6 +3709,28 @@ impl Store {
             params![id, block],
         )?;
         Ok(())
+    }
+
+    /// Keeps what a run of the user's ran, which a restart runs again: a JSON list.
+    pub fn set_run_commands(&mut self, id: &str, commands: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET commands = ?2 WHERE id = ?1",
+            params![id, commands],
+        )?;
+        Ok(())
+    }
+
+    /// What [`set_run_commands`](Self::set_run_commands) kept, none for any other run.
+    pub fn run_commands(&self, id: &str) -> Result<Option<String>> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT commands FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(kept.flatten())
     }
 
     /// The `begun`th command of the run starts, with its event, in one transaction.

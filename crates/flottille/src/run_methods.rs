@@ -65,6 +65,9 @@ struct Name {
 struct Line {
     agent: String,
     line: String,
+    /// The shell the block is marked with (`sh`, `fish`): what needs one is given to `bash` only
+    /// when it is written for it.
+    language: Option<String>,
     /// The client's own name for the block, to find its last run again.
     block: Option<String>,
 }
@@ -75,6 +78,7 @@ struct Line {
 struct Start {
     agent: String,
     line: String,
+    language: Option<String>,
     read: runs::Confirmed,
     /// Kept with the run, for `run.check` to give it back.
     block: Option<String>,
@@ -85,13 +89,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
-        "run.check" => {
-            let Line { agent, line, block } = serde_json::from_value(params)?;
-            check(&daemon, &agent, &line, block.as_deref())
-        }
+        "run.check" => check(&daemon, &serde_json::from_value(params)?),
         "run.start" => {
             let asked: Start = serde_json::from_value(params)?;
-            let block = (asked.line.as_str(), asked.block.as_deref());
+            let block = (
+                asked.line.as_str(),
+                asked.language.as_deref(),
+                asked.block.as_deref(),
+            );
             let run = runs::run_line_for_user(&daemon, &asked.agent, block, &asked.read)
                 .await
                 .map_err(|not| match not {
@@ -354,8 +359,10 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 
 /// What a block of a message would run, where, and why it would not: read by the very code that
 /// starts it.
-fn check(daemon: &Daemon, agent: &str, line: &str, block: Option<&str>) -> Answer {
-    let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
+fn check(daemon: &Daemon, asked: &Line) -> Answer {
+    let agent = asked.agent.as_str();
+    let read = runs::read_user_line(daemon, agent, &asked.line, asked.language.as_deref())
+        .map_err(Failure::refused)?;
     // A shell is no command of the block's: its text is said instead.
     let read_commands: &[runs::UserCommand] = match read.shell {
         Some(_) => &[],
@@ -371,7 +378,7 @@ fn check(daemon: &Daemon, agent: &str, line: &str, block: Option<&str>) -> Answe
         _ => &[],
     };
     let in_place = read.in_place();
-    let last = match block {
+    let last = match asked.block.as_deref() {
         Some(block) => daemon.read(|store| store.last_run_of_block(agent, block))?,
         None => None,
     };

@@ -117,7 +117,7 @@ fn start_as(user: &User, agent: &str, line: &str, read: &Value) -> Result<Value,
     }
     user.call(
         "run.start",
-        json!({"agent": agent, "line": line, "read": confirmed}),
+        json!({"agent": agent, "line": line, "language": "sh", "read": confirmed}),
     )
 }
 
@@ -325,8 +325,11 @@ fn a_line_of_a_bot_s_message_runs_in_the_user_s_home_and_wakes_the_bot() {
 
 /// What `run.check` says of a line, for the dialog.
 fn checked(user: &User, agent: &str, line: &str) -> Value {
-    user.call("run.check", json!({"agent": agent, "line": line}))
-        .unwrap()
+    user.call(
+        "run.check",
+        json!({"agent": agent, "line": line, "language": "sh"}),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -717,7 +720,7 @@ fn a_block_with_a_pipe_runs_in_a_shell_on_the_user_s_click() {
 }
 
 #[test]
-fn a_shell_stops_a_block_at_the_first_command_that_fails() {
+fn a_block_given_to_a_shell_stops_where_the_shell_does() {
     let user = user();
     let (agent, _, workspace) = session(&user);
 
@@ -729,6 +732,9 @@ fn a_shell_stops_a_block_at_the_first_command_that_fails() {
     // Not at a part of a pipe that the next one closes.
     let run = ended(&user, &agent, "yes | head -n 1\necho two");
     assert_eq!(run["output"], "y\ntwo", "{run}");
+    // Nor at a failure on the left of `&&`, as in the user's terminal.
+    let run = ended(&user, &agent, "false && ls | wc -l\necho two");
+    assert_eq!(run["output"], "two", "{run}");
 }
 
 #[test]
@@ -791,9 +797,9 @@ fn no_call_of_an_agent_starts_a_shell_this_way() {
     let confirmed = json!({"words": [], "folder": read["folder"], "machine": read["machine"],
         "shell": block});
     let asked = [
-        json!({"id": "1", "method": "run.check", "params": {"agent": agent, "line": block}}),
+        json!({"id": "1", "method": "run.check", "params": {"agent": agent, "line": block, "language": "sh"}}),
         json!({"id": "2", "method": "run.start",
-            "params": {"agent": agent, "line": block, "read": confirmed}}),
+            "params": {"agent": agent, "line": block, "language": "sh", "read": confirmed}}),
     ];
     std::fs::write(
         workspace.join("asks.py"),
@@ -938,6 +944,131 @@ fn a_block_of_several_commands_restarts_whole() {
     eventually("its end", || output(&user, id)["state"] == "exited");
     assert_eq!(again["line"], first["line"]);
     assert_eq!(output(&user, id)["output"], first["output"]);
+}
+
+/// The review of #2451: read a second time, a line lost its second `cd`.
+#[test]
+fn a_restart_runs_what_ran_where_it_ran_whatever_the_cds_it_begins_with() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    std::fs::create_dir_all(workspace.join("app/build/cd")).unwrap();
+    std::fs::create_dir_all(workspace.join("my app")).unwrap();
+    for block in [
+        "cd app\npwd",
+        "cd app\ncd build\npwd",
+        "cd app && cd build && pwd",
+        "cd app && cd build\npwd\ncd ..\npwd",
+        "cd 'my app'\npwd && pwd",
+        "cd app; pwd",
+        "cd app; cd build; pwd",
+        "cd app;\ncd build\npwd",
+        "cd app;\ncd build;\npwd",
+        "cd app\ncd build; pwd",
+        "cd app && cd build; pwd | cat",
+        "cd app\ncd build\npwd | cat",
+        "cd app\npwd | cat\ncd build\npwd",
+        "cd app || exit 1\ncd build\npwd",
+        "cd app; cd build && cd cd; pwd",
+        "cd app; # there\ncd build\npwd",
+    ] {
+        let first = ended(&user, &agent, block);
+        assert_eq!(first["exit_code"], 0, "{block:?}: {first}");
+        // Twice: the run of a restart restarts too.
+        let mut last = first["run"].clone();
+        for _ in 0..2 {
+            let again = user.call("run.restart", json!({"run": last})).unwrap();
+            last = again["run"]["run"].clone();
+            let id = last.as_str().unwrap();
+            eventually("its end", || output(&user, id)["state"] != "running");
+            let again = output(&user, id);
+            for key in ["output", "folder", "line", "exit_code"] {
+                assert_eq!(again[key], first[key], "{block:?}: {key}");
+            }
+        }
+    }
+
+    // What it deletes is what it deleted, where it did.
+    let run = ended(&user, &agent, "cd app; cd build; rm -rf *");
+    assert!(!workspace.join("app/build/cd").exists(), "{run}");
+    let again = user
+        .call("run.restart", json!({"run": run["run"]}))
+        .unwrap();
+    let id = again["run"]["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] != "running");
+    assert!(workspace.join("app/build").exists(), "the folder above");
+}
+
+#[test]
+fn a_block_of_another_shell_that_needs_one_is_refused_and_its_plain_commands_run() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    std::fs::create_dir_all(workspace.join("build/kept")).unwrap();
+    let asked = |language: Option<&str>, block: &str| {
+        let mut params = json!({"agent": agent, "line": block});
+        if let Some(language) = language {
+            params["language"] = language.into();
+        }
+        let read = user.call("run.check", params.clone()).unwrap();
+        params["read"] = json!({"words": read["words"], "folder": read["folder"],
+            "machine": read["machine"]});
+        if read["shell"].is_string() {
+            params["read"]["shell"] = read["shell"].clone();
+        }
+        (read, user.call("run.start", params))
+    };
+
+    for language in ["fish", "zsh", "ksh"] {
+        let (read, started) = asked(Some(language), "set DIR build\nrm -rf $DIR/*");
+        let why = read["refused"].as_str().unwrap_or_default();
+        assert!(why.contains(&format!("a {language} block")), "{read}");
+        assert_eq!(read["shell"], Value::Null, "{read}");
+        assert_eq!(started.unwrap_err(), ("refused".to_owned(), why.to_owned()));
+        let (read, started) = asked(Some(language), "echo plain");
+        assert_eq!(read["refused"], Value::Null, "{read}");
+        started.unwrap();
+    }
+    // A client that does not say it may hold any.
+    let (read, started) = asked(None, "echo a | cat");
+    let why = read["refused"].as_str().unwrap_or_default();
+    assert!(why.contains("update"), "{read}");
+    assert_eq!(started.unwrap_err().0, "refused");
+    for language in ["sh", "bash", "shell", "Bash"] {
+        let (read, started) = asked(Some(language), "echo a | cat");
+        assert_eq!(read["shell"], "echo a | cat", "{language}: {read}");
+        started.unwrap();
+    }
+    assert!(workspace.join("build/kept").exists());
+}
+
+#[test]
+fn a_command_that_cannot_start_is_the_one_the_run_is_at() {
+    let user = user();
+    let (agent, ..) = session(&user);
+
+    let run = ended(&user, &agent, "echo one\n./made.sh\necho never");
+
+    assert_eq!(run["exit_code"], 127, "{run}");
+    assert_eq!(run["begun"], 2, "the one that could not start: {run}");
+}
+
+#[test]
+fn a_stop_ends_what_every_command_of_the_block_left_open() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    let run = started(&user, &agent, "./leaves.sh\necho two\n./server.sh");
+    let id = run["run"].as_str().unwrap();
+    eventually("the last command", || {
+        let shown = output(&user, id);
+        shown["output"].as_str().unwrap().contains("listening")
+    });
+    let pid = std::fs::read_to_string(workspace.join("left.pid")).unwrap();
+    assert!(alive(pid.trim()), "it stays while the block goes on");
+
+    user.call("run.stop", json!({"run": id})).unwrap();
+
+    let left = alive(pid.trim());
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!left, "what the first command left open goes on");
 }
 
 /// A window that knows one command only reads `words` and confirms them.
