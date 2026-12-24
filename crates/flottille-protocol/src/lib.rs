@@ -9,6 +9,7 @@ pub mod memory_given;
 pub mod message_times;
 pub mod models;
 pub mod offers;
+pub mod pictures;
 pub mod prompt;
 pub mod routines;
 pub mod talk;

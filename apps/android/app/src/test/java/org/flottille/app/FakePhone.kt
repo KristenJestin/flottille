@@ -107,8 +107,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** How many times Android said the network changed. */
     var networkChanges = 0
 
+    /** The methods no answer came of. */
+    val unanswered = mutableSetOf<String>()
+
     private fun refuse(method: String) {
-        refusals[method]?.let { throw PhoneException(it, gone = method in gone) }
+        refusals[method]?.let { throw PhoneException(it, gone = method in gone, unanswered = method in unanswered) }
     }
 
     override val view: PhoneView get() = state.value
@@ -148,7 +151,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         state.value = state.value.copy(conversation = null)
     }
 
-    /** Holds each message on its way until it is completed. */
+    /** Holds each message and each answer to a question on its way until it is completed. */
     var sending: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun send(
@@ -159,8 +162,8 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         quotes: List<Quote>,
         seen: List<Long>,
     ) {
-        refuse("send")
         sending?.await()
+        refuse("send")
         sent += Sent(machine, agent, text, pictures, quotes, seen)
     }
 
@@ -249,11 +252,18 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {
+        sending?.await()
         refuse("answerAsk")
         askAnswers += AskAnswered(machine, agent, asked, replies)
     }
 
-    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) = refuse("reply")
+    /** The answers to a bot from its notification, in order. */
+    val replied = mutableListOf<String>()
+
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) {
+        refuse("reply")
+        replied += text
+    }
 
     override suspend fun readNotice(machine: String, notification: Long) = refuse("readNotice")
 
