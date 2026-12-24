@@ -522,6 +522,86 @@ fn the_settings_rename_a_bot_and_send_only_what_changed(cx: &mut TestAppContext)
     assert_eq!(started(&user), 1);
 }
 
+/// Saves the settings of Ada, then opens those of Grace before the answer comes, whose name is
+/// being changed: `saved` is what Ada is named. The window reads an answer only as it is stepped.
+fn grace_s_settings_over_a_save_of_ada<'a>(
+    user: &User,
+    saved: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, String, &'a mut VisualTestContext) {
+    let ada = made(user, "Ada", true);
+    let grace = made(user, "Grace", false);
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+    settings_opened(&shell, &ada, cx);
+    let dialog = shell.read_with(cx, |shell, _| shell.bot_settings_dialog().clone());
+    let name = dialog.read_with(cx, |dialog, _| dialog.name_field().clone());
+    name.update_in(cx, |field, window, cx| field.set_value(saved, window, cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("bot-settings-save", cx));
+
+    let bot = shell.read_with(cx, |shell, _| shell.snapshot().bot(&grace).cloned());
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert_eq!(dialog.bot_id(), Some(ada.as_str()), "the answer waits");
+        dialog.close(cx);
+        dialog.open(bot.unwrap(), vec!["app".to_owned()], window, cx);
+    });
+    name.update_in(cx, |field, window, cx| {
+        field.set_value("Hopper", window, cx)
+    });
+    (shell, grace, cx)
+}
+
+/// What the settings open hold: their bot, the name written in them, and their refusal.
+fn settings_held(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> (Option<String>, String, Option<String>) {
+    shell.read_with(cx, |shell, cx| {
+        let dialog = shell.bot_settings_dialog().read(cx);
+        (
+            dialog.bot_id().map(str::to_owned),
+            dialog.name_field().read(cx).value().to_string(),
+            dialog.error().map(str::to_owned),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn an_answer_to_a_save_does_not_close_another_bot_s_settings(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, grace, cx) = grace_s_settings_over_a_save_of_ada(&user, "Lovelace", cx);
+    until(&shell, cx, "the save said", |cx| {
+        let said = toasts(&shell, cx);
+        said.iter()
+            .any(|toast| toast.starts_with("Lovelace saved."))
+    });
+    assert_eq!(
+        settings_held(&shell, cx),
+        (Some(grace), "Hopper".to_owned(), None)
+    );
+}
+
+#[gpui_kit::test]
+fn a_save_refused_once_another_bot_s_settings_are_open_is_said_beside_them(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    // Longer than a bot's name may be.
+    let long = "Ada".repeat(100);
+    let (shell, grace, cx) = grace_s_settings_over_a_save_of_ada(&user, &long, cx);
+    until(&shell, cx, "the refusal said", |cx| {
+        let said = toasts(&shell, cx);
+        said.iter()
+            .any(|toast| toast.starts_with("The bot was not changed"))
+    });
+    assert_eq!(
+        settings_held(&shell, cx),
+        (Some(grace), "Hopper".to_owned(), None)
+    );
+}
+
 /// The window of `user` that signs as its device, for the requests to its other machines.
 pub fn window_signing<'a>(
     machine: &crate::remote::Machine,
