@@ -518,7 +518,7 @@ impl RenderOnce for Face {
         });
 
         let itself = state.entity_id();
-        let (drawing, due, others) = state.update(cx, |face, _| {
+        let (drawing, due, pace, others) = state.update(cx, |face, _| {
             let mut lived = face.lived.borrow_mut();
             let lived = &mut *lived;
             let t = now.saturating_duration_since(lived.epoch).as_secs_f64();
@@ -609,9 +609,13 @@ impl RenderOnce for Face {
                 false => lived.life.next_event(t, reduce),
             };
             lived.due = next.unwrap_or(f64::INFINITY);
+            let pace = match lived.life.at_ease(t) {
+                true => AT_EASE,
+                false => clock::EACH,
+            };
             // Whole nanoseconds, rounded up: never drawn just before what it is drawn for.
             let due = next.map(|at| lived.epoch + Duration::from_nanos((at * 1e9).ceil() as u64));
-            (drawing, due, others)
+            (drawing, due, pace, others)
         });
 
         if !others.is_empty() {
@@ -634,14 +638,7 @@ impl RenderOnce for Face {
                         match due.filter(|_| seen) {
                             Some(due) => {
                                 let view = window.current_view();
-                                clock::draw_at(
-                                    state.downgrade(),
-                                    view,
-                                    due,
-                                    clock::EACH,
-                                    window,
-                                    cx,
-                                );
+                                clock::draw_at(state.downgrade(), view, due, pace, window, cx);
                             }
                             None => clock::forget(state.entity_id(), window, cx),
                         }
@@ -655,6 +652,9 @@ impl RenderOnce for Face {
             .test_support()
     }
 }
+
+/// How often an act of a bot at rest is drawn: at every other tick, fifteen times a second.
+const AT_EASE: u64 = clock::EVERY_OTHER;
 
 /// How long after it was due a face is seen again to have been out of sight.
 const AWAY: f64 = 1.0;
