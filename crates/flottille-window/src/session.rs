@@ -1045,9 +1045,10 @@ impl SessionPage {
         page
     }
 
-    /// Shows the messages being sent where they are to be: in the conversation, or under it
-    /// with the waiting ones when a turn ran as they were sent. One the daemon put in the queue
-    /// is the waiting one now, in its place.
+    /// Shows the messages being sent where they are to be, each in the place it was sent to until
+    /// the agent reads it (#2439): in the conversation, or under it with the waiting ones
+    /// (`Pending::queued`). One under it that the daemon put in the queue is the waiting one now;
+    /// one in the conversation stays there, whatever holds it.
     fn sync_pending(&mut self, cx: &mut Context<Self>) {
         let queued: Vec<String> = self
             .queued
@@ -1056,26 +1057,25 @@ impl SessionPage {
             .iter()
             .map(|m| m.delivery.clone())
             .collect();
-        let waiting: Vec<(u64, String, bool)> = self
+        let under: Vec<(u64, String)> = self
             .reply
             .read(cx)
             .pending()
             .iter()
-            .filter(|p| p.refused.is_none())
+            .filter(|p| p.queued && p.refused.is_none())
             .filter_map(|p| {
                 let delivery = &p.accepted.as_ref()?.delivery;
-                queued
-                    .contains(delivery)
-                    .then(|| (p.key, delivery.clone(), p.queued))
+                queued.contains(delivery).then(|| (p.key, delivery.clone()))
             })
             .collect();
-        for (key, delivery, here) in waiting {
-            if here {
-                self.queued
-                    .update(cx, |queued, cx| queued.alias(delivery, key, cx));
-            }
+        for (key, delivery) in under {
+            self.queued
+                .update(cx, |queued, cx| queued.alias(delivery, key, cx));
             self.reply.update(cx, |reply, cx| reply.resolve(key, cx));
         }
+        let hidden = self.drawn_as_sent(&queued, cx);
+        self.queued
+            .update(cx, |queued, cx| queued.set_drawn_as_sent(hidden, cx));
         // What was sent is recorded after the last event the root's conversation shows now.
         if self.shown == self.opened.id {
             let last = self.conversation.read(cx).model.last_seq();
@@ -1094,12 +1094,55 @@ impl SessionPage {
             .collect();
         self.queued
             .update(cx, |queued, cx| queued.set_pending(waiting, cx));
+        self.say_what_waits(cx);
         // A bot's face listens while what was sent waits to be read: busy, as in a turn, wherever it
         // is drawn. Only the face moves, its state stays the one the daemon gives.
         if self.bot.is_some() {
             crate::bots::say_listening(self.id(), self.bot_listening(cx), cx);
             cx.notify();
         }
+    }
+
+    /// Which of the messages the daemon lists as waiting (`queued`) are drawn already as the ones
+    /// sent from here: those of the conversation, until its record is read and the list is read
+    /// again without them, and those under it the daemon has not answered yet.
+    fn drawn_as_sent(&self, queued: &[String], cx: &App) -> HashSet<String> {
+        let root = self.shown == self.opened.id;
+        let mut drawn: HashSet<String> = self
+            .reply
+            .read(cx)
+            .pending()
+            .iter()
+            // Another agent's conversation is shown: what waits for the root is said under it.
+            .filter(|p| p.refused.is_none() && (root || p.queued))
+            .flat_map(|p| {
+                let accepted = p.accepted.as_ref().map(|a| a.delivery.clone());
+                accepted.into_iter().chain([p.delivery.clone()])
+            })
+            .filter(|delivery| queued.contains(delivery))
+            .collect();
+        if root {
+            let model = &self.conversation.read(cx).model;
+            let recorded = |delivery: &str| {
+                (0..model.blocks().len())
+                    .rev()
+                    .any(|at| model.delivery_of(at) == Some(delivery))
+            };
+            let before = self.queued.read(cx).drawn_as_sent();
+            drawn.extend(
+                before
+                    .iter()
+                    .filter(|delivery| queued.contains(delivery) && recorded(delivery))
+                    .cloned(),
+            );
+        }
+        drawn
+    }
+
+    /// Tells the composer whether something waits over it: what is sent next goes after it.
+    fn say_what_waits(&self, cx: &mut Context<Self>) {
+        let waits = self.queued.read(cx).holds_any();
+        self.reply.update(cx, |reply, _| reply.waits = waits);
     }
 
     /// What the root's events say of its prompt cache: expired, the composer offers to compact
@@ -1269,6 +1312,7 @@ impl SessionPage {
             .iter()
             .any(|p| p.refused.is_none())
             || !self.queued.read(cx).messages().is_empty()
+            || self.queued.read(cx).holds_any()
     }
 
     /// Shows the bot's work or folds it away, at once, before the daemon keeps the choice.
@@ -4575,6 +4619,7 @@ impl SessionPage {
                 when: waiting.when.clone(),
                 questions: waiting.questions.clone(),
                 answers: waiting.answers.clone()?,
+                at_once: self.bot.is_some() && asks.asker == self.opened.id,
             })
         });
         Some(given.collect())
@@ -4963,6 +5008,7 @@ impl Render for SessionPage {
             let dock = self.ask_dock.downgrade();
             self.queued
                 .update(cx, |queued, cx| queued.set_answers(given, dock, cx));
+            self.say_what_waits(cx);
         }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
@@ -16466,7 +16512,8 @@ pub struct Pending {
     /// Why the daemon refused it: it stays, with Retry and Edit.
     pub refused: Option<String>,
     pub accepted: Option<Accepted>,
-    /// A turn ran as it was sent: it is to wait under the conversation.
+    /// A turn ran as it was sent, the bot tidied its memory or something waited already: it is under
+    /// the conversation, over the composer, until it is read. Chosen once, as it is sent.
     pub queued: bool,
     /// The last event of the conversation shown as it was sent: its record comes after.
     pub since: Option<u64>,
@@ -16551,6 +16598,8 @@ pub struct Reply {
     running: bool,
     /// The bot tidies its memory: the bar says it, with nothing to interrupt.
     tidying: bool,
+    /// Something waits over the composer, the messages being sent there included.
+    waits: bool,
     /// An interruption was asked and not answered yet.
     interrupting: bool,
     /// The root's prompt cache expired (`agent.cache_expired`): the composer offers Compact
@@ -16687,6 +16736,7 @@ impl Reply {
             sending: false,
             running: false,
             tidying: false,
+            waits: false,
             interrupting: false,
             pending: Vec::new(),
             next_pending: 0,
@@ -17708,7 +17758,7 @@ impl Reply {
             files: self.attached.take_files(cx),
             refused: None,
             accepted: None,
-            queued: self.running,
+            queued: self.running || self.tidying || self.waits || self.sends_under(),
             since: None,
             delivery: format!(
                 "user-{}{}",
@@ -17725,6 +17775,11 @@ impl Reply {
         // not bring the sent words back.
         self.keep_draft_now(cx);
         self.ask(key, cx);
+    }
+
+    /// Whether a message being sent goes over the composer: the next goes after it.
+    fn sends_under(&self) -> bool {
+        self.pending.iter().any(|p| p.queued && p.refused.is_none())
     }
 
     /// Asks the daemon to take the message `key`.
@@ -17771,7 +17826,6 @@ impl Reply {
         }
         pending.accepted = None;
         pending.since = None;
-        pending.queued = self.running;
         self.ask(key, cx);
     }
 

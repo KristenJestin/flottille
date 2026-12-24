@@ -54,6 +54,8 @@ pub struct GivenAnswers {
     pub when: SharedString,
     pub questions: Vec<flottille_core::question::Question>,
     pub answers: Vec<flottille_core::question::Answer>,
+    /// The agent that asked is a bot, which takes them at once: they read as being sent.
+    pub at_once: bool,
 }
 
 pub struct QueuedMessages {
@@ -82,6 +84,11 @@ pub struct QueuedMessages {
     at_once: bool,
     /// The bot tidies its memory, and reads what waits right after.
     tidying: bool,
+    /// The waiting messages drawn already as the ones being sent, most of them in the conversation
+    /// (#2439).
+    drawn_as_sent: HashSet<String>,
+    /// The keys of what is drawn here, in the order it came: nothing moves above another.
+    order: Vec<String>,
 }
 
 impl QueuedMessages {
@@ -107,6 +114,8 @@ impl QueuedMessages {
             pictures: HashMap::new(),
             at_once: false,
             tidying: false,
+            drawn_as_sent: HashSet::new(),
+            order: Vec::new(),
         }
     }
 
@@ -133,6 +142,29 @@ impl QueuedMessages {
             .flat_map(|m| &m.pictures)
             .filter(|name| self.pictures.contains_key(*name))
             .count()
+    }
+
+    /// Whether something is drawn here: what is sent now goes after it.
+    pub fn holds_any(&self) -> bool {
+        !self.answers.is_empty()
+            || self.pending.iter().any(|p| p.refused.is_none())
+            || self
+                .messages
+                .iter()
+                .any(|m| !self.drawn_as_sent.contains(&m.delivery))
+    }
+
+    /// The waiting messages drawn already as the ones being sent.
+    pub fn drawn_as_sent(&self) -> &HashSet<String> {
+        &self.drawn_as_sent
+    }
+
+    /// The waiting messages drawn already as the ones being sent: they are not drawn twice.
+    pub fn set_drawn_as_sent(&mut self, drawn: HashSet<String>, cx: &mut Context<Self>) {
+        if self.drawn_as_sent != drawn {
+            self.drawn_as_sent = drawn;
+            cx.notify();
+        }
     }
 
     pub fn messages(&self) -> &[Queued] {
@@ -300,8 +332,12 @@ impl Render for QueuedMessages {
             .answers
             .iter()
             .map(|given| (format!("ask-{}", given.seq), Entry::Answers(given.clone())));
-        let entries = answers
-            .chain(self.messages.iter().map(|m| {
+        let messages = self
+            .messages
+            .iter()
+            .filter(|m| !self.drawn_as_sent.contains(&m.delivery));
+        let mut entries: Vec<(String, Entry)> = answers
+            .chain(messages.map(|m| {
                 let key = self.aliases.get(&m.delivery).cloned();
                 (
                     key.unwrap_or_else(|| m.delivery.clone()),
@@ -312,7 +348,16 @@ impl Render for QueuedMessages {
                 self.pending
                     .iter()
                     .map(|p| (sending_key(p.key), Entry::Sending(p.clone()))),
-            );
+            )
+            .collect();
+        self.order
+            .retain(|key| entries.iter().any(|(shown, _)| shown == key));
+        for (key, _) in &entries {
+            if !self.order.contains(key) {
+                self.order.push(key.clone());
+            }
+        }
+        entries.sort_by_key(|(key, _)| self.order.iter().position(|shown| shown == key));
         self.list.sync(entries, now, cx.reduce_motion());
         let p = palette(cx);
         let listed: Vec<(String, Entry, Placement)> = self
@@ -457,13 +502,13 @@ impl Render for QueuedMessages {
                             .test_support()
                             .into_any_element(),
                     ),
-                    Entry::Answers(_) if self.tidying => (
+                    // So are the answers of its card (#2439).
+                    Entry::Answers(given) if given.at_once => (
                         SharedString::from(being_sent),
                         line(Icon::Clock, being_sent.into(), p.faint)
                             .test_support()
                             .into_any_element(),
                     ),
-                    // A bot reads the answers of a card once its turn ends, as a session does.
                     Entry::Waiting(_) | Entry::Answers(_) => {
                         let (waits, full) = match self.compacting {
                             true => (WAITS_COMPACTION, WAITS_COMPACTION_FULL),
@@ -564,7 +609,7 @@ impl Render for QueuedMessages {
                     Entry::Waiting(message) if !self.at_once => {
                         Some((message.delivery.clone(), None))
                     }
-                    Entry::Answers(given) => given
+                    Entry::Answers(given) if !given.at_once => given
                         .delivery
                         .clone()
                         .map(|delivery| (delivery, Some(given.seq))),

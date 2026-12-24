@@ -35,6 +35,13 @@ fn user() -> User {
         {"when": "a week of work", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "All done."}}},
             {"usage": {"used": 180_000, "size": 200_000}}]},
+        // A question asked in a step that lasts until it is cut, and its answer.
+        {"when": "Which colour?", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Blue it is."}}}, {"say": "Told."}]},
+        {"when": "pick a colour", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [{"question": "Which colour?",
+                "options": [{"label": "Blue"}, {"label": "Red"}]}]}}},
+            {"hang": true}]},
         // A step that lasts until it is cut.
         {"when": "long job", "do": [{"hang": true}]},
         {"when": "status", "do": [
@@ -330,7 +337,7 @@ fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does(cx: &mut TestA
     );
 
     // It lasts until its new session has started, then folds away.
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    release(&user);
     until(&shell, cx, "its memory tidied", |cx| {
         status(&shell, &id, cx).is_none()
     });
@@ -362,8 +369,232 @@ fn a_message_that_waits_for_the_bot_s_memory_says_so_until_it_is_read(cx: &mut T
         cx.update(|window, _| window.find_all_by_label(SENDING).len()),
         0
     );
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    release(&user);
     until(&shell, cx, "the message in the conversation", |cx| {
         the_users_message_shows(&page, cx)
     });
+}
+
+/// Where the message sent as `key` is drawn: in the conversation, over the composer, or nowhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Conversation,
+    OverTheComposer,
+}
+
+fn places(key: u64, cx: &mut VisualTestContext) -> Vec<Place> {
+    let mut places = Vec::new();
+    if present(cx, format!("pending-{key}-message")) {
+        places.push(Place::Conversation);
+    }
+    if present(cx, queued_id(&format!("pending-{key}"))) {
+        places.push(Place::OverTheComposer);
+    }
+    places
+}
+
+/// Sends `text` and gives the key it is drawn under, `text` drawn from the next frame on.
+fn sent(shell: &Entity<Shell>, id: &str, text: &str, cx: &mut VisualTestContext) -> u64 {
+    write(shell, id, text, cx);
+    let reply: Entity<Reply> = shell
+        .read_with(cx, |shell, _| shell.reply_of(id).cloned())
+        .expect("the page's composer");
+    let key = reply.read_with(cx, |reply, _| reply.pending().last().unwrap().key);
+    frame(cx);
+    key
+}
+
+/// Follows the messages sent as `keys` frame by frame until each is read (its text in the
+/// conversation): each is in `place`, alone, and under the one sent before it.
+fn stay_until_read(
+    shell: &Entity<Shell>,
+    page: &Entity<SessionPage>,
+    keys: &[(u64, &str)],
+    place: Place,
+    cx: &mut VisualTestContext,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let read: Vec<bool> = keys
+            .iter()
+            .map(|(_, said)| {
+                page.read_with(cx, |page, cx| {
+                    let blocks = page.conversation().read(cx).blocks();
+                    blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Message { text, .. } if text == said))
+                })
+            })
+            .collect();
+        if read.iter().all(|read| *read) {
+            return;
+        }
+        let mut above = f32::MIN;
+        for ((key, said), _) in keys.iter().zip(&read).filter(|(_, read)| !**read) {
+            assert_eq!(places(*key, cx), [place], "{said}");
+            let id: gpui_kit::ElementId = match place {
+                Place::Conversation => format!("pending-{key}-message").into(),
+                Place::OverTheComposer => queued_id(&format!("pending-{key}")).into(),
+            };
+            let top = cx.update(|window, _| f32::from(window.find(id).bounds().top()));
+            assert!(top > above, "{said} went above one sent earlier");
+            above = top;
+        }
+        assert!(Instant::now() < deadline, "never read: {keys:?}");
+        step(shell, cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn release(user: &User) {
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+}
+
+/// The bot in its memory-first turn, which the message waits for.
+fn holding(user: &User, id: &str) {
+    user.call("bot.send", json!({"bot": id, "message": "a week of work"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !user
+        .received_requests("session/prompt")
+        .iter()
+        .any(|p| p.to_string().contains("Before Flottille compacts"))
+    {
+        assert!(Instant::now() < deadline, "its memory-first turn");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[gpui_kit::test]
+fn a_message_sent_never_changes_place_before_it_is_read_by_a_bot_at_rest(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+
+    let key = sent(&shell, &id, "status", cx);
+
+    stay_until_read(&shell, &page, &[(key, "status")], Place::Conversation, cx);
+}
+
+#[gpui_kit::test]
+fn a_message_sent_never_changes_place_before_it_is_read_though_the_bot_only_looked_at_rest(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = made(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    // The window has not heard of it yet: the bot looks at rest, and the daemon holds the message.
+    holding(&user, &id);
+
+    let key = sent(&shell, &id, "status", cx);
+
+    let keys = [(key, "status")];
+    assert_eq!(places(key, cx), [Place::Conversation]);
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(&id).cloned())
+        .unwrap();
+    until(&shell, cx, "the daemon lists it as waiting", |cx| {
+        assert_eq!(places(key, cx), [Place::Conversation]);
+        page.read_with(cx, |page, cx| page.queued().read(cx).messages().len() == 1)
+            && reply.read_with(cx, |reply, _| reply.pending().len() == 1)
+    });
+    release(&user);
+    stay_until_read(&shell, &page, &keys, Place::Conversation, cx);
+    settle(&shell, cx);
+    assert!(!present(cx, queued_id(&format!("pending-{key}"))));
+}
+
+#[gpui_kit::test]
+fn a_message_sent_never_changes_place_before_it_is_read_by_a_bot_in_a_turn(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = made(&user);
+    user.call("bot.send", json!({"bot": id, "message": "long job"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    until(&shell, cx, "its long step", |cx| {
+        status(&shell, &id, cx).is_some()
+    });
+
+    let key = sent(&shell, &id, "status", cx);
+
+    let keys = [(key, "status")];
+    stay_until_read(&shell, &page, &keys, Place::OverTheComposer, cx);
+}
+
+#[gpui_kit::test]
+fn messages_sent_stay_in_the_order_they_were_sent(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    holding(&user, &id);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    until(&shell, cx, "its memory said", |cx| {
+        status(&shell, &id, cx).as_deref() == Some("Tidying its memory…")
+    });
+
+    // It tidies its memory: each goes over the composer, under the ones that wait already.
+    let mut keys = Vec::new();
+    for text in ["status", "and the docs", "and the tests"] {
+        let key = sent(&shell, &id, text, cx);
+        keys.push((key, text));
+        for (key, text) in &keys {
+            assert_eq!(places(*key, cx), [Place::OverTheComposer], "{text}");
+        }
+        settle(&shell, cx);
+    }
+    release(&user);
+    stay_until_read(&shell, &page, &keys, Place::OverTheComposer, cx);
+}
+
+#[gpui_kit::test]
+fn an_answer_to_a_bot_s_card_is_taken_at_once_and_offers_nothing(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    user.call("bot.send", json!({"bot": id, "message": "pick a colour"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    let ask = std::cell::Cell::new(0);
+    until(&shell, cx, "its card", |cx| {
+        let found = page.read_with(cx, |page, cx| {
+            page.conversation()
+                .read(cx)
+                .blocks()
+                .iter()
+                .find_map(|b| match b {
+                    Block::Question { seq, .. } => Some(*seq),
+                    _ => None,
+                })
+        });
+        ask.set(found.unwrap_or_default());
+        present(cx, format!("ask-{}-question-0-option-0", ask.get()))
+    });
+    settle(&shell, cx);
+    let ask = ask.get();
+    cx.update(|window, cx| window.click(format!("ask-{ask}-question-0-option-0"), cx));
+    settle(&shell, cx);
+    if present(cx, format!("ask-{ask}-answer-send")) {
+        cx.update(|window, cx| window.click(format!("ask-{ask}-answer-send"), cx));
+    }
+
+    // The step that hangs is cut, and nothing under the answer says it waits nor offers to change
+    // it.
+    let key = format!("ask-{ask}");
+    let said = std::cell::RefCell::new(Vec::new());
+    until(&shell, cx, "the bot's answer", |cx| {
+        for which in ["send-now", "edit", "cancel"] {
+            assert!(!present(cx, queued_button(&key, which)), "{which}");
+        }
+        said.borrow_mut()
+            .extend(label(cx, format!("queued-{key}-waits")));
+        told(&user, &id) == 1
+    });
+    let said = said.into_inner();
+    assert!(said.iter().all(|s| s == SENDING), "{said:?}");
+    assert_eq!(user.received_requests("session/cancel").len(), 1);
 }

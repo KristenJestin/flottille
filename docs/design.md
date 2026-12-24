@@ -2131,7 +2131,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  agent finishes its step"; a bot's never waits so, nor the answers of its card: it takes them at once,
+  `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
+  (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
+  the conversation, where it stays even if the daemon holds it after all,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and

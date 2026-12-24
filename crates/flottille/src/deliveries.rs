@@ -560,11 +560,13 @@ fn delivery_of(
 /// Stores the user's answer to the ask of `seq` (`agent.answer`) and wakes the agent: refused when
 /// an answer to that ask waits or was taken already. The check and the write are one write, so
 /// two answers at once cannot both pass; an answer withdrawn does not count.
+/// `urgency` as a message of theirs has it (`user_urgency`).
 pub fn deliver_answer(
     daemon: &Arc<Daemon>,
     agent: &str,
     seq: u64,
     message: &Message,
+    urgency: &str,
 ) -> Result<String, Failure> {
     let id = crate::tree::answer_id(seq);
     let prefix = format!("answer-{seq}-");
@@ -573,7 +575,7 @@ pub fn deliver_answer(
         "user",
         Some(id.clone()),
         message,
-        approval::BETWEEN_TURNS,
+        urgency,
         Vec::new(),
     );
     // `None`: an answer to that ask is there already.

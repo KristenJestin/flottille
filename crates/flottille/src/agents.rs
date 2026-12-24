@@ -181,6 +181,8 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &agent.id,
         asked.question,
         &crate::commands::Message::plain(&message),
+        // A bot's is the same as a message to it: taken at once (#2439).
+        deliveries::user_urgency(daemon, &agent),
     )?;
     user_wrote(daemon, &agent.id);
     // Its pilot was woken with the question and may answer it too: it is told at its next wake.

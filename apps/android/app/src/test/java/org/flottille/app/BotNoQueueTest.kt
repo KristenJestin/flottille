@@ -20,6 +20,7 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,6 +98,26 @@ class BotNoQueueTest {
         rule.waitForIdle()
         rule.onNodeWithTag("sending:0").assertDoesNotExist()
         rule.onNodeWithText("Sending…").assertDoesNotExist()
+    }
+
+    @Test
+    fun messages_sent_stay_in_the_order_they_were_sent() {
+        val phone = start(ada.copy(state = "working"), working = true)
+        send("And the tests")
+        send("And the docs")
+        val top = { tag: String -> rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top }
+        assertTrue(top("sending:0") < top("sending:1"))
+
+        // The first is read: the second stays, being sent.
+        val before = listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it."), Entry(3, "user", "And the tests"))
+        phone.state.value = phone.state.value.copy(conversation = page(before, working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:0").assertDoesNotExist()
+        rule.onNodeWithTag("sending:1").assertIsDisplayed()
+
+        phone.state.value = phone.state.value.copy(conversation = page(before + Entry(4, "user", "And the docs"), working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:1").assertDoesNotExist()
     }
 
     @Test
