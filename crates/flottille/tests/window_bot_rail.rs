@@ -19,6 +19,7 @@ use flottille_window::bot_tasks::{
     task_state_id,
 };
 use flottille_window::bots::{rail_toggle_counts_id, rail_toggle_id};
+use flottille_window::documents;
 use flottille_window::session::SessionPage;
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -358,12 +359,19 @@ fn every_heading_is_in_sight_with_twenty_tasks_and_ten_agents(cx: &mut TestAppCo
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     counted(&shell, cx, "20", "10");
-    for tall in [480., 600., 720., 900., 1100.] {
+    for tall in [480., 600., 720., 900., 1250.] {
         cx.simulate_resize(size(px(1280.), px(tall)));
         settle(&shell, cx);
         let rail = bounds_of(cx, "session-rail");
         let mut last = rail.top();
-        for id in [TASKS_HEADING, TASKS_AREA, AGENTS_HEADING, AGENTS_AREA] {
+        for id in [
+            TASKS_HEADING,
+            TASKS_AREA,
+            AGENTS_HEADING,
+            AGENTS_AREA,
+            documents::HEADING,
+            documents::AREA,
+        ] {
             let at = bounds_of(cx, id);
             assert!(at.top() >= last, "{tall}: {id} {at:?} after {last:?}");
             assert!(at.bottom() <= rail.bottom(), "{tall}: {id} {at:?}");
@@ -374,7 +382,7 @@ fn every_heading_is_in_sight_with_twenty_tasks_and_ten_agents(cx: &mut TestAppCo
         let (tasks, agents) = (height(cx, TASKS_AREA), height(cx, AGENTS_AREA));
         let own = height(cx, flottille_window::session::AGENTS_LIST);
         let cut = agents < own;
-        assert_eq!(cut, tall < 1100., "{tall}: {agents} of {own}");
+        assert_eq!(cut, tall < 1250., "{tall}: {agents} of {own}");
         match cut {
             true => assert!((tasks - agents).abs() <= 1., "{tall}: {tasks} {agents}"),
             false => assert!(tasks > agents, "{tall}: {tasks} {agents}"),
@@ -423,7 +431,7 @@ fn a_short_section_leaves_its_room(cx: &mut TestAppContext) {
     assert!(!present(cx, format!("{AGENTS_AREA}-scrollbar")));
     assert!(tasks > 2. * agents, "{tasks} {agents}");
     let under = |cx: &mut VisualTestContext| {
-        f32::from(bounds_of(cx, "session-rail").bottom() - bounds_of(cx, AGENTS_AREA).bottom())
+        f32::from(bounds_of(cx, "session-rail").bottom() - bounds_of(cx, documents::AREA).bottom())
     };
     assert!(under(cx) < 26., "{} left under them", under(cx));
 
