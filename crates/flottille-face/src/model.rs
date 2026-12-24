@@ -501,6 +501,48 @@ pub(crate) const fn head_def(head: super::Head) -> HeadDef {
             21.6,
             28.9,
         ),
+        Head::Deckhand => (
+            HeadKind::Egg {
+                a: 12.9,
+                b: 12.2,
+                n: 3.0,
+                taper: -0.06,
+            },
+            16.0,
+            16.5,
+            15.9,
+            6.0,
+            21.7,
+            28.7,
+        ),
+        Head::SeaDog => (
+            HeadKind::Egg {
+                a: 13.6,
+                b: 11.7,
+                n: 3.2,
+                taper: 0.05,
+            },
+            16.0,
+            17.0,
+            16.0,
+            6.1,
+            22.0,
+            28.7,
+        ),
+        Head::Dandy => (
+            HeadKind::Egg {
+                a: 11.8,
+                b: 13.1,
+                n: 2.7,
+                taper: -0.09,
+            },
+            16.0,
+            16.6,
+            15.7,
+            5.5,
+            21.9,
+            29.7,
+        ),
     };
     HeadDef {
         kind,

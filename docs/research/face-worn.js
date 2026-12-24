@@ -1,5 +1,6 @@
-// The faces of the bots as the maintainer validated them (#2429, prototype v12): its engine, taken
-// as it is from the page, without the page. `face.html` beside it is the prototype of the
+// The faces of the bots as the maintainer validated them (#2429, prototype v12, then v13 for the
+// sailor and what follows the mouth, #2459): its engine, taken as it is from the page, without the
+// page. `face.html` beside it is the prototype of the
 // expressions; this one adds what tells one bot from another: the eyes, what is on the head, the
 // marks and the tempers. `crates/flottille-face` draws them; `face-worn-fixture.js` writes from
 // here the drawings it is held to. Two things differ from the page: what a face wears is stiffer
@@ -871,7 +872,28 @@ const MARKS = {
   moustache: { label: "Moustache", family: "moustache", small: "Two small lobes over the mouth." },
   whiskers: { label: "Whiskers", family: "whiskers", small: "Two on each cheek." },
 };
-const TOP_ORDER = Object.keys(TOPS), OWN_ORDER = TOP_ORDER.filter((k) => k !== "none" && !TOPS[k].hat), HAT_ORDER = TOP_ORDER.filter((k) => TOPS[k].hat), MARK_ORDER = Object.keys(MARKS), EYE_ORDER = Object.keys(EYE_KINDS);
+// =============================================================================================
+// v13. THE SAILOR. Pieces of the families that exist (three hats, five marks, one pair of eyes), then three whole looks.
+// =============================================================================================
+const NAVY = [36, 52, 104], CLOTH = [246, 248, 252], FOLD = [168, 180, 208], RED = [230, 56, 62], OIL = [255, 200, 40];
+/** A mascot's three heads and tones are its own: nobody else is offered them. */
+Object.assign(TOPS, {
+  bachi:    { hat: true, label: "Sailor’s cap (bachi)", family: "pompom", about: "boats, the sea, the coast", words: "sailor navy sail coast sea marin bachi voile mer" },
+  whitecap: { hat: true, label: "White cap", family: "rolled", about: "crews, harbours, regattas", words: "crew deck harbour regatta equipage port" },
+  oilskin:  { hat: true, label: "Oilskin hat", family: "oilskin", about: "fishing, tides, rain", words: "fish tide rain storm peche maree pluie" },
+  deckhand: { hat: true, own: true, label: "Deckhand’s bachi" }, seadog: { hat: true, own: true, label: "Sea dog’s oilskin" }, dandy: { hat: true, own: true, label: "Elegant one’s cap" },
+});
+Object.assign(MARKS, {
+  beard:   { label: "Sea dog’s beard", family: "beard", small: "Round the jaw, the mouth left free." },
+  stubble: { label: "Stubble", family: "beard", small: "A day at sea: the jaw a shade darker." },
+  sunburn: { label: "Sunburn", family: "cheeks", small: "Cheeks and nose in one stroke." },
+  jersey:  { label: "Striped jersey", family: "cloth", small: "Pulled up to the chin." },
+  kerchief: { label: "Neckerchief", family: "cloth", small: "Knotted on the side." },
+  seabeard: { own: true, label: "Sea dog’s own beard" }, silk: { own: true, label: "Elegant one’s moustache and silk" },
+});
+EYE_KINDS.horizon = { label: "Far-sighted", v: [1.08, 0.94, 1.04, 0, 0, 0.27, 0.13, 0, 0.5, 0, 0, 0], lifts: { asking: 0.1, news: 0.35, done: 0.4, error: 0.2, blocked: 0.08 }, small: "Narrowed, as one who looks at the horizon." };
+
+const TOP_ORDER = Object.keys(TOPS).filter((k) => !TOPS[k].own), OWN_ORDER = TOP_ORDER.filter((k) => k !== "none" && !TOPS[k].hat), HAT_ORDER = TOP_ORDER.filter((k) => TOPS[k].hat), MARK_ORDER = Object.keys(MARKS), EYE_ORDER = Object.keys(EYE_KINDS);
 /** Two things at once: only these go together. The head's one is seen first, the mark stays small beside it. */
 const PAIRS = [["cat", "whiskers"], ["cat", "stripes"], ["bear", "muzzle"], ["bear", "glasses"], ["rabbit", "cheeks"], ["rabbit", "spot"], ["floppy", "patch"], ["floppy", "muzzle"], ["antenna", "square"], ["antenna", "half"], ["sprout", "freckles"], ["leaves", "freckles"], ["flower", "freckles"], ["flower", "cheeks"], ["fringe", "cheeks"], ["fringe", "square"], ["mohawk", "brows"], ["mohawk", "square"], ["bun", "glasses"], ["cap", "freckles"], ["mushroom", "cheeks"]];
 
@@ -1000,9 +1022,10 @@ function topShapes(kind, H, c, eyes, how) {
   return { back, front };
 }
 /** What is worn or marked, over the head and under the eyes. at(side): an eye's place when it looks straight. */
-function markShapes(kind, H, c, { at, eyeR, mouthY, k, px }) {
+function markShapes(kind, H, c, { at, eyeR, mouthY, k, px, turn, M }) {
   const out = [], light = lightOf(c), dark = darkOf(c), ink = mixRgb(c, INK, 0.72), pane = mixRgb(c, WHITE, 0.5), little = px <= 22, L = at(-1), R = at(1), mid = (L.x + R.x) / 2, half = (R.x - L.x) / 2;
   const add = (pts, fill, op) => out.push({ pts, fill, op });
+  if (CLOTH_MARKS[kind]) CLOTH_MARKS[kind](H, c, { at, mouthY, k, px, add, turn, M });
   if (kind === "patch") { const r = Math.min(5.5, eyeR + 1.7); add(inside(place(ellipse(r, r * 1.12), R.x + 0.2, R.y, 12, k * R.q, k), R.x, R.y, H.pts), light); }
   if (kind === "mask") add(H.pts.map(([x, y]) => { const u = Math.min(1, Math.abs(x - 16) / 13), Y = clamp(y, L.y - (eyeR + 1) * k * (1 - 0.14 * u * u), L.y + (eyeR + 0.9) * k * (1 - (y > L.y ? 0.45 * (1 - Math.min(1, u * 2.2)) : 0))), w = halfAt(H.pts, Y) - 0.1; return [16 + clamp(x - 16, -w, w), Y]; }), light);
   if (kind === "chin") { const cut = R.y + (mouthY - R.y) * 0.5 + (1 - k) * 8; add(H.pts.map(([x, y]) => [x, Math.max(y, cut + 2.6 * ((x - 16) / 13) ** 2)]), light); }
@@ -1016,7 +1039,7 @@ function markShapes(kind, H, c, { at, eyeR, mouthY, k, px }) {
     one(mid, y + 0.2, long, 0); for (const s of [-1, 1]) { const x = mid + s * 5.2, Y = lerp(R.y, mouthY, 0.7); one(x, topAt(H.pts, x) + 0.2, long * 0.8, s * 8); one(16 + s * (halfAt(H.pts, Y) - 0.1), Y, 4.4, s * 90); }
   }
   if (kind === "spot") { const x = 16 - 7.2, y = topAt(H.pts, x) + 3.2; add(inside(place([[-5, -3.6], [1, -5], [5.4, -3], [5.6, 1.6], [1.6, 4.4], [-3.4, 4.6], [-6, 1]], x, y, 0, k), x, y + 0.5, H.pts), dark); }
-  if (kind === "moustache") for (const s of [-1, 1]) add(place(flip(LOBE, s), mid, mouthY - 1.9, 0, k, k * (little ? 1.25 : 1.1)), mixRgb(c, INK, 0.62));
+  if (kind === "moustache") for (const s of [-1, 1]) add(moustache(flip(LOBE, s), -1.9, M, turn, k, k * (little ? 1.25 : 1.1)), mixRgb(c, INK, 0.62));
   if (kind === "whiskers") for (const s of [-1, 1]) for (const [v, d] of [[0, 8], [2.7, -8]]) { const y = mouthY - 1.9 + v, w = little ? 0.75 : 0.55; add(place([[0, -w], [6.4, -w * 0.6], [6.4, w * 0.6], [0, w]].map(([x, y]) => [x * s, y]), 16 + s * (halfAt(H.pts, y) - 4.1), y, -d * s, k), ink); }
   /** A rim is a dark disc with a paler one on it: two filled outlines, no stroke. */
   const rim = (e, o, w, dark = ink, glass = pane) => { add(o, dark); const xs = o.map((p) => p[0]), ys = o.map((p) => p[1]), cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2, zx = 1 - 2 * w / Math.max(0.1, Math.max(...xs) - Math.min(...xs)), zy = 1 - 2 * w / Math.max(0.1, Math.max(...ys) - Math.min(...ys)); add(o.map(([x, y]) => [lerp(cx, x, Math.max(0, zx)), lerp(cy, y, Math.max(0, zy))]), glass); };
@@ -1054,7 +1077,9 @@ const STAR = Array.from({ length: 10 }, (_, i) => { const a = Math.PI * i / 5 - 
 const box = (x0, y0, x1, y1) => [[x0, y0], [x0, y0], [x1, y0], [x1, y0], [x1, y1], [x1, y1], [x0, y1], [x0, y1]];
 /** A lobed outline: n bumps along a half circle, closed flat. */
 const puffs = (rx, ry, n, deep) => { const p = []; for (let i = 0; i <= n * 4; i++) { const a = Math.PI * (1 + i / (n * 4)), r = 1 - deep * Math.abs(Math.cos(Math.PI * i / 4)) ** 3; p.push([rx * r * Math.cos(a), ry * r * Math.sin(a)]); } return [...p, [rx * 0.8, ry * 0.14], [-rx * 0.8, ry * 0.14]]; };
-function hatShapes(kind, H, c, eyes, { lean, lift, perk, k, at, mouthY }) {
+function hatShapes(kind, H, c, eyes, how) {
+  if (["bachi", "whitecap", "oilskin", "deckhand", "seadog", "dandy"].includes(kind)) return sailorHat(kind, H, c, eyes, how);
+  const { lean, lift, perk, k, at, mouthY } = how;
   const back = [], front = [], pts = H.pts, y0 = topAt(pts, 16), room = eyes - y0;
   const Y = (f) => y0 + f * room - lift * 0.4, W = (f) => halfAt(pts, y0 + f * room), sway = lean * 0.3;
   // A hat sits on a line f of the way from the top of the head to the eyes; its points are given from there.
@@ -1183,6 +1208,127 @@ function hatShapes(kind, H, c, eyes, { lean, lift, perk, k, at, mouthY }) {
   }
   return { back, front };
 }
+Object.assign(HEAD_DEFS, {
+  hand: { own: true, label: "Deckhand", kind: "egg", a: 12.9, b: 12.2, n: 3, taper: -0.06, cx: 16, cy: 16.5, eyesY: 15.9, spread: 6, mouthY: 21.7, base: 28.7 },
+  dog:  { own: true, label: "Sea dog", kind: "egg", a: 13.6, b: 11.7, n: 3.2, taper: 0.05, cx: 16, cy: 17, eyesY: 16, spread: 6.1, mouthY: 22, base: 28.7 },
+  fine: { own: true, label: "Elegant", kind: "egg", a: 11.8, b: 13.1, n: 2.7, taper: -0.09, cx: 16, cy: 16.6, eyesY: 15.7, spread: 5.5, mouthY: 21.9, base: 29.7 },
+});
+for (const k of ["hand", "dog", "fine"]) { const d = HEAD_DEFS[k]; HEADS[k] = { pts: HEAD_KINDS[d.kind](d), eyesY: d.eyesY, spread: d.spread, mouthY: d.mouthY, base: d.base, cy: d.cy }; }
+/** The jaw: the head's own lower outline from y0 round to y0, grown by g(u, a), closed by an inner edge. u: -1 … 1 from side to side; g's v: 0 at y0, 1 at the bottom. */
+function jaw(H, y0, g, inner, n = 2) {
+  const low = H.pts.filter((p) => p[1] > y0).filter((_, i) => i % n === 0), my = H.eyesY, out = low.map(([x, y]) => { const a = Math.atan2(y - my, x - 16), r = g((x - 16) / 13, clamp((y - y0) / (H.base - y0))); return [x + Math.cos(a) * r, y + Math.sin(a) * r]; });
+  const w = halfAt(H.pts, y0) + 0.1, edge = []; for (let i = 0; i <= 14; i++) { const u = -1 + i / 7; edge.push([16 + u * w, inner(u)]); }
+  return [...out, ...edge];
+}
+/** The bottom of the head as cloth: all that is under a curve. And a stripe of it, held by the outline. f(u): a y, u from -1 to 1. */
+const cloth = (H, f) => H.pts.map(([x, y]) => { const Y = f((x - 16) / 13); if (y >= Y) return [x, y]; const w = halfAt(H.pts, Math.min(Y, H.base - 0.1)); return [16 + clamp(x - 16, -w, w), Y]; });
+function stripe(H, f, th) {
+  const row = (o) => { let x = 13; for (let i = 0; i < 24 && (f(x / 13) + o > H.base - 0.05 || halfAt(H.pts, f(x / 13) + o) < x); i++) x -= 0.55; return Array.from({ length: 11 }, (_, i) => { const u = -1 + i / 5; return [16 + u * x, f(u * x / 13) + o]; }); };
+  const a = row(0), b = row(th).reverse(); return [a[0], ...a, a[10], b[0], ...b, b[10]];
+}
+/** The mouth's outline (24 points: 13 of the top edge from left to right, 11 of the bottom back) said in five numbers. */
+const mouthBox = (p, ink) => { const [a, b, up, lo] = [p[0], p[12], p[6], p[18]], x = (a[0] + b[0]) / 2, y = (up[1] + lo[1]) / 2; return { x, y, top: up[1] - ink, bottom: lo[1] + ink, tilt: Math.atan2(b[1] - a[1], Math.max(1.6, b[0] - a[0])) * 180 / Math.PI, drop: (a[1] + b[1]) / 2 - y }; };
+/** WHAT IS ON THE FACE TURNS WITH IT. turn: the head's angle in radians (half its yaw); M: the mouth as it is drawn at this
+ *  instant { x, y: its middle; top, bottom: its ink; tilt: degrees; drop: how far its corners hang under its middle }. */
+const FACE = { lead: 2.6, side: 0.4, near: 1.08, far: 0.45, restTop: 0.78, arch: 2.9, lift: 0.3, tilt: 0.8, droop: 0.45 };
+/** u from -1 to 1 with its middle moved to c; the two ends stay where they are. */
+const about = (u, c) => u < c ? (u - c) / (1 + c) : (u - c) / (1 - c);
+/** Points drawn on the front of the head, from its axis: they go round it, and stop at the edge. */
+const turned = (pts, R, turn) => pts.map(([x, y]) => [Math.abs(x) >= R ? x : R * Math.sin(clamp(Math.asin(x / R) + turn, -1.5, 1.5)), y]);
+/** Any moustache. It hangs from the mouth, not from the head: over its middle, a little ahead in a turn, the far side shorter;
+ *  it leans as the mouth leans, arches over an open one, and its tips follow the corners. dy: its height over the mouth at rest. */
+function moustache(pts, dy, M, turn, k, ky = k) {
+  const lead = FACE.lead * Math.sin(turn), rise = Math.max(0, M.y - M.top - FACE.restTop), droop = clamp(M.drop * FACE.droop, -0.5, 0.9);
+  const q = (x) => clamp(Math.cos(Math.sign(x) * FACE.side + turn) / Math.cos(FACE.side), FACE.far, FACE.near);
+  const bent = pts.map(([x, y]) => [x * q(x) * k, (y + droop * Math.min(1, Math.abs(x) / 6) ** 2) * ky - rise * lerp(FACE.lift, 1, Math.exp(-((x / FACE.arch) ** 2)))]);
+  return place(bent, M.x + lead, M.y + dy, M.tilt * FACE.tilt);
+}
+/** The neck of a cloth: its lowest point under the mouth's side of the head; an open mouth or a low chin pushes it down. */
+const collar = (H, mouthY, k, turn, M) => { const c = 0.5 * Math.sin(turn), y = Math.min(mouthY, H.mouthY + 0.9) + 2.75, give = clamp(M.bottom + 0.45 - y, 0, 1.5); return (u) => y + give - 2.2 * about(clamp(u, -1, 1), c) ** 2 + (1 - k) * 6; };
+/** Where the middle of a beard is, as a share of the half width at y: under the moustache. */
+const midOf = (H, y, M, turn) => clamp((M.x + FACE.lead * Math.sin(turn) - 16) / halfAt(H.pts, y), -0.6, 0.6);
+const CLOTH_MARKS = {
+  beard(H, c, { mouthY, k, add, turn, M }) {
+    const y0 = H.eyesY + 1.2, mid = midOf(H, y0, M, turn), white = unlike(c, [236, 239, 246], [92, 98, 116]);
+    add(jaw(H, y0, (u, v) => k * smooth(v * 2.2) * (1 + 1.5 * (1 - Math.min(1, about(clamp(u, -1, 1), mid * 0.5) ** 2 * 1.6)) + 0.4 * Math.cos(about(clamp(u, -1, 1), mid * 0.5) * 15)), (u) => lerp(Math.max(mouthY + 2.1, M.bottom + 0.5), y0, Math.abs(about(u, mid)) ** 2.2), 1), white, clamp(k * 1.6));
+  },
+  stubble(H, c, { mouthY, k, add, turn, M }) { const y0 = H.eyesY + 2.6, mid = midOf(H, y0, M, turn); add(jaw(H, y0, () => 0.08, (u) => lerp(mouthY - 2.1 + 0.7 * Math.exp(-((about(u, mid) * 6) ** 2)), y0, Math.abs(about(u, mid)) ** 2.4)), mixRgb(c, INK, 0.24), clamp(k)); },
+  sunburn(H, c, { at, mouthY, k, add, turn, M }) {
+    const hot = c[0] > 190 && c[1] < 120 ? lightOf(c) : mixRgb(c, [255, 74, 84], 0.72), m = (at(-1).x + at(1).x) / 2, e = at(1).y;
+    for (const s of [-1, 1]) { const p = at(s), x = p.x + s * 2.1, y = lerp(p.y, mouthY, 0.86); add(inside(place([[-3.2, 0.4], [-2, -1.3], [1, -1.7], [3.2, -0.9], [3, 1], [0.6, 1.6], [-2, 1.5]].map(([a, b]) => [a * s, b]), x, y, 0, k), x - s * 1.5, y, H.pts), hot, 0.95); }
+    add(place(ellipse(1.7, 1.25), m, lerp(e, mouthY, 0.5), 0, k), hot, 0.95);
+  },
+  jersey(H, c, { mouthY, k, px, add, turn, M }) {
+    const top = collar(H, mouthY, k, turn, M), room = H.base - H.mouthY - 2.75, n = px <= 22 ? 1 : 2, st = unlike(c, NAVY, [206, 52, 62]), gap = room / (n + 0.4), th = n === 1 ? 1.6 : Math.max(0.95, gap * 0.46);
+    add(cloth(H, top), CLOTH);
+    for (let i = 0; i < n; i++) { const o = n === 1 ? room * 0.36 : 0.95 + i * gap; add(stripe(H, (u) => top(u) + o, th), st); }
+  },
+  kerchief(H, c, { mouthY, k, px, add, turn, M }) {
+    const a = unlike(c, RED, NAVY, CLOTH), top = collar(H, mouthY, k, turn, M), R = halfAt(H.pts, H.mouthY + 3.4), x = 16 + R * Math.sin(clamp(0.42 + turn, -1.1, 0.95)), y = top((x - 16) / 13) + 1.9;
+    add(cloth(H, top), a);
+    add(place([[-0.6, 0], [-0.2, 2.8], [-2.6, 5.6], [-2.6, 5.6], [0.6, 5.2], [1.4, 3.4], [3.6, 5.4], [3.6, 5.4], [4.4, 2.6], [1.4, -0.2]], x, y, 0, k), shade(a, 0.34));
+    add(place([[-1.8, -1.6], [1.6, -1.9], [2.2, 0.6], [1, 1.9], [-1.4, 1.6], [-2.2, 0]], x, y, 0, k), tint(a, 0.2));
+  },
+  // The mascots' own: one mark each, drawn whole.
+  seabeard(H, c, { mouthY, k, add, turn, M }) {
+    const y0 = H.eyesY + 0.9, mid = midOf(H, y0, M, turn), tone = [230, 235, 245];
+    add(jaw(H, y0, (u, v) => k * smooth(v * 2) * (1.1 + 2.3 * (1 - Math.min(1, about(clamp(u, -1, 1), mid * 0.5) ** 2 * 1.8)) + 0.45 * Math.cos(about(clamp(u, -1, 1), mid * 0.5) * 16)), (u) => lerp(Math.min(mouthY - 1.7, M.top - 0.95), y0, Math.abs(about(u, mid)) ** 2.6), 1), tone, clamp(k * 1.6));
+    add(moustache([[0, -0.9], [1.9, -1.9], [4.4, -1.3], [7.2, 0.6], [7.2, 0.6], [4.6, 1.5], [2.2, 1.1], [0, 0.3], [-2.2, 1.1], [-4.6, 1.5], [-7.2, 0.6], [-7.2, 0.6], [-4.4, -1.3], [-1.9, -1.9]], -1.9, M, turn, k), [196, 205, 224]);
+  },
+  silk(H, c, { mouthY, k, px, add, turn, M }) {
+    CLOTH_MARKS.kerchief(H, c, { mouthY, k, px, add, turn, M });
+    const t = px <= 22 ? 1.35 : 1;
+    add(moustache([[0, -0.35], [1.5, -1], [3.4, -0.5], [5.6, -1.9], [5.6, -1.9], [4.7, 0.5], [2.6, 0.75], [0, 0.35], [-2.6, 0.75], [-4.7, 0.5], [-5.6, -1.9], [-5.6, -1.9], [-3.4, -0.5], [-1.5, -1]], -2.3, M, turn, k, k * t), mixRgb(c, INK, 0.72));
+  },
+};
+/** The three hats for all, and the mascots' own. cap: how far it is pushed back (1) or slides down (-1). */
+function sailorHat(kind, H, c, eyes, { lean, lift, perk, k, cap = 0, turn = 0, pitch = 0 }) {
+  const back = [], front = [], pts = H.pts, y0 = topAt(pts, 16), room = eyes - y0, W = (f) => halfAt(pts, y0 + f * room), sway = lean * 0.3;
+  const put = (list, f, p, deg, fill, dx = 0, op) => list.push({ pts: place(p, 16 + dx + cap * 0.5, y0 + f * room - lift * 0.4 - cap * 2, deg + sway - cap * 9, k), fill, op });
+  const crownOf = (w, h, o) => [[-w + 0.4, -1.9], [-w - o, -h * 0.56], [-w - o * 0.45, -h * 0.86], [-w * 0.5, -h * 1.03], [0, -h * 1.07], [w * 0.5, -h * 1.03], [w + o * 0.45, -h * 0.86], [w + o, -h * 0.56], [w - 0.4, -1.9], [0, -1.5]];
+  /** The back of an oilskin, long, to keep the rain off the neck: it falls behind the head and turns out at the end. */
+  const flaps = (w, low, room, o) => { const side = [[w * 0.8, -3], [w + 1.7, -0.4], [low + o * 0.62, room * 0.36], [low + o, room * 0.72], [low + o + 0.5, room * 0.9], [low + o - 1.6, room * 1.02], [low - 2, room * 0.92]]; return [...side, ...flip(side, -1).reverse()]; };
+  if (kind === "bachi") {
+    const w = W(0.2) - 0.1, h = 7.2, f = 0.2, d = -4, C = crownOf(w, h, 2.7);
+    put(front, f, C, d, FOLD); put(front, f, C.map(([x, y]) => [x * 0.95 - 0.1, (y + h * 0.62) * 0.84 - h * 0.62 - 0.15]), d, CLOTH);
+    put(front, f, [[-w, 0.9], [-w, 0.9], [-w - 0.1, -2.5], [-w * 0.5, -3.1], [0, -3.3], [w * 0.5, -3.1], [w + 0.1, -2.5], [w, 0.9], [w, 0.9], [w * 0.5, 0.2], [0, 0], [-w * 0.5, 0.2]], d, unlike(c, NAVY, [24, 28, 42]));
+    put(front, f, place(ellipse(2.9, 2.5), 0, -h - 0.9, 0), d + lean * 0.1, RED);
+  }
+  if (kind === "whitecap") {
+    const w = W(0.2), f = 0.2, d = 9, cup = (g) => [[-w * 0.93 - g, 0.8 + g], [-w - 1.5 - g, -4.4], [-w - 1.2 - g, -5.6 - g], [0, -6.2 - g], [w + 1.2 + g, -5.6 - g], [w + 1.5 + g, -4.4], [w * 0.93 + g, 0.8 + g], [0, 1.7 + g]];
+    put(front, f, [[-w * 0.86, -4], [-w * 0.82, -7.4], [-w * 0.42, -9.3], [0, -9.7], [w * 0.42, -9.3], [w * 0.82, -7.4], [w * 0.86, -4]], d, FOLD);
+    put(front, f, cup(0.35), d, shade(FOLD, 0.12)); put(front, f, cup(-0.2).map(([x, y]) => [x, y - 0.25]), d, CLOTH);
+  }
+  if (kind === "oilskin") {
+    const a = unlike(c, OIL, [52, 104, 176]), w = W(0.26), f = 0.26, h = room * 0.26 + 4.6, low = halfAt(pts, eyes);
+    put(back, f, flaps(w, low, room, 3.4), 0, mixRgb(a, a === OIL ? [176, 92, 8] : INK, 0.5));
+    put(front, f, [[-w, 0.2], [-w * 0.96, -h * 0.5], [-w * 0.62, -h * 0.95], [0, -h * 1.14], [w * 0.62, -h * 0.95], [w * 0.96, -h * 0.5], [w, 0.2]], 0, a);
+    put(front, f, [[-1, 0], [-0.8, -h * 1.02], [0, -h * 1.16], [0.8, -h * 1.02], [1, 0]], 0, shade(a, 0.17));
+    put(front, f, [[-w - 2.6, 1.9], [-w - 2.2, 0.2], [-w * 0.6, -2.5], [0, -3.1], [w * 0.6, -2.5], [w + 2.2, 0.2], [w + 2.6, 1.9], [w * 0.7, 0.9], [0, 0.6], [-w * 0.7, 0.9]], 0, tint(a, 0.28));
+  }
+  if (kind === "deckhand") {
+    const w = W(0.17) - 0.3, h = 7, f = 0.17, d = -9, C = crownOf(w, h, 2.9), tone = hairOf(c);
+    // The lock: one stroke out from under the band on the high side, it falls and curls to a point.
+    put(front, 0.2, turned([[6.4, -2.6], [6, 0.2], [3.7, 2.6], [1, 4.2], [-0.5, 6.2], [-2.3, 5.8], [-2.3, 5.8], [-1.5, 4.6], [-1.5, 2.9], [-1, 0.4], [0.6, -2.6]], 11, turn).map(([x, y]) => [x, y > 0 ? y + 1.4 * pitch * clamp(y / 6) : y * (1 + 1.3 * Math.max(0, cap))]), lean * 0.35, tone, 0, clamp(k * 2));
+    put(front, f, C, d, FOLD, -0.5); put(front, f, C.map(([x, y]) => [x * 0.955 - 0.15, (y + h * 0.62) * 0.83 - h * 0.62 - 0.2]), d, CLOTH, -0.5);
+    put(front, f, [[-w + 0.3, 1.5], [-w - 0.5, 0.5], [-w - 0.2, -2.5], [-w * 0.5, -3.2], [0, -3.4], [w * 0.5, -3.2], [w + 0.2, -2.5], [w + 0.5, 0.5], [w - 0.3, 1.5], [w * 0.5, 0.2], [0, -0.2], [-w * 0.5, 0.2]], d, NAVY, -0.5);
+    put(front, f, place(ellipse(3, 2.6), 0.4, -h - 1.1, 0), d + lean * 0.1, RED, -0.5);
+  }
+  if (kind === "seadog") {
+    const a = OIL, w = W(0.24), f = 0.24, h = room * 0.24 + 5, low = halfAt(pts, eyes);
+    put(back, f, flaps(w, low, room, 4), 0, mixRgb(a, [176, 92, 8], 0.5));
+    put(front, f, [[-w, 0.2], [-w * 0.98, -h * 0.5], [-w * 0.64, -h * 0.97], [0, -h * 1.15], [w * 0.64, -h * 0.97], [w * 0.98, -h * 0.5], [w, 0.2]], 0, a);
+    put(front, f, [[-w - 3.2, 2.1], [-w - 2.8, 0.2], [-w * 0.6, -3], [0, -3.8], [w * 0.6, -3], [w + 2.8, 0.2], [w + 3.2, 2.1], [w * 0.7, 0.9], [0, 0.5], [-w * 0.7, 0.9]], 0, tint(a, 0.34));
+  }
+  if (kind === "dandy") {
+    const w = W(0.16) - 0.4, f = 0.16, d = 13, hair = mixRgb(c, INK, 0.66), cup = (g) => [[-w * 0.9 - g, 0.7 + g], [-w - 1.5 - g, -4], [-w - 1.1 - g, -5.2 - g], [0, -6 - g], [w + 1.1 + g, -5.2 - g], [w + 1.5 + g, -4], [w * 0.9 + g, 0.7 + g], [0, 1.6 + g]];
+    // The hair: a wave from the high side across the forehead, its end turned up.
+    put(front, 0.2, [...turned([[5, -2.6], [3.4, 0.4], [-1, 2.6], [-6, 2.9], [-9.2, 4], [-10.4, 8.6]], 12.4, turn), [-11.3, 9.4], [-12, 8.4], [-12.6, 3.6], [-11.8, -0.6], [-8.4, -3.9], [-2.6, -5]], lean * 0.2, hair, 0, clamp(k * 2));
+    put(front, f, [[-w * 0.84, -3.6], [-w * 0.8, -7], [-w * 0.4, -8.9], [0, -9.3], [w * 0.4, -8.9], [w * 0.8, -7], [w * 0.84, -3.6]], d, FOLD, 1.3);
+    put(front, f, cup(0.35), d, shade(FOLD, 0.12), 1.3); put(front, f, cup(-0.2).map(([x, y]) => [x, y - 0.25]), d, CLOTH, 1.3);
+  }
+  return { back, front };
+}
 // ---------------------------------------------------------------------------------------------
 // THE TEMPER: its own habits. At rest and at work each has its own acts, its own posture, and its own way to begin a move and
 // to end it. In the states that speak to you (asking, a message, something broke, held) it changes nothing: the state is read first.
@@ -1262,6 +1408,32 @@ for (const T of Object.values(TEMPERS)) {
   const all = (P) => [...POSE_KEYS, ...POSE_MOUTH].map((k) => P[k] || 0), base = { ...EVEN, into: T.into, out: T.out, blink: T.blink, speed: T.speed };
   T.poses = [all(T.pose), all(T.workPose), all({})]; T.by = [{ ...base, every: T.every, acts: T.rest }, { ...base, every: T.workEvery, acts: T.work }];
 }
+// The mascots' own habits, at rest and at work only: every other state is everybody's, number for number.
+Object.assign(WAYS, {
+  // The deck: the whole head goes from side to side, slowly, and the eyes stay on the horizon.
+  onDeck: [(r) => { const n = count(r, 2, 4), b = within(r(), [0.95, 1.2]), s = either(r); return { env: times(n, (i) => { const d = s * (i % 2 ? -1 : 1); return [["roll", i * b, b * 0.9, 0.04, b, 8 * d], ["hx", i * b, b * 0.9, 0.04, b, 1.1 * d], ["gx", i * b, b * 0.9, 0.04, b, -0.3 * d], ["bob", i * b + b * 0.5, b * 0.45, 0, b * 0.5, 0.7]]; }) }; }],
+  // The horizon: far to one side, the eyes narrow, and he stays there.
+  horizon: [(r) => { const s = either(r), h = within(r(), [1.6, 2.6]); return { env: [["gx", 0, 0.12, h, 0.12, 0.95 * s], ["gy", 0, 0.12, h, 0.12, -0.2], ["yaw", 0.1, 0.6, h - 0.5, 0.7, 0.55 * s], ["pitch", 0.1, 0.6, h - 0.5, 0.7, -0.3], ["cutL", 0.35, 0.4, h - 0.7, 0.25, 0.1], ["cutR", 0.35, 0.4, h - 0.7, 0.25, 0.1], ["squint", 0.35, 0.4, h - 0.7, 0.25, 0.3], ["mWide", 0.3, 0.4, h - 0.6, 0.4, 0.18]] }; }],
+  // The cap slides down, a toss of the head, and it sits further back than before. It takes its time to come down again.
+  pushCap: [{ env: [["cap", 0, 0.9, 0.15, 0.1, -0.75], ["gy", 0.45, 0.12, 0.55, 0.1, -0.9], ["pitch", 0.85, 0.16, 0, 0.12, 0.45], ["bob", 0.85, 0.16, 0, 0.12, 0.9], ["pitch", 1.1, 0.12, 0.1, 0.4, -0.6], ["bob", 1.1, 0.12, 0.06, 0.3, -1.6], ["cap", 1.12, 0.14, 1.2, 1.5, 1], ["mCurve", 1.3, 0.2, 0.7, 0.5, -0.16], ["mWide", 1.3, 0.2, 0.7, 0.5, 0.2]] }],
+  // The old one chews on nothing, grumbles in his beard.
+  chews: [(r) => { const n = count(r, 4, 7), b = 0.3; return { env: times(n, (i) => [["mDx", i * b, b * 0.45, 0, b * 0.5, i % 2 ? 0.7 : -0.7], ["mOpen", i * b, b * 0.4, 0, b * 0.45, 0.16], ["bob", i * b, b * 0.4, 0, b * 0.45, 0.25]]).concat([["mWide", 0, 0.2, n * b - 0.3, 0.3, -0.25]]) }; }],
+  // The elegant one: one lid, a corner of the mouth. Over in half a second.
+  winks: [{ env: [["wink", 0.12, 0.08, 0.16, 0.16, 1], ["roll", 0, 0.22, 0.5, 0.5, 6], ["mCurve", 0.05, 0.2, 0.6, 0.4, -0.2], ["mWide", 0.05, 0.2, 0.6, 0.4, 0.3], ["pitch", 0, 0.22, 0.4, 0.5, -0.2]] }],
+});
+TEMPERS.deckhand = { own: true, label: "Deckhand", every: 1.05, workEvery: 2.4, speed: 1, blink: 1.2, into: smooth, out: (k) => outBack(k, 1.2),
+  pose: { roll: -1.5, pitch: -0.25, mTilt: -0.26, mWide: 0.7, mCurve: -0.2, mDx: 0.25, bob: -0.2 }, workPose: { mTilt: -0.14, bob: -0.2 },
+  rest: [["onDeck", 5], ["horizon", 3], ["pushCap", 3]], work: [["hurried", 3], ["dictate", 2], ["pushCap", 1.4]] };
+TEMPERS.seadog = { own: true, label: "Sea dog", every: 1.3, workEvery: 3.4, speed: 0.9, blink: 1.6, into: smooth, out: smooth,
+  pose: { pitch: -0.1, roll: -2, squint: 0.35, mWide: 0.25, mCurve: -0.05, mTilt: 0.1 }, workPose: { squint: 0.1 },
+  rest: [["horizon", 5], ["chews", 3], ["onDeck", 3]], work: [["mumble", 5], ["chews", 2], ["slowNod", 1.6]] };
+TEMPERS.dandy = { own: true, label: "Elegant", every: 1.15, workEvery: 3, speed: 1, blink: 1.4, into: (k) => inOutBack(k, 1), out: smooth,
+  pose: { pitch: -0.45, bob: -0.4, roll: -3, gx: 0.12, mTilt: -0.3, mWide: 0.5, mCurve: -0.12, mDx: 0.35 }, workPose: { pitch: -0.4, mTilt: -0.2 },
+  rest: [["winks", 3], ["profile", 3], ["onDeck", 2.4], ["horizon", 2]], work: [["dictate", 5], ["approves", 3]] };
+for (const T of [TEMPERS.deckhand, TEMPERS.seadog, TEMPERS.dandy]) {
+  const all = (P) => [...POSE_KEYS, ...POSE_MOUTH].map((k) => P[k] || 0), base = { ...EVEN, into: T.into, out: T.out, blink: T.blink, speed: T.speed };
+  T.poses = [all(T.pose), all(T.workPose), all({})]; T.by = [{ ...base, every: T.every, acts: T.rest }, { ...base, every: T.workEvery, acts: T.work }];
+}
 const NO_POSES = [0, 1, 2].map(() => [...POSE_KEYS, ...POSE_MOUTH].map(() => 0));
 
 DETAIL[36] = { key: 36, eye: 1.083, spread: 1.009, weight: 1.133, gain: 1.058, lid: 0.928, glint: 1.067, glint2: false, mouth: 1.311, mouthWave: 0.956 };
@@ -1270,7 +1442,7 @@ const tuningFor = (px) => DETAIL[px <= 16 ? 16 : px <= 22 ? 22 : px <= 36 ? 36 :
 const VIEW = [-2.85, -4.5, 37.7];
 
 const BACK_KEYS = ["yaw", "pitch", "roll", "gx", "gy", "bob", "hx", "sx", "sy", "drop"];
-const SMOOTH_KEYS = ["lid", "alpha", "grey", "weight", "glint", "load", "squint", "eyL", "eyR", "opL", "opR", "grow", "lagL", "lagR", "cutL", "cutR"];
+const SMOOTH_KEYS = ["lid", "alpha", "grey", "weight", "glint", "load", "squint", "eyL", "eyR", "opL", "opR", "grow", "lagL", "lagR", "cutL", "cutR", "cap", "wink"];
 const MOUTH_KEYS = ["mOpen", "mWide", "mCurve", "mRound", "mDx", "mDy", "mPhase"];
 const GLANCE = TIMING.headFollow.delay + TIMING.headFollow.duration;
 const faces = [];
@@ -1281,7 +1453,7 @@ function restingMouth(name, det) {
 }
 function targetOf(name, det) {
   const e = EXPRESSIONS[name];
-  const p = { yaw: 0, pitch: 0, roll: 0, gx: 0, gy: 0, bob: 0, hx: 0, sx: 1, sy: 1, drop: 0, load: 0, squint: 0, eyL: 0, eyR: 0, opL: 0, opR: 0, grow: 0, lagL: 0, lagR: 0, cutL: 0, cutR: 0, ...e.look, lid: e.lid, alpha: e.tone.alpha, grey: e.tone.grey, weight: e.weight, glint: e.glint };
+  const p = { yaw: 0, pitch: 0, roll: 0, gx: 0, gy: 0, bob: 0, hx: 0, sx: 1, sy: 1, drop: 0, load: 0, squint: 0, eyL: 0, eyR: 0, opL: 0, opR: 0, grow: 0, lagL: 0, lagR: 0, cutL: 0, cutR: 0, cap: 0, wink: 0, ...e.look, lid: e.lid, alpha: e.tone.alpha, grey: e.tone.grey, weight: e.weight, glint: e.glint };
   return { p, eye: eyesFor(det)[e.eye], square: formsFor(det, "square")[e.eye], almond: formsFor(det, "almond")[e.eye], mouth: restingMouth(name, det) };
 }
 
@@ -1488,7 +1660,7 @@ class Face {
     const H = { pts: hd[0], eyesY: hd[1], spread: hd[2], mouthY: hd[3], base: hd[4] };
     const rgb = this.tween("colour", b.colour, hex(b.colour), t, still), on = this.tween("mouth", b.mouth, b.mouth ? 1 : 0, t, still);
     const [ew, eh, gap, ey, odd, cut, cutSlope, square, almond, gloss, lash, iris] = this.tween("eyes", b.eyes, EYE_KINDS[b.eyes].v, t, still);
-    const E = EXPRESSIONS[this.state], perk = this.tween("perk", this.state, E.perk || 0, t, still, 0.5), lit = this.tween("lit", this.state === "asking" && b.lights ? 1 : 0, this.state === "asking" && b.lights ? 1 : 0, t, still, 0.3), hang = cut ? cut * this.tween("hang", baseOf(this.state), LID_LIFTS[baseOf(this.state)] ?? (this.state.startsWith("n.news") ? LID_LIFTS.news : 1), t, still, 0.4) : 0;
+    const E = EXPRESSIONS[this.state], perk = this.tween("perk", this.state, E.perk || 0, t, still, 0.5), lit = this.tween("lit", this.state === "asking" && b.lights ? 1 : 0, this.state === "asking" && b.lights ? 1 : 0, t, still, 0.3), hang = cut ? cut * this.tween("hang", baseOf(this.state), (EYE_KINDS[b.eyes].lifts || LID_LIFTS)[baseOf(this.state)] ?? (this.state.startsWith("n.news") ? LID_LIFTS.news : 1), t, still, 0.4) : 0;
     const top = this.worn("topWorn", b.top, t, still), mark = this.worn("markWorn", b.mark, t, still);
     // Square or almond: the same expression over another outline.
     const formed = (round, sq, al) => square > 0.001 || almond > 0.001 ? round.map(([x, y], i) => [x + square * (sq[i][0] - x) + almond * (al[i][0] - x), y + square * (sq[i][1] - y) + almond * (al[i][1] - y)]) : round;
@@ -1500,7 +1672,7 @@ class Face {
     let sq = q.squint;
     if (dk > 1e-4) { const f = doneFace(DONE_MOUTHS.settled, t - this.doneT0, still); q.pitch += dk * f.pitch; q.bob += dk * f.bob; q.sy += dk * f.sy; sq += dk * f.squint; }
     if (sq > 1e-4) { const S = DONE_SQUINT; q.eye = q.eye.map(([x, y]) => [x, y - Math.min(1, sq) * Math.max(0, y - (S.y + S.curve * x * x))]); }
-    const [blink, late] = still ? [0, 0] : this.blinkAt(t), lidOf = (side) => clamp(q.lid + (side === this.blinkSide ? late : blink)), load = clamp(q.load); this.load = !still && load > 0.001;
+    const [blink, late] = still ? [0, 0] : this.blinkAt(t), lidOf = (side) => clamp(q.lid + (side === this.blinkSide ? late : blink) + (side > 0 ? q.wink : 0)), load = clamp(q.load); this.load = !still && load > 0.001;
     const yaw = clamp(q.yaw * d.gain, -1, 1), pitch = clamp(q.pitch * d.gain, -1, 1), roll = q.roll * d.gain, gx = clamp(q.gx, -1, 1), gy = clamp(q.gy, -1, 1);
     const yawR = yaw * 0.5, A = 0.55, spread = H.spread * gap * d.spread, reach = spread / Math.sin(A), eyesY = H.eyesY - TIMING.mouth.eyesUp * on + ey;
     const grey = clamp(q.grey), tone = (c) => `rgb(${mixRgb(c, NEUTRAL, grey).map(Math.round).join(",")})`;
@@ -1508,11 +1680,17 @@ class Face {
 
     // Where an eye sits when it looks straight: what is worn is put there, and does not follow the gaze.
     const at = (side) => ({ x: 16 + Math.sin(side * A + yawR) * reach, y: eyesY + pitch * 1.6, q: Math.max(0.3, Math.cos(side * A + yawR) / Math.cos(A)) });
+    const goal = this.mouthAt(t, still, gx, blink, load), from = this.from.mouth;
+    const mo = still ? goal : { pts: mixShape(from.pts, goal.pts, q.kO), alpha: lerp(from.alpha, goal.alpha, q.kS), weight: lerp(from.weight, goal.weight, q.kS) };
+    this.mouthNow = mo;
+    const grow = lerp(TIMING.mouth.growFrom, 1, on), mx = 16 + Math.sin(yawR) * H.spread * 1.15 + gx * 0.6, my = H.mouthY + pitch * 2.2;
+    // The mouth is known before what sits round it: a moustache, a beard, a collar follow it as it is drawn, not where it would rest.
+    const mpts = mo.pts.map(([x, y]) => [mx + x * grow * Math.max(0.6, Math.cos(yawR)), my + y * grow]), M = mouthBox(mpts, Math.max(0.1, mo.weight * grow) * d.weight / 2);
     const [lean, lift] = top.kind === "none" ? [0, 0] : this.trail(t, roll + yaw * 16 + q.hx * 5, q.bob - (q.sy - 1) * 12, still);
-    const T = topShapes(top.kind, H, rgb, eyesY, { lean, lift, perk, k: top.k, lit: b.lights ? lit : null, at, mouthY: H.mouthY + pitch * 2.2 });
+    const T = topShapes(top.kind, H, rgb, eyesY, { lean, lift, perk, k: top.k, lit: b.lights ? lit : null, cap: q.cap, turn: yawR, pitch, at, mouthY: H.mouthY + pitch * 2.2 });
     T.back.forEach((s, i) => list.push({ slot: "back" + i, ...s, fill: tone(s.fill) }));
     list.push({ slot: "head", pts: H.pts, fill: tone(rgb) });
-    markShapes(mark.kind, H, rgb, { at, eyeR: 3.5 * d.eye * Math.max(ew, eh * 0.95), mouthY: H.mouthY + pitch * 2.2, k: mark.k, px: this.px })
+    markShapes(mark.kind, H, rgb, { at, eyeR: 3.5 * d.eye * Math.max(ew, eh * 0.95), mouthY: H.mouthY + pitch * 2.2, k: mark.k, px: this.px, turn: yawR, M })
       .forEach((s, i) => list.push({ slot: "mark" + i, ...s, fill: tone(s.fill), stroke: s.stroke && tone(s.stroke) }));
     T.front.forEach((s, i) => list.push({ slot: "front" + i, ...s, fill: tone(s.fill) }));
 
@@ -1524,7 +1702,7 @@ class Face {
       const up = clamp(side < 0 ? q.opL : q.opR), hung = Math.min(0.62, hang + (side < 0 ? q.cutL : q.cutR)) * (1 - 0.8 * up);
       let shape = up > 0.001 ? mixShape(q.eye, formed(eyesFor(d).round, formsFor(d, "square").round, formsFor(d, "almond").round), up) : q.eye;
       // A lid that hangs takes its share of what the expression leaves open: at work he is still at work.
-      if (hung > 0.001) { const y = shape.map((v) => v[1]), a = Math.min(...y), line = a + hung * (Math.max(...y) - a); shape = shape.map(([x, y]) => [x, Math.max(y, line + cutSlope * x)]); }
+      if (hung > 0.001) { const y = shape.map((v) => v[1]), a = Math.min(...y), line = a + hung * (Math.max(...y) - a); shape = shape.map(([x, y]) => [x, Math.max(y, line + cutSlope * (EYE_KINDS[b.eyes].lifts ? Math.min(1, hung / 0.25) : 1) * x)]); }
       let s = shape.map(([x, y]) => [x * side * ew * size * d.eye, y * eh * size * d.eye]);
       const ys = s.map((v) => v[1]), lo = Math.min(...ys), hi = Math.max(...ys), mid = lo + 0.62 * (hi - lo);
       s = s.map(([x, y]) => [cx + x * p.q, cy + mid + (y - mid) * (1 - lid)]);
@@ -1557,11 +1735,7 @@ class Face {
         list.push({ slot: "iris" + side, pts: at(0.84 * iris), fill: tone(irisOf(rgb)) }, { slot: "pupil" + side, pts: at(0.5 * iris), fill: EYE_INK });
       }
     }
-    const goal = this.mouthAt(t, still, gx, blink, load), from = this.from.mouth;
-    const mo = still ? goal : { pts: mixShape(from.pts, goal.pts, q.kO), alpha: lerp(from.alpha, goal.alpha, q.kS), weight: lerp(from.weight, goal.weight, q.kS) };
-    this.mouthNow = mo;
-    const grow = lerp(TIMING.mouth.growFrom, 1, on), mx = 16 + Math.sin(yawR) * H.spread * 1.15 + gx * 0.6, my = H.mouthY + pitch * 2.2;
-    if (on * mo.alpha > 0.001) list.push({ slot: "mouth", pts: mo.pts.map(([x, y]) => [mx + x * grow * Math.max(0.6, Math.cos(yawR)), my + y * grow]), fill: EYE_INK, stroke: EYE_INK, sw: Math.max(0.1, mo.weight * grow) * d.weight, op: clamp(on * mo.alpha) });
+    if (on * mo.alpha > 0.001) list.push({ slot: "mouth", pts: mpts, fill: EYE_INK, stroke: EYE_INK, sw: Math.max(0.1, mo.weight * grow) * d.weight, op: clamp(on * mo.alpha) });
     if (d.glint) for (const side of [-1, 1]) {
       const e = meta[side], G = GLINT, amount = clamp(q.glint), size = lerp(G.dimSize, 1, amount) * Math.max(1, q.glint) * d.glint, open = (1 - lidOf(side)) ** G.lidPower;
       const show = G.opacity * amount * clamp(open * 3), r = Math.max(0, e.rx * G.radius * size * open * (1 + 0.38 * gloss)), poly = curveOf(eyes[side]);
@@ -1574,3 +1748,10 @@ class Face {
     return { x: q.hx + yaw * 0.9, y: q.bob + pitch * 0.6, roll, base: H.base, sx: q.sx, sy: q.sy, alpha: clamp(q.alpha), list };
   }
 }
+
+// The three whole looks. A bot is offered none of them, nor what they alone wear (`own`).
+const MASCOTS = {
+  deckhand: { bot: { head: "hand", colour: "#f0883e", eyes: "round", top: "deckhand", mark: "jersey", temper: "deckhand", mouth: true } },
+  seadog: { bot: { head: "dog", colour: "#e5534b", eyes: "horizon", top: "seadog", mark: "seabeard", temper: "seadog", mouth: true } },
+  dandy: { bot: { head: "fine", colour: "#39c5bb", eyes: "horizon", top: "dandy", mark: "silk", temper: "dandy", mouth: true } },
+};

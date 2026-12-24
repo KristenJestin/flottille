@@ -959,15 +959,15 @@ a little, and it never leaves the head. Turned on or off it grows in or out over
 eyes rise or sink by one unit.
 
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
-(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
-things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
+(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): thirteen eyes, thirty-seven
+things on the head (thirteen of its own, ears, plants or hair, and twenty-four hats), twenty marks
 and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
 look"). A look that is chosen always has a temper, `calm` when nothing else is; `none` is a value of
 the other two families only. A face that says none of them has round eyes, nothing worn and no
 temper, and is drawn as it always was.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
-  those that look at the user.
+  those that look at the user; the far-sighted, narrowed at rest, open to ask.
 - What is on the head trails its moves on a small spring and stands up or droops with the
   expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
   head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
@@ -975,7 +975,11 @@ temper, and is drawn as it always was.
   `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
   the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
   rose of the cheeks, petals, an iris and the dab of paint.
-- A mark is drawn under what is on the head, under the eyes and the mouth.
+- A mark is drawn under what is on the head, under the eyes and the mouth. **What sits in the middle
+  of the face turns with it**: a moustache hangs from the mouth as it is drawn at each instant, a
+  little ahead of it in a turn, its far side shorter; a beard, a collar and the knot of a
+  neckerchief follow by their own share (`worn/sailor.rs`). A beard or a neckerchief may hang under
+  the chin: the box holds it too.
 - A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
   and at work only. In every other expression it changes nothing: the state is read first. No choice
   changes when an act or a blink comes in those.
@@ -987,6 +991,12 @@ temper, and is drawn as it always was.
 - **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
   in French, a word whole or a plural, those that say something else as often left out; none when
   nothing is found. No model is asked.
+
+**Three whole looks**, sailors, are in the model beside the choices (`Sailor`): the deckhand, the old
+sea dog and the elegant one (`deckhand`, `sea-dog`, `dandy`), each with a head, a hat, a mark and
+habits of its own at rest and at work (it rolls as on a deck, looks at the horizon, pushes its cap
+back, chews, winks). No family lists what is theirs, no bot's look has it and no surprise gives it:
+`flottille bot face --look deckhand` draws one, and nothing else shows them yet.
 
 A face that is off lets what is behind it show: with something worn, its layers are laid first and
 dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).

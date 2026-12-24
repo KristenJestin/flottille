@@ -6,13 +6,15 @@
 //! nothing on the face, which is a mark's, and never has the head's colour: it takes its second one
 //! ([`unlike`]).
 
+mod sailor;
+
 use std::f64::consts::PI;
 
 use super::Head;
 use super::geometry::edge_distance;
 use super::life::{Rgb, Shape};
 use super::look::{Mark, Top};
-use super::model::{P, TOP, clamp01, lerp};
+use super::model::{EYE_POINTS, P, TOP, VIEW, clamp01, lerp};
 
 /// An outline to fill. Here its points are the controls of a smooth curve, a point said twice
 /// being a sharp one; in a drawing, the curve itself.
@@ -25,18 +27,25 @@ pub struct Fill {
 }
 
 /// How what is on the head stands: the degrees it trails by, how far it is thrown up, how far it
-/// stands up (1) or droops (-1), and how large it is while it grows in, 0 to 1.
+/// stands up (1) or droops (-1), and how large it is while it grows in, 0 to 1. Then what a sailor's
+/// hat alone reads: how far it is pushed back (1) or slid down (-1), the angle the head is turned
+/// by, in radians, and its pitch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct How {
     pub lean: f64,
     pub lift: f64,
     pub perk: f64,
     pub k: f64,
+    pub cap: f64,
+    pub turn: f64,
+    pub pitch: f64,
 }
 
 /// Where a mark goes: the place of each eye when it looks straight ahead, and how narrow it is
 /// there; the eyes' radius, the mouth's height, how large the mark is while it grows in, and
-/// whether the face is a small one (22 px or less), whose marks are heavier.
+/// whether the face is a small one (22 px or less), whose marks are heavier. And what a mark in the
+/// middle of the face follows: the mouth as it is drawn, and the angle the head is turned by, in
+/// radians.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spots {
     pub eyes: [(P, f64); 2],
@@ -44,16 +53,83 @@ pub(crate) struct Spots {
     pub mouth_y: f64,
     pub k: f64,
     pub little: bool,
+    pub mouth: MouthBox,
+    pub turn: f64,
+}
+
+/// A mouth as it is drawn at an instant, its expression, its gaze and its turn in it: its middle,
+/// the top and the bottom of its ink there, its tilt in degrees, and how far its ends hang under its
+/// middle.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MouthBox {
+    pub at: P,
+    pub top: f64,
+    pub bottom: f64,
+    pub tilt: f64,
+    pub drop: f64,
+}
+
+impl MouthBox {
+    /// That of an outline whose stroke goes `ink` beyond it.
+    pub(crate) fn of(points: &[P; EYE_POINTS], ink: f64) -> Self {
+        let (left, right) = (points[0], points[TOP]);
+        let (top, bottom) = (points[TOP / 2][1], points[TOP + TOP / 2][1]);
+        let y = (top + bottom) / 2.0;
+        let wide = (right[0] - left[0]).max(1.6);
+        Self {
+            at: [(left[0] + right[0]) / 2.0, y],
+            top: top - ink,
+            bottom: bottom + ink,
+            tilt: (right[1] - left[1]).atan2(wide).to_degrees(),
+            drop: (left[1] + right[1]) / 2.0 - y,
+        }
+    }
 }
 
 // ── The box ──────────────────────────────────────────────────────────────────────────────────
 
-/// How a face that wears `top` on `head` is set in its box ([`super::VIEW`]), which holds a plain
+/// How a face that wears `top` on `head`, and is marked with `mark`, is set in its box ([`super::VIEW`]), which holds a plain
 /// one: so much smaller, about the middle of the box's bottom edge, then so much lower. What is worn
 /// is then whole, at rest in every expression; the face is kept as large as that allows, and one size
 /// through all of them. A plain face, and what fits, is left as it is.
-pub(crate) fn fit(top: Top, head: Head) -> [f64; 2] {
-    fits(top)[head as usize]
+pub(crate) fn fit(top: Top, mark: Mark, head: Head) -> [f64; 2] {
+    let [size, lower] = match top {
+        // Each on its own head, with its own mark.
+        Top::Deckhand => [1.0, 0.54],
+        Top::SeaDog => [0.953, -0.24],
+        Top::Dandy => [0.972, -0.74],
+        _ => *fits(top).get(head as usize).unwrap_or(&[1.0, 0.0]),
+    };
+    let Some(&low) = lowest(mark).get(head as usize) else {
+        return [size, lower];
+    };
+    // What hangs under the chin is whole too: the face goes up by what it lacks, and is a little
+    // smaller when what is on its head has no room for that.
+    let [_, _, side] = VIEW;
+    let bottom = VIEW[1] + side;
+    let lacks = (low - bottom) * size + lower;
+    if lacks <= 0.0 {
+        return [size, lower];
+    }
+    if top == Top::None {
+        return [size, lower - lacks];
+    }
+    let highest = bottom - (side + lower) / size;
+    let size = side / (low - highest);
+    [size, (bottom - low) * size]
+}
+
+/// The lowest a mark that may pass the chin goes, in every expression, by the place of the head in
+/// [`Head::ALL`]; none for the others, which stay on the face.
+#[rustfmt::skip]
+fn lowest(mark: Mark) -> &'static [f64] {
+    match mark {
+        Mark::SeaBeard => &[33.05, 30.39, 30.74, 34.0, 33.52, 32.4, 32.82, 34.41, 32.63, 33.25],
+        Mark::Stubble => &[30.57, 28.11, 28.32, 31.38, 31.15, 30.27, 30.3, 31.83, 30.13, 30.68],
+        Mark::Jersey => &[30.57, 29.86, 29.42, 31.38, 31.15, 30.27, 30.79, 32.0, 30.82, 30.68],
+        Mark::Neckerchief => &[33.77, 34.57, 33.63, 33.93, 33.69, 33.4, 34.41, 35.4, 34.68, 33.78],
+        _ => &[],
+    }
 }
 
 /// By the place of the head in [`Head::ALL`].
@@ -118,6 +194,12 @@ fn fits(top: Top) -> [[f64; 2]; 10] {
             [0.836, 0.0], [0.875, 0.0], [0.969, 1.33], [0.974, 0.0], [0.93, 0.0]],
         Top::Crown => [[1.0, 1.74], [1.0, 0.0], [1.0, 0.0], [0.973, 1.78], [0.998, 2.05],
             [1.0, 1.45], [1.0, 0.0], [0.961, 1.33], [1.0, 1.05], [1.0, 1.89]],
+        Top::Sailor => [[0.991, 2.6], [1.0, 0.11], [1.0, 0.79], [0.943, 1.68], [0.967, 1.97],
+            [0.961, 1.09], [1.0, 0.0], [0.935, 1.29], [1.0, 2.27], [0.985, 2.47]],
+        Top::WhiteCap => [[1.0, 2.21], [1.0, 0.0], [1.0, 0.0], [0.967, 1.72], [0.989, 2.02],
+            [0.959, 0.41], [1.0, 0.0], [0.958, 1.31], [1.0, 1.4], [1.0, 2.26]],
+        Top::Oilskin => [[0.985, 0.0], [0.956, 0.0], [0.939, 0.0], [0.961, 0.0], [0.924, 0.0],
+            [0.969, 0.0], [0.943, 0.0], [0.991, 1.37], [0.944, 0.0], [0.97, 0.0]],
         _ => [[1.0, 0.0]; 10],
     }
 }
@@ -158,10 +240,15 @@ fn leaf(c: Rgb) -> Rgb {
 
 /// Rose, paler on a red head.
 fn blush(c: Rgb) -> Rgb {
+    blush_to(c, [255.0, 70.0, 110.0], 0.55)
+}
+
+/// So much of `hot`, paler on a red head.
+fn blush_to(c: Rgb, hot: Rgb, k: f64) -> Rgb {
     if c[0] > 190.0 && c[1] < 120.0 {
         light(c)
     } else {
-        mix(c, [255.0, 70.0, 110.0], 0.55)
+        mix(c, hot, k)
     }
 }
 
@@ -459,7 +546,9 @@ pub(crate) fn on_head(top: Top, head: &Shape, c: Rgb, eyes: f64, how: How) -> On
         room: eyes - y0,
     };
     let mut worn = OnHead::default();
-    if top.is_hat() {
+    if top.is_sailors() {
+        sailor::hat(top, &on, c, &mut worn);
+    } else if top.is_hat() {
         hat(top, &on, c, &mut worn);
     } else {
         own(top, &on, c, &mut worn);
@@ -474,6 +563,7 @@ fn own(top: Top, on: &On, c: Rgb, worn: &mut OnHead) {
         lift,
         perk,
         k,
+        ..
     } = on.how;
     let (y0, room) = (on.y0, on.room);
     let top_at = |x: f64| on.head.top_at(x);
@@ -710,6 +800,7 @@ fn hat(top: Top, on: &On, c: Rgb, worn: &mut OnHead) {
         lift,
         perk,
         k,
+        ..
     } = on.how;
     let (y0, room, eyes, sway) = (on.y0, on.room, on.eyes, on.sway());
     let (back, front) = (&mut worn.back, &mut worn.front);
@@ -1285,7 +1376,11 @@ pub(crate) fn marks(mark: Mark, head: &Shape, c: Rgb, spots: &Spots) -> Vec<Fill
         mouth_y,
         k,
         little,
+        ..
     } = spots;
+    if mark.is_sailors() {
+        return sailor::marks(mark, head, c, spots);
+    }
     let mut out = Vec::new();
     let mut add = |points: Vec<P>, rgb: Rgb| out.push(fill(points, rgb));
     let ink = shade(c, 0.72);
@@ -1415,7 +1510,7 @@ pub(crate) fn marks(mark: Mark, head: &Shape, c: Rgb, spots: &Spots) -> Vec<Fill
         Mark::Moustache => {
             let ky = k * if little { 1.25 } else { 1.1 };
             for s in SIDES {
-                let lobe = place(&flip(&LOBE, s), [mid, mouth_y - 1.9], 0.0, k, ky);
+                let lobe = sailor::moustache(&flip(&LOBE, s), -1.9, spots, k, ky);
                 add(lobe, shade(c, 0.62));
             }
         }
@@ -1488,6 +1583,8 @@ pub(crate) fn marks(mark: Mark, head: &Shape, c: Rgb, spots: &Spots) -> Vec<Fill
             ];
             add(bar.map(|[x, y]| [lerp(mid, x, k), y]).to_vec(), ink);
         }
+        // A sailor's, drawn above.
+        _ => {}
     }
     out
 }
