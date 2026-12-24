@@ -1369,7 +1369,9 @@ fn a_compaction_says_the_state_of_a_task_s_session_on_a_machine_that_is_off() {
         .unwrap();
 
     let told = prompt_of(&pc, "Before Flottille compacts your conversation");
-    let line = format!("session {session} \"Finish the export\": idle, on server, which is off");
+    // The prompt is read as JSON, its quotes escaped.
+    let line =
+        format!("session {session} \\\"Finish the export\\\": idle, on server, which is off");
     assert!(told.contains(&line), "{line}: {told}");
 }
 
