@@ -1221,6 +1221,147 @@ fn a_service_edited_while_a_launch_is_held_is_not_started_by_its_setup() {
     }
 }
 
+/// The project's more lines: a task that needs the service `name`, which its setup runs.
+fn a_setup_that_needs(name: &str) -> String {
+    format!(
+        "[tasks.api]\nline = \"git status --short\"\nneeds = [\"{name}\"]\n\n\
+         [[setup]]\ntask = \"api\"\n"
+    )
+}
+
+/// The service `db` of `machine`, the user's, marked to ask before it runs.
+fn a_service_marked_to_ask(machine: &Machine) {
+    std::fs::write(
+        machine.user.path("config/flottille/services.toml"),
+        "[services.db]\nline = \"sleep 301\"\nask_before_running = true\n",
+    )
+    .unwrap();
+}
+
+/// The reasons of `request` that are of its setup's steps.
+fn setup_reasons(request: &Value) -> Vec<String> {
+    request["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|reason| reason.contains("of the setup"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_launch_from_another_machine_whose_setup_starts_an_agent_s_service_is_judged_on_its_line() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    // Only the user's word lets this line run there, never the judge's.
+    let (_writer, services) = server.root("full");
+    done(&services.call(
+        "services",
+        json!({"action": "add", "name": "mongo", "folder": server.folder(),
+            "line": "git push --force origin main"}),
+    ));
+    server.register(&a_setup_that_needs("mongo"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("auto");
+
+    held_launch(&pc, &server, &mcp, "Agent's service");
+
+    let card = server.requests()[0].clone();
+    assert_eq!(card["class"], "base", "{card}");
+    let reasons = setup_reasons(&card);
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("the service mongo")),
+        "{card}"
+    );
+    assert!(
+        server.user.judge_received().is_empty(),
+        "the judge was asked of what only the user allows"
+    );
+
+    // One the gate refuses to run, whoever asks, refuses the launch.
+    let ssh = server.user.path("home/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let file = server.user.path("config/flottille/services.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let folder = server.folder().display().to_string();
+    assert!(text.contains(&folder), "{text}");
+    std::fs::write(&file, text.replace(&folder, &ssh.display().to_string())).unwrap();
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Refused", "brief": "Do it."}),
+    );
+    assert!(answer.error, "not refused: {}", answer.text);
+    assert!(answer.text.contains("the service mongo"), "{}", answer.text);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_launch_from_another_machine_whose_setup_starts_a_service_marked_to_ask_is_held() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    a_service_marked_to_ask(&server);
+    server.register(&a_setup_that_needs("db"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "Marked service");
+
+    let card = server.requests()[0].clone();
+    let marked = "the service db is marked to ask before it runs";
+    assert!(
+        setup_reasons(&card)
+            .iter()
+            .any(|reason| reason.contains(marked)),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_launch_asks_the_user_as_often_and_for_the_same_setup_here_and_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_with(
+        "runner",
+        server_user(allowing()),
+        server_user(allowing()),
+        None,
+    );
+    for machine in [&pc, &server] {
+        a_service_marked_to_ask(machine);
+        machine.register(&a_setup_that_needs("db"));
+    }
+    pc.wait_for_offer("server", 12);
+
+    for (mode, cards) in [("ask", 1), ("auto", 0), ("full", 0)] {
+        let (_root, mcp) = pc.root(mode);
+        let asked = |machine: &Machine, args: Value| {
+            let count = || [pc.requests().len(), server.requests().len()];
+            let before = count();
+            done(&launched(&mcp, args));
+            let after = count();
+            let new = after[0] + after[1] - before[0] - before[1];
+            let last = machine
+                .requests()
+                .into_iter()
+                .max_by_key(|request| request["number"].as_u64());
+            (new, last.as_ref().map(setup_reasons))
+        };
+        let here = asked(
+            &pc,
+            json!({"kind": "led", "title": format!("Here in {mode}"), "brief": "Do the work.",
+                "new_workspace": format!("here-{mode}")}),
+        );
+        let there = asked(
+            &server,
+            json!({"kind": "led", "title": format!("There in {mode}"), "brief": "Do the work.",
+                "machine": "server"}),
+        );
+        assert_eq!(here.0, cards, "here in {mode}: {:#?}", pc.requests());
+        assert_eq!(there.0, cards, "there in {mode}: {:#?}", server.requests());
+        assert_eq!(here.1, there.1, "for the same reasons in {mode}");
+        assert!(here.1.is_some_and(|reasons| !reasons.is_empty()), "{mode}");
+    }
+}
+
 #[test]
 fn a_setup_step_unchecked_by_default_never_runs_in_a_workspace_launched_from_another_machine() {
     // Machines are one: a launch from another machine chooses no step, so the defaults run, as

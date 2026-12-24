@@ -4570,66 +4570,22 @@ fn verdict_of(
         return with_services(
             daemon,
             grant,
+            projects::load_project(daemon, &grant.place.project)
+                .ok()
+                .as_ref(),
             tool,
             args,
             first,
             classified(daemon, grant, tool, args),
         );
     };
-    // Making a workspace ready plays setup steps without the gate: each is judged as setting it
-    // is, run in the folders it would start in, with the services its task starts first, and the
-    // strongest class wins. The copy and link steps only list their reasons: the user, or an
-    // agent through the gate, wrote them, and playing them is what the user configured.
-    let mut base = Vec::new();
-    let mut judge = Vec::new();
-    let set = crate::actions::asked("setup");
     let project = projects::load_project(daemon, &grant.place.project).ok();
-    for played in &steps {
-        let (step, frozen) = (&played.step, &played.args);
-        let said = format!(
-            "step {} {}, {}",
-            played.number,
-            crate::actions::SETUP_REASON,
-            crate::actions::played_said(step, frozen)
-        );
-        // A step played again runs with the arguments its values froze: judged with them.
-        let mut write = json!({"action": "add", "step": step});
-        if !frozen.is_empty() {
-            write["frozen"] = json!(frozen);
-        }
-        let verdict = classified(daemon, grant, "setup", &write);
-        let task = played.task.as_ref();
-        let verdict = match task.and_then(|task| project.as_ref()?.tasks.get(task)) {
-            Some(task) => {
-                let first = crate::services::needed_first(daemon, &task.needs);
-                with_services(daemon, grant, "run", &Value::Null, &first, verdict)
-            }
-            None => verdict,
-        };
-        match verdict {
-            gate::Verdict::Allow => {}
-            gate::Verdict::Deny(why) => {
-                return gate::Verdict::Deny(format!("{why} ({said}, which it plays)"));
-            }
-            gate::Verdict::Ask(ask) => {
-                let reasons = ask
-                    .reasons
-                    .into_iter()
-                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
-                    .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
-                match (ask.class, step.kind()) {
-                    (
-                        gate::Class::Base,
-                        flottille_core::project::StepKind::Run(_)
-                        | flottille_core::project::StepKind::Task(_),
-                    ) => {
-                        base.extend(reasons);
-                    }
-                    _ => judge.extend(reasons),
-                }
-            }
-        }
-    }
+    let mut played = match steps_judged(daemon, grant, project.as_ref(), &steps) {
+        Ok(ask) => ask,
+        Err(why) => return gate::Verdict::Deny(why),
+    };
+    let mut judge = played.reasons.split_off(played.base);
+    let mut base = played.reasons;
     if tool == "agent_launch" && crate::tree::starts_session(args) {
         match gate::root_launch(grant, args) {
             gate::Verdict::Deny(why) => return gate::Verdict::Deny(why),
@@ -4649,6 +4605,82 @@ fn verdict_of(
     };
     base.extend(judge);
     gate::Verdict::Ask(gate::Ask {
+        base: count,
+        reasons: base,
+        class,
+        kind: Kind::Action,
+        pin: None,
+    })
+}
+
+/// The gate's ask for the setup steps a new workspace plays, or one that is resumed: the one judge of
+/// them, for a call of an agent of this machine and for a launch from another (`launches`), whose
+/// `project` may not be written yet. `Err` when the gate refuses one.
+///
+/// Making a workspace ready plays setup steps without the gate: each is judged as setting it is, run
+/// in the folders it would start in, with the services its task starts first, and the strongest class
+/// wins. The copy and link steps only list their reasons: the user, or an agent through the gate,
+/// wrote them, and playing them is what the user configured.
+pub(crate) fn steps_judged(
+    daemon: &Daemon,
+    grant: &Grant,
+    project: Option<&Project>,
+    steps: &[crate::actions::Played],
+) -> Result<gate::Ask, String> {
+    let mut base = Vec::new();
+    let mut judge = Vec::new();
+    let set = crate::actions::asked("setup");
+    for played in steps {
+        let (step, frozen) = (&played.step, &played.args);
+        let said = format!(
+            "step {} {}, {}",
+            played.number,
+            crate::actions::SETUP_REASON,
+            crate::actions::played_said(step, frozen)
+        );
+        // A step played again runs with the arguments its values froze: judged with them.
+        let mut write = json!({"action": "add", "step": step});
+        if !frozen.is_empty() {
+            write["frozen"] = json!(frozen);
+        }
+        let verdict = classified_in(daemon, grant, project, "setup", &write);
+        let task = played.task.as_ref();
+        let verdict = match task.and_then(|task| project?.tasks.get(task)) {
+            Some(task) => {
+                let first = crate::services::needed_first(daemon, &task.needs);
+                with_services(daemon, grant, project, "run", &Value::Null, &first, verdict)
+            }
+            None => verdict,
+        };
+        match verdict {
+            gate::Verdict::Allow => {}
+            gate::Verdict::Deny(why) => return Err(format!("{why} ({said}, which it plays)")),
+            gate::Verdict::Ask(ask) => {
+                let reasons = ask
+                    .reasons
+                    .into_iter()
+                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
+                    .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
+                match (ask.class, step.kind()) {
+                    (
+                        gate::Class::Base,
+                        flottille_core::project::StepKind::Run(_)
+                        | flottille_core::project::StepKind::Task(_),
+                    ) => {
+                        base.extend(reasons);
+                    }
+                    _ => judge.extend(reasons),
+                }
+            }
+        }
+    }
+    let class = match base.is_empty() {
+        true => gate::Class::Judge,
+        false => gate::Class::Base,
+    };
+    let count = base.len();
+    base.extend(judge);
+    Ok(gate::Ask {
         base: count,
         reasons: base,
         class,
@@ -4967,6 +4999,7 @@ fn decided(
 fn with_services(
     daemon: &Daemon,
     grant: &Grant,
+    project: Option<&Project>,
     tool: &str,
     args: &Value,
     first: &[String],
@@ -4980,7 +5013,6 @@ fn with_services(
     let Ok(services) = crate::services::load(daemon) else {
         return verdict;
     };
-    let project = projects::load_project(daemon, &grant.place.project).ok();
     let mut found: Vec<(String, gate::Verdict)> = Vec::new();
     let mut judged = |name: &str, lines: &[&str], with_line: bool, flag: bool| {
         let Some(service) = services.get(name) else {
@@ -5001,7 +5033,7 @@ fn with_services(
             let verdict = decided(
                 daemon,
                 grant,
-                project.as_ref(),
+                project,
                 "services",
                 &start,
                 (&words, &folder, Some((name, &task))),
@@ -5026,7 +5058,7 @@ fn with_services(
             let verdict = decided(
                 daemon,
                 grant,
-                project.as_ref(),
+                project,
                 "run",
                 &run,
                 (&words, &folder, None),
