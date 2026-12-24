@@ -252,7 +252,7 @@ private fun Form(
     val drafts = remember { Drafts(context) }
     val uncut = LocalUncut.current
     Writing(form.message)
-    Holding(Until.Written, form.workspaceName.isNotEmpty() || form.branch.isNotEmpty())
+    Holding(Until.Written) { form.workspaceName.isNotEmpty() || form.branch.isNotEmpty() }
     val draft = Drafts.start(project)
     val known = view.machines.firstOrNull { it.name == project.machine }
     val online = known?.state == MachineState.Online

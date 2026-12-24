@@ -27,6 +27,7 @@ import org.flottille.app.FakeUpdate.Companion.KEY
 import org.flottille.app.FakeUpdate.Companion.identity
 import org.flottille.app.FakeUpdate.Companion.listing
 import org.flottille.app.FakeUpdate.Companion.release
+import org.flottille.core.Picture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -191,6 +192,11 @@ class UpdateTest {
         // It waits for its first byte.
         model.update()
         assertTrue(model.state is UpdateState.Downloading)
+        // The second tap of a double one on Update falls on Stop, which has just come there.
+        fake.now += STOPPABLE_MS - 1
+        model.stop()
+        assertTrue("a second tap on Update", model.state is UpdateState.Downloading)
+        fake.now += 1
         model.stop()
         scope.testScheduler.runCurrent()
         assertEquals("0.7.5-beta.2", model.offered())
@@ -525,6 +531,127 @@ class UpdateTest {
         assertEquals(emptyList<String>(), fake.files)
         sent.close()
         assertEquals(UpdateState.Skipped(version("0.7.5-beta.2")) to 0, model.state to fake.installed.size)
+    }
+
+    @Test
+    fun not_now_gives_the_version_back_and_keeps_its_file() {
+        val model = fake.model().apply { inFront() }
+        val sent = model.uncut.hold(Until.Placed)
+        model.update()
+        assertEquals(UpdateState.Waiting(model.state.release!!, Until.Placed), model.state)
+        model.later()
+        assertEquals(UpdateState.Offered(model.state.release!!, downloaded = true), model.state)
+        sent.close()
+        assertEquals("it no longer waits", 0, fake.installed.size)
+        // Not skipped, and what was downloaded is not again; a look that finds the same one changes nothing.
+        fake.now += LOOK_EVERY_MS
+        model.inFront()
+        assertEquals(UpdateState.Offered(model.state.release!!, downloaded = true), model.state)
+        val asked = fake.asked.size
+        model.update()
+        assertEquals(asked to 1, fake.asked.size to fake.installed.size)
+        assertEquals(1, fake.prepared.size)
+
+        // While Android's own page waits for what goes, the session it asked about is given up.
+        model.asks(fake.session) {}
+        val again = model.uncut.hold(Until.Sent)
+        model.proceed()
+        model.later()
+        again.close()
+        assertEquals(UpdateState.Offered(model.state.release!!), model.state)
+        assertEquals(listOf(fake.session), fake.abandoned)
+    }
+
+    @Test
+    fun a_newer_version_takes_the_place_of_one_downloaded() {
+        val model = fake.model().apply { inFront() }
+        val sent = model.uncut.hold(Until.Sent)
+        model.update()
+        model.later()
+        sent.close()
+        fake.now += LOOK_EVERY_MS
+        fake.listing = listing(release("0.7.5-beta.3"))
+        model.inFront()
+        assertEquals("0.7.5-beta.3", model.offered())
+        assertEquals(listOf(fake.session), fake.abandoned)
+        assertEquals(emptyList<String>(), fake.files)
+    }
+
+    @Test
+    fun an_update_that_waited_long_asks_again() {
+        val model = fake.model().apply { inFront() }
+        val written = model.uncut.hold(Until.Written)
+        model.update()
+        fake.now += THUMB_MS + 1
+        written.close()
+        assertEquals(UpdateState.Offered(model.state.release!!, downloaded = true), model.state)
+        assertEquals("the app does not close under the thumb", 0, fake.installed.size)
+        model.update()
+        assertEquals(1, fake.installed.size)
+
+        // Under the minute, it goes on by itself.
+        model.outcome(fake.session, Outcome.Cancelled)
+        val short = model.uncut.hold(Until.Written)
+        model.update()
+        fake.now += THUMB_MS
+        short.close()
+        assertEquals(2, fake.installed.size)
+    }
+
+    @Test
+    fun a_screen_made_again_does_not_end_the_wait() {
+        val clock = TestCoroutineScheduler()
+        val uncut = Uncut { clock.currentTime }
+        val waits = mutableListOf<Until>()
+        var closed = false
+        val first = uncut.hold(Until.Written)
+        CoroutineScope(UnconfinedTestDispatcher(clock)).launch {
+            uncut.close { waits += it }
+            closed = true
+        }
+        // A rotation: let go, then held again by the new screen.
+        first.close()
+        clock.advanceTimeBy(400)
+        val again = uncut.hold(Until.Written)
+        clock.advanceTimeBy(5_000)
+        assertFalse(closed)
+        again.close()
+        clock.advanceTimeBy(999)
+        clock.runCurrent()
+        assertFalse(closed)
+        clock.advanceTimeBy(2)
+        assertTrue(closed)
+        assertEquals(setOf(Until.Written), waits.toSet())
+
+        // The same when the download ends in the middle of it: nothing is held, but it just was.
+        uncut.reopen()
+        uncut.hold(Until.Written).close()
+        closed = false
+        CoroutineScope(UnconfinedTestDispatcher(clock)).launch {
+            uncut.close { waits += it }
+            closed = true
+        }
+        assertFalse(closed)
+    }
+
+    @Test
+    fun shared_pictures_are_held_by_their_model() {
+        val uncut = Uncut(settleMs = 0)
+        val incoming = Incoming()
+        val picture = Picture("image/png", ByteArray(1))
+        fun closes(): Boolean {
+            var closed = false
+            CoroutineScope(Dispatchers.Unconfined).launch {
+                uncut.close {}
+                closed = true
+            }.cancel()
+            uncut.reopen()
+            return closed
+        }
+        incoming.take(Pictured(listOf(picture)), uncut)
+        assertFalse(closes())
+        incoming.take(Pictured(emptyList()), uncut)
+        assertTrue(closes())
     }
 
     @Test

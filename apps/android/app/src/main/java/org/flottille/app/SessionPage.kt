@@ -344,6 +344,8 @@ fun SessionPage(
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
     val quotes = remember(key) { mutableStateListOf<Quoting>() }
     var quoted by remember(key) { mutableStateOf(0L) }
+    // The words of the composer are kept (`Drafts`); the pictures, the files and the quotes are not.
+    Holding(Until.Written) { attached.isNotEmpty() || quotes.any { !it.removed } }
     val composing = page != null && !readOnly && !page.child && !page.ended
     LaunchedEffect(key) { if (carried.isNotEmpty()) onCarried() }
 
@@ -1702,10 +1704,8 @@ private fun Composer(
         if (!sending) drafts[draft] = words
     }
     val kept = quotes.filter { !it.removed }
-    // The words are kept (`Drafts`); the pictures, the files and the quotes are not.
     val uncut = LocalUncut.current
     Writing(text)
-    Holding(Until.Written, attached.isNotEmpty() || kept.isNotEmpty())
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
     fun attach(picked: Pictured) {

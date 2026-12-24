@@ -2,6 +2,9 @@ package org.flottille.app
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -35,7 +38,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.flottille.core.Ask
 import org.flottille.core.AskOption
 import org.flottille.core.AskQuestion
@@ -47,6 +52,7 @@ import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.SessionRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +71,9 @@ class UpdatePageTest {
     private val model = fake.model()
     private val old = "server runs Flottille 0.6.1 (protocol 1), this machine 0.7.5 (protocol 2): update one of them (flottille update)"
 
+    /** The session a notification that was tapped opens. */
+    private var tapped by mutableStateOf<SessionKey?>(null)
+
     private fun start(state: MachineState = MachineState.Online, why: String = "", updates: UpdateModel? = model, browser: UriHandler? = null): FakePhone {
         val phone = FakePhone(
             PhoneView(
@@ -77,7 +86,7 @@ class UpdatePageTest {
         phone.pages["a1"] = Conversation("laptop", "a1", "Fix the login", "auto", false, false, false, false, emptyList(), emptyList())
         rule.setContent {
             CompositionLocalProvider(LocalUriHandler provides (browser ?: LocalUriHandler.current)) {
-                FlottilleApp(phone = phone, zone = ZoneOffset.UTC, updates = updates)
+                FlottilleApp(phone = phone, zone = ZoneOffset.UTC, updates = updates, open = tapped, onOpened = { tapped = null })
             }
         }
         rule.runOnIdle { updates?.inFront() }
@@ -241,6 +250,7 @@ class UpdatePageTest {
         open()
         rule.onNodeWithTag("update-action").performClick()
         rule.waitUntil(10_000) { slow.progress >= 0.4f }
+        fake.now += STOPPABLE_MS
         title("Downloading 0.7.5-beta.2")
         button("Stop")
         there("update-skip", false)
@@ -282,6 +292,88 @@ class UpdatePageTest {
         button("Check")
         rule.onNodeWithTag("update-github").performClick()
         assertEquals(listOf(Published.page(AppVersion(0, 7, 5, "beta", 3))), opened)
+    }
+
+    @Test
+    fun the_newest_version_is_said_only_when_the_app_knows_it() {
+        // Unasked, a look that failed is not said; nor is anything of the newest version.
+        fake.listing = null
+        start()
+        open()
+        title("0.7.5-beta.1")
+        said("Not checked yet")
+        button("Check")
+        // One that is out, but not for phones.
+        fake.listing = FakeUpdate.listing(FakeUpdate.release("0.7.5-beta.2", apk = false))
+        fake.now += RETRY_MS
+        rule.runOnIdle { model.inFront() }
+        said("Checked just now")
+        fake.listing = "[]"
+        rule.onNodeWithTag("update-action").performClick()
+        said("The newest version")
+        // Later, GitHub out of reach: it may no longer be.
+        fake.listing = null
+        fake.now += LOOK_EVERY_MS
+        rule.runOnIdle { model.inFront() }
+        said("Checked 6 h ago")
+        // Its limit passes: nothing more is known.
+        fake.limited = fake.now + RETRY_MS
+        rule.onNodeWithTag("update-action").performClick()
+        fake.now += RETRY_MS
+        fake.limited = null
+        rule.runOnIdle { model.inFront() }
+        said("Checked 6 h ago")
+    }
+
+    @Test
+    fun an_update_that_waits_can_be_put_off_on_its_page() {
+        start()
+        open()
+        there("update-later", false)
+        val shared = model.uncut.hold(Until.Placed)
+        rule.onNodeWithTag("update-action").performClick()
+        said("Installs once your picture is placed")
+        there("update-skip", false)
+        rule.onNodeWithTag("update-later").performClick()
+        title("0.7.5-beta.2 is out")
+        said("Downloaded")
+        button("Update")
+        there("update-later", false)
+        shared.close()
+        rule.runOnIdle { assertEquals(0, fake.installed.size) }
+    }
+
+    @Test
+    fun a_tapped_notification_opens_its_session_over_settings_and_the_update() {
+        start()
+        // Twice: the same session's next one opens it again.
+        repeat(2) {
+            open()
+            rule.runOnIdle { tapped = SessionKey("laptop", "a1") }
+            there("page", true)
+            there("update-page", false)
+            there("settings", false)
+            rule.onNodeWithTag("page-back").performClick()
+            there("page", false)
+        }
+    }
+
+    @Test
+    fun what_ends_while_nothing_is_drawn_lets_go() {
+        val uncut = Uncut(settleMs = 0)
+        var held by mutableStateOf(true)
+        rule.setContent { CompositionLocalProvider(LocalUncut provides uncut) { Holding(Until.File) { held } } }
+        rule.waitForIdle()
+        var closed = false
+        CoroutineScope(Dispatchers.Unconfined).launch {
+            uncut.close {}
+            closed = true
+        }
+        assertFalse(closed)
+        // No frame, as in the background.
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { held = false }
+        rule.waitUntil(5_000) { closed }
     }
 
     @Test

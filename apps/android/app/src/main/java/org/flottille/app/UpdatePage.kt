@@ -82,7 +82,7 @@ private enum class Act(val label: String, val kind: ButtonKind) {
 /**
  * What a state says: its [title], a few [words] under it, and a [note] only when there is something to
  * explain. [failed] words are the failure's colour; [skips], the version can be skipped; [byHand],
- * GitHub's page is all that is left.
+ * GitHub's page is all that is left; it [waits], and can be given back.
  */
 private data class Said(
     val title: String,
@@ -92,6 +92,7 @@ private data class Said(
     val failed: Boolean = false,
     val skips: Boolean = false,
     val byHand: Boolean = false,
+    val waits: Boolean = false,
 )
 
 private fun said(model: UpdateModel): Said {
@@ -99,7 +100,10 @@ private fun said(model: UpdateModel): Said {
     val state = model.state
     fun out(state: UpdateState) = "${whole(state.release!!.version)} is out"
     return when (state) {
-        UpdateState.Quiet, UpdateState.UpToDate, UpdateState.Updated ->
+        // Nothing is said of the newest version when the app does not know it.
+        UpdateState.Quiet ->
+            Said(here, if (model.looked == 0L) "Not checked yet" else if (model.lookedAgo == "now") "Checked just now" else "Checked ${model.lookedAgo} ago", Act.Check)
+        UpdateState.UpToDate, UpdateState.Updated ->
             Said(here, if (model.installed.channel == "beta" && !model.betas) "No release is newer than this beta yet" else "The newest version", Act.Check)
         is UpdateState.Skipped -> Said(here, "${whole(state.version)} skipped", Act.Check)
         UpdateState.Looking -> Said(here, "Looking…", Act.Check)
@@ -108,14 +112,14 @@ private fun said(model: UpdateModel): Said {
         is UpdateState.Limited ->
             Said(here, "Look again after ${timeOfDay(state.until, ZoneId.systemDefault())}", null, "GitHub was asked too much from this network.")
         is UpdateState.NoApk -> Said(here, "${whole(state.version)} is out, not yet for phones", Act.Check, byHand = true)
-        is UpdateState.Offered -> Said(out(state), "${megabytes(state.release)} MB", Act.Update, skips = true)
+        is UpdateState.Offered -> Said(out(state), if (state.downloaded) "Downloaded" else "${megabytes(state.release)} MB", Act.Update, skips = true)
         is UpdateState.Permission ->
             Said(out(state), "Android asks once", Act.Allow, "Allow Flottille to install apps: that is how it installs its own update.", skips = true)
         is UpdateState.Downloading -> {
             val all = megabytes(state.release)
             Said("Downloading ${whole(state.release.version)}", "${(model.progress * all).roundToInt()} of $all MB", Act.Stop)
         }
-        is UpdateState.Waiting -> Said("${whole(state.release.version)} is ready", "Installs once ${words(state.until)}", null)
+        is UpdateState.Waiting -> Said("${whole(state.release.version)} is ready", "Installs once ${words(state.until)}", null, waits = true)
         is UpdateState.Installing -> {
             val title = "Installing ${whole(state.release.version)}"
             if (state.asks) Said(title, "Android asks you to confirm", Act.Continue) else Said(title, "Flottille closes for a moment", null)
@@ -137,6 +141,7 @@ private fun words(until: Until): String = when (until) {
     Until.Answered -> "your answer is sent"
     Until.File -> "your file is sent"
     Until.Written -> "you have finished writing"
+    Until.Placed -> "your picture is placed"
 }
 
 /** A version that no line cuts: a word joiner, which nobody sees, after its hyphen. */
@@ -234,8 +239,8 @@ fun UpdateLine(model: UpdateModel, onOpen: () -> Unit, modifier: Modifier = Modi
 
 /**
  * The update's own page: the version, its size, what is new in it, the [machines] that are behind; and
- * at the bottom the one button of where it is, with Skip this version under it, or GitHub's page where
- * nothing else is left.
+ * at the bottom the one button of where it is, with Skip this version under it, Not now while it waits,
+ * or GitHub's page where nothing else is left.
  */
 @Composable
 fun UpdatePage(model: UpdateModel, machines: List<Machine>, onBack: () -> Unit) {
@@ -285,6 +290,9 @@ fun UpdatePage(model: UpdateModel, machines: List<Machine>, onBack: () -> Unit) 
                 }
                 Unfolding(Unit.takeIf { said.skips }) {
                     FButton("Skip this version", model::skip, Modifier.padding(top = Space.Xs).then(Wide).testTag("update-skip"), ButtonKind.Ghost)
+                }
+                Unfolding(Unit.takeIf { said.waits }) {
+                    FButton("Not now", model::later, Wide.testTag("update-later"), ButtonKind.Ghost)
                 }
                 Unfolding(Unit.takeIf { said.byHand }) {
                     FButton(

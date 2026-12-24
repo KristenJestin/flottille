@@ -1997,8 +1997,10 @@ library, and nothing of the core.
   words, over a line that fills while it downloads and breathes while it waits. The page holds the
   version, its size, what is new by area, as the window says it, and what goes together; at its bottom, the
   **one** button of the state (**Update**, **Allow**, **Stop**, **Continue**, **Try again**, **Check**, or none), and
-  **Skip this version** under it, which hides that version until the one after, or until Check. **Stop** ends
-  the download and offers the version again. **Open on GitHub** shows only where nothing else is left: a
+  **Skip this version** under it, which hides that version until the one after, or until Check. "The newest
+  version" is said only when a look has just taught it: otherwise the page says when it last looked. **Stop** ends
+  the download and offers the version again (not in its first 600 ms: it comes under the finger that tapped
+  Update). **Open on GitHub** shows only where nothing else is left: a
   refused file, an address not known as GitHub's, a version no longer there, one with no APK yet.
   GitHub's limit (sixty looks an hour for a network) is said with when to look again: Check goes until then.
   `UpdateState` is the one value that says where the update is; how it is drawn, and in which words, is
@@ -2022,10 +2024,13 @@ library, and nothing of the core.
   app's own task, or as the app comes back; **Continue** opens it again.
 - **What an update never cuts** (`Uncut.kt`), since Android ends the app to install: a message that goes with its
   files, a session that starts, an answer (a notification's too), what is written and not kept (pictures,
-  quotes, a note, the fields of a workspace or a bot, pictures shared), and words being typed or
+  quotes, a note, the fields of a workspace or a bot), pictures shared and not placed yet, the camera or a
+  picker while it is open, and words being typed or
   dictated, until five seconds after the last one. The page says what it waits for, and it goes on by
-  itself. What the user sends while Android installs waits for its end, half a minute at most: ended
-  first, its words are a draft in the next version.
+  itself a second after the last of them (a screen that is made again lets go and holds again). **Not now** ends
+  the wait and offers the version again, its file kept; so does a wait that ends more than a minute after the
+  tap, for the app not to close under the thumb. What the user sends while Android installs waits for its
+  end, half a minute at most: ended first, its words are a draft in the next version, a notification's reply too.
 - **After**: the version is noted on the disk before Android is told to install. The new one, told by Android
   that it replaced the app, reads the note once and says **Flottille is up to date** in a notification,
   with its version; a tap opens the app, which never opens by itself. The connection to the hub is kept

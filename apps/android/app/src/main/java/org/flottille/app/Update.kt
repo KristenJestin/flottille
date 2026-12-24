@@ -15,6 +15,7 @@ import android.content.pm.Signature
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.ByteArrayInputStream
@@ -34,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -144,6 +146,12 @@ fun whatsNew(body: String): String =
 
 /** At most one look in this time, unless the user asks. */
 const val LOOK_EVERY_MS = 6 * 60 * 60 * 1000L
+
+/** An update that waited goes on by itself this long after its tap, at most: later, it asks again. */
+const val THUMB_MS = 60 * 1000L
+
+/** A download is stopped from then on. */
+const val STOPPABLE_MS = 600L
 
 /** After a look that failed, the next one: the network may be back. */
 const val RETRY_MS = 15 * 60 * 1000L
@@ -486,7 +494,13 @@ class UpdateMemory(context: Context) {
         get() = prefs.getBoolean(ARRIVED, false)
         set(value) = prefs.edit().putBoolean(ARRIVED, value).apply()
 
+    /** When the releases were last read; 0 before the first time. */
+    var looked: Long
+        get() = prefs.getLong(LOOKED, 0)
+        set(value) = prefs.edit().putLong(LOOKED, value).apply()
+
     private companion object {
+        const val LOOKED = "looked"
         const val ARRIVED = "arrived"
         const val REPLACING = "replacing"
         const val BETAS = "betas"
@@ -533,7 +547,7 @@ sealed interface UpdateState {
     /** Update was tapped, and goes on by itself. */
     val underWay: Boolean get() = this is Downloading || this is Waiting || this is Installing
 
-    /** Nothing to say. */
+    /** The app does not know whether there is a newer version than its own. */
     data object Quiet : UpdateState
 
     /** The user asked: the app looks. */
@@ -557,7 +571,8 @@ sealed interface UpdateState {
     /** The user asked: [version] is out, with no APK yet. */
     data class NoApk(val version: AppVersion) : UpdateState
 
-    data class Offered(override val release: Release) : UpdateState
+    /** It can be taken; [downloaded], its file is on the phone already, checked. */
+    data class Offered(override val release: Release, val downloaded: Boolean = false) : UpdateState
 
     /** Android must allow the app to install apps: said before its page opens. */
     data class Permission(override val release: Release) : UpdateState
@@ -611,6 +626,17 @@ class UpdateModel(
 
     /** GitHub's page of the release the card is about, else of them all. */
     val page: String get() = (state.release?.version ?: (state as? UpdateState.NoApk)?.version)?.let(Published::page) ?: Published.PAGES
+
+    /** When the app last read the releases (milliseconds since the epoch); 0 before the first time. */
+    var looked by mutableLongStateOf(memory.looked)
+        private set
+
+    /** How long ago that was, as the rows of the app say it. */
+    val lookedAgo: String get() = ago(looked, now())
+
+    /** When Update was tapped last, and when its download began. */
+    private var tapped = 0L
+    private var began = 0L
 
     private var started = false
     private var job: Job? = null
@@ -679,11 +705,20 @@ class UpdateModel(
     /** Offers what was found, unless the user skipped it or its file was refused. */
     private fun offer(found: Release?) {
         val newer = found?.takeIf { it.version > installed }
+        (state as? UpdateState.Offered)?.takeIf { it.downloaded }?.let {
+            if (it.release.version == newer?.version) return
+            giveUp()
+        }
         state = when {
             newer == null -> if (state == UpdateState.Updated) UpdateState.Updated else UpdateState.Quiet
             newer.version == memory.hidden -> UpdateState.Skipped(newer.version)
             else -> UpdateState.Offered(newer)
         }
+    }
+
+    /** A look that taught nothing: what was known before is known no more. */
+    private fun unsure() {
+        if (state == UpdateState.Updated || state == UpdateState.UpToDate) state = UpdateState.Quiet
     }
 
     /** GitHub's limit has passed: the user can look again. */
@@ -715,17 +750,24 @@ class UpdateModel(
                     delay(told.until - now())
                     over(told)
                 }
+            } else {
+                unsure()
             }
             return
         } catch (failed: Exception) {
             // Unasked, it is not said: what was offered before still is.
-            if (asked) state = UpdateState.Unreachable
+            if (asked) state = UpdateState.Unreachable else unsure()
             return
         }
         memory.next = now() + LOOK_EVERY_MS
+        looked = now()
+        memory.looked = looked
         memory.found = found?.takeIf { it.apk != null }
         when {
-            !asked -> offer(memory.found)
+            !asked -> {
+                if (found != null) unsure()
+                offer(memory.found)
+            }
             found == null -> state = UpdateState.UpToDate
             found.apk == null -> state = UpdateState.NoApk(found.version)
             else -> state = UpdateState.Offered(found)
@@ -742,7 +784,14 @@ class UpdateModel(
             return
         }
         job?.cancel()
+        tapped = now()
+        // Downloaded, checked and written into a session before: it is not again.
+        session?.let { id ->
+            job = scope.launch { install(release, id) }
+            return
+        }
         progress = 0f
+        began = tapped
         state = UpdateState.Downloading(release)
         val file = File(folder, "${++attempt}-${Published.apk(release.version)}")
         this.file = file
@@ -777,26 +826,52 @@ class UpdateModel(
                 refuse(release, why)
                 return@launch
             }
-            try {
-                // Its number is known before it is committed: whatever Android answers, however soon, is
-                // matched to it, and what it says of an older session stops nothing.
-                val id = withContext(io) { installer.prepare(file).also { if (!isActive) installer.abandon(it) } }
-                session = id
-                uncut.close { until -> state = UpdateState.Waiting(release, until) }
-                state = UpdateState.Installing(release)
-                withContext(io) {
-                    memory.replacing = release.version
-                    installer.commit(id)
-                }
+            // Its number is known before it is committed: whatever Android answers, however soon, is
+            // matched to it, and what it says of an older session stops nothing.
+            val id = try {
+                withContext(io) { installer.prepare(file).also { if (!isActive) installer.abandon(it) } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failed: Exception) {
-                // Given up meanwhile: nothing to say.
-                ensureActive()
-                giveUp()
-                state = UpdateState.Failed(release, Why.NotInstalled)
+                notInstalled(release)
+                return@launch
             }
+            session = id
+            install(release, id)
         }
+    }
+
+    /** The session [id] holds [release]: Android is told to install it, once nothing goes that it would cut. */
+    private suspend fun install(release: Release, id: Int) {
+        var waited = false
+        uncut.close { until ->
+            waited = true
+            state = UpdateState.Waiting(release, until)
+        }
+        if (waited && now() - tapped > THUMB_MS) {
+            // The tap is long gone: the app does not close under the user's thumb, it asks again.
+            uncut.reopen()
+            state = UpdateState.Offered(release, downloaded = true)
+            return
+        }
+        state = UpdateState.Installing(release)
+        try {
+            withContext(io) {
+                memory.replacing = release.version
+                installer.commit(id)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: Exception) {
+            notInstalled(release)
+        }
+    }
+
+    private suspend fun notInstalled(release: Release) {
+        // Given up meanwhile: nothing to say.
+        currentCoroutineContext().ensureActive()
+        giveUp()
+        state = UpdateState.Failed(release, Why.NotInstalled)
     }
 
     /** [release] is not Flottille's, or not there: said now, and not offered again unless it is asked. */
@@ -852,12 +927,26 @@ class UpdateModel(
         }
     }
 
-    /** Stop: the download ends, and the version is offered again. */
+    /**
+     * Stop: the download ends, and the version is offered again. Not in its first moment: Stop comes under
+     * the finger that tapped Update, whose second tap is no answer to it.
+     */
     fun stop() {
         val release = (state as? UpdateState.Downloading)?.release ?: return
+        if (now() - began in 0 until STOPPABLE_MS) return
         job?.cancel()
         giveUp()
         state = UpdateState.Offered(release)
+    }
+
+    /** Not now: it waits no more, and is offered again, its file kept for when it is taken. */
+    fun later() {
+        val release = (state as? UpdateState.Waiting)?.release ?: return
+        job?.cancel()
+        // A session that Android has already asked about is spent.
+        val spent = opens != null
+        if (spent) giveUp()
+        state = UpdateState.Offered(release, downloaded = !spent)
     }
 
     /** Skip this version: not offered until the next one, and what was under way is given up. */

@@ -40,6 +40,8 @@ class Drafts(context: Context, private val now: () -> Long = System::currentTime
 
         fun start(project: ListedProject) = "start\n${project.machine}\n${project.name}"
 
-        fun answer(ask: Ask, question: Int) = "answer\n${ask.machine}\n${ask.agent}\n${ask.asked}\n$question"
+        fun answer(ask: Ask, question: Int) = answer(ask.machine, ask.agent, ask.asked, question)
+
+        fun answer(machine: String, agent: String, asked: Long, question: Int) = "answer\n$machine\n$agent\n$asked\n$question"
     }
 }

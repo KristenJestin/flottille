@@ -101,6 +101,7 @@ fun FlottilleApp(
     sharedNote: String? = null,
     onSharedPlaced: () -> Unit = {},
     open: SessionKey? = null,
+    onOpened: () -> Unit = {},
     tunnels: TunnelHost = TunnelHost.None,
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
@@ -127,7 +128,15 @@ fun FlottilleApp(
         if (page != null) shownPage = page
         // What each page last drew while it was shown: a page leaving is drawn from it, still.
         val stillViews = remember { mutableMapOf<SessionKey, org.flottille.core.PhoneView>() }
-        LaunchedEffect(open) { if (open != null) page = open }
+        // A notification's session comes over whatever was open.
+        LaunchedEffect(open) {
+            if (open != null) {
+                page = open
+                settings = false
+                updating = false
+                onOpened()
+            }
+        }
         // The app opens on the default bot's page (`docs/bots.md`), once its machine listed it,
         // unless the user went somewhere first; with no default bot it stays on Needs you.
         var settled by rememberSaveable { mutableStateOf(open != null) }
@@ -142,7 +151,6 @@ fun FlottilleApp(
         }
         // Pictures shared to the app wait for the user to say where they go: never sent unasked.
         var carried by remember(shared) { mutableStateOf(shared) }
-        Holding(Until.File, carried.isNotEmpty())
         val scope = rememberCoroutineScope()
 
         // Connected while the app is on screen; the screens draw what the core says.

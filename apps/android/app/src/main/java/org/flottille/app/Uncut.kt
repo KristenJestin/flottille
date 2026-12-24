@@ -1,9 +1,12 @@
 package org.flottille.app
 
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,11 +22,14 @@ enum class Until {
     /** An answer goes. */
     Answered,
 
-    /** A file or a picture goes, or waits for the session it goes to. */
+    /** A message goes with its files. */
     File,
 
-    /** Something is written that would be cut, or lost. */
+    /** Something is written, or a picture taken, that would be cut, or lost. */
     Written,
+
+    /** What another app shared waits for the session it goes to. */
+    Placed,
 }
 
 /**
@@ -31,12 +37,15 @@ enum class Until {
  * update"): what goes to a machine, and what is written and not kept. The update waits until nothing
  * is held, then closes the way: what would go meanwhile waits for the update that failed, or goes from
  * the next version, its words kept.
+ *
+ * It is closed only [settleMs] after the last thing was let go: a screen made again (a rotation, another
+ * theme, a split screen) lets go of what it holds, and holds it again at once.
  */
-class Uncut {
+class Uncut(private val settleMs: Long = 1_000, private val clock: () -> Long = SystemClock::elapsedRealtime) {
     /** One thing held, and what ends it. */
     private class Held(val until: Until)
 
-    private data class Now(val held: List<Held> = emptyList(), val closed: Boolean = false)
+    private data class Now(val held: List<Held> = emptyList(), val closed: Boolean = false, val freed: Long? = null)
 
     private val now = MutableStateFlow(Now())
 
@@ -61,14 +70,37 @@ class Uncut {
         }
     }
 
-    private fun release(held: Held) = now.update { said -> said.copy(held = said.held.filter { it !== held }) }
+    private fun release(held: Held) = now.update { said -> said.copy(held = said.held.filter { it !== held }, freed = clock()) }
+
+    private var picking: AutoCloseable? = null
+
+    /**
+     * The camera, the gallery or the files opened: held until [picked]. It is the process's, not the
+     * activity's, which Android may end and make again behind the camera.
+     */
+    fun picks() {
+        val last = picking
+        picking = hold(Until.Written)
+        last?.close()
+    }
+
+    /** What was picked is in, or was given up. */
+    fun picked() {
+        picking?.close()
+        picking = null
+    }
 
     /** Closes the way once nothing is held; [waits] is told what it waits for, each time it changes. */
     suspend fun close(waits: (until: Until) -> Unit) {
-        now.first { seen ->
-            // The last that began: a message sent, not the pictures it holds.
-            seen.held.lastOrNull()?.let { waits(it.until) }
-            seen.held.isEmpty() && now.compareAndSet(seen, seen.copy(closed = true))
+        while (true) {
+            val free = now.first { seen ->
+                // The last that began: a message sent, not the pictures it holds.
+                seen.held.lastOrNull()?.let { waits(it.until) }
+                seen.held.isEmpty()
+            }
+            if (free.freed != null) delay((free.freed + settleMs - clock()).coerceIn(0, settleMs))
+            // Held again, or held and let go, since: not yet.
+            if (now.compareAndSet(free, free.copy(closed = true))) return
         }
     }
 
@@ -86,13 +118,25 @@ val LocalUncut = staticCompositionLocalOf { Uncut() }
 /** How long after the last word written or dictated the user is taken to be done. */
 const val WRITING_MS = 5_000L
 
-/** While [held], the update waits: what is here is on the phone nowhere else. */
+/**
+ * While [held], the update waits: what is here is on the phone nowhere else. It reads the state itself,
+ * not what is drawn of it: nothing is drawn while the app is in the background, where what was sent
+ * lets go all the same.
+ */
 @Composable
-fun Holding(until: Until, held: Boolean) {
+fun Holding(until: Until, held: () -> Boolean) {
     val uncut = LocalUncut.current
-    DisposableEffect(uncut, held) {
-        val hold = if (held) uncut.hold(until) else null
-        onDispose { hold?.close() }
+    val holds by rememberUpdatedState(held)
+    LaunchedEffect(uncut, until) {
+        var hold: AutoCloseable? = null
+        try {
+            snapshotFlow { holds() }.collect { on ->
+                hold?.close()
+                hold = if (on) uncut.hold(until) else null
+            }
+        } finally {
+            hold?.close()
+        }
     }
 }
 

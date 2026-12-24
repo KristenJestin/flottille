@@ -108,6 +108,8 @@ class FakeUpdate(private val context: Context) {
         folder,
         scope,
         io,
+        // What is let go is so at once: `a_screen_made_again_does_not_end_the_wait` is what waits.
+        Uncut(settleMs = 0),
     ) { now }
 
     companion object {

@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -389,7 +390,8 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
         }
     }
 
-    Holding(Until.Written, visible && read?.let { name != it.name || role != it.role } == true)
+    val open by rememberUpdatedState(visible)
+    Holding(Until.Written) { open && read?.let { name != it.name || role != it.role } == true }
     Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = onClose) {
         Crossfade(read, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { settings ->
             if (settings == null) {

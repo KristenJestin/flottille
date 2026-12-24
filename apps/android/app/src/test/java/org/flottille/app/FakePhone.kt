@@ -257,7 +257,13 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         askAnswers += AskAnswered(machine, agent, asked, replies)
     }
 
-    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) = refuse("reply")
+    /** The answers to a bot from its notification, in order. */
+    val replied = mutableListOf<String>()
+
+    override suspend fun reply(machine: String, bot: String, text: String, delivery: String) {
+        refuse("reply")
+        replied += text
+    }
 
     override suspend fun readNotice(machine: String, notification: Long) = refuse("readNotice")
 

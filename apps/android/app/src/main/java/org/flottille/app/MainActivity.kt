@@ -80,6 +80,20 @@ class FlottilleApplication : Application() {
 /** The pictures shared to the app, waiting for the session they go to. */
 class Incoming : ViewModel() {
     var shared by mutableStateOf(Pictured(emptyList()))
+        private set
+    private var hold: AutoCloseable? = null
+
+    /** [shared] waits for its session, and an update of the app waits for it: [uncut]. */
+    fun take(shared: Pictured, uncut: Uncut?) {
+        val last = hold
+        hold = if (shared.pictures.isEmpty()) null else uncut?.hold(Until.Placed)
+        last?.close()
+        this.shared = shared
+    }
+
+    override fun onCleared() {
+        hold?.close()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -123,8 +137,10 @@ class MainActivity : ComponentActivity() {
                 pictures = pictures,
                 shared = incoming.shared.pictures,
                 sharedNote = incoming.shared.refused,
-                onSharedPlaced = { incoming.shared = Pictured(emptyList()) },
+                onSharedPlaced = { incoming.take(Pictured(emptyList()), uncut) },
                 open = open,
+                // Taken: the same session's next notification opens it again.
+                onOpened = { open = null },
                 tunnels = tunnels,
                 background = background,
                 sounds = sounds,
@@ -150,6 +166,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        // Left for good with the camera open: its picture comes to nobody.
+        if (isFinishing) uncut?.picked()
+        super.onDestroy()
+    }
+
+    private val uncut: Uncut? get() = (application as FlottilleApplication).updates?.uncut
+
     private fun keepReachable() {
         HubService.start(this)
         if (!askedNotifying && Build.VERSION.SDK_INT >= 33 &&
@@ -173,9 +197,7 @@ class MainActivity : ComponentActivity() {
             // Read off the main thread: a picture can be megabytes. Nothing is sent: the pictures
             // wait for the user to say which session they go to.
             lifecycleScope.launch {
-                incoming.shared = withContext(Dispatchers.IO) {
-                    readPictures(sharedUris(intent), ResolverReader(contentResolver))
-                }
+                incoming.take(withContext(Dispatchers.IO) { readPictures(sharedUris(intent), ResolverReader(contentResolver)) }, uncut)
             }
         }
     }
