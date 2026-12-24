@@ -5792,44 +5792,21 @@ fn the_rust_suite_runs_when_anything_else_changed_too() {
 }
 
 #[test]
-fn a_change_of_either_face_runs_the_tie_of_the_other() {
-    // The face's model and the fixture both faces are held to (#2027): the Android job runs,
-    // whose `FaceFixtureTest` reads them.
-    for paths in [
-        &["crates/flottille-face/src/model.rs"][..],
-        &["crates/flottille-face/src/life.rs"],
-        &["crates/flottille-face/src/phone.txt"],
+fn a_change_of_the_faces_model_runs_the_phone_which_draws_from_it() {
+    for path in [
+        "crates/flottille-face/src/model.rs",
+        "crates/flottille-face/src/life.rs",
+        "crates/flottille-face/src/worn/sailor.rs",
     ] {
         assert_eq!(
-            decision("android", "pull_request", paths),
+            decision("android", "pull_request", &[path]),
             "android=true",
-            "{paths:?}"
+            "{path}"
         );
     }
-    assert_eq!(
-        decision(
-            "android",
-            "pull_request",
-            &["crates/flottille-window/src/shell.rs"]
-        ),
-        "android=false"
-    );
-    // The phone's face: the Rust suite runs, and the model's unit tests, whose `phone`
-    // holds it to the same fixture the phone's face must follow.
-    let face = "apps/android/app/src/main/java/org/flottille/app/face/Life.kt";
-    assert_eq!(suite_needed("pull_request", &[face]), "rust=true");
-    assert_eq!(
-        suite_needed(
-            "pull_request",
-            &["apps/android/app/src/main/java/org/flottille/app/Bots.kt"]
-        ),
-        "rust=false",
-        "the rest of the app runs no Rust"
-    );
-    assert_eq!(
-        selected_tests(&["crates/flottille-face/src/lib.rs"], &[face], &[], ""),
-        "-p flottille-face --lib"
-    );
+    // The phone holds no model of its own (#2471): what paints it runs no Rust.
+    let face = "apps/android/app/src/main/java/org/flottille/app/face/Face.kt";
+    assert_eq!(suite_needed("pull_request", &[face]), "rust=false");
 }
 
 #[test]

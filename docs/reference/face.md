@@ -1,7 +1,7 @@
 # The face's fixture
 
 A bot's face (`docs/bots.md`, "Its face") is one model (`crates/flottille-face`), painted by the
-window (`crates/flottille-window/src/face`). Another program shows it in one of three ways, from the
+window (`crates/flottille-window/src/face`) and by the phone, which has no model of its own. Another program shows it in one of three ways, from the
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
@@ -21,8 +21,7 @@ cheapest:
   `WRITTEN`) the ones to port. The fixture is
   `crates/flottille-face/src/phone.txt`, attached to every release as
   `face-fixture-<version>.txt` (`docs/releases.md`). The crate makes it and is held to it
-  (`phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
-  client does what that test does.
+  (`phone.rs`), and an outside client does what "Checking a port" says.
 
 What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its look") are not in it yet: a port
 draws the face without them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
