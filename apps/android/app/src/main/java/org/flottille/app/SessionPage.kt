@@ -149,6 +149,7 @@ import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
 import org.flottille.core.Quote
+import org.flottille.core.Reply
 import org.flottille.core.Request
 
 /** A session of a machine: the one entry point of its page, for the list and for a notification. */
@@ -297,8 +298,22 @@ fun SessionPage(
     // never as queued, and the bot's face listens meanwhile (#2118).
     val sending = remember(key) { mutableStateListOf<Sending>() }
     var sent by remember(key) { mutableStateOf(0) }
-    val lastUser = page?.entries?.lastOrNull { it.kind == "user" }?.seq ?: 0L
-    LaunchedEffect(lastUser) { sending.removeAll { lastUser > it.after } }
+    // Each message of the user's the conversation shows is one of them, read: the others stay where
+    // they are, in their order (#2439).
+    val said = page?.entries.orEmpty().filter { it.kind == "user" }
+    val read = remember(key) { mutableSetOf<Pair<Long, String>>() }
+    LaunchedEffect(said.lastOrNull()?.seq, said.size, sending.size) {
+        for (entry in said) {
+            val shown = entry.seq to entry.text
+            if (shown in read) continue
+            val same = sending.indexOfFirst { it.text == entry.text && entry.seq > it.after }
+            val at = if (same >= 0) same else sending.indexOfFirst { entry.seq > it.after }
+            if (at >= 0) {
+                read += shown
+                sending.removeAt(at)
+            }
+        }
+    }
     val readOnly = view.role == "viewer"
     val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
     // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
@@ -579,6 +594,10 @@ fun SessionPage(
                             scope.launch {
                                 try {
                                     phone.answerAsk(ask.machine, ask.agent, ask.asked, replies)
+                                    // A bot's card answered is a message to it (#2439).
+                                    if (bot != null && ask.agent == key.agent) {
+                                        sending += Sending(sent++, answersSaid(replies), page?.entries?.maxOfOrNull { it.seq } ?: 0L)
+                                    }
                                 } catch (refused: PhoneException) {
                                     if (refused.gone) {
                                         // Answered already or gone: said on its card, which then folds.
@@ -1592,6 +1611,12 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
         }
     }
 }
+
+/** The answers of a card, as the message being sent shows them. */
+private fun answersSaid(replies: List<Reply>): String =
+    replies.joinToString("\n") { reply ->
+        (reply.choices + reply.text).filter { it.isNotBlank() }.joinToString(", ")
+    }
 
 /** A message sent to a bot that its conversation does not show yet: [after], the last event shown as it was sent. */
 private data class Sending(val id: Int, val text: String, val after: Long)

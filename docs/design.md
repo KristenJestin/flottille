@@ -2131,7 +2131,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  agent finishes its step"; a bot's never waits so, nor the answers of its card: it takes them at once,
+  `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
+  (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
+  the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
@@ -2192,8 +2196,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   pressed however long, clickable from the first frame of its fade-in where it stands (it never
   moves under the pointer, and a press on its edge is its click), and kept while a click goes on
   a sequence (the triple click that selects the sentence after the double click that selected a
-  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
-  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). It goes with its
+  passage in the same frame, whatever moves it: a scroll, a message that comes, a step that
+  unfolds above, the window resized. It fades out where the passage leaves the conversation's view
+  and in again where it comes back, the selection kept, and stays inside that view: never over the
+  header nor the composer, under the passage when there is no room above it (#2440). Quote puts
+  the passage in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
   between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
   several are numbered in the order of the field. The selection is cleared and the caret goes
   right after the chip, ready to answer. A quote is in the message as a picture is: its chip is

@@ -4210,7 +4210,7 @@ tasks with `bot_task`, and no method changes one for the user.
 `{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
 message, delivered as a session's is; its process starts in its own folder. The result has
 `waits_for`, `"memory"`, only when the bot reads it once it has tidied its memory (`tidying` of
-`agent.tree`), as that of `agent.answer` for a bot does: any other message is taken at once.
+`agent.tree`), as that of `agent.answer` for a bot does: any other message or answer is taken at once, the step under way cut.
 
 #### `bot.set`
 
