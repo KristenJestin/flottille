@@ -271,10 +271,85 @@ fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
         }
     }
     settle(cx);
-    cx.update(|window, cx| window.click(session_id(&ids[8]), cx));
+    // Down once more: the row that came is one that is clicked.
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: gpui_kit::point(px(100.), px(200.)),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(&ids[0]), cx));
     until(&shell, cx, "its page", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
     });
+}
+
+#[gpui_kit::test]
+fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    for n in 0..8 {
+        user.call(
+            "workspace.create",
+            json!({"project": "app", "name": format!("work-{n}"), "offline": true}),
+        )
+        .unwrap();
+    }
+    // In the project's folder, the first block of its page.
+    for n in 0..3 {
+        start(&user, "app", &format!("note {n}"));
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(&shell, cx, "the project", |cx| {
+        cx.update(|window, _| window.try_find(project_id("app")).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(project_id("app"), cx));
+    let block = |cx: &mut VisualTestContext, name: &str| {
+        cx.update(|window, _| {
+            window
+                .try_find(gpui_kit::ElementId::Name(format!("place-{name}").into()))
+                .map(|b| b.bounds())
+        })
+    };
+    // The newest workspace first: the last ones may be under the edge already.
+    until(&shell, cx, "its places", |cx| {
+        block(cx, "main").is_some() && block(cx, "work-7").is_some()
+    });
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    let turn = |cx: &mut VisualTestContext, by: f32| {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: gpui_kit::point(px(700.), px(150.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    };
+    let tall = block(cx, "main").expect("the first place").size.height;
+    assert!(tall > px(100.), "its three sessions: {tall:?}");
+    turn(cx, -5000.);
+    settle(cx);
+    assert_eq!(block(cx, "main"), None, "out of sight, not built");
+
+    // Back up: as tall as it was from the frame that brings it, its sessions with it.
+    let mut turns = 0;
+    let back = loop {
+        turn(cx, 20.);
+        turns += 1;
+        assert!(turns < 200, "it never came back");
+        if let Some(back) = block(cx, "main") {
+            break back;
+        }
+    };
+    assert_eq!(back.size.height, tall, "at once");
+    settle(cx);
+    assert_eq!(
+        block(cx, "main").map(|b| b.size.height),
+        Some(tall),
+        "and it stays so"
+    );
 }
 
 #[gpui_kit::test]
