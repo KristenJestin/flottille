@@ -536,7 +536,7 @@ impl RunBlock {
     pub(crate) fn dimmed(
         &mut self,
         base: Highlighter,
-        ink: Hsla,
+        (ink, ground): (Hsla, Hsla),
         window: &mut Window,
         cx: &mut App,
     ) -> Highlighter {
@@ -555,19 +555,21 @@ impl RunBlock {
             .zip(dims.iter().copied())
             .collect();
         let from = base.clone();
-        let dimmer: Highlighter =
-            Arc::new(move |block: &CodeBlock| dim(from(block), block.code().len(), &ranges, ink));
+        let dimmer: Highlighter = Arc::new(move |block: &CodeBlock| {
+            dim(from(block), block.code().len(), &ranges, (ink, ground))
+        });
         self.dimmer = Some((base, dims, dimmer.clone()));
         dimmer
     }
 }
 
-/// `styles` over a text of `length` bytes, each of `ranges` dimmed as far as it says.
+/// `styles` over a text of `length` bytes in `ink` on `ground`, each of `ranges` dimmed as far as it
+/// says.
 fn dim(
     styles: Vec<(Range<usize>, HighlightStyle)>,
     length: usize,
     ranges: &[(Range<usize>, f32)],
-    ink: Hsla,
+    (ink, ground): (Hsla, Hsla),
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut drawn: Vec<Option<HighlightStyle>> = vec![None; length];
     for (range, style) in styles {
@@ -579,7 +581,8 @@ fn dim(
         for style in drawn.get_mut(range.clone()).into_iter().flatten() {
             let style = style.get_or_insert_with(HighlightStyle::default);
             let from = style.color.unwrap_or(ink);
-            style.color = Some(from.opacity(1. - (1. - DIMMED) * dim));
+            // Mixed with what is under it: a text lays a colour that lets through over its own ink.
+            style.color = Some(mix(from, ground, (1. - DIMMED) * dim));
         }
     }
     let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -760,7 +763,11 @@ impl RunBlock {
         };
         let (mark, ink_of, _) = match (&self.not_run, &self.row) {
             (Some(_), _) => (Icon::Close, p.fail, String::new()),
-            (None, Some(row)) if !self.starting => mark_of(row.ending(), p),
+            (None, Some(row)) if !self.starting => match row.ending() {
+                // What the user did, no failure: the square of Stop, quiet.
+                Ending::Stopped(_) => (crate::glyphs::STOP, p.faint, String::new()),
+                ending => mark_of(ending, p),
+            },
             _ => mark_of(Ending::Running, p),
         };
         let spinner = self.spinner.clone().filter(|_| self.running());
@@ -1189,15 +1196,24 @@ mod tests {
             color: Some(red),
             ..Default::default()
         };
-        let ink = Hsla { s: 0., ..red };
-        let drawn = dim(vec![(0..2, style), (4..5, style)], 8, &[(3..6, 1.)], ink);
-        let alphas: Vec<_> = (drawn.iter())
-            .map(|(at, style)| (at.clone(), (style.color.unwrap().a * 100.).round()))
+        let (ink, ground) = (Hsla { s: 0., ..red }, Hsla { l: 0.1, ..red });
+        let styles = vec![(0..2, style), (4..5, style)];
+        let drawn = dim(styles, 8, &[(3..6, 1.)], (ink, ground));
+        let colours: Vec<_> = (drawn.iter())
+            .map(|(at, style)| (at.clone(), style.color.unwrap()))
             .collect();
+        let dimmed = |from| mix(from, ground, 1. - DIMMED);
         assert_eq!(
-            alphas,
-            [(0..2, 100.), (3..4, 42.), (4..5, 42.), (5..6, 42.)]
+            colours,
+            [
+                (0..2, red),
+                (3..4, dimmed(ink)),
+                (4..5, dimmed(red)),
+                (5..6, dimmed(ink)),
+            ]
         );
+        // Opaque: one that lets through is laid over the text's own ink, and dims nothing.
+        assert!(colours.iter().all(|(_, colour)| colour.a == 1.));
     }
 
     fn row(state: &str, begun: usize, code: Option<i32>) -> CommandRow {

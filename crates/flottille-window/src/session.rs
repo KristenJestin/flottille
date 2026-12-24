@@ -10171,7 +10171,7 @@ impl Render for MarkdownPiece {
                     piece.update(cx, |piece, cx| piece.check_run(cx)).ok();
                 });
             }
-            highlighter = run.dimmed(highlighter, ink, window, cx);
+            highlighter = run.dimmed(highlighter, (ink, p.card2), window, cx);
             corner = Some(run.corner(offset, arriving, cx.weak_entity()));
             foot = Some((run.foot(offset, &p, window, cx), run.seen()));
         }
