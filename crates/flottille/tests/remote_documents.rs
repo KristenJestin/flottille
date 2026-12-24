@@ -6,7 +6,7 @@
 
 use crate::common::User;
 use crate::common::mcp::{Mcp, server_of};
-use crate::remote::{Machine, TestHub, eventually, pc_and_server_on};
+use crate::remote::{Machine, TestHub, eventually, pc_and_server_on, signed};
 
 use serde_json::{Value, json};
 
@@ -15,9 +15,14 @@ const WATCHED: std::time::Duration = std::time::Duration::from_secs(2);
 const PLAN: &str = "# Plan\n\nWe build it on Monday.\n\nWe ship it on Friday.\n";
 
 fn pc_and_server() -> (TestHub, Machine, Machine) {
+    pc_of(User::with_fake_agent())
+}
+
+/// pc, the machine of `user`, and the server.
+fn pc_of(user: User) -> (TestHub, Machine, Machine) {
     let server = User::with_fake_agent();
     server.fake_script(json!({"turns": [{"when": "", "do": [{"say": "Ready."}]}]}));
-    let (hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), server);
+    let (hub, pc, server) = pc_and_server_on(Machine::of(user), server);
     let folder = server.user.path("work/app");
     server.user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -164,6 +169,9 @@ fn a_document_of_a_machine_that_is_off_is_corrected_and_merged() {
         text(&server, &id).as_deref() == Some(both)
     });
     eventually("pc's copy follows", || {
+        // Taken there, it reads as corrected until the new text is here.
+        let now = text(&pc, &id).unwrap();
+        assert!(now.contains("on Thursday"), "{now}");
         let listed = listed(&pc);
         text(&pc, &id).as_deref() == Some(both) && listed[0]["waiting"] == 0
     });
@@ -213,4 +221,232 @@ fn the_documents_of_every_machine_are_listed() {
     assert!(ok && said.contains("on server"), "{said}");
     // On its own machine it is no other's.
     assert!(listed(&server)[0]["machine"].is_null());
+}
+
+/// The text of the user's a dropped correction left in a file, as the notice on `pc` names it: the
+/// document and that file.
+fn left_in_a_file(pc: &Machine) -> String {
+    let mut dropped = Vec::new();
+    eventually("the notice of the dropped correction", || {
+        let mut said = pc.user.watch(&["--after", "0"]).within(WATCHED);
+        said.retain(|event| event["name"] == "remote.delivery_dropped");
+        dropped = said;
+        !dropped.is_empty()
+    });
+    let file = dropped[0]["data"]["file"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let entries = pc.user.call("inbox.list", json!({})).unwrap()["entries"].clone();
+    let entry = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "dropped")
+        .unwrap_or_else(|| panic!("no entry of a dropped correction: {entries:#}"))
+        .clone();
+    let said = entry["text"].as_str().unwrap();
+    assert!(said.contains("\"Plan\""), "{said}");
+    assert!(!file.is_empty() && said.contains(&file), "{said}");
+    // Flottille's own data, as Markdown.
+    assert!(
+        file.contains("/flottille/") && file.ends_with(".md"),
+        "{file}"
+    );
+    std::fs::read_to_string(file).unwrap()
+}
+
+#[test]
+fn a_correction_of_a_document_removed_there_meanwhile_is_left_in_a_file() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    server
+        .user
+        .call("document.remove", json!({"document": id}))
+        .unwrap();
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let (ok, said) = correct(&pc, &id, &mine, "1");
+    assert!(ok, "{said}");
+
+    hub.start_again();
+
+    assert_eq!(left_in_a_file(&pc), mine);
+}
+
+#[test]
+fn a_correction_kept_thirty_days_is_left_in_a_file() {
+    let (_hub, pc, server) = pc_of(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"));
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    off(&server);
+    pc.wait_for("server", "offline");
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let (ok, said) = correct(&pc, &id, &mine, "1");
+    assert!(ok, "{said}");
+
+    pc.user
+        .call(
+            "test.advance",
+            json!({"ms": 30u64 * 24 * 3600 * 1000 + 60_000}),
+        )
+        .unwrap();
+
+    assert_eq!(left_in_a_file(&pc), mine);
+}
+
+#[test]
+fn the_documents_of_a_machine_that_left_are_no_longer_listed() {
+    let (_hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    let (ok, said) = run(&pc, &["remote", "remove", "server"]);
+    assert!(ok, "{said}");
+
+    eventually("the copy goes with its machine", || {
+        listed(&pc).is_empty() && text(&pc, &id).is_none()
+    });
+}
+
+#[test]
+fn a_machine_that_leaves_the_hub_keeps_no_document_of_the_others() {
+    let (_hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    let (ok, said) = run(&server, &["remote", "remove", "pc"]);
+    assert!(ok, "{said}");
+
+    eventually("the copy goes", || {
+        listed(&pc).is_empty() && text(&pc, &id).is_none()
+    });
+}
+
+#[test]
+fn each_correction_that_waited_is_a_version_of_its_own() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    // As a client that does not ask it writes them.
+    let first = PLAN.replace("on Friday", "on Thursday");
+    let second = first.replace("on Thursday", "on Saturday");
+    for (number, from, text) in [("1", PLAN, &first), ("2", &first, &second)] {
+        let params = json!({"document": id, "from": from, "text": text});
+        let answer = pc.raw(&signed(
+            &pc.device(),
+            number,
+            "server",
+            "document.edit",
+            params,
+        ));
+        assert!(answer["result"]["waits"].is_string(), "{answer}");
+    }
+
+    hub.start_again();
+
+    eventually("both are there", || {
+        text(&server, &id).as_deref() == Some(second.as_str())
+    });
+    let of_the_first = server
+        .user
+        .call("document.show", json!({"document": id, "version": 2}))
+        .unwrap();
+    assert_eq!(of_the_first["text"], first.as_str());
+}
+
+#[test]
+fn a_choice_made_while_its_machine_is_off_waits_for_it() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    // Both wrote both lines: two passages to choose.
+    let mine = "# Plan\n\nWe build it on Tuesday.\n\nWe ship it on Thursday.\n";
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": mine}))
+        .unwrap();
+    change(
+        &mcp,
+        &id,
+        "# Plan\n\nWe build it on Sunday.\n\nWe ship it on Saturday.\n",
+    );
+    eventually("pc's copy with what is left to choose", || {
+        listed(&pc)
+            .first()
+            .is_some_and(|document| document["choices"] == 2)
+    });
+    let shown = pc
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    let numbers: Vec<String> = shown["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["id"].to_string())
+        .collect();
+    hub.stop();
+    pc.wait_for("server", "offline");
+
+    for (way, number) in [("--take", &numbers[0]), ("--keep", &numbers[1])] {
+        let (ok, said) = run(&pc, &["document", "edit", &id, way, number]);
+        assert!(
+            ok && said.contains("Kept here until its machine is back"),
+            "{said}"
+        );
+    }
+
+    // The copy reads as chosen meanwhile.
+    let chosen = "# Plan\n\nWe build it on Sunday.\n\nWe ship it on Thursday.\n";
+    assert_eq!(text(&pc, &id).as_deref(), Some(chosen));
+    let listing = listed(&pc);
+    assert_eq!(
+        (&listing[0]["choices"], &listing[0]["waiting"]),
+        (&json!(0), &json!(2))
+    );
+    // One it does not have is refused at once.
+    let (ok, said) = run(&pc, &["document", "edit", &id, "--keep", "77"]);
+    assert!(!ok && said.contains("nothing to choose as 77"), "{said}");
+
+    hub.start_again();
+
+    eventually("it is chosen there", || {
+        let listing = listed(&server);
+        listing[0]["choices"] == 0 && text(&server, &id).as_deref() == Some(chosen)
+    });
+    eventually("nothing waits any more", || {
+        listed(&pc)[0]["waiting"] == 0 && text(&pc, &id).as_deref() == Some(chosen)
+    });
+}
+
+#[test]
+fn a_version_restored_while_its_machine_is_off_waits_for_it() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    let next = PLAN.replace("on Monday", "on Sunday");
+    change(&mcp, &id, &next);
+    eventually("pc's copy", || {
+        text(&pc, &id).as_deref() == Some(next.as_str())
+    });
+    hub.stop();
+    pc.wait_for("server", "offline");
+
+    let (ok, said) = run(&pc, &["document", "restore", &id, "1"]);
+    assert!(
+        ok && said.contains("Kept here until its machine is back"),
+        "{said}"
+    );
+    // The older version is on its machine alone: the copy says that it waits.
+    assert_eq!(text(&pc, &id).as_deref(), Some(next.as_str()));
+    assert_eq!(listed(&pc)[0]["waiting"], 1);
+
+    hub.start_again();
+
+    eventually("it is restored there, then here", || {
+        text(&server, &id).as_deref() == Some(PLAN)
+            && text(&pc, &id).as_deref() == Some(PLAN)
+            && listed(&pc)[0]["waiting"] == 0
+    });
 }
