@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
@@ -69,6 +70,8 @@ impl InSight {
 struct Kept {
     /// The height it had when it was last built; `None` while it is built.
     out: Cell<Option<Pixels>>,
+    /// Since when it is cut whole: what unfolds is too, for a frame, and stays built.
+    cut: Cell<Option<Instant>>,
     /// Around the row: one that holds the focus is built wherever it is, or it would lose it.
     focus: FocusHandle,
 }
@@ -79,14 +82,46 @@ struct Kept {
 const BUILT: f32 = 0.5;
 const LET_GO: f32 = 0.75;
 
+/// How long what is cut whole is still built: longer than a fold takes to open or close.
+const SHUT: Duration = Duration::from_millis(600);
+
+/// Whether nothing of what is drawn here shows: it is in a fold that is closed.
+fn is_cut(window: &Window) -> bool {
+    window.content_mask().bounds.size.height <= Pixels::ZERO
+}
+
 /// Whether `bounds` is in what its column draws, or `within` heights of the window from it.
-/// Nothing is near what is cut whole (a row of a project folded away).
+/// Nothing is near what is cut whole.
 fn near(bounds: Bounds<Pixels>, within: f32, window: &Window) -> bool {
     let drawn = window.content_mask().bounds;
     let ahead = window.viewport_size().height * within;
-    drawn.size.height > Pixels::ZERO
+    !is_cut(window)
         && bounds.bottom() >= drawn.top() - ahead
         && bounds.top() <= drawn.bottom() + ahead
+}
+
+impl Kept {
+    /// Whether a built row at `bounds` is let go.
+    fn lets_go(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+        if !is_cut(window) {
+            self.cut.set(None);
+            return !near(bounds, LET_GO, window);
+        }
+        let now = cx.background_executor().now();
+        let Some(since) = self.cut.get() else {
+            self.cut.set(Some(now));
+            // At rest nothing draws it again: once, to let it go.
+            let view = window.current_view();
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(SHUT).await;
+                    cx.update(|_, cx| cx.notify(view)).ok();
+                })
+                .detach();
+            return false;
+        };
+        now.saturating_duration_since(since) >= SHUT
+    }
 }
 
 /// Notes whether the row is built from the next frame on, and asks for that frame.
@@ -106,6 +141,7 @@ impl RenderOnce for InSight {
             .use_keyed_state(key, cx, |_, cx| {
                 Rc::new(Kept {
                     out: Cell::new(None),
+                    cut: Cell::new(None),
                     focus: cx.focus_handle(),
                 })
             })
@@ -138,7 +174,7 @@ impl RenderOnce for InSight {
                             move |bounds, window, cx| {
                                 place(bounds);
                                 let held = asks(&asked) || kept.focus.contains_focused(window, cx);
-                                if !held && !near(bounds, LET_GO, window) {
+                                if !held && kept.lets_go(bounds, window, cx) {
                                     turn(&kept, Some(bounds.size.height), window, cx);
                                 }
                             },
