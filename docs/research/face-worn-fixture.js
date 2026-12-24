@@ -20,7 +20,7 @@ const { Face, TOP_ORDER, MARK_ORDER, EYE_ORDER, HEAD_DEFS, TEMPERS, WAYS } = vm.
 const PALETTE = { grey: "#8b8f98", red: "#e5534b", orange: "#f0883e", yellow: "#e3b341", green: "#57ab5a", teal: "#39c5bb", blue: "#4f8cf7", purple: "#a371f7" };
 const STATES = { awake: "n.rest", asleep: "n.doze", busy: "n.busyB", waiting: "n.waitB", unread: "n.newsD2", asking: "asking", error: "n.error", blocked: "n.blocked", loading: "n.loading", offline: "n.offline", done: "n.done" };
 /** What a look calls the few things the prototype named otherwise. */
-const NAMES = { top: { cap: "beanie" }, mark: { glasses: "round-glasses", square: "square-glasses" } }, named = (family, v) => NAMES[family][v] || v;
+const NAMES = { eyes: { close: "close-set", apart: "wide-set", odd: "mismatched" }, top: { cap: "beanie", royal: "crown" }, mark: { glasses: "round-glasses", square: "square-glasses" } }, named = (family, v) => NAMES[family][v] || v;
 const out = [], n = (v, d = 3) => String(+v.toFixed(d) || 0);
 const seedOf = (name) => { let s = 0x811c9dc5; for (const c of name) s = Math.imul(s ^ c.charCodeAt(0), 0x01000193) >>> 0; return s; };
 const range = (a) => [Math.min(...a), Math.max(...a)];
@@ -53,7 +53,7 @@ function note(b) {
 }
 function face(look, px, expression, seed) {
   const l = { head: "squircle", colour: "teal", eyes: "round", top: "none", mark: "none", temper: "none", mouth: true, ...look }, bot = { ...l, colour: PALETTE[l.colour] };
-  return [new Face({ px, seed: seedOf(seed), state: STATES[expression], bot: () => bot }), `head=${l.head} colour=${l.colour} eyes=${l.eyes} top=${named("top", l.top)} mark=${named("mark", l.mark)} temper=${l.temper} size=${px} expression=${expression} seed=${seed}`];
+  return [new Face({ px, seed: seedOf(seed), state: STATES[expression], bot: () => bot }), `head=${l.head} colour=${l.colour} eyes=${named("eyes", l.eyes)} top=${named("top", l.top)} mark=${named("mark", l.mark)} temper=${l.temper} size=${px} expression=${expression} seed=${seed}`];
 }
 function still(look, px, expression) { const [f, line] = face(look, px, expression, "still"); out.push(`w ${line} still`); note(f.build(0, true)); }
 

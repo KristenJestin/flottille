@@ -64,7 +64,7 @@ glint 8.359 17.626 0.562 0.748
 glint 22.717 16.73 1.338 0.88
 glint 21.162 17.626 0.562 0.748
 mouth 12.387 20.898 19.613 23.777
-w head=squircle colour=teal eyes=close top=none mark=none temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=close-set top=none mark=none temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 eye 0.6 24 14.73,14.02 13.66,11.7 11.61,11 9.77,12.34 9.22,14.9 10.28,16.4 12.34,16.75 14.18,16.05
 eye 0.6 24 17.27,14.02 18.34,11.7 20.39,11 22.23,12.34 22.78,14.9 21.72,16.4 19.66,16.75 17.82,16.05
@@ -73,14 +73,14 @@ glint 11.134 15.956 0.285 0.44
 glint 20.978 13.059 0.678 0.88
 glint 19.186 15.956 0.285 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=tv colour=green eyes=close top=none mark=none temper=none size=22 expression=busy seed=still still
+w head=tv colour=green eyes=close-set top=none mark=none temper=none size=22 expression=busy seed=still still
 head 0 0.121 0 1 1
 eye 0.792 24 15.05,15.52 13.77,14.67 11.31,14.67 9.1,14.67 8.44,16.62 9.72,19.4 12.18,20.23 14.39,18.63
 eye 0.792 24 16.95,15.52 18.23,14.67 20.69,14.67 22.9,14.67 23.56,16.62 22.28,19.4 19.82,20.23 17.61,18.63
 glint 12.887 15.936 0.96 0.88
 glint 21.398 15.936 0.96 0.88
 mouth 12.865 21.01 19.135 22.677
-w head=squircle colour=teal eyes=apart top=none mark=none temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=wide-set top=none mark=none temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 eye 0.6 24 10.49,15.03 9.51,13.28 7.61,12.75 5.91,13.76 5.4,15.69 6.38,16.83 8.28,17.09 9.99,16.56
 eye 0.6 24 21.51,15.03 22.49,13.28 24.39,12.75 26.09,13.76 26.6,15.69 25.62,16.83 23.72,17.09 22.01,16.56
@@ -89,7 +89,7 @@ glint 7.171 16.492 0.263 0.44
 glint 24.933 14.305 0.627 0.88
 glint 23.275 16.492 0.263 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=bean colour=teal eyes=apart top=none mark=none temper=none size=36 expression=done seed=still still
+w head=bean colour=teal eyes=wide-set top=none mark=none temper=none size=36 expression=done seed=still still
 head 0 -0.0635 0 1 1
 eye 0.68 24 10.5,16.56 9.44,14.66 7.38,14.09 5.54,15.19 4.99,17.12 6.05,16.89 8.11,16.53 9.95,17.16
 eye 0.68 24 21.5,16.56 22.56,14.66 24.62,14.09 26.46,15.19 27.01,17.12 25.95,16.89 23.89,16.53 22.05,17.16
@@ -188,7 +188,7 @@ eye 1.584 24 18.52,16.4 20.21,16.4 23.47,16.4 26.4,16.4 27.27,16.62 25.58,17.27 
 fill 96deff 1 24 19.22,16.47 20.64,16.47 23.38,16.47 25.84,16.47 26.57,16.65 25.15,17.2 22.41,17.2 19.95,17.2
 fill 111318 1 24 20.71,16.62 21.55,16.62 23.18,16.62 24.65,16.62 25.08,16.73 24.24,17.05 22.61,17.05 21.14,17.05
 mouth 14.269 20.687 17.731 23.345
-w head=squircle colour=teal eyes=odd top=none mark=none temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=mismatched top=none mark=none temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 eye 0.6 24 11.88,14.2 11.12,12.84 9.64,12.43 8.31,13.22 7.92,14.72 8.68,15.61 10.16,15.81 11.49,15.4
 eye 0.6 24 18.16,13.94 19.68,11.23 22.62,10.42 25.25,11.99 26.04,14.97 24.52,16.72 21.58,17.13 18.95,16.31
@@ -197,7 +197,7 @@ glint 9.295 15.344 0.205 0.44
 glint 23.461 12.823 0.969 0.88
 glint 20.899 16.204 0.407 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=circle colour=yellow eyes=odd top=none mark=none temper=none size=36 expression=asking seed=still still
+w head=circle colour=yellow eyes=mismatched top=none mark=none temper=none size=36 expression=asking seed=still still
 head 0 -0.4952 -8.464 1 1
 eye 0.68 24 12.66,13.79 11.69,11.99 9.82,11.45 8.14,12.49 7.63,14.5 8.6,16.31 10.48,16.85 12.16,15.8
 eye 0.68 24 16.86,13.44 18.79,9.86 22.51,8.79 25.85,10.86 26.84,14.85 24.92,18.43 21.19,19.5 17.86,17.44
@@ -954,7 +954,7 @@ eye 0.68 24 18.63,15.73 20.07,13.16 22.85,12.4 25.34,13.88 26.08,16.48 24.64,16.
 glint 10.994 14.35 1.112 0.88
 glint 23.707 14.35 1.112 0.88
 mouth 13.557 21.179 18.443 22.992
-w head=squircle colour=teal eyes=round top=royal mark=none temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=round top=crown mark=none temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 fill ffcb42 1 19 6.92,6.66 5.83,-0.74 11.1,0.26 15,-0.44 17,-0.44 20.18,-2.14 26.17,-0.74 25.08,6.66
 fill bc9736 1 6 6.79,5.46 11.33,4.56 20.67,4.56 25.21,5.46 20.54,7.11 11.46,7.11
@@ -968,7 +968,7 @@ glint 8.85 15.986 0.356 0.44
 glint 23.29 13.03 0.847 0.88
 glint 21.05 15.986 0.356 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=pill colour=blue eyes=round top=royal mark=none temper=none size=22 expression=blocked seed=still still
+w head=pill colour=blue eyes=round top=crown mark=none temper=none size=22 expression=blocked seed=still still
 head 0 0.5344 0 1 1
 fill ffcb42 1 19 7.7,8.69 6.7,1.29 11.52,2.29 15.09,1.59 16.91,1.59 19.82,-0.11 25.3,1.29 24.3,8.69
 fill bc9736 1 6 7.57,7.49 11.72,6.59 20.28,6.59 24.43,7.49 20.15,9.14 11.85,9.14
@@ -1416,7 +1416,7 @@ eye 0.68 24 18.38,15.74 20.05,12.83 23.26,10.97 26.14,12.49 27,14.39 25.33,16.65
 glint 10.537 13.526 1.13 0.88
 glint 24.179 13.26 1.131 0.88
 mouth 13.686 19.549 18.314 22.876
-w head=bean colour=teal eyes=odd top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=17
+w head=bean colour=teal eyes=mismatched top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=17
 head -0.2213 -0.1937 1.4375 1 1
 fill 6252ce 1 8 7.94,7.33 12.15,1.86 16.91,-1.9 20.57,-1.86 20.21,-0.13 20.49,2.82 24.16,7.45 16,9.94
 fill ffcb42 1 20 15,2.37 15.92,3.91 17.12,4.47 16.86,5.97 15.54,6.1 14.17,7.25 13.57,4.98 13.68,4.31
@@ -1428,7 +1428,7 @@ eye 0.68 24 15.52,16.46 17.36,15.38 20.93,15.38 24.12,15.38 25.08,17.67 23.23,20
 glint 8.752 16.9 0.493 0.88
 glint 22.311 16.956 1.14 0.88
 mouth 11.506 21.87 17.393 23.309
-w head=bean colour=teal eyes=odd top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=37
+w head=bean colour=teal eyes=mismatched top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=37
 head 0.1277 0.5643 0.4925 1 1
 fill 6252ce 1 8 7.95,7.31 12.19,1.86 16.98,-1.88 20.67,-1.83 20.28,-0.1 20.52,2.85 24.17,7.5 16,9.96
 fill ffcb42 1 20 15.03,2.38 15.94,3.92 17.14,4.49 16.87,5.99 15.56,6.11 14.18,7.25 13.59,4.99 13.71,4.31
@@ -1440,7 +1440,7 @@ eye 0.68 24 19.4,16.83 21.05,15.74 24.23,15.74 27.09,15.74 27.94,18.04 26.29,21.
 glint 11.812 17.357 0.56 0.88
 glint 24.802 17.153 1.019 0.88
 mouth 15.49 21.238 18.977 24.944
-w head=bean colour=teal eyes=odd top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=73
+w head=bean colour=teal eyes=mismatched top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=73
 head -0.2505 -1.2786 10.6472 1 1
 fill 6252ce 1 8 7.86,7.9 11.86,2.27 16.29,-1.65 19.66,-1.75 19.54,-0.01 20.22,2.91 24.07,7.4 16.01,10.2
 fill ffcb42 1 20 14.72,2.67 15.7,4.17 16.92,4.69 16.72,6.2 15.41,6.38 14.08,7.58 13.39,5.34 13.48,4.66
@@ -1452,7 +1452,7 @@ eye 0.68 24 15.43,16.48 17.29,15.4 20.88,15.4 24.09,15.4 25.05,17.69 23.2,20.77 
 glint 8.683 16.908 0.487 0.88
 glint 22.203 16.984 1.148 0.88
 mouth 11.403 21.966 17.519 23.221
-w head=bean colour=teal eyes=odd top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=88
+w head=bean colour=teal eyes=mismatched top=wizard mark=brows temper=lively size=36 expression=busy seed=lively-busy frame=88
 head 0.1448 -0.192 -0.0397 1 1
 fill 6252ce 1 8 7.81,7.79 11.66,2.05 15.86,-1.98 19.02,-2.15 19.08,-0.42 20.04,2.47 24,6.85 16.02,9.87
 fill ffcb42 1 20 14.53,2.38 15.55,3.85 16.78,4.33 16.62,5.85 15.32,6.07 14.02,7.3 13.27,5.08 13.35,4.39
@@ -1570,7 +1570,7 @@ fill 111318 1 24 21.44,17.73 22.17,17.25 23.58,17.25 24.85,17.25 25.22,18.26 24.
 glint 12.901 17.132 0.979 0.88
 glint 24.12 17.025 0.902 0.88
 mouth 14.434 22.705 20.393 24.274
-w head=hexagon colour=teal eyes=odd top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=146
+w head=hexagon colour=teal eyes=mismatched top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=146
 head 0 1.4936 -2.645 0.98 0.965
 fill b9383d 1 5 28.27,5.84 30.91,7.64 31.17,9.09 28.21,8.56 25.56,6.77
 fill b9383d 1 5 28.07,7.14 29.46,10.01 28.95,11.4 26.66,9.46 25.26,6.59
@@ -1581,7 +1581,7 @@ eye 1.134 24 17.09,17.33 18.74,16.55 21.92,16.55 24.77,16.55 25.62,18.03 23.97,1
 glint 9.984 17.249 0.521 0.88
 glint 23.219 17.752 0.815 0.88
 mouth 14.178 22.055 17.222 23.656
-w head=hexagon colour=teal eyes=odd top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=167
+w head=hexagon colour=teal eyes=mismatched top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=167
 head 0 2.8343 -2.645 0.98 0.8955
 fill b9383d 1 5 28.27,5.29 30.91,7.09 31.17,8.54 28.21,8.01 25.56,6.22
 fill b9383d 1 5 28.07,6.59 29.46,9.46 28.95,10.85 26.66,8.91 25.26,6.04
@@ -1592,7 +1592,7 @@ eye 0.68 24 17.25,16.53 18.89,15.3 22.07,15.3 24.92,15.3 25.77,17.64 24.12,19.54
 glint 10.099 16.956 0.564 0.88
 glint 23.297 16.81 1.119 0.88
 mouth 14.236 21.974 17.279 23.59
-w head=hexagon colour=teal eyes=odd top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=585
+w head=hexagon colour=teal eyes=mismatched top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=585
 head 0.171 1.4936 -2.645 0.98 0.965
 fill b9383d 1 5 28.29,5.9 30.89,7.76 31.11,9.22 28.17,8.61 25.57,6.76
 fill b9383d 1 5 28.06,7.2 29.38,10.11 28.84,11.48 26.59,9.49 25.27,6.58
@@ -1603,7 +1603,7 @@ eye 0.68 24 18.4,16.71 20.05,15.48 23.22,15.48 26.07,15.48 26.92,17.82 25.28,19.
 glint 10.971 17.136 0.564 0.88
 glint 23.889 16.99 1.119 0.88
 mouth 15.888 21.974 18.931 23.59
-w head=hexagon colour=teal eyes=odd top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=595
+w head=hexagon colour=teal eyes=mismatched top=athlete mark=none temper=shy size=36 expression=awake seed=shy-awake frame=595
 head -0.0231 1.4936 -2.645 0.98 0.965
 fill b9383d 1 5 28.27,5.86 30.91,7.66 31.16,9.12 28.2,8.57 25.56,6.77
 fill b9383d 1 5 28.06,7.15 29.44,10.03 28.93,11.42 26.64,9.47 25.26,6.58
