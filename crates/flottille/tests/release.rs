@@ -4966,6 +4966,10 @@ echo "$*" >> "$FAKE_GH_LOG"
 touch "$FAKE_GH_STATE"
 case "$1 $2" in
   "api repos/o/r/git/ref/heads/"* | "api repos/o/r/commits/"*) echo "$FAKE_TIP" ;;
+  # A tag, exactly that name, or the API failing.
+  "api repos/o/r/git/ref/tags/"*)
+    if [ -n "${FAKE_TAG_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    if ! grep -qx "\(tag:\)\?${2##*/}" "$FAKE_GH_STATE"; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   # What the tip is to the commit built: ahead of it, or not on its history any more.
   "api repos/o/r/compare/"*) echo "${FAKE_COMPARE:-ahead}" ;;
   # The tag of the release marked latest, none, or the API failing.
@@ -5434,6 +5438,52 @@ fn a_run_whose_later_prerelease_is_out_publishes_nothing_and_says_it() {
             "{output:?}"
         );
         assert_eq!(fake.tags(), [later]);
+    }
+}
+
+#[test]
+fn a_beta_of_a_version_already_released_is_not_published() {
+    for (channel, branch, version) in [
+        ("beta", "dev", "0.7.3-beta.55"),
+        ("rc", "stable/0.7", "0.7.3-rc.2"),
+        ("next", "next/0.7", "0.7.3-next.4"),
+        ("alpha", "feat/x", "0.7.3-alpha.feat-x.2"),
+    ] {
+        // Its release is out, or only its tag is (a stable line's, put before its build).
+        for released in ["v0.7.3", "tag:v0.7.3"] {
+            let fake = Fake::new();
+            fake.state(&[released, "v0.7.3-beta.54"]);
+
+            let output = fake.publish(channel, branch, version);
+
+            // Green, with one sentence saying why.
+            assert!(output.status.success(), "{version}: {output:?}");
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                said.trim(),
+                format!("::notice::v0.7.3 is already out: v{version} is not published.")
+            );
+            assert!(!fake.log().contains("release create"), "{}", fake.log());
+        }
+
+        // Another version's release, an older one or one whose name only starts the same, and a
+        // draft of its own, hold nothing back.
+        let fake = Fake::new();
+        fake.state(&["v0.7.2", "v0.7.30", "draft:v0.7.3"]);
+        let output = fake.publish(channel, branch, version);
+        assert!(output.status.success(), "{version}: {output:?}");
+        assert!(fake.tags().contains(&format!("v{version}")), "{output:?}");
+
+        // Not knowing, it publishes nothing and is red.
+        let fake = Fake::new();
+        let output = fake.publish_with(
+            channel,
+            branch,
+            version,
+            &[("FAKE_TIP", "abc123"), ("FAKE_TAG_FAILS", "1")],
+        );
+        assert!(!output.status.success(), "{version}: {output:?}");
+        assert!(!fake.log().contains("release create"), "{}", fake.log());
     }
 }
 

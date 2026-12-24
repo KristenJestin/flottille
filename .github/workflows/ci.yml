@@ -1306,6 +1306,19 @@ jobs:
           else
             cat "$RUNNER_TEMP/tip.err" >&2; exit 1
           fi
+          # What is out already and holds this pre-release back, if anything is.
+          out=
+          # Its own version's tag: the version was computed when the run started, and one released
+          # since holds older code under a higher name. The tag, as `tools/version.sh` reads it: a
+          # stable line's is there before its release.
+          if [ "$CHANNEL" != stable ]; then
+            release=v${VERSION%%-*}
+            if gh api "repos/$GH_REPO/git/ref/tags/$release" > /dev/null 2> "$RUNNER_TEMP/release.err"; then
+              out=$release
+            elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+              cat "$RUNNER_TEMP/release.err" >&2; exit 1
+            fi
+          fi
           # The pre-releases of a branch stay in order, as its channel takes the last one published:
           # none is published under a higher one. The version counts from the commit, so a higher one
           # is a later commit's. This job is alone on its branch (`concurrency`): none appears
@@ -1315,11 +1328,12 @@ jobs:
             rc | next) series=$(cut -d. -f1,2 <<< "$VERSION"); series=${series//./\\.} ;;
             *) series= ;;
           esac
-          if [ -n "$series" ]; then
+          if [ -z "$out" ] && [ -n "$series" ]; then
             published=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
             highest=$( (grep -Ex "v$series\.[0-9]+-$CHANNEL\.[0-9]+" <<< "$published" || true; echo "$TAG") | sort -V | tail -n 1)
-            if [ "$highest" != "$TAG" ]; then echo "::notice::$highest is already out: $TAG is not published."; exit 0; fi
+            if [ "$highest" != "$TAG" ]; then out=$highest; fi
           fi
+          if [ -n "$out" ]; then echo "::notice::$out is already out: $TAG is not published."; exit 0; fi
           title="Flottille v$VERSION"
           shopt -s nullglob
           apk=(android/flottille-*.apk)

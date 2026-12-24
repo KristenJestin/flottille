@@ -386,6 +386,10 @@ The two jobs:
     published). The run says `v0.3.0-beta.13 is already out: v0.3.0-beta.12 is not published`, and
     succeeds. `dev`'s are compared with every beta, a line's with those of its own `X.Y`; one
     `publish` at a time runs per branch;
+  - its version was released since the run computed it (the tag `vX.Y.Z` is there): it would hold
+    newer code than the release under a lower version, and whoever took it would be offered the
+    older code. The run says `v0.3.0 is already out: v0.3.0-beta.13 is not published`, and
+    succeeds; the next push gives the next version's. An alpha is held back the same way;
   - the branch no longer holds the commit (its history was rewritten).
 
   `main`, a line's release tag and an alpha's branch that moved on to another commit publish
