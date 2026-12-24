@@ -618,6 +618,8 @@ pub enum SessionUpdate {
     /// A bot's page: its tasks (`bot.tasks`), read again as they change and as the sessions
     /// attached to them do.
     BotTasks(crate::bot_tasks::Tasks),
+    /// The documents the session handed its user (`document.list`), read again as they change.
+    Documents(Vec<crate::documents::Document>),
     /// What the live view of the browser viewed heard (#1734): a frame, or a refusal.
     BrowserLive(crate::live_view::LiveNews),
 }
@@ -649,6 +651,7 @@ impl SessionUpdate {
             SessionUpdate::OptionsRefused(_) => "options refused".into(),
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
+            SessionUpdate::Documents(_) => "documents".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
     }
@@ -1185,6 +1188,7 @@ struct Stale {
     browsers: bool,
     /// A bot's tasks.
     tasks: bool,
+    documents: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -1413,6 +1417,7 @@ impl Link {
         self.read_exceptions(&mut conn)?;
         self.read_browsers(&mut conn)?;
         let mut rows = self.read_commands(&mut conn)?;
+        self.read_documents(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
         // A bot's tasks, and the sessions attached to them, whose changes read them again.
         let mut tasks_read = false;
@@ -1474,6 +1479,9 @@ impl Link {
                 if stale.browsers {
                     self.read_browsers(&mut conn)?;
                 }
+                if stale.documents {
+                    self.read_documents(&mut conn)?;
+                }
                 if stale.tasks || (!tasks_read && self.bot.load(Ordering::SeqCst)) {
                     attached = self.read_tasks(&mut conn)?;
                     tasks_read = true;
@@ -1534,6 +1542,10 @@ impl Link {
             // A browser of the session's agents opened, changed or closed: it names their roots.
             if self.browser_of_its_tree(name, data) {
                 stale.browsers = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            if name == "document.changed" && data["document"]["agent"] == root {
+                stale.documents = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
             // The tree's exceptions are listed, and each goes with the end of its session.
@@ -2128,6 +2140,16 @@ impl Link {
             .collect();
         self.send(SessionUpdate::BotTasks(tasks));
         Ok(attached)
+    }
+
+    /// The documents the session handed, sent. A machine of before knows none, which is no error
+    /// of the connection.
+    fn read_documents(&self, conn: &mut Conn) -> Result<(), String> {
+        if let Ok(answer) = conn.ask("document.list", json!({"agent": self.root}))? {
+            let documents = crate::documents::Document::all(&answer);
+            self.send(SessionUpdate::Documents(documents));
+        }
+        Ok(())
     }
 
     fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {

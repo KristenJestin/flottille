@@ -1,0 +1,621 @@
+//! The documents in the window (`docs/documents.md`, "In the window"): the card of a version in
+//! the conversation, the document beside it, its versions compared and restored, the rail's
+//! Documents section. On GPUI's test platform in front of a real daemon whose agents are the fake
+//! ACP agent, with a throwaway user. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use flottille_window::Shell;
+use flottille_window::document_page::{self as page, block_id, title_row_id, version_id};
+use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
+use flottille_window::session::SessionPage;
+use flottille_window::tree::session_id;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+use gpui_kit::{Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+const WEEK: &str = "# The week in app\n\n14 to 18 December: two incidents closed.\n\n\
+    ## What shipped\n\n- Sign-in keeps the page you asked for.\n- The export test is reliable.\n\n\
+    ## The export\n\nThe test read the file before it was written.\n\n## Next week\n\n\
+    1. Decide what happens to the old export.\n2. Write the notes.\n";
+
+fn user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "[flottille:user]", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Here is the week."}}},
+            {"say": "Answered."}]},
+        {"when": "Start here.", "do": [{"say": "Started."}]}
+    ]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn idle(user: &User, agent: &str) {
+    eventually("the end of its turn", || {
+        user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "idle"
+    });
+}
+
+/// The bot Ada, the default one, once it answered its first message: its id, its MCP session.
+fn bot(user: &User) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    idle(user, &id);
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+fn document(mcp: &Mcp, arguments: Value) {
+    let answer = mcp.call("document", arguments);
+    assert!(!answer.error, "{}", answer.text);
+}
+
+/// Hands `text`: the document's id.
+fn handed(user: &User, mcp: &Mcp, title: &str, kind: &str, text: &str) -> String {
+    document(
+        mcp,
+        json!({"action": "hand", "title": title, "kind": kind, "text": text}),
+    );
+    let listed = user.call("document.list", json!({})).unwrap();
+    listed["documents"][0]["id"].as_str().unwrap().to_owned()
+}
+
+fn change(mcp: &Mcp, id: &str, text: &str, changed: &str) {
+    document(
+        mcp,
+        json!({"action": "change", "document": id, "text": text, "changed": changed}),
+    );
+}
+
+fn window<'a>(
+    user: &User,
+    width: f32,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(width), px(900.)));
+    (shell, cx)
+}
+
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        step(shell, cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+}
+
+fn found(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<Bounds<Pixels>> {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).map(|found| found.bounds()))
+}
+
+fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    found(cx, id).is_some()
+}
+
+fn width(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+    found(cx, id).map_or(0., |bounds| f32::from(bounds.size.width))
+}
+
+fn height(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+    found(cx, id).map_or(0., |bounds| f32::from(bounds.size.height))
+}
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+/// A click, and the frames it takes to settle.
+fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|window, cx| window.click(id, cx));
+    settle(shell, cx);
+}
+
+/// What `measure` is at each frame after `id` was clicked.
+fn moving(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    id: impl Into<ElementId>,
+    measure: impl Fn(&mut VisualTestContext) -> f32,
+) -> Vec<f32> {
+    let id = id.into();
+    let mut seen = vec![measure(cx)];
+    cx.update(|window, cx| window.click(id, cx));
+    for _ in 0..30 {
+        step(shell, cx);
+        seen.push(measure(cx));
+    }
+    seen
+}
+
+/// It went from one end to the other through what is between, never back.
+fn eased(seen: &[f32]) {
+    let (first, last) = (seen[0], *seen.last().unwrap());
+    assert!((first - last).abs() > 1., "nothing moved: {seen:?}");
+    let up = last > first;
+    let between = |at: &f32| (*at - first).abs() > 1. && (*at - last).abs() > 1.;
+    assert!(seen.iter().filter(|at| between(at)).count() > 3, "{seen:?}");
+    for pair in seen.windows(2) {
+        let on = if up {
+            pair[1] - pair[0]
+        } else {
+            pair[0] - pair[1]
+        };
+        assert!(on > -0.6, "it went back: {seen:?}");
+    }
+}
+
+fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
+    shell
+        .read_with(cx, |shell, cx| {
+            shell.main().read(cx).session_page().cloned()
+        })
+        .expect("a session's page")
+}
+
+/// What is read of the document open, block by block.
+fn lines(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    let page = session_page(shell, cx);
+    page.read_with(cx, |page, cx| page.documents().read(cx).lines())
+}
+
+/// The bot's page, the card of `id` in its conversation.
+fn on_its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, version: u64) {
+    let card = card_id(id, version);
+    until(shell, cx, "the card", |cx| present(cx, card.clone()));
+    settle(shell, cx);
+}
+
+/// Opens the document from its card's button, its text read.
+fn opened(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, version: u64) {
+    click(shell, cx, card_part(id, version, "open"));
+    until(shell, cx, "its text", |cx| present(cx, block_id(0)));
+    until(shell, cx, "its versions", |cx| {
+        label(cx, page::SIDE_TOGGLE).is_some_and(|said| said.contains("Version"))
+    });
+    settle(shell, cx);
+}
+
+#[gpui_kit::test]
+fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, 1440., cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+
+    on_its_page(&shell, cx, &id, 1);
+    assert_eq!(
+        label(cx, card_part(&id, 1, "title")).as_deref(),
+        Some("The week in app")
+    );
+    assert_eq!(
+        label(cx, card_part(&id, 1, "kind")).as_deref(),
+        Some("Summary · version 1")
+    );
+    assert_eq!(
+        label(cx, card_part(&id, 1, "line")).as_deref(),
+        Some("14 to 18 December: two incidents closed.")
+    );
+    assert!(!present(cx, card_part(&id, 1, "changes")), "the first one");
+    let rail = width(cx, "session-rail");
+    assert!(rail > 200., "the rail is a column: {rail}");
+
+    // Its room eases open as the rail gives its own.
+    let opening = moving(&shell, cx, card_part(&id, 1, "open"), |cx| {
+        width(cx, "document-pane")
+    });
+    eased(&opening);
+    until(&shell, cx, "its text", |cx| present(cx, block_id(0)));
+    settle(&shell, cx);
+
+    assert_eq!(width(cx, "session-rail"), 0.);
+    let (talk, text) = (
+        found(cx, "session-column").unwrap(),
+        found(cx, "document-pane").unwrap(),
+    );
+    assert!(
+        (380. ..=500.).contains(&f32::from(talk.size.width)),
+        "the conversation stays: {talk:?}"
+    );
+    assert!(text.left() >= talk.right() - px(0.5), "{text:?} {talk:?}");
+    assert!((f32::from(text.right()) - 1440.).abs() < 1., "{text:?}");
+    let said = lines(&shell, cx);
+    assert_eq!(said[0], "# The week in app");
+    assert_eq!(said[3], "- Sign-in keeps the page you asked for.");
+
+    // Closed, the page is as it was.
+    let closing = moving(&shell, cx, page::CLOSE, |cx| width(cx, "document-pane"));
+    eased(&closing);
+    settle(&shell, cx);
+    assert!(!present(cx, page::PAGE));
+    assert_eq!(width(cx, "session-rail"), rail);
+}
+
+#[gpui_kit::test]
+fn a_new_version_folds_the_card_before_and_says_what_changed(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1440., cx);
+    on_its_page(&shell, cx, &id, 1);
+    let whole = height(cx, card_id(&id, 1));
+
+    let next = WEEK.replace("before it was written", "too early");
+    change(&mcp, &id, &next, "The export, shorter.");
+
+    let second = card_id(&id, 2);
+    until(&shell, cx, "the new card", |cx| present(cx, second.clone()));
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, card_id(&id, 1)));
+        step(&shell, cx);
+    }
+    let folded = height(cx, card_id(&id, 1));
+    assert!(folded < whole * 0.6, "one line: {folded} of {whole}");
+    assert!(
+        heights.iter().any(|h| *h > folded + 2. && *h < whole - 2.),
+        "it folds: {heights:?}"
+    );
+    assert_eq!(
+        label(cx, card_part(&id, 2, "said")).as_deref(),
+        Some("The export, shorter.")
+    );
+
+    click(&shell, cx, card_part(&id, 2, "changes"));
+
+    until(&shell, cx, "what changed", |cx| present(cx, page::BAR));
+    settle(&shell, cx);
+    let said = lines(&shell, cx);
+    assert!(
+        said.contains(&"The test read the file [-before it was written.] [+too early.]".to_owned()),
+        "{said:?}"
+    );
+    assert!(said.contains(&"# The week in app".to_owned()), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let second = WEEK.replace("two incidents", "three incidents");
+    change(&mcp, &id, &second, "The third incident.");
+    let third = second.replace("2. Write the notes.\n", "");
+    change(&mcp, &id, &third, "No notes this time.");
+    let (shell, cx) = window(&user, 1700., cx);
+    on_its_page(&shell, cx, &id, 3);
+    opened(&shell, cx, &id, 3);
+    assert_eq!(
+        label(cx, version_id(1)).as_deref(),
+        Some("Version 1 · Ada · now · First version")
+    );
+
+    // A version says what changed since the one before.
+    click(&shell, cx, version_id(2));
+    until(&shell, cx, "the comparison", |cx| present(cx, page::BAR));
+    settle(&shell, cx);
+    let said = lines(&shell, cx);
+    assert_eq!(
+        said[1], "14 to 18 December: [-two] [+three] incidents closed.",
+        "{said:?}"
+    );
+
+    // Any two of them: from the first to the last.
+    click(&shell, cx, page::TO);
+    click(&shell, cx, format!("{}-3", page::TO));
+    click(&shell, cx, page::FROM);
+    click(&shell, cx, format!("{}-1", page::FROM));
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the first with the last", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.documents().read(cx).compared() == Some((Some(1), 3))
+        })
+    });
+    let said = lines(&shell, cx);
+    assert!(said.contains(&"[-Write the notes.]".to_owned()), "{said:?}");
+    assert!(said[1].contains("[+three]"), "{said:?}");
+    assert!(!present(cx, page::RESTORE), "the last is what it says");
+
+    // Restored, it is a version more, the user's, and none is lost.
+    click(&shell, cx, version_id(2));
+    until(&shell, cx, "Restore", |cx| present(cx, page::RESTORE));
+    settle(&shell, cx);
+    click(&shell, cx, page::RESTORE);
+    until(&shell, cx, "a fourth version", |cx| {
+        present(cx, version_id(4))
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, page::BAR), "back to the text");
+    assert_eq!(
+        label(cx, version_id(4)).as_deref(),
+        Some("Version 4 · You · now · Restored version 2")
+    );
+    let kept = user.call("document.show", json!({"document": id})).unwrap()["text"].clone();
+    assert_eq!(kept, second.as_str());
+    assert!(
+        lines(&shell, cx).contains(&"2. Write the notes.".to_owned()),
+        "its text again"
+    );
+}
+
+#[gpui_kit::test]
+fn a_narrow_window_shows_the_document_alone_and_the_conversation_is_one_click_away(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 960., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    let column = found(cx, "session-column").unwrap();
+    let pane = found(cx, "document-pane").unwrap();
+    assert!(
+        (f32::from(pane.size.width) - f32::from(column.size.width)).abs() < 1.,
+        "it takes the page: {pane:?} {column:?}"
+    );
+    assert!(!present(cx, page::CLOSE), "the way back closes it");
+    // The outline and the versions wait behind their button.
+    assert!(!present(cx, page::SIDE_PANEL));
+    click(&shell, cx, page::SIDE_TOGGLE);
+    assert!(present(cx, version_id(1)));
+    click(&shell, cx, page::SIDE_TOGGLE);
+    assert!(!present(cx, page::SIDE_PANEL));
+
+    // The bot says something out of sight: the way back says so.
+    assert_eq!(width(cx, page::BACK_NEW), 0.);
+    user.call("bot.send", json!({"bot": bot, "message": "And now?"}))
+        .unwrap();
+    until(&shell, cx, "the dot", |cx| width(cx, page::BACK_NEW) > 7.);
+
+    click(&shell, cx, page::BACK);
+    assert!(!present(cx, page::PAGE));
+    assert!(present(cx, "bot-header"));
+}
+
+#[gpui_kit::test]
+fn the_rail_lists_the_documents_folded(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, 1440., cx);
+    until(&shell, cx, "the section", |cx| {
+        present(cx, documents::HEADING)
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, documents::NONE).as_deref(),
+        Some("No document yet. Ask Ada for a summary, a plan or a note.")
+    );
+
+    let first = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let second = handed(
+        &user,
+        &mcp,
+        "A faster search",
+        "plan",
+        "# A faster search\n\nIn steps.\n",
+    );
+    change(&mcp, &first, &WEEK.replace("two", "three"), "Three.");
+
+    until(&shell, cx, "both", |cx| {
+        label(cx, "rail-documents-heading-count").as_deref() == Some("2")
+            && present(cx, row_id(&first))
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, documents::NONE));
+    // The last changed first, a line each: neither its versions nor its text.
+    let (above, under) = (
+        found(cx, row_id(&first)).unwrap(),
+        found(cx, row_id(&second)).unwrap(),
+    );
+    assert!(above.bottom() <= under.top() + px(0.5));
+    assert!(f32::from(above.size.height) < 60., "{above:?}");
+    assert_eq!(
+        label(cx, row_id(&second)).as_deref(),
+        Some("A faster search · Plan · now")
+    );
+    assert!(present(cx, row_line_id(&second)));
+
+    // The heading folds them; one opens as its card does.
+    let folding = moving(&shell, cx, documents::HEADING, |cx| {
+        height(cx, documents::AREA)
+    });
+    eased(&folding);
+    click(&shell, cx, documents::HEADING);
+    click(&shell, cx, row_id(&second));
+    until(&shell, cx, "its text", |cx| present(cx, block_id(0)));
+    assert_eq!(lines(&shell, cx)[0], "# A faster search");
+
+    // Removed by the command line, it leaves the rail and the page.
+    user.call("document.remove", json!({"document": second}))
+        .unwrap();
+    until(&shell, cx, "it is gone", |cx| {
+        !present(cx, page::PAGE) && !present(cx, row_id(&second))
+    });
+}
+
+#[gpui_kit::test]
+fn a_session_s_document_is_in_its_rail_and_opens_beside_it(cx: &mut TestAppContext) {
+    let user = user();
+    let opened_before = user.received_requests("session/new").len();
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Start here."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = server_of(&user, opened_before);
+    idle(&user, &session);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let (shell, cx) = window(&user, 1440., cx);
+    until(&shell, cx, "the session", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, session_id(&session));
+    until(&shell, cx, "its page", |cx| {
+        present(cx, "rail-agents-heading")
+    });
+    assert!(!present(cx, documents::HEADING), "it handed none");
+
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+
+    until(&shell, cx, "its row", |cx| present(cx, row_id(&id)));
+    settle(&shell, cx);
+    click(&shell, cx, row_id(&id));
+    until(&shell, cx, "its versions", |cx| {
+        label(cx, page::SIDE_TOGGLE).is_some_and(|said| said.contains("Version 1"))
+    });
+    // Its rail is a drawer meanwhile, and its versions are the agent's.
+    settle(&shell, cx);
+    assert!(present(cx, "open-rail"));
+    if !present(cx, version_id(1)) {
+        click(&shell, cx, page::SIDE_TOGGLE);
+    }
+    assert_eq!(
+        label(cx, version_id(1)).as_deref(),
+        Some("Version 1 · The agent · now · First version")
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let mut long = String::from("# A long plan\n\nIn many parts.\n");
+    for part in 0..60 {
+        long.push_str(&format!("\n## Part {part}\n"));
+        for line in 0..5 {
+            long.push_str(&format!(
+                "\nLine {line} of part {part}, and what it says.\n"
+            ));
+        }
+    }
+    let id = handed(&user, &mcp, "A long plan", "plan", &long);
+    let (shell, cx) = window(&user, 1700., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    let made = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        let page = session_page(shell, cx);
+        page.read_with(cx, |page, cx| page.documents().read(cx).made())
+    };
+    assert_eq!(lines(&shell, cx).len(), 362);
+    let first = made(&shell, cx);
+    assert!(first < 120, "{first} blocks made of 362");
+
+    // Part 2 is near: the text glides there.
+    let at = 2 + 2 * 6;
+    click(&shell, cx, title_row_id(at));
+    let (title, text) = (
+        found(cx, block_id(at)).unwrap(),
+        found(cx, page::TEXT).unwrap(),
+    );
+    let under = f32::from(title.top() - text.top());
+    assert!((20. ..60.).contains(&under), "{under} under the top");
+    // The text's own title is out of sight: the header says it.
+    assert_eq!(label(cx, page::TITLE).as_deref(), Some("A long plan"));
+}
+
+#[gpui_kit::test]
+fn a_version_handed_while_it_is_read_keeps_the_place(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1700., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    change(
+        &mcp,
+        &id,
+        &WEEK.replace("The test read", "The test had read"),
+        "One word.",
+    );
+
+    until(&shell, cx, "the new words", |cx| {
+        lines(&shell, cx)
+            .iter()
+            .any(|line| line.starts_with("The test had read"))
+    });
+    settle(&shell, cx);
+    assert!(present(cx, version_id(2)));
+    assert_eq!(
+        label(cx, page::SIDE_TOGGLE).as_deref(),
+        Some("Hide the outline and versions, Version 2")
+    );
+}

@@ -646,7 +646,8 @@ memory.
 What the user keeps, corrects or sends of what it writes is a **document** (`docs/documents.md`),
 which it hands with `document`, as a session does. It reads what the user corrected once, beside
 their next message, and has the list of its documents, a line each, when its context starts again.
-Removing the bot leaves them, the user's.
+Removing the bot leaves them, the user's. Its rail lists them, and one opens beside its
+conversation (`docs/documents.md`, "In the window").
 
 ## Its compaction
 
@@ -1074,7 +1075,8 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **open at first, what they
+  the toggle opens the drawer, as it does while a document takes the column's room
+  (`docs/documents.md`, "In the window"). Three sections, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1091,7 +1093,7 @@ what waits for it waits there; it comes back by itself with its machine.
   above the composer, where the bot's questions alone stand. In a low window its cards scroll within
   half the window's height, so that the headings above stay in sight. A click on the row of a bot
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The two
+  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The three
   sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the

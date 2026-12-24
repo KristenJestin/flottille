@@ -82,8 +82,9 @@ impl Changed {
     }
 }
 
+/// What a passage is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Paragraph,
     Heading,
     Item,
@@ -121,6 +122,27 @@ pub fn normal(text: &str) -> String {
 /// How many passages the text has.
 pub fn count(text: &str) -> usize {
     split(text).len()
+}
+
+/// A passage of a text, as it is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub kind: Kind,
+    /// A title's level, the indentation of anything else.
+    pub depth: usize,
+    pub text: String,
+}
+
+/// The passages of `text`, in order: what `Placed::at` counts.
+pub fn passages(text: &str) -> Vec<Said> {
+    split(&normal(text))
+        .into_iter()
+        .map(|passage| Said {
+            kind: passage.kind,
+            depth: passage.depth,
+            text: passage.body,
+        })
+        .collect()
 }
 
 /// Where each passage of `text` starts: always at the start of a line.
@@ -1796,34 +1818,70 @@ fn needed(one: Kind, next: Kind) -> &'static str {
     }
 }
 
+/// A change, and where it is in the new text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub change: Changed,
+    /// The passage of the new text it is; for one taken out, the one it stood before.
+    pub at: usize,
+    /// How many passages of the new text it is: several for one that was split, none for one
+    /// taken out.
+    pub passages: usize,
+}
+
+impl Placed {
+    pub fn to_json(&self) -> Value {
+        let mut said = self.change.to_json();
+        said["at"] = json!(self.at);
+        said["passages"] = json!(self.passages);
+        said
+    }
+}
+
 /// What changed from one text to another, in the order of the new one.
 pub fn changes(before: &str, after: &str) -> Vec<Changed> {
+    placed(before, after)
+        .into_iter()
+        .map(|placed| placed.change)
+        .collect()
+}
+
+/// [`changes`], each with its place in the new text.
+pub fn placed(before: &str, after: &str) -> Vec<Placed> {
     let (from, to) = (split(&normal(before)), split(&normal(after)));
     let side = matched(&Tree::of(&from), &Tree::of(&to));
     // Each with its place: what is gone comes after what was before it.
-    let mut found: Vec<((usize, usize), Changed)> = Vec::new();
+    let mut found: Vec<((usize, usize), Placed)> = Vec::new();
+    let of = |change: Changed, run: Range<usize>| Placed {
+        change,
+        at: run.start,
+        passages: run.len(),
+    };
     let mut last = 0;
     for (i, passage) in from.iter().enumerate() {
         let Some(j) = side.to[i] else {
-            found.push(((last, i + 1), Changed::Removed(passage.body.clone())));
+            let gone = Changed::Removed(passage.body.clone());
+            found.push(((last, i + 1), of(gone, last..last)));
             continue;
         };
         let run = side.run[j].clone();
         last = run.end;
         if !side.same[i] {
-            let changed = Changed::Changed(passage.body.clone(), said(&to, run));
-            found.push(((j + 1, 0), changed));
+            let changed = Changed::Changed(passage.body.clone(), said(&to, run.clone()));
+            found.push(((j + 1, 0), of(changed, run)));
         } else if side.moved.contains(&i) {
-            found.push(((j + 1, 0), Changed::Moved(passage.body.clone())));
+            let moved = Changed::Moved(passage.body.clone());
+            found.push(((j + 1, 0), of(moved, run)));
         }
     }
     for (j, passage) in to.iter().enumerate() {
         if side.of[j].is_none() && !side.rest.contains_key(&j) {
-            found.push(((j + 1, 0), Changed::Added(passage.body.clone())));
+            let added = Changed::Added(passage.body.clone());
+            found.push(((j + 1, 0), of(added, j..j + 1)));
         }
     }
     found.sort_by_key(|(at, _)| *at);
-    found.into_iter().map(|(_, change)| change).collect()
+    found.into_iter().map(|(_, placed)| placed).collect()
 }
 
 /// The passages of `text` the choice is about: those of its words nearest to its place.

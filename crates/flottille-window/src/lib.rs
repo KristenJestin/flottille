@@ -27,6 +27,8 @@ pub mod device;
 pub mod diagram;
 pub mod dialogs;
 pub mod dock_layout;
+pub mod document_page;
+pub mod documents;
 pub mod done;
 pub mod drawn_blocks;
 pub mod end_led;

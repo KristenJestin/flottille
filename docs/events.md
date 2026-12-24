@@ -821,6 +821,7 @@ An event of the agent's conversation: it handed its user a document, or a new ve
 | `title`, `kind` | As this version says them. |
 | `version` | Its number. |
 | `said` | What it changed, in one line. |
+| `line` | What it is about: its first paragraph, cut to a line; null when it has none. |
 
 ### `document.changed`
 

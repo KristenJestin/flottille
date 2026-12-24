@@ -380,6 +380,60 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_document_open_beside_its_conversation(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let made = json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true});
+    let bot = user.call("bot.create", made).unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": bot})).unwrap()["agent"]["state"] == "idle"
+    });
+    let mcp = Mcp::initialize(&url, &authorization);
+    let text = "# Plan\n\nIn two steps.\n\n## First\n\n- One\n- Two\n";
+    let handed = mcp.call(
+        "document",
+        json!({"action": "hand", "title": "Plan", "kind": "plan", "text": text}),
+    );
+    assert!(!handed.error, "{}", handed.text);
+    let listed = user.call("document.list", json!({})).unwrap();
+    let id = listed["documents"][0]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::documents::row_id(&id))
+                .is_some()
+        })
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::documents::row_id(&id), cx));
+    until(&shell, cx, "its text", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::document_page::block_id(0))
+                .is_some()
+        })
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

@@ -4403,8 +4403,10 @@ those no longer kept.
 #### `document.compare`
 
 `{"document", "from"?, "to"?}`, two numbers, the last version and the one before it when left out:
-`{"document", "from", "to", "changes": [{"change", "before", "after"}]}`, in the order of the text,
-`change` `changed`, `added`, `removed` or `moved`. `from` is null for the first version kept,
+`{"document", "from", "to", "changes": [{"change", "before", "after", "at", "passages"}]}`, in the
+order of the text, `change` `changed`, `added`, `removed` or `moved`. `at` is its place among the
+passages of `to`, `passages` how many of them it is: one that was split is several, one taken out
+is none, `at` the passage it stood before. `from` is null for the first version kept,
 compared with nothing.
 
 #### `document.edit`

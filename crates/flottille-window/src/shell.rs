@@ -73,6 +73,16 @@ pub const WIDE: f32 = 1240.;
 pub const NARROW: f32 = 860.;
 const SIDEBAR: f32 = 280.;
 const SIDEBAR_MEDIUM: f32 = 260.;
+
+/// How wide the left tree is beside the page.
+pub(crate) fn sidebar_width(layout: Layout) -> f32 {
+    match layout {
+        Layout::Wide => SIDEBAR,
+        Layout::Medium => SIDEBAR_MEDIUM,
+        Layout::Narrow => 0.,
+    }
+}
+
 /// How often the times ago are looked at; a row is drawn again only when its text changes.
 const CLOCK: Duration = Duration::from_secs(30);
 /// How often at most an input at the window is told to the daemon: well within the 2 minutes the
@@ -6206,6 +6216,17 @@ impl Shell {
                 }
             }
             Outcome::Asked {
+                then: crate::extensions::Then::Documents(then),
+                answer,
+            } => {
+                if let Some(page) = self.main.read(cx).session_page().cloned()
+                    && page.read(cx).id() == then.session
+                {
+                    let documents = page.read(cx).documents().clone();
+                    documents.update(cx, |page, cx| page.answered(then, answer, cx));
+                }
+            }
+            Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
@@ -8578,6 +8599,9 @@ impl Shell {
         }
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             crate::project::ProjectPage::tick(&page, now, cx);
+        }
+        if let Some(page) = self.main.read(cx).session_page().cloned() {
+            page.update(cx, |page, cx| page.tick(now, cx));
         }
         if let Some(done) = self.bot_done.read(cx).tab() {
             done.update(cx, |done, cx| done.tick(now, cx));

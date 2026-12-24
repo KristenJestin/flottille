@@ -5,9 +5,11 @@ as the conversation goes on. A **document** is a text it hands instead: Markdown
 and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
 2026-12-22).
 
-**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line.
-**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
-its return), the window, then Share, the search and the phone. A document of another machine is
+**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line; and in
+the window (#2418) the card, the document read beside its conversation, its versions.
+**Not yet**: the text corrected in the window, with what is left to choose; a document of a machine
+that is off (its last copy read, a correction that waits for its return); then Share, the search
+and the phone. A document of another machine is
 reached as everything there is while it is on: `flottille --machine <name> document …`.
 
 ## Where it is
@@ -92,6 +94,30 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   is left to choose. What it read so is not told again.
 
 Another agent's document is not said to be there.
+
+## In the window
+
+As the maintainer validated it on a prototype (variant A, 2026-12-22).
+
+- **The card** of each version handed is in the conversation: the title, the kind and the number,
+  one line of what the document is about (its first paragraph), Open. A newer version folds the
+  card before to one line, a click on which says what changed since; and the new card says what it
+  changed, with **See what changed**.
+- **It opens beside the conversation**, which keeps two fifths of the page, from 380 to 500 px. The
+  rail gives its column to the document, and is a drawer meanwhile. In a window under 1000 px the
+  document takes the page: a button at its left goes back to the conversation, with a dot once the
+  agent said something there.
+- **At its right, its outline and its versions**, in sight when the document is 940 px wide, else
+  behind the button that says its version. A title of the outline scrolls the text there.
+- **A version** clicked says what it changed since the one before: the whole text, the words taken
+  out and put in marked in it. The bar above chooses any two versions, restores the last of the two
+  when the document says something else by now, and goes back to the text; so does Escape.
+- **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
+  its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
+  while it handed none; a session's is there once it handed one.
+- A version handed while the document is read goes in where it changed something, marked a moment,
+  and the text stays where the user reads. A long one builds what is in sight.
+- A document of another machine is the same: its session's page asks that machine.
 
 ## Bounds
 

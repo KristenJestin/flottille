@@ -64,6 +64,8 @@ use crate::conversation::{
     STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WAKE_KIND, WOKEN_BY_KIND,
     is_hidden,
 };
+use crate::document_page::DocumentPage;
+use crate::documents::{DocumentList, Showing};
 use crate::end_led::{self, LedEnd};
 use crate::exceptions::ExceptionList;
 use crate::inline_pictures::Pictures;
@@ -614,6 +616,11 @@ pub struct SessionPage {
     tree: Vec<TreeAgent>,
     /// A bot's open tasks, the Tasks section of its rail (`docs/bots.md`, "Its rail").
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
+    /// The document open beside the conversation, and those the session handed.
+    documents: Entity<DocumentPage>,
+    /// One is open, and the page has the room of both: decided as it is drawn.
+    document_open: bool,
+    beside: bool,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -900,6 +907,15 @@ impl SessionPage {
             this.close_command(cx);
         });
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
+        let listed = cx.new(|_| DocumentList::new(page.clone()));
+        rail.update(cx, |rail, cx| rail.set_documents(listed.clone(), cx));
+        let documents =
+            cx.new(|_| DocumentPage::new(page.clone(), asks.clone(), opened.id.clone(), listed));
+        cx.subscribe(
+            &documents,
+            |this, _, _: &crate::document_page::Moved, cx| this.document_moved(cx),
+        )
+        .detach();
         let shown = opened.id.clone();
         ask_dock.update(cx, |dock, cx| dock.attach(page.clone(), cx));
         // What changes in the dock is its own to draw; what waits is the page's to say.
@@ -958,6 +974,9 @@ impl SessionPage {
             launches: HashMap::new(),
             tree: Vec::new(),
             bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
+            documents,
+            document_open: false,
+            beside: true,
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -1207,6 +1226,10 @@ impl SessionPage {
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
             let first = self.bot.is_none();
+            if let Some(head) = &head {
+                self.documents
+                    .update(cx, |page, cx| page.set_bot(&head.bot.name, cx));
+            }
             // Its rail is the session's, with its tasks and its agents (#2124).
             if first {
                 let tasks = self.bot_tasks.clone();
@@ -2169,7 +2192,7 @@ impl SessionPage {
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         if self.layout != layout {
             self.layout = layout;
-            if layout == Layout::Wide {
+            if self.rail_is_column() {
                 self.drawer.update(cx, |drawer, cx| drawer.close(cx));
             }
             cx.notify();
@@ -2724,7 +2747,7 @@ impl SessionPage {
         match started {
             Ok(run) => {
                 self.lines_started.insert(run.clone());
-                let in_sight = self.bot.is_none() && self.layout == Layout::Wide;
+                let in_sight = self.bot.is_none() && self.rail_is_column();
                 if !in_sight && self.aside.is_none() {
                     self.open_command(&run, cx);
                 }
@@ -3289,6 +3312,15 @@ impl SessionPage {
                     self.sending_left(&event, cx);
                 }
                 self.cache_news(&event, cx);
+                // What the agent says under a document that hides it.
+                let said = match event.name.as_str() {
+                    "agent.told" | "agent.asked" | "agent.document_handed" => true,
+                    "agent.message" => self.bot.is_none(),
+                    _ => false,
+                };
+                if said {
+                    self.documents.update(cx, |page, cx| page.hear(cx));
+                }
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
                     let new = event.seq > view.model.last_seq();
@@ -3366,6 +3398,9 @@ impl SessionPage {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
             }
+            SessionUpdate::Documents(documents) => self
+                .documents
+                .update(cx, |page, cx| page.set(documents, cx)),
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
                 let list = self.bot_tasks.clone();
@@ -3809,7 +3844,7 @@ impl SessionPage {
     /// Opens the rail for what waits in it: the drawer of a narrower window, or a bot's column,
     /// which the user may have closed (a session's never is).
     fn open_rail(&self, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide {
+        if !self.rail_is_column() {
             crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
             return;
@@ -4958,7 +4993,20 @@ impl Render for SessionPage {
         if *self.talk.read(cx).says() != says {
             self.talk.update(cx, |talk, cx| talk.set(says, cx));
         }
-        let wide = self.layout == Layout::Wide;
+        let wide = self.rail_is_column();
+        // The room of the page, and what an open document takes of it: beside the conversation,
+        // or over it.
+        let window_width = f32::from(window.viewport_size().width);
+        let room = window_width - crate::shell::sidebar_width(self.layout);
+        self.beside = window_width >= crate::document_page::BESIDE;
+        let beside_talk = self.beside;
+        let document_width = crate::document_page::width_in(room, beside_talk);
+        self.documents.update(cx, |page, cx| {
+            page.set_room(document_width, beside_talk, cx)
+        });
+        let document = fade("document-open", self.document_open, PANEL, window, cx);
+        // The rail gives its column to the document.
+        let column_shown = fade("rail-column", !self.document_open, PANEL, window, cx);
         let drawer = self.drawer.clone();
         let place = self.opened.place.clone();
         // The machine the session runs on, when the user has several: `[icon] server / main`.
@@ -5107,6 +5155,9 @@ impl Render for SessionPage {
             Some(open) => fade("bot-rail-open", open, PANEL, window, cx),
             None => 0.,
         };
+        // The column as it is drawn, whoever closes it.
+        let rail_column = self.layout == Layout::Wide;
+        let rail_drawn = rail_shown * column_shown;
         let rail_toggle = self
             .bot
             .as_ref()
@@ -5270,12 +5321,21 @@ impl Render for SessionPage {
                     )),
                 )
             }));
+        // A document over it hides the conversation, which slides aside as it goes.
+        let hidden = match beside_talk {
+            true => 0.,
+            false => document,
+        };
         let column = div()
             .id("session-column")
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
+            .when(hidden > 0., |d| {
+                d.left(px(-24. * hidden)).opacity(1. - hidden)
+            })
+            .when(hidden >= 1., |d| d.invisible())
             .flex()
             .flex_col()
             .child(self.section(0, header))
@@ -5291,48 +5351,47 @@ impl Render for SessionPage {
                     .size_full()
                     .flex()
                     .child(column)
-                    .when(wide && self.bot.is_none(), |d| {
+                    // Its width eases to nothing as it closes (a bot's, or a document that takes
+                    // its room), what it holds sliding and fading out at its own width, and back
+                    // as it opens.
+                    .when(rail_column, |d| {
                         d.child(
                             div()
                                 .id("session-rail")
                                 .flex_none()
-                                .w(px(RAIL))
-                                .h_full()
-                                .bg(p.side)
-                                .border_l_1()
-                                .border_color(p.line)
-                                .child(self.rail.clone())
-                                .test_support(),
-                        )
-                    })
-                    // A bot's: its width eases to nothing as it closes, what it holds sliding and
-                    // fading out at its own width, and back as it opens.
-                    .when(wide && self.bot.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("session-rail")
-                                .flex_none()
-                                .w(px(RAIL * rail_shown))
+                                .w(px(RAIL * rail_drawn))
                                 .h_full()
                                 .overflow_hidden()
                                 .bg(p.side)
-                                .when(rail_shown > 0., |d| d.border_l_1())
-                                .border_color(p.line.opacity(rail_shown))
+                                .when(rail_drawn > 0., |d| d.border_l_1())
+                                .border_color(p.line.opacity(rail_drawn))
                                 // Closed, it is not drawn: nothing of it asks for a frame.
-                                .when(rail_shown > 0., |d| {
+                                .when(rail_drawn > 0., |d| {
                                     d.child(
                                         div()
                                             .w(px(RAIL))
                                             .h_full()
-                                            .ml(px(16. * (1. - rail_shown)))
-                                            .opacity(rail_shown)
+                                            .ml(px(16. * (1. - rail_drawn)))
+                                            .opacity(rail_drawn)
                                             .child(self.rail.clone()),
                                     )
                                 })
                                 .test_support(),
                         )
+                    })
+                    .when(beside_talk && document > 0., |d| {
+                        d.child(self.document_pane(document_width, document, cx))
                     }),
             )
+            .when(!beside_talk && document > 0., |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .child(self.document_pane(document_width, document, cx)),
+                )
+            })
             .when(!wide, |d| d.child(self.drawer.clone()))
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
@@ -5345,6 +5404,32 @@ impl Render for SessionPage {
 }
 
 impl SessionPage {
+    /// The document as it opens (`shown`, 0 to 1): its room eases to `width`, what it holds
+    /// sliding and fading in at its own width.
+    fn document_pane(&self, width: f32, shown: f32, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        let room = if self.beside { width * shown } else { width };
+        div()
+            .id("document-pane")
+            .flex_none()
+            .w(px(room))
+            .h_full()
+            .overflow_hidden()
+            .when(self.beside, |d| {
+                d.border_l_1().border_color(p.line.opacity(shown))
+            })
+            .child(
+                div()
+                    .w(px(width))
+                    .h_full()
+                    .ml(px(crate::document_page::SLIDE * (1. - shown)))
+                    .opacity(shown)
+                    .child(self.documents.clone()),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
     /// Whether the bot's rail is open, as the user left it for the bot (a session's is); `None`
     /// until the window read what the daemon keeps.
     fn bot_rail_open(&self, cx: &App) -> Option<bool> {
@@ -5365,7 +5450,7 @@ impl SessionPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
-        let wide = self.layout == Layout::Wide;
+        let wide = self.rail_is_column();
         // A drawer opens over the page: its toggle only opens it.
         let open = open && wide;
         let tip = if open {
@@ -5459,7 +5544,7 @@ impl SessionPage {
         }
         // The column is opened by the shell, which keeps it for the bot; a narrower window's
         // drawer opens here.
-        if self.layout != Layout::Wide {
+        if !self.rail_is_column() {
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
         self.bot_tasks
@@ -5490,9 +5575,49 @@ impl SessionPage {
         }
     }
 
+    /// The rail is a column of the page: a wide window, whose room no document takes. It is a
+    /// drawer otherwise.
+    fn rail_is_column(&self) -> bool {
+        self.layout == Layout::Wide && !self.document_open
+    }
+
+    /// The document open beside the conversation, and those the session handed.
+    pub fn documents(&self) -> &Entity<DocumentPage> {
+        &self.documents
+    }
+
+    /// Opens a document beside the conversation, or over it in a narrow window.
+    pub fn open_document(&mut self, id: &str, showing: Showing, cx: &mut Context<Self>) {
+        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.documents
+            .update(cx, |page, cx| page.open(id, showing, cx));
+    }
+
+    pub fn close_document(&mut self, cx: &mut Context<Self>) {
+        self.documents.update(cx, |page, cx| page.close(cx));
+    }
+
+    /// A document opened or closed: the page makes room, and its card says which it is.
+    fn document_moved(&mut self, cx: &mut Context<Self>) {
+        let open = self.documents.read(cx).open_id().map(str::to_owned);
+        self.document_open = open.is_some();
+        if self.rail_is_column() {
+            self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        }
+        self.conversation
+            .update(cx, |view, cx| view.document_opened(open, cx));
+        cx.notify();
+    }
+
+    /// The times ago the page says are looked at.
+    pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        let list = self.documents.read(cx).list().clone();
+        list.update(cx, |list, cx| list.tick(now, cx));
+    }
+
     /// The bot whose page this is, when its rail is a column (a wide window), not a drawer.
     pub fn rail_column_of_bot(&self) -> Option<&str> {
-        (self.layout == Layout::Wide)
+        self.rail_is_column()
             .then_some(())
             .and(self.bot.as_ref())
             .map(|head| head.bot.id.as_str())
@@ -5501,7 +5626,7 @@ impl SessionPage {
     /// The bot's rail toggled from its header: the column closes or opens, kept for the bot; a
     /// narrower window's drawer opens.
     fn toggle_rail(&mut self, bot: &str, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide {
+        if !self.rail_is_column() {
             crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
             return;
@@ -5985,6 +6110,8 @@ pub struct ConversationView {
     /// The work that led to a message a bot told, unfolded from that message while the rest is
     /// folded away, by the message's event: its own fold, apart from Show its work's (#2325).
     stretches: HashMap<u64, Motion>,
+    /// The document open beside it.
+    document: Option<String>,
     renders: usize,
 }
 
@@ -6163,6 +6290,7 @@ impl ConversationView {
             work_heights: RefCell::default(),
             told: Default::default(),
             stretches: HashMap::new(),
+            document: None,
             renders: 0,
         };
         this.watch(cx);
@@ -7336,10 +7464,15 @@ impl ConversationView {
             _ => None,
         };
         let bot = page.of_bot();
+        let open = match &self.model.blocks()[at] {
+            Block::Document(handed) => self.document.as_ref() == Some(&handed.document),
+            _ => false,
+        };
         row.update(cx, |row, _| {
             row.opens = opens;
             row.task = task;
             row.bot = bot;
+            row.document_open = open;
         });
         self.rows.push(row);
         self.more.push(0);
@@ -7563,6 +7696,23 @@ impl ConversationView {
                 });
                 self.card_changed(at, cx);
             }
+        }
+    }
+
+    /// The document `open` is the one beside, or none is: its cards say so.
+    fn document_opened(&mut self, open: Option<String>, cx: &mut Context<Self>) {
+        self.document = open;
+        for (at, row) in self.rows.iter().enumerate() {
+            let Some(Block::Document(handed)) = self.model.blocks().get(at) else {
+                continue;
+            };
+            let open = self.document.as_ref() == Some(&handed.document);
+            row.update(cx, |row, cx| {
+                if row.document_open != open {
+                    row.document_open = open;
+                    cx.notify();
+                }
+            });
         }
     }
 
@@ -8663,6 +8813,8 @@ pub struct Row {
     bot: Option<Rc<OfBot>>,
     task: Option<crate::bot_tasks::Task>,
     work: Option<bool>,
+    /// The document of its card is the one open.
+    document_open: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -8756,6 +8908,7 @@ impl Row {
                 bot: None,
                 task: None,
                 work: None,
+                document_open: false,
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -9256,6 +9409,7 @@ impl Row {
                         pictures,
                         paths,
                         runs,
+                        document: false,
                         renders: 0,
                     }));
                 }
@@ -9735,22 +9889,7 @@ impl MarkdownText {
             .into_iter()
             .map(|piece| {
                 let state = cx.new(|cx| TextViewState::markdown(piece, cx));
-                cx.new(|_| MarkdownPiece {
-                    state,
-                    muted,
-                    chips: false,
-                    scope,
-                    arriving: false,
-                    text: None,
-                    highlighter: None,
-                    page: None,
-                    draws: false,
-                    bytes: piece.len(),
-                    pictures: None,
-                    paths: None,
-                    runs: false,
-                    renders: 0,
-                })
+                cx.new(|_| MarkdownPiece::alone(state, muted, scope, piece.len()))
             })
             .collect();
         Self { pieces, scope }
@@ -9817,11 +9956,48 @@ pub struct MarkdownPiece {
     paths: Option<crate::inline_paths::Paths>,
     /// It is a piece of an agent's reply with a shell block, which has Run beside Copy (#2140).
     runs: bool,
+    /// It is a block of a document: larger, its titles in their sizes, its tables without a frame.
+    document: bool,
     /// How many times it was drawn.
     renders: usize,
 }
 
 impl MarkdownPiece {
+    /// A block of a document (`document_page.rs`), selected with the others in `scope`.
+    pub(crate) fn article(text: &str, scope: TextSelectionScopeId, cx: &mut App) -> Entity<Self> {
+        let state = cx.new(|cx| TextViewState::markdown(text, cx));
+        cx.new(|_| Self {
+            document: true,
+            ..Self::alone(state, false, scope, text.len())
+        })
+    }
+
+    /// A piece of a text outside a conversation: it draws no block of its own.
+    fn alone(
+        state: Entity<TextViewState>,
+        muted: bool,
+        scope: TextSelectionScopeId,
+        bytes: usize,
+    ) -> Self {
+        Self {
+            state,
+            muted,
+            chips: false,
+            scope,
+            arriving: false,
+            text: None,
+            highlighter: None,
+            page: None,
+            draws: false,
+            bytes,
+            pictures: None,
+            paths: None,
+            runs: false,
+            document: false,
+            renders: 0,
+        }
+    }
+
     /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
     pub fn draws_pictures(&self) -> bool {
         self.pictures.is_some()
@@ -9872,6 +10048,9 @@ impl Render for MarkdownPiece {
         }
         // A command still arriving may be cut: Run waits for the reply's end.
         let run = (self.page.clone().filter(|_| self.runs)).map(|page| (page, self.arriving));
+        if self.document {
+            style = document_style(style, &p);
+        }
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
                 color: Some(p.acc),
@@ -9881,6 +10060,9 @@ impl Render for MarkdownPiece {
             });
         }
         div()
+            .when(self.document, |d| {
+                d.text_size(px(15.)).line_height(gpui_kit::relative(1.65))
+            })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 TextSelection::activate_scope(scope, window, cx)
             })
@@ -9950,6 +10132,38 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_table_cell(gpui_kit::StyleRefinement::default().text_color(ink))
         .with_border(p.line)
         .with_dark(p.bg.l < 0.5)
+}
+
+/// [`markdown_style`] for a document: its titles in the sizes of a page, its links in the ink of
+/// the text, its tables of lines alone.
+fn document_style(style: TextViewStyle, p: &Palette) -> TextViewStyle {
+    let clear = p.bg.opacity(0.);
+    style
+        .with_link(p.text)
+        .with_heading(|level| {
+            let (size, height) = crate::document_page::title_size(level.into());
+            gpui_kit::StyleRefinement::default()
+                .text_size(px(size))
+                .line_height(gpui_kit::relative(height))
+        })
+        .with_table(
+            gpui_kit::StyleRefinement::default()
+                .bg(clear)
+                .border_0()
+                .text_size(px(14.)),
+        )
+        .with_table_head(
+            gpui_kit::StyleRefinement::default()
+                .bg(clear)
+                .text_size(px(12.5))
+                .text_color(p.faint),
+        )
+        .with_table_cell(
+            gpui_kit::StyleRefinement::default()
+                .border_color(clear)
+                .pl(gpui_kit::Pixels::ZERO)
+                .pr(space::MD),
+        )
 }
 
 /// What the corner of a code block keeps free on the right: the Copy button, 28 px, and its margin.
@@ -11859,6 +12073,9 @@ impl Row {
                     cx,
                 )
             }
+            Block::Document(handed) => {
+                crate::documents::card(handed, self.document_open, &self.page, window, cx)
+            }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
                 let (page, run) = (self.page.clone(), result.run.clone());
@@ -12777,6 +12994,11 @@ pub struct SessionRail {
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
+    /// The documents it handed; whether the section is open on a session's, whose heading
+    /// is its own; how far they are scrolled.
+    documents: Option<Entity<DocumentList>>,
+    documents_open: bool,
+    documents_scroll: ScrollHandle,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// The scroll to a task shown from its card, while it moves.
@@ -12891,6 +13113,9 @@ impl SessionRail {
             agents_open: true,
             bot: None,
             tasks_scroll: ScrollHandle::new(),
+            documents: None,
+            documents_open: true,
+            documents_scroll: ScrollHandle::new(),
             bot_agent_menus: HashMap::new(),
             scrolling: None,
             workspace_open: true,
@@ -13238,6 +13463,11 @@ impl SessionRail {
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
         self.bot = Some(tasks);
         cx.notify();
+    }
+
+    fn set_documents(&mut self, documents: Entity<DocumentList>, cx: &mut Context<Self>) {
+        cx.observe(&documents, |_, _, cx| cx.notify()).detach();
+        self.documents = Some(documents);
     }
 
     /// Whether it is a bot's rail.
@@ -13629,6 +13859,45 @@ struct BotSection<'a> {
     area: &'static str,
     scroll: &'a ScrollHandle,
     list: AnyElement,
+}
+
+impl SessionRail {
+    fn documents_count(&self, cx: &App) -> usize {
+        let listed = self.documents.as_ref();
+        listed.map_or(0, |listed| listed.read(cx).documents().len())
+    }
+
+    /// The documents of a session, as its Agents are listed: there once it handed one.
+    fn documents_section(
+        &self,
+        rail: &WeakEntity<Self>,
+        window: &mut Window,
+        cx: &App,
+    ) -> AnyElement {
+        let count = self.documents_count(cx);
+        let list = div()
+            .id(crate::documents::AREA)
+            .max_h(window.viewport_size().height * AGENTS_SHARE)
+            .overflow_y_scroll()
+            .track_scroll(&self.documents_scroll)
+            .children(self.documents.clone())
+            .test_support();
+        presence(
+            "rail-documents-shown",
+            count > 0,
+            div().pb(space::MD).child(
+                gpui_design_system::Group::new(crate::documents::HEADING, "Documents", count)
+                    .kept()
+                    .header_height(px(32.))
+                    .open(self.documents_open)
+                    .on_toggle(rail_fold(rail.clone(), |rail: &mut Self, open| {
+                        rail.documents_open = open
+                    }))
+                    .child(list),
+            ),
+        )
+        .into_any_element()
+    }
 }
 
 impl BotSection<'_> {
@@ -14685,6 +14954,18 @@ impl Render for SessionRail {
                     scroll: &self.agents_scroll,
                     list: agents.into_any_element(),
                 },
+                BotSection {
+                    name: crate::documents::SECTION,
+                    heading: crate::documents::HEADING,
+                    title: "Documents",
+                    count: self.documents_count(cx),
+                    area: crate::documents::AREA,
+                    scroll: &self.documents_scroll,
+                    list: match &self.documents {
+                        Some(documents) => documents.clone().into_any_element(),
+                        None => div().into_any_element(),
+                    },
+                },
             ]
             .map(|section| {
                 let open = self
@@ -15726,6 +16007,7 @@ impl Render for SessionRail {
                     .flex()
                     .flex_col()
                     .child(agents)
+                    .child(self.documents_section(&rail, window, cx))
                     .child(self.browsers.clone())
                     .child(workspace)
                     .child(self.subscriptions.clone())
