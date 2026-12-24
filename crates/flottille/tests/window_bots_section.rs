@@ -934,17 +934,26 @@ fn a_bot_s_header_and_its_row_show_the_same_face(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| s.machines().read(cx).machines().is_some())
     });
 
-    // One of this machine, then one of another: to work (a thought, then an act) and back to rest.
+    // One of this machine, then one of another: to work and back to rest.
     for (user, id, other) in [(&pc.user, &here, &there), (&server.user, &there, &here)] {
         shell.update_in(cx, |shell, window, cx| shell.open_bot(id, window, cx));
         until(&shell, cx, "its page", |cx| present(cx, page_face_id(id)));
         the_same_face(&shell, (id, other), "Awake", cx);
         user.call("bot.send", json!({"bot": id, "message": "ponder"}))
             .unwrap();
-        the_same_face(&shell, (id, other), "Thinking", cx);
-        std::fs::write(user.path("fake").join("thought"), "").unwrap();
         the_same_face(&shell, (id, other), "Busy", cx);
+        std::fs::write(user.path("fake").join("thought"), "").unwrap();
         std::fs::write(user.path("fake").join("release"), "").unwrap();
+        // Its turn over, what it told seen: at rest.
+        for _ in 0..400 {
+            user.call("notifications.read", json!({"session": id}))
+                .unwrap();
+            let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+            if shown["bot"]["expression"] == "awake" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         the_same_face(&shell, (id, other), "Awake", cx);
     }
 }

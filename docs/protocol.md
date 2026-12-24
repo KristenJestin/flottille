@@ -620,7 +620,8 @@ ended, `runs` its command runs still running, `workspaces` by name, each `state`
 `unknown` (its state could not be read, `losses` saying why), `losses` the sentences
 `workspace.remove` would refuse with, `digest` an opaque string for the state its worktrees were
 read in (each one's commit, `git status` and the content of each file that names), empty when it
-could not be read. `not-found` when there is no such project.
+could not be read. A workspace whose removal waits for a disk that is not mounted has `left`, the folder
+its files stay in: it is forgotten without its disk. `not-found` when there is no such project.
 
 #### `project.remove`
 
@@ -646,7 +647,7 @@ back during the wait (put back by hand, or by `project.add`) is kept with its fi
 then `{"removed": null, "project_kept": "…", "stopped", "workspaces"}`, what was asked of the agents,
 runs and workspaces done.
 
-`branches` as `workspace.remove` gives them. The folder and its repositories' checkouts are never
+`branches`, and `left` for one forgotten without its disk, as `workspace.remove` gives them. The folder and its repositories' checkouts are never
 touched. Meanwhile nothing starts in the project: `agent.run`, `agent.start`, `agent.resume`,
 `workspace.create`, `task.run` and every edit of the project's file are `refused`, "project
 <name> is being removed". `not-found`
@@ -2247,7 +2248,8 @@ worktrees inside it left out), each `null` when its worktree is not there.
 `ready_at` is when its last preparation ended, the time of its newest `workspace.ready` event
 (`docs/events.md`), kept with the workspace; `null` while it is not `ready`. `total_ms` is
 the time from the request to then, `ready_at` less `created_at`, `null` as long as it is not
-`ready`. `workspace.list` leaves both out.
+`ready`. `workspace.list` leaves both out. `waits_for_disk` is `true`, in both, while its removal waits for a disk
+that is not mounted; absent otherwise.
 
 #### `workspace.step_output`
 
@@ -2380,7 +2382,9 @@ gone: `branches` says, for each repository that still had the workspace's local 
 was deleted because its work landed and why (`"it has no commit of its own"`, `"its pull request
 #12 is merged"`), or why it is kept (`"its pull request #12 is open, not merged"`, `"the forge
 cannot say whether it is merged: …"`); the remote branch is never deleted (`docs/workspaces.md`,
-"Removal"). `refused`, with nothing touched, while it is being prepared or removed, while an agent
+"Removal"). While its removal, cut by a restart, waits for a disk that is not mounted, asked again it ends
+the wait: the workspace is forgotten without its disk, `left` in the answer is the folder its files stay in,
+and no branch is deleted. `refused`, with nothing touched, while it is being prepared or removed, while an agent
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
@@ -3936,6 +3940,7 @@ not offered is absent, and `{}` is only opened:
 | `failure` | `Failed` | its reason | never |
 | `failure` | `The workspace login is not removed` | why its removal, which went on after its answer, did not finish (`workspace.removal_failed`) | never |
 | `failure` | `The folder of app is kept, its launch did not start` | what was found in the folder, and its path (`project.folder_kept`) | never |
+| `failure` | `The folder of app is not deleted yet, its launch did not start` | what it waits for, its disk or a look that failed (`project.folder_kept` with `why`) | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
@@ -4109,16 +4114,19 @@ result:
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
   has and this one does not know.
-- `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
-  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
-  streams a thought, `asking` while something of its tree waits for the user (a question, a
-  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
-  state not read. The one answer every client shows, and computes none. A bot of another machine
-  has the one its machine says; `null` for one of a machine of before, which says none: a client
-  gives it by its state and what its bell counts of it. Given
-  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
-  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
+- `expression`: what the bot's face shows now, the first that holds of (`docs/bots.md`, "Its face";
+  `flottille_core::bot::FaceMoment`): `offline` while its machine is off, `loading` while its process starts or its context
+  is compacted, `asking` while something of its tree waits for the user, `error` after a turn that
+  failed or with its account signed out, `blocked` at its usage limit, `busy` in its turn, `unread`
+  while the user has not seen a message of it, `waiting` while a session it launched works, `asleep`
+  after ten minutes at rest, else `awake`. The one answer every client shows, and computes none; a
+  client shows a face it knows for a name it does not. A bot of another machine has the one its
+  machine says, one of 0.7.3 or before `thinking` too (busy now); `null` for one of a machine of
+  before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
+  over it (`done`, which is no expression of a state, and `error`).
+- `unread_since`: for `unread`, when the newest message not seen came; else `null`. Its face is
+  tired ten minutes after.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

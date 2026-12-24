@@ -75,34 +75,88 @@ pub const FACE_COLOURS: [&str; 8] = [
 ];
 
 /// The expressions a face shows, by the name the window and its clients give them.
-pub const FACE_EXPRESSIONS: [&str; 10] = [
-    "asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error", "blocked",
-    "awake",
+pub const FACE_EXPRESSIONS: [&str; 11] = [
+    "awake", "asleep", "busy", "waiting", "unread", "asking", "error", "blocked", "loading",
+    "offline", "done",
 ];
 
-/// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]), whether
-/// anything of its tree waits for the user (a question, a request held for them, a vault entry
-/// asked), whether its turn streams a thought and whether a session it launched works (its tree,
-/// on any machine): awake at rest (a bot is always on, its face lives), busy while it works, in
-/// its turn or through a session it launched, thinking while its turn streams a thought, asking
-/// while something waits for the user, offline; loading while its state is not read. Its
-/// compaction is not seen. No state of a bot says asleep. The daemon says it (`expression` of a
-/// bot, `bot.state`), the one answer every client shows; a window gives it by the state alone
-/// only for a bot of a machine of before, which says none.
-pub fn face_expression(
-    state: &str,
-    waiting: bool,
-    thinking: bool,
-    launched_working: bool,
-) -> &'static str {
-    match state {
-        "offline" => "offline",
-        _ if waiting => "asking",
-        "working" if thinking => "thinking",
-        "working" => "busy",
-        "at_rest" if launched_working => "busy",
-        "at_rest" => "awake",
-        _ => "loading",
+/// How long a bot is at rest, with nothing that changes, before its face dozes.
+pub const DOZES_AFTER_MS: u64 = 10 * 60_000;
+
+/// What is true of a bot now, which its face shows the first of ([`FaceMoment::expression`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaceMoment {
+    /// Its machine is off, and nothing else: a bot whose process was released is at rest.
+    pub off: bool,
+    /// Its process starts, or it compacts its context.
+    pub starting: bool,
+    /// Something of its tree waits for the user: a question, a request held for them, a vault
+    /// entry asked.
+    pub asks: bool,
+    /// Its turn failed, its process died by itself, or its account is signed out, and it did not
+    /// work since.
+    pub failed: bool,
+    /// Its usage limit is reached.
+    pub limited: bool,
+    /// Its own turn runs.
+    pub works: bool,
+    /// The user has not seen a message of it.
+    pub unread: bool,
+    /// A session or an agent it launched works, on any machine.
+    pub launched: bool,
+    /// Nothing changed for [`DOZES_AFTER_MS`].
+    pub dozes: bool,
+}
+
+impl FaceMoment {
+    /// The expression of a bot's face, of [`FACE_EXPRESSIONS`]: the first that holds. The daemon
+    /// says it (`expression` of a bot, `bot.state`), the one answer every client shows. Done is
+    /// none: it is a reaction ([`FACE_REACTIONS`]).
+    pub fn expression(self) -> &'static str {
+        [
+            (self.off, "offline"),
+            (self.starting, "loading"),
+            (self.asks, "asking"),
+            (self.failed, "error"),
+            (self.limited, "blocked"),
+            (self.works, "busy"),
+            (self.unread, "unread"),
+            (self.launched, "waiting"),
+            (self.dozes, "asleep"),
+        ]
+        .into_iter()
+        .find(|(holds, _)| *holds)
+        .map_or("awake", |(_, expression)| expression)
+    }
+}
+
+/// What a bot's face plays once over its state (`bot.reaction`).
+pub const FACE_REACTIONS: [&str; 2] = ["done", "error"];
+
+/// How far apart the reactions of one bot are.
+pub const REACTIONS_APART_MS: u64 = 30_000;
+
+/// What the face of a bot of a machine of before shows, which says no expression: by its state
+/// ([`BotState::as_str`]) and whether the bell counts something of it that waits for the user;
+/// loading while its state is not read.
+pub fn face_expression(state: &str, waiting: bool) -> &'static str {
+    FaceMoment {
+        off: state == "offline",
+        starting: !["offline", "working", "at_rest"].contains(&state),
+        asks: waiting,
+        works: state == "working",
+        ..FaceMoment::default()
+    }
+    .expression()
+}
+
+/// `expression` as a machine or a client of before 0.7.4 knows it, which has a face for neither a
+/// bot that waits for its sessions nor a message not seen.
+pub fn face_expression_before(expression: &str) -> &str {
+    match expression {
+        "waiting" => "busy",
+        "unread" => "awake",
+        known => known,
     }
 }
 
@@ -548,41 +602,57 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_working_bot_is_busy() {
-        assert_eq!(face_expression("working", false, false, false), "busy");
-        assert_eq!(face_expression("working", false, false, true), "busy");
-    }
-
-    #[test]
-    fn a_bot_that_streams_a_thought_in_its_turn_is_thinking() {
-        assert_eq!(face_expression("working", false, true, false), "thinking");
-        assert_eq!(face_expression("working", false, true, true), "thinking");
-        // A thought said of a turn that ended is no more.
-        assert_eq!(face_expression("at_rest", false, true, false), "awake");
-        assert_eq!(face_expression("at_rest", false, true, true), "busy");
-    }
-
-    #[test]
-    fn a_bot_at_rest_while_a_session_it_launched_works_is_busy() {
-        assert_eq!(face_expression("at_rest", false, false, true), "busy");
-    }
-
-    #[test]
-    fn a_bots_face_is_awake_at_rest_asking_while_it_waits_offline_and_loading_unread() {
-        assert_eq!(face_expression("at_rest", false, false, false), "awake");
-        assert_eq!(face_expression("at_rest", true, false, false), "asking");
-        assert_eq!(face_expression("working", true, true, true), "asking");
-        assert_eq!(face_expression("offline", false, false, false), "offline");
-        assert_eq!(face_expression("offline", true, true, true), "offline");
-        assert_eq!(face_expression("", false, false, false), "loading");
-        assert_eq!(face_expression("", false, true, true), "loading");
-        for state in ["working", "at_rest", "offline", ""] {
-            for inputs in 0..8 {
-                let [waiting, thinking, launched] = [1, 2, 4].map(|bit| inputs & bit != 0);
-                assert!(
-                    FACE_EXPRESSIONS.contains(&face_expression(state, waiting, thinking, launched))
-                );
+    fn the_expression_is_the_first_state_that_holds() {
+        type Hold = fn(&mut FaceMoment);
+        let lines: [(Hold, &str); 9] = [
+            (|now| now.off = true, "offline"),
+            (|now| now.starting = true, "loading"),
+            (|now| now.asks = true, "asking"),
+            (|now| now.failed = true, "error"),
+            (|now| now.limited = true, "blocked"),
+            (|now| now.works = true, "busy"),
+            (|now| now.unread = true, "unread"),
+            (|now| now.launched = true, "waiting"),
+            (|now| now.dozes = true, "asleep"),
+        ];
+        assert_eq!(FaceMoment::default().expression(), "awake");
+        for (at, (hold, expression)) in lines.iter().enumerate() {
+            let mut alone = FaceMoment::default();
+            hold(&mut alone);
+            assert_eq!(alone.expression(), *expression);
+            assert!(FACE_EXPRESSIONS.contains(expression));
+            // With its neighbour, and with all that come after it.
+            if let Some((next, _)) = lines.get(at + 1) {
+                let mut both = alone;
+                next(&mut both);
+                assert_eq!(both.expression(), *expression, "over its neighbour");
             }
+            let mut all = FaceMoment::default();
+            lines[at..].iter().for_each(|(hold, _)| hold(&mut all));
+            assert_eq!(all.expression(), *expression, "over all that follow");
+        }
+    }
+
+    #[test]
+    fn a_bot_of_a_machine_of_before_has_the_face_of_its_state() {
+        assert_eq!(face_expression("at_rest", false), "awake");
+        assert_eq!(face_expression("working", false), "busy");
+        assert_eq!(face_expression("working", true), "asking");
+        assert_eq!(face_expression("offline", true), "offline");
+        assert_eq!(face_expression("", true), "loading");
+    }
+
+    #[test]
+    fn a_client_of_before_shows_a_face_it_knows() {
+        // The expressions 0.7.3 knows.
+        let known = [
+            "asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error",
+            "blocked", "awake",
+        ];
+        for expression in FACE_EXPRESSIONS {
+            let said = face_expression_before(expression);
+            assert!(known.contains(&said), "{expression}: {said}");
+            assert!(!known.contains(&expression) || said == expression);
         }
     }
 

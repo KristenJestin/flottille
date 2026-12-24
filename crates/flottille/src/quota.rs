@@ -50,6 +50,11 @@ fn claude(text: &str, said: u64) -> Option<Option<u64>> {
     Some(reset)
 }
 
+/// Whether the words `provider` says its limit in are read here: its sessions wait for its reset.
+pub fn reads(provider: &str) -> bool {
+    RECOGNISERS.iter().any(|(name, _)| *name == provider)
+}
+
 /// The messages `texts` of the limits `provider` reported (the last first) say its quota is
 /// spent: the reset, when it can be read. None when it reported none.
 pub fn recognise(provider: &str, texts: &[String], said: u64) -> Option<Option<u64>> {

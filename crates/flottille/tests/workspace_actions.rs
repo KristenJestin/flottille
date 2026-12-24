@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -1509,17 +1509,25 @@ fn cut_removal(user: &User) -> (String, PathBuf) {
 fn begun_now(user: &User) {
     // The clock that dates files moves by steps of a few milliseconds.
     std::thread::sleep(Duration::from_millis(50));
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+    // Made again by the test, the folder is not the one recorded.
+    removal_kept(
+        user,
+        &format!("json_remove(json_set(removal, '$.since', {now}), '$.own')"),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+/// What the store keeps of the removal that was cut, made `value`, while no daemon runs.
+fn removal_kept(user: &User, value: &str) {
     let changed = rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
         .unwrap()
         .execute(
-            "UPDATE workspaces SET removal = json_set(removal, '$.since', ?1) \
-             WHERE removal IS NOT NULL",
-            [now],
+            &format!("UPDATE workspaces SET removal = {value} WHERE removal IS NOT NULL"),
+            [],
         )
         .unwrap();
     assert_eq!(changed, 1);
-    std::thread::sleep(Duration::from_millis(50));
 }
 
 #[test]
@@ -1609,6 +1617,283 @@ fn a_folder_moved_in_since_a_cut_removal_is_kept() {
 
     told_unfinished(&user, &id, "saved was put there since the removal began");
     assert!(folder.join("saved/mine.txt").exists());
+}
+
+/// The removal of `login` cut, and the daemon started again while the disk that holds the
+/// workspaces is not mounted: that folder is not there until [`Away::back`].
+struct Away {
+    /// The agent whose workspace it was.
+    agent: String,
+    folder: PathBuf,
+}
+
+impl Away {
+    fn of(user: &User) -> Away {
+        let (agent, folder) = cut_removal(user);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.o"), "old\n").unwrap();
+        begun_now(user);
+        let away = Away { agent, folder };
+        std::fs::rename(away.disk(), away.disk().with_extension("unmounted")).unwrap();
+        user.status();
+        eventually("the agent told", || !away.told(user).is_empty());
+        away
+    }
+
+    fn disk(&self) -> &Path {
+        self.folder.parent().unwrap()
+    }
+
+    fn back(&self) {
+        assert!(!self.disk().exists(), "made again");
+        std::fs::rename(self.disk().with_extension("unmounted"), self.disk()).unwrap();
+    }
+
+    fn told(&self, user: &User) -> Vec<Delivery> {
+        store(user)
+            .last_deliveries_of(&self.agent, "workspace-removal", 9)
+            .unwrap()
+    }
+
+    /// The disk back, nothing of the folder is deleted: its removal is forgotten.
+    fn stays(&self, user: &User) {
+        self.back();
+        std::thread::sleep(Duration::from_secs(7));
+        assert!(self.folder.join("old.o").exists());
+        let kept = user.git_output(&user.path("work/app"), &["branch", "--list", "*login*"]);
+        assert!(!kept.is_empty(), "its branch is kept");
+    }
+}
+
+/// What the user is told of the workspace `login`, not removed.
+fn notified(user: &User) -> Vec<String> {
+    user.call("notifications.list", json!({})).unwrap()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["title"] == "The workspace login is not removed")
+        .map(|row| row["excerpt"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+    // A restart tells nothing again, once that it was told is kept.
+    eventually("that it was told kept", || {
+        let removals = store(&user).removals().unwrap();
+        removals.values().any(|removal| removal["told"] == true)
+    });
+    killed(&user);
+    user.status();
+    std::thread::sleep(Duration::from_secs(7));
+    let told = away.told(&user);
+    assert_eq!(told.len(), 1);
+    let body = &told[0].body;
+    assert!(body.contains("disk, which is not mounted"), "{body}");
+    assert!(!body.contains("did not finish"), "{body}");
+    // An agent mounts no disk: the way out is said to the user.
+    assert!(body.contains("nothing for you to do"), "{body}");
+    assert!(!body.contains("again"), "{body}");
+    assert!(workspace(&user, "login").is_ok());
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.prepare", login).unwrap_err();
+    assert!(why.contains("remove the workspace again"), "{why}");
+
+    away.back();
+
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!away.folder.exists());
+    assert_eq!(agent(&user, &away.agent)["workspace"], Value::Null);
+    assert_eq!(away.told(&user).len(), 1);
+}
+
+#[test]
+fn the_user_is_told_of_the_wait_an_agent_s_removal_makes() {
+    let user = hanging_deletion();
+    let _away = Away::of(&user);
+
+    eventually("the user told", || !notified(&user).is_empty());
+
+    let told = notified(&user);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("disk that is not mounted"), "{told:?}");
+    assert!(told[0].contains("remove it again"), "{told:?}");
+}
+
+#[test]
+fn a_disk_that_gives_no_creation_date_is_known_by_its_folder() {
+    for made in ["null", "0"] {
+        let user = hanging_deletion();
+        let (_, folder) = cut_removal(&user);
+        std::fs::create_dir_all(&folder).unwrap();
+        begun_now(&user);
+        // As a network folder: another number at each mount, and no date.
+        removal_kept(
+            &user,
+            &format!("json_set(removal, '$.disk.device', 1, '$.disk.made', json('{made}'))"),
+        );
+
+        user.status();
+
+        eventually("the end of the removal", || {
+            workspace(&user, "login").is_err()
+        });
+        assert!(!folder.exists());
+    }
+}
+
+#[test]
+fn a_folder_that_took_the_place_of_the_removed_one_is_kept() {
+    let user = hanging_deletion();
+    let (id, folder) = cut_removal(&user);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), "mine\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+    removal_kept(&user, &format!("json_set(removal, '$.since', {now})"));
+
+    user.status();
+
+    told_unfinished(&user, &id, "is not the folder that was being removed");
+    assert!(folder.join("mine.txt").exists());
+    assert!(workspace(&user, "login").is_ok());
+}
+
+#[test]
+fn removing_it_again_from_the_command_line_ends_the_wait() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+
+    let output = user.run(&["workspace", "remove", "app", "login"]);
+
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("its files stay in"), "{said}");
+    assert!(said.contains(away.folder.to_str().unwrap()), "{said}");
+    assert!(workspace(&user, "login").is_err());
+    assert_eq!(agent(&user, &away.agent)["workspace"], Value::Null);
+    away.stays(&user);
+}
+
+#[test]
+fn ending_a_wait_leaves_the_other_worktrees_on_that_disk_whole() {
+    let user = hanging_deletion();
+    // The user's own, beside the workspaces: a file is staged there.
+    let mine = user.path("data/flottille/workspaces/app/mine");
+    let add = [
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "mine",
+        mine.to_str().unwrap(),
+    ];
+    user.git(&user.path("work/app"), &add);
+    std::fs::write(mine.join("staged.txt"), "staged\n").unwrap();
+    user.git(&mine, &["add", "staged.txt"]);
+    let away = Away::of(&user);
+
+    let login = json!({"project": "app", "name": "login"});
+    user.call("workspace.remove", login).unwrap();
+
+    away.stays(&user);
+    let status = user.git_output(&mine, &["status", "--porcelain"]);
+    assert!(status.contains("A  staged.txt"), "{status}");
+}
+
+#[test]
+fn a_removal_asked_again_once_the_disk_is_back_goes_on() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+    away.back();
+
+    // Before the next look of the wait: the disk is there, nothing is forgotten without it.
+    let login = json!({"project": "app", "name": "login"});
+    let (_, why) = user.call("workspace.remove", login).unwrap_err();
+
+    assert!(why.contains("goes on"), "{why}");
+    eventually("the end of the removal", || {
+        workspace(&user, "login").is_err()
+    });
+    assert!(!away.folder.exists());
+}
+
+#[test]
+fn removing_the_project_ends_the_wait() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+    let shown = user
+        .call("project.removal", json!({"name": "app"}))
+        .unwrap();
+    assert_eq!(
+        shown["workspaces"][0]["left"],
+        away.folder.to_str().unwrap(),
+        "{shown:#}"
+    );
+
+    let removed = user.call("project.remove", json!({"name": "app"})).unwrap();
+
+    assert_eq!(removed["removed"], "app", "{removed:#}");
+    assert_eq!(
+        removed["workspaces"]["removed"][0]["left"],
+        away.folder.to_str().unwrap(),
+        "{removed:#}"
+    );
+    away.stays(&user);
+}
+
+/// The MCP session of the agent `id`, whose process a daemon started again has resumed.
+fn resumed(user: &User, id: &str) -> Mcp {
+    user.call("agent.send", json!({"agent": id, "message": "again"}))
+        .unwrap();
+    let resumes = || user.received_requests("session/resume");
+    eventually("its session resumed", || !resumes().is_empty());
+    let server = resumes().pop().unwrap()["params"]["mcpServers"][0].clone();
+    let authorization = server["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|header| header["name"] == "Authorization")
+        .unwrap();
+    Mcp::initialize(
+        server["url"].as_str().unwrap(),
+        authorization["value"].as_str().unwrap(),
+    )
+}
+
+#[test]
+fn an_agent_is_not_held_by_its_waiting_removal_and_may_end_it() {
+    let user = hanging_deletion();
+    let away = Away::of(&user);
+    eventually("the agent in the project's folder", || {
+        agent(&user, &away.agent)["workspace"].is_null()
+    });
+    let body = &away.told(&user)[0].body;
+    assert!(
+        body.contains("You now work in the project's folder (main)"),
+        "{body}"
+    );
+    let mcp = resumed(&user, &away.agent);
+    held(mcp.call("fs_write", json!({"path": "x", "content": "x"})));
+
+    let asked = mcp.call("workspace", json!({"action": "remove", "name": "login"}));
+    let removal = held(asked);
+    let card = request(&user, removal)["says"].to_string();
+    assert!(card.contains("stay in"), "{card}");
+    assert!(card.contains(away.folder.to_str().unwrap()), "{card}");
+    let body = answer(&user, "approve", removal).body;
+
+    assert!(body.contains("its files stay in"), "{body}");
+    assert!(workspace(&user, "login").is_err());
+    away.stays(&user);
 }
 
 #[test]

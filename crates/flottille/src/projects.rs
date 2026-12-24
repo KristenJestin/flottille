@@ -364,13 +364,17 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
         let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
         // A state not read matches none: the workspace is kept.
         let digest = digest.unwrap_or_default();
-        workspaces.push(json!({
+        let mut said = json!({
             "name": workspace.name,
             "branch": workspace.branch,
             "state": state,
             "losses": losses,
             "digest": digest,
-        }));
+        });
+        if workspaces::waits(&daemon, workspace.id) {
+            said["left"] = json!(workspace.folder);
+        }
+        workspaces.push(said);
     }
     Ok(json!({
         "name": name,
@@ -584,11 +588,17 @@ async fn remove_marked(
         }
         let approved = (!losses.is_empty()).then_some((losses.as_slice(), digest.as_str()));
         match workspaces::remove_with_project(daemon.clone(), &workspace, approved).await {
-            Ok(removed) => done.removed.push(json!({
-                "name": workspace.name,
-                "branch": workspace.branch,
-                "branches": removed["branches"],
-            })),
+            Ok(removed) => {
+                let mut said = json!({
+                    "name": workspace.name,
+                    "branch": workspace.branch,
+                    "branches": removed["branches"],
+                });
+                if !removed["left"].is_null() {
+                    said["left"] = removed["left"].clone();
+                }
+                done.removed.push(said);
+            }
             Err(failure) => failed.push(failure.message),
         }
     }

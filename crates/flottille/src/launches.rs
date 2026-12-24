@@ -1119,7 +1119,7 @@ pub(crate) async fn forget_unplaced(daemon: &Arc<Daemon>, launch: &Launch) {
 /// Removes the workspace `id` made of a launch's code that was refused or forgotten, once `agent`,
 /// its agent, has ended: what it holds is a copy of the sender's work, never this machine's. Only
 /// while each of its repositories is still one laid of code that came: any other is kept.
-fn remove_workspace(daemon: &Arc<Daemon>, id: i64, agent: Option<String>) {
+pub(crate) fn remove_workspace(daemon: &Arc<Daemon>, id: i64, agent: Option<String>) {
     let daemon = daemon.clone();
     tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -1161,6 +1161,10 @@ async fn remove_unless_work_came(
 ) -> Result<(), String> {
     if workspace.repositories.iter().any(|r| r.laid.is_none()) {
         return Err("it is not made only of code that came".to_owned());
+    }
+    // Asked again, it would be forgotten without its disk: that is the user's to ask.
+    if crate::workspaces::waits(daemon, workspace.id) {
+        return Err("its removal waits for its disk".to_owned());
     }
     let digest = crate::workspaces::digest(daemon, workspace)
         .await
@@ -2106,6 +2110,7 @@ mod tests {
             steps: Vec::new(),
             teardown: Vec::new(),
             ticket: None,
+            waits_for_disk: false,
         };
         let daemon = crate::daemon::tests::a_daemon(dir, false);
         workspace.id = daemon

@@ -791,22 +791,29 @@ fn note(
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
         )?,
-        "project.folder_kept" => add(
-            daemon,
-            event,
-            "failure",
-            format!("event:{}", event.seq),
-            None,
-            format!(
-                "The folder of {} is kept, its launch did not start",
-                data["project"].as_str().unwrap_or_default()
-            ),
-            notification::first_line(&format!(
-                "{} is in {}",
-                data["found"].as_str().unwrap_or_default(),
-                data["folder"].as_str().unwrap_or_default()
-            )),
-        )?,
+        "project.folder_kept" => {
+            let project = data["project"].as_str().unwrap_or_default();
+            let (what, text) = match data["why"].as_str() {
+                Some(why) => ("is not deleted yet", why.to_owned()),
+                None => (
+                    "is kept",
+                    format!(
+                        "{} is in {}",
+                        data["found"].as_str().unwrap_or_default(),
+                        data["folder"].as_str().unwrap_or_default()
+                    ),
+                ),
+            };
+            add(
+                daemon,
+                event,
+                "failure",
+                format!("event:{}", event.seq),
+                None,
+                format!("The folder of {project} {what}, its launch did not start"),
+                notification::first_line(&text),
+            )?
+        }
         // The agent that asked for it is told by a delivery.
         "workspace.removal_failed" if agent.is_none() => add(
             daemon,

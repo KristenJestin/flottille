@@ -1498,6 +1498,17 @@ fn aliased(path: &Path) -> Option<String> {
     })
 }
 
+/// The mount points at `path`, a path with no link, and below it.
+pub(crate) fn mounted_in(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|error| format!("the mounts cannot be read: {error}"))?;
+    Ok(mounts
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4).map(unescape))
+        .filter(|point| point.starts_with(path))
+        .collect())
+}
+
 /// A mount point strictly below `path`.
 fn below(path: &Path, mountinfo: &str) -> Option<PathBuf> {
     mountinfo
