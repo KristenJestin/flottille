@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.semantics
@@ -83,42 +82,39 @@ private class Lived(val life: FaceLife) {
 /** The lives of the faces composed, by their id. Read and written on the main thread alone. */
 private val lives = HashMap<String, Lived>()
 
-/**
- * A drawing as paths, each filled in its colour, in a square of [side] px, kept from one drawing to the
- * next: they are rewound, not made again. They are in px, and the canvas is not scaled: Android's
- * renderer rounds a path's points to a quarter of its own unit, which would dent one in the face's.
- */
-private class Painted(private val side: Float) {
+/** A drawing as paths, each filled in its colour, kept from one drawing to the next: they are rewound, not made again. */
+private class Painted {
     private val paths = ArrayList<Path>()
     private val paint = Paint()
     private var drawing: FaceDrawing? = null
 
     fun set(drawing: FaceDrawing) {
         this.drawing = drawing
-        val unit = side / drawing.side
         while (paths.size < drawing.fills.size) paths.add(Path())
         for ((fill, path) in drawing.fills.zip(paths)) {
             path.rewind()
             path.fillType = PathFillType.EvenOdd
             for (points in fill.outlines) {
                 for (i in points.indices step 2) {
-                    val x = points[i] * unit
-                    val y = points[i + 1] * unit
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    if (i == 0) path.moveTo(points[0], points[1]) else path.lineTo(points[i], points[i + 1])
                 }
                 path.close()
             }
         }
     }
 
-    fun on(canvas: PictureCanvas) {
+    /** Fills it in a square of [side] px. */
+    fun on(canvas: PictureCanvas, side: Float) {
         val drawing = drawing ?: return
-        if (drawing.dim < 1f) canvas.saveLayer(Rect(0f, 0f, side, side), Paint().apply { alpha = drawing.dim })
+        canvas.save()
+        canvas.scale(side / drawing.side, side / drawing.side)
+        if (drawing.dim < 1f) canvas.saveLayer(Rect(0f, 0f, drawing.side, drawing.side), Paint().apply { alpha = drawing.dim })
         for ((fill, path) in drawing.fills.zip(paths)) {
             paint.color = Color(fill.colour)
             canvas.drawPath(path, paint)
         }
         if (drawing.dim < 1f) canvas.restore()
+        canvas.restore()
     }
 }
 
@@ -127,9 +123,9 @@ private class Painted(private val side: Float) {
  * canvas alone: a frame of the face draws its layer again and nothing around it is composed or laid out
  * again. A tick on which nothing moved draws nothing.
  */
-private class FaceHolder(val lived: Lived, private val side: Float, px: Float) {
+private class FaceHolder(val lived: Lived, private val side: Float) {
     val life = lived.life
-    val painted = Painted(px)
+    val painted = Painted()
 
     /** When it was last drawn, in the time of the screen's frames. */
     var drawn: Long = 0
@@ -193,7 +189,7 @@ private class FaceHolder(val lived: Lived, private val side: Float, px: Float) {
 fun facePicture(look: FaceLook, expression: String, side: Int): ImageBitmap {
     val picture = ImageBitmap(side, side)
     FaceLife("picture", expression, look).tick(PICTURE, 0.0, still = true, has = 0).drawing?.let {
-        Painted(side.toFloat()).apply { set(it) }.on(PictureCanvas(picture))
+        Painted().apply { set(it) }.on(PictureCanvas(picture), side.toFloat())
     }
     return picture
 }
@@ -230,11 +226,10 @@ fun Face(
     since: Long? = null,
     reaction: BotReaction? = null,
 ) {
-    val px = with(LocalDensity.current) { side.toPx() }
     // A first look is simply there.
-    val holder = remember(id, side, px) {
+    val holder = remember(id, side) {
         val lived = lives.getOrPut(id) { Lived(FaceLife(id, expression, look)).apply { reacted = reaction?.nth } }
-        FaceHolder(lived, side.value, px)
+        FaceHolder(lived, side.value)
     }
     DisposableEffect(holder) {
         val lived = holder.lived
@@ -292,6 +287,6 @@ fun Face(
     ) {
         // Read here alone: a new drawing invalidates this layer's drawing, nothing else.
         if (holder.version == 0) return@Canvas
-        drawIntoCanvas(holder.painted::on)
+        drawIntoCanvas { holder.painted.on(it, minOf(size.width, size.height)) }
     }
 }
