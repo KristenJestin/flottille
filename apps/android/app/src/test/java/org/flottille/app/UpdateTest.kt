@@ -289,7 +289,8 @@ class UpdateTest {
         fake.asked.clear()
         assertTrue(updating().state is UpdateState.Failed)
         assertEquals(MAX_REDIRECTS + 1, fake.asked.count { URL(it).host == "github.com" })
-        // A release that names another host is no better.
+        // A release that names another host, read by the next look, is no better.
+        fake.now += LOOK_EVERY_MS
         fake.listing = listing(release("0.7.5-beta.2", url = "https://example.org/flottille-0.7.5-beta.2.apk"))
         fake.asked.clear()
         assertEquals(ELSEWHERE, (updating().state as UpdateState.Failed).why)

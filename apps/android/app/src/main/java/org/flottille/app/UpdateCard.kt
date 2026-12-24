@@ -107,7 +107,7 @@ fun UpdateSection(model: UpdateModel, machines: List<Machine>) {
                     IconButton(Icons.Close, HIDE, model::hide, modifier = Modifier.testTag("update-hide"), size = 36.dp)
                 }
             }
-            Unfolding(said(state)) { (words, failed) ->
+            Unfolding(said(state, model)) { (words, failed) ->
                 Crossfade(words, Modifier.padding(top = Space.Xs), Motion.spec(Motion.HOVER), label = "update words") {
                     Label(it, style = Type.Label, color = if (failed) palette.fail else palette.mute, modifier = Modifier.testTag("update-said"))
                 }
@@ -197,9 +197,10 @@ private fun title(state: UpdateState, installed: AppVersion): String = when (sta
 private fun megabytes(release: Release): String = "${((release.apk?.size ?: 0) + 999_999) / 1_000_000} MB"
 
 /** What the card says under its title, and whether something went wrong. */
-private fun said(state: UpdateState): Pair<String, Boolean>? = when (state) {
+private fun said(state: UpdateState, model: UpdateModel): Pair<String, Boolean>? = when (state) {
     UpdateState.Looking -> "Looking for the next version…" to false
-    UpdateState.UpToDate -> "This is the newest version." to false
+    UpdateState.UpToDate ->
+        (if (model.installed.channel == "beta" && !model.betas) "No release is newer than this beta yet." else "This is the newest version.") to false
     is UpdateState.NotFound -> state.why to true
     is UpdateState.Offered -> "${megabytes(state.release)} to download." to false
     is UpdateState.Permission -> "Android asks once whether Flottille may install apps: that is how it installs its own update." to false

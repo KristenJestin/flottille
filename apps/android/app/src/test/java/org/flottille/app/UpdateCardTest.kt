@@ -188,7 +188,7 @@ class UpdateCardTest {
         rule.onNodeWithTag("update-page").performClick()
         rule.onNodeWithTag("update-stable").performClick().assertIsSelected()
         title().assertTextEquals("Flottille 0.7.5-beta.1")
-        said("This is the newest version.")
+        said("No release is newer than this beta yet.")
         rule.onNodeWithTag("update-page").performClick()
         assertEquals(listOf(Published.page(AppVersion(0, 7, 5, "beta", 2)), Published.PAGES), opened)
     }
