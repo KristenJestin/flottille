@@ -865,7 +865,7 @@ object UpToDateNotice {
         manager.notify(
             ID,
             NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(TITLE)
                 .setContentText("Version $installed")
                 .setContentIntent(open)
