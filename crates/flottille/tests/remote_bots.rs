@@ -787,12 +787,12 @@ fn a_bot_of_another_machine_has_its_appearance_in_the_list() {
         (
             json!({"face": {"head": "dome", "colour": "teal", "mouth": true}}),
             json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
-                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"face": {"head": "cloud", "colour": "#1a1a2e"}}),
             json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"icon": {"name": "terminal", "colour": "blue"}}),
@@ -836,7 +836,7 @@ fn a_bot_of_a_machine_that_is_off_has_its_appearance() {
     assert_eq!(
         off["appearance"],
         json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         "{off}"
     );
     assert_eq!(off["expression"], "offline", "{off}");

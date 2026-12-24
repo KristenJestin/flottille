@@ -315,7 +315,8 @@ pub fn is_hex(colour: &str) -> bool {
 
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
-    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}`,
+    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper`
+    /// null for a face nobody gave one),
     /// `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
     /// before it had one), `{"kind": "colour", "colour"}`, or `{"kind": "picture"}`.
     pub fn appearance(&self) -> serde_json::Value {
@@ -332,11 +333,13 @@ impl Look {
                 mouth,
                 style,
             } => {
+                // No temper is said as such: that face draws as it did before there was any.
+                let temper = &style.temper;
                 let style = style.clone().over(&FaceStyle::plain());
                 json!({
                     "kind": "face", "head": head, "colour": colour, "mouth": mouth,
                     "eyes": style.eyes, "top": style.top, "mark": style.mark,
-                    "temper": style.temper,
+                    "temper": temper,
                 })
             }
         }
@@ -796,7 +799,7 @@ mod tests {
         assert_eq!(
             face.appearance(),
             json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
+                "eyes": "round", "top": "none", "mark": "none", "temper": null})
         );
         assert_eq!(Look::Picture(true).appearance(), json!({"kind": "picture"}));
         assert_eq!(
