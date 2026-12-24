@@ -71,6 +71,13 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What is out of sight in a long column is not built**: wrap each row in `in_sight`
+  (`sight.rs`), as the sidebar's sessions and a project's workspaces are. A frame costs what the
+  window holds, not what shows of it: GPUI Fast goes over every record kept (views, hit boxes, tab
+  stops, reads) each time anything moves (#2426). A conversation is a list and already does so.
+- **A text's selection scope is written only while a text is being selected** (`text_scope.rs`):
+  `.text_selection_scope(..)` writes a global each time it is drawn, which every selectable text
+  reads, so one text drawn in a scope has all of them built again on every frame.
 - **What moves for long goes on the window's clock** (`clock.rs`, `clock::draw_at`), never on
   `request_animation_frame` nor a timer of its own. A frame costs the same whatever moved in it
   (GPUI Fast goes over the whole window's records, so more with a long conversation), and a frame
