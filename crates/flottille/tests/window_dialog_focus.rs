@@ -194,7 +194,7 @@ fn ask_to_end(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 
 /// Presses `first`, then `then` before any frame is drawn between the two, as two keys that come
 /// faster than the frames: the effects of the first are over, its frame is not.
-fn press_before_a_frame(first: &str, then: &str, cx: &mut VisualTestContext) {
+fn press_before_a_frame(first: &'static str, then: &'static str, cx: &mut VisualTestContext) {
     let [first, then] = [first, then].map(|key| Keystroke::parse(key).unwrap());
     cx.update(|window, cx| {
         let window_handle = window.window_handle();

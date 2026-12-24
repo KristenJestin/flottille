@@ -3965,7 +3965,7 @@ impl Render for SettingsPage {
             .id("settings-page")
             .track_scroll(&self.scroll)
             // The memory's global entries read their next page as their end comes into sight.
-            .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
+            .on_scroll(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
             .w_full()
             .flex_1()
             .min_h_0()

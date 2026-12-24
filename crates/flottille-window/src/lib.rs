@@ -220,7 +220,7 @@ pub fn run(
                 icon: Some(icon()),
                 ..Default::default()
             };
-            let window = gpui_kit::open_window(options, cx, |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 let shell = cx.new(|cx| {
                     let mut shell = Shell::new(connect, device, window, cx);
                     shell.set_build(build.full, build.reexec);
@@ -248,10 +248,13 @@ pub fn run(
                 }
                 shell
             });
-            if let Err(error) = window {
-                eprintln!("flottille: the window cannot open: {error}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    eprintln!("flottille: the window cannot open: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

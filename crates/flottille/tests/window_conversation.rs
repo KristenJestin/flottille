@@ -1735,7 +1735,7 @@ fn scroll_up(agent: &str, cx: &mut VisualTestContext) {
             .center()
     });
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
             ..Default::default()
@@ -1830,7 +1830,7 @@ fn the_button_marks_new_messages_and_leaves_at_the_end(cx: &mut TestAppContext) 
             .center()
     });
     for _ in 0..8 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.))),
             ..Default::default()
@@ -2147,7 +2147,7 @@ fn wheel_up(agent: &str, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
         ..Default::default()
@@ -3508,7 +3508,7 @@ fn wheel(agent: &str, by: f32, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
         ..Default::default()

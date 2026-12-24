@@ -976,7 +976,7 @@ impl Render for ProjectPage {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     // The memory's next page is read as its list's end comes into sight.
-                    .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
+                    .on_scroll(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
                     .child(column),
             )
             // The detail of a run slides in over the page, which keeps its scroll beneath it.
