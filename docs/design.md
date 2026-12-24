@@ -2381,7 +2381,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
     height that scrolls and follows its end; a click on the line folds it. It ends as `Done · 3
     commands · 0.4s`, `Failed · <the command> · exit 1 · …` or `Stopped · …` (a quiet square). With
     no output it is its line alone. While it runs, Run is Stop and the commands not started are
-    dimmed; they stay so after a failure or a stop. Then it is Run again.
+    dimmed; they stay so after a failure or a stop. Then it is Run again. One click of a double one
+    counts, and Stop or Run again does nothing for the first 600 ms after a start or an end.
+  - A block given to a shell is one command, which ends by the shell's own rules (`docs/tools.md`).
+    What needs one in a block marked `fish`, `zsh` or `ksh` cannot run, and says so.
+  - What runs is the code the Markdown parser reads in the block, the one drawn.
   - **A block finds its last run again**, folded, after the page is left, the window closed or the
     daemon restarted, in another window too: the daemon keeps the block's name with the run.
   - When the place changed between what Run said and the click, nothing runs and the foot says so;

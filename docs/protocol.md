@@ -3397,13 +3397,15 @@ command running, what it wrote so far. `not-found` when there is no such run.
 
 #### `run.check`
 
-`{"agent", "line", "block"?}`. What `run.start` would run for the same `line`, read by the same code,
+`{"agent", "line", "language"?, "block"?}`. What `run.start` would run for the same `line`, read by the same code,
 for **Run** to say: `{"commands", "shell", "words", "folder", "project", "workspace", "machine",
 "refused", "last"}`. `line` is a shell block of a message: one command, or several with a new line or
 `&&` between two, and the `cd`s that say their folders. `commands` is those it runs, in order, each
 `{"words", "folder"}`: `words` the program then each argument as it is given, `folder` where it runs
 (`~/…` in the user's home, the real folder where a link leads elsewhere). `shell` is, for a block that
-needs one, the text it is given (`commands` is then empty), else `null`. `words` is that of a block of
+needs one, the text it is given (`commands` is then empty), else `null`. `language` is the shell the
+block is marked with: one that needs a shell is refused unless it is `sh`, `bash` or `shell`, in any
+case, and when it is not said. `words` is that of a block of
 one command, and empty for any other, so that a client older than `commands` (#2445) never runs the
 first alone. `folder` is where the block starts, `project` and `workspace` its place (`null` for a
 bot, and where a `cd` led out of it; `workspace` also in the project folder), `machine` this machine's
@@ -3414,7 +3416,7 @@ included; `null` with none. It starts nothing. `refused` as an error for an unkn
 
 #### `run.start`
 
-`{"agent", "line", "read", "block"?}`. `{"run": {...}}`, answered as it starts: the user runs a block
+`{"agent", "line", "read", "language"?, "block"?}`. `{"run": {...}}`, answered as it starts: the user runs a block
 of the conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder",
 "machine"}` as `run.check` gave them, with its `commands` for a block of several, or its `shell`:
 when the machine now reads any of them otherwise, nothing starts and the error's code is `changed`
@@ -3425,7 +3427,8 @@ How the block is read, when it is given to a shell, what is refused, who may ask
 it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
 a shell reads them the same, its commands joined by ` && ` with a `cd` where the folder changes, or
 the text given to a shell. A block is one run: the next command starts once the one before exited with
-0 (`run.step`), and the exit code is the last one's that ran (127 for one that could not start). Of
+0 (`run.step`), and the exit code is the last one's that ran (127 for one that could not start, which
+`begun` counts); one given to a shell ends where `-e` ends it. Of
 several, each is written as `$ <command>` above its output. `refused` with the reason `run.check`
 gives, or when the program cannot be started. Emits `run.started`, then `run.ended`
 (`docs/events.md`).
@@ -3439,7 +3442,8 @@ already ended is answered as it is. `not-found` when there is no such run.
 
 #### `run.restart`
 
-`{"run"}`. `{"run": {...}, "notice"}`, the new run: stops the command if it runs (as `run.stop` does,
+`{"run"}`. `{"run": {...}, "notice"}`, the new run: for a block the user ran (`run.start`), its
+commands and folders as they were kept, nothing read again. It stops the command if it runs (as `run.stop` does,
 and waits for its end), then starts the same line again in the same place (the same project,
 workspace, repository and folder, the same task if it was one, with the environment of a command
 started the same way, no shell) and answers with the new run, which keeps who started the first: a

@@ -754,7 +754,8 @@ pending requests.
   - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
     Flottille starts each itself, without a shell, once the one before exited with 0; the first that
     fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
-    left. The output has `$ <command>` above what each wrote.
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
+    under way, and what those before it left open.
   - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
     from the folder before it (the agent's place at first), and `..` out of a link is the folder the
     link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
@@ -765,9 +766,18 @@ pending requests.
     pattern, a list in braces, a loop, a variable set in front, a command of the shell's own such as
     `export`), the whole block is given as written to `bash -e -c`, or `sh -e -c` where there is no
     `bash`: no login nor interactive shell, so none of the user's aliases, and no `pipefail` (a
-    `head` would fail what it closes). It stops at the first command that fails. The `cd`s it begins
-    with are read as above and left out of the text: they are the folder it starts in. It is one
-    command, and its line is its text.
+    `head` would fail what it closes). **Such a block follows the shell's own rules**, as in the
+    user's terminal: it stops where `-e` stops, which is not at every failure. A command that fails on
+    the left of `&&` or `||`, in a condition, or in a pipe before its last part does not stop it
+    (`make test && ls | wc -l`, then `./deploy.sh`: the second line runs whatever the tests say). The
+    `cd`s it begins with are read as above and left out of the text: they are the folder it starts in.
+    It is one command, and its line is its text.
+  - **Only a block marked `sh`, `bash` or `shell` is given to one.** Another shell reads the same text
+    otherwise (fish's `set DIR build` leaves `$DIR` empty in `bash`): a `fish`, `zsh` or `ksh` block
+    that needs a shell is refused, and its plain commands run as any other's.
+  - **A restart runs what ran, where it ran**: the words and the folder of each command, or the text
+    given to the shell, are kept with the run and nothing is read again. One whose words hold a secret
+    is not kept, and is refused.
   - **Refused with or without a shell**, with why: a character that does not show or turns the text
     around it, a secret shown masked, a quote never closed, a program that is not there when the
     block needs no shell (but one named by its path after the first command, which those before it
@@ -776,9 +786,12 @@ pending requests.
   - **Only the user's client reaches it.** `run.check` and `run.start` answer a connection to the
     daemon and nothing else: a client of this machine that no agent started (the daemon is the
     ancestor of every agent, of its commands and of what they leave behind, and refuses a client that
-    descends from it), or a request signed by the device of a member, whose key no daemon holds. No
-    tool, bridge or call between machines of an agent's leads there. A command an agent runs in Full
-    is the user's own terminal, here as everywhere (`docs/vault.md`).
+    descends from it), or a request signed by the device of a runner or a controller, never of a
+    viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
+    there. A command an agent runs in Full is the user's own terminal, here as everywhere
+    (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
+    the user's own command) no longer descends from the next one, which does not tell it from the
+    user's (#2469).
   - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
     refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
     language has Copy alone.

@@ -1936,7 +1936,8 @@ its id.
 
 #### `run.step`
 
-The next command of a block the user runs (`run.start`) starts, the one before it having ended well.
+The next command of a block the user runs (`run.start`) starts, or fails to, the one before it having
+ended well.
 
 | Field | |
 |---|---|
