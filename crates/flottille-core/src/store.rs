@@ -5925,6 +5925,26 @@ impl Store {
         Ok(())
     }
 
+    /// The launch `launch` of `machine`, held here, is said otherwise to the user: `fields` of what
+    /// it asked are as they are now.
+    pub fn reword_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (field, value) in fields {
+            transaction.execute(
+                "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
+                 WHERE way = 'in' AND machine = ?1 AND launch = ?2 AND state = 'held'",
+                params![machine, launch, field, value.to_string()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// The files laid from the vault for the launch `launch` of `machine`, sent here, as they were
     /// just written: never what they hold.
     pub fn note_laid(&mut self, machine: &str, launch: &str, laid: &Value) -> Result<()> {

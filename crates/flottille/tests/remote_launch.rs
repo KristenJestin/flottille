@@ -1200,24 +1200,29 @@ fn a_service_edited_while_a_launch_is_held_is_not_started_by_its_setup() {
             .user
             .call("approval.approve", json!({"number": number}))
             .unwrap();
+        if edited {
+            // Asked again with its line of now, and started by no Allow of the other.
+            let again = server.user.asked_again(number);
+            assert!(again["says"].to_string().contains("sleep 302"), "{again}");
+            a_while();
+            let shown = server
+                .user
+                .call("service.show", json!({"name": "db"}))
+                .unwrap();
+            assert_ne!(shown["state"], "running", "{shown}");
+            continue;
+        }
 
-        let state = if edited { "failed" } else { "ready" };
         eventually("the setup, once allowed", || {
             let listed = server.user.call("workspace.list", json!({})).unwrap();
             let listed = listed["workspaces"].as_array().unwrap().clone();
-            listed.iter().any(|workspace| workspace["state"] == state)
+            listed.iter().any(|workspace| workspace["state"] == "ready")
         });
-        let shown = server
+        let stopped = server
             .user
-            .call("service.show", json!({"name": "db"}))
+            .call("service.stop", json!({"name": "db"}))
             .unwrap();
-        assert_eq!(shown["state"] == "running", !edited, "{shown}");
-        if !edited {
-            server
-                .user
-                .call("service.stop", json!({"name": "db"}))
-                .unwrap();
-        }
+        assert_eq!(stopped["service"]["state"], "stopped", "{stopped}");
     }
 }
 
@@ -1270,6 +1275,111 @@ fn setup_reasons(request: &Value) -> Vec<String> {
         .filter(|reason| reason.contains("of the setup"))
         .map(str::to_owned)
         .collect()
+}
+
+/// A script of `machine` that makes the file it gives, and the setup step that runs it.
+fn a_step_that_marks(machine: &Machine, name: &str) -> (PathBuf, String) {
+    let mark = machine.user.path(name);
+    let script = machine.user.path("mark.sh");
+    std::fs::write(&script, "touch \"$1\"\n").unwrap();
+    let step = format!("run = \"sh {} {}\"", script.display(), mark.display());
+    (mark, step)
+}
+
+#[test]
+fn a_setup_edited_while_a_launch_from_another_machine_is_held_asks_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (first, first_step) = a_step_that_marks(&server, "first-ran");
+    let (second, second_step) = a_step_that_marks(&server, "second-ran");
+    server.register(&format!("[[setup]]\n{first_step}\n"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Edited setup");
+    let card = server.requests()[0]["says"].to_string();
+    assert!(card.contains("first-ran"), "{card}");
+
+    server.register(&format!("[[setup]]\n{second_step}\n"));
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let again = server.user.asked_again(number);
+    let says = again["says"].to_string();
+    assert!(says.contains("second-ran"), "{again}");
+    assert!(!says.contains("first-ran"), "{again}");
+    assert!(
+        again["reasons"]
+            .to_string()
+            .contains("what its setup runs changed since the user allowed it"),
+        "{again}"
+    );
+    a_while();
+    assert!(!first.exists() && !second.exists(), "a step ran");
+    assert_eq!(server.requests().len(), 1);
+
+    // Allowed as it is now, it runs.
+    server
+        .user
+        .call(
+            "approval.approve",
+            json!({"number": number, "words": again["words"]}),
+        )
+        .unwrap();
+    eventually("the step of now", || second.exists());
+    prompted(&server, "Do the work.");
+    assert!(!first.exists());
+}
+
+#[test]
+fn an_edit_of_the_project_that_changes_no_step_asks_nothing_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (mark, step) = a_step_that_marks(&server, "setup-ran");
+    server.register(&format!("[[setup]]\n{step}\n"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Edited project");
+
+    // Its rules, a task no step runs, and a step left out by default.
+    server.register(&format!(
+        "rules = \"Write the tests first.\"\n\n[tasks.lint]\nline = \"git status\"\n\n\
+         [[setup]]\n{step}\n\n[[setup]]\nlabel = \"Left out\"\nchecked = false\n\
+         run = \"sleep 1\"\n"
+    ));
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    eventually("the setup, once allowed", || mark.exists());
+    prompted(&server, "Do the work.");
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
+}
+
+#[test]
+fn the_card_of_a_launch_says_each_reason_once() {
+    // The server has no such project: the launch brings its settings, and plays its setup.
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    pc.register("[[setup]]\nrun = \"git push --force origin main\"\n");
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "Its own setup");
+
+    let card = server.requests()[0].clone();
+    assert_eq!(card["class"], "base", "{card}");
+    assert!(!setup_reasons(&card).is_empty(), "{card}");
+    // What each says of its subject, `setup step 1` or `step 1 of the setup`.
+    let mut why: Vec<&str> = card["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|reason| reason.as_str().unwrap().rsplit(": ").next())
+        .collect();
+    let all = why.len();
+    why.sort_unstable();
+    why.dedup();
+    assert_eq!(why.len(), all, "{card}");
 }
 
 #[test]
