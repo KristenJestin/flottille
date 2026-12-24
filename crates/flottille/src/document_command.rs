@@ -249,7 +249,7 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                     let from = text(&shown["text"]);
                     client.request(
                         "document.edit",
-                        json!({"document": document, "text": written, "from": from}),
+                        json!({"document": document, "text": written, "from": from, "apart": true}),
                     )?
                 }
                 (None, take, keep) => client.request(

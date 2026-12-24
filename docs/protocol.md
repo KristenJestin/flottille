@@ -4409,7 +4409,8 @@ compared with nothing.
 
 #### `document.edit`
 
-`{"document", "text", "from"?}`: the user's correction, the whole text. `from` is the text it was
+`{"document", "text", "from"?, "apart"?}`: the user's correction, the whole text; `apart` true makes
+a version of it even when the last one is theirs, as a file may have been written from an older text. `from` is the text it was
 written from: when the document says something else by now, the two are merged and what both wrote
 is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
 "masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text

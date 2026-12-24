@@ -24,8 +24,8 @@ Only the user removes one.
 
 - Each the agent hands is a version, with one line that says what it changed.
 - The user's corrections between two of the agent's are **one** version, written again as they go
-  on. Their own words are never written over: a correction that drops most of what theirs said, and
-  the other words of a passage taken in place of theirs, are a version each.
+  on. Their own words are never written over: a correction that drops most of what theirs said, one
+  from a file, and the other words of a passage taken in place of theirs, are a version each.
 - A version restored is a new one, the user's: what the document said before it is kept.
 - A version of the agent's that was merged keeps two texts: what the document says since, and what
   the agent handed (`given`).
@@ -37,6 +37,12 @@ The two are merged **passage by passage**: a paragraph, a title, a list's item, 
 block of code, as the Markdown parser finds them, never by lines. A paragraph wrapped again, an
 item numbered again and a table aligned again are not written again.
 
+The passages are read as a tree: a title holds what is under it, an item what is indented under
+it, a table's head its rows. A passage is the same one in two texts when it is under the same title
+in both; under another, only when it has three words at least and says the same, for `None.` is
+written under many. Each goes in what holds it, wherever that one went: what one adds to a section
+the other moved goes with the section.
+
 | The user | The agent | The document says | Left to choose |
 |---|---|---|---|
 | wrote nothing | changed, added, took out or moved a passage | what the agent made of it | |
@@ -45,9 +51,12 @@ item numbered again and a table aligned again are not written again.
 | split it in several | changed it | the user's passages | the agent's, in place of them all |
 | changed it | took it out | the user's words | taking it out |
 | deleted it | changed it | nothing there | the agent's words |
-| moved it | changed it | the agent's words, where the user put it | |
+| moved it under the same title | changed it | the agent's words, where the user put it | |
+| moved it under another title | changed it | the user's passage | the agent's words |
 | added one | added one at the same place | both, the user's first | |
-| added or changed one | says the same words, anywhere | it once, where the user put it | |
+| added one | added one at the same place that says nearly the same (four words of five) | the user's | the agent's |
+| added or changed one | says the same words under the same title | it once, where the user put it | |
+| wrote in a section | took the section out | its title, with what the user wrote | taking the title out |
 | deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
 
 Two passages that share no word are never one written again: one deleted, one added.

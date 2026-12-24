@@ -173,6 +173,10 @@ struct Edit {
     /// merged. What it says now when left out.
     #[serde(default)]
     from: Option<String>,
+    /// A version of its own, even beside a last one that is theirs: from a file, which may have
+    /// been written from what that one said before.
+    #[serde(default)]
+    apart: bool,
 }
 
 #[derive(Deserialize)]
@@ -335,7 +339,7 @@ fn edit(daemon: &Daemon, asked: Edit) -> Result<Value, Failure> {
     let mut answer = match made == both {
         true => json!({"document": now.document.to_json(), "changed": false}),
         false => {
-            let version = correction(daemon, &now, &made.text)?;
+            let version = correction(daemon, &now, &made.text, asked.apart)?;
             corrected(daemon, now.document, made, version)?
         }
     };
@@ -344,10 +348,15 @@ fn edit(daemon: &Daemon, asked: Edit) -> Result<Value, Failure> {
 }
 
 /// The version a correction of the user's is: the one of all those since the agent's last, unless
-/// it drops most of what that one says, whose words are theirs.
-fn correction(daemon: &Daemon, now: &Now, text: &str) -> Result<(u64, By, String), Failure> {
+/// it is asked `apart` or drops most of what that one says, whose words are theirs.
+fn correction(
+    daemon: &Daemon,
+    now: &Now,
+    text: &str,
+    apart: bool,
+) -> Result<(u64, By, String), Failure> {
     let last = &now.document.version;
-    if last.by == By::Agent || merge::drops_most(&now.text.text, text) {
+    if last.by == By::Agent || apart || merge::drops_most(&now.text.text, text) {
         let changes = merge::changes(&now.text.text, text);
         return Ok((last.number + 1, By::User, counted(&changes)));
     }
@@ -677,8 +686,15 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
         "Document {} \"{}\" is at version {}.",
         document.id, document.title, document.version.number
     );
-    if differs && whole {
+    if new > 0 && !whole {
+        // Quoted from what it handed: the words the user wrote over since.
+        said.push_str(
+            " The passage you quoted is no longer in it, the user wrote over it: their words stay",
+        );
+    } else if differs && whole {
         said.push_str(" The user corrected it: their words stay where they wrote");
+    }
+    if new > 0 || (differs && whole) {
         said.push_str(&match new {
             0 => ", yours went in everywhere else.".to_owned(),
             new => format!(
@@ -873,8 +889,9 @@ pub fn held(daemon: &Daemon, agent: &str) -> String {
         more => format!("\n({more} more: document list)"),
     };
     format!(
-        "\n\nThe documents you handed the user (document read gives one):\n<documents>\n{}{more}\n\
-         </documents>",
+        "\n\nThe documents you handed the user. Read one (document read) before you change it: the \
+         user may have corrected it, and what you remember of it may be older.\n<documents>\n\
+         {}{more}\n</documents>",
         escaped(&lines.join("\n"))
     )
 }

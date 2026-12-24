@@ -622,6 +622,54 @@ fn the_agent_rewrites_what_the_user_corrected_when_it_quotes_it() {
 }
 
 #[test]
+fn the_agent_is_told_when_the_passage_it_quotes_was_written_over() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    correct(&user, &id, &PLAN.replace("on Friday", "on Thursday"));
+
+    let said = done(
+        &mcp,
+        json!({"action": "change", "document": id, "passage": "We ship it on Friday.",
+            "with": "We ship it on Sunday.", "changed": "The date"}),
+    );
+
+    assert!(said.contains("no longer in it"), "{said}");
+    assert!(said.contains("1 passage you both wrote"), "{said}");
+    assert_eq!(
+        show(&user, &id)["choices"][0]["other"],
+        "We ship it on Sunday."
+    );
+}
+
+#[test]
+fn an_edit_from_a_file_starts_a_version() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    correct(&user, &id, &mine);
+    let file = user.path("mine.md");
+    std::fs::write(&file, PLAN.replace("on Friday", "in May")).unwrap();
+    let args = [
+        "document",
+        "edit",
+        id.as_str(),
+        "--file",
+        file.to_str().unwrap(),
+    ];
+
+    let (ok, said) = run(&user, &[&args[..], &["--since", "2"]].concat());
+
+    assert!(ok, "{said}");
+    assert_eq!(history(&user, &id).len(), 3);
+    let before = user
+        .call("document.show", json!({"document": id, "version": 2}))
+        .unwrap();
+    assert_eq!(before["text"], mine.as_str());
+}
+
+#[test]
 fn an_edit_from_a_file_asks_for_the_version_it_was_written_from() {
     let user = user();
     let (_, mcp) = bot(&user);
