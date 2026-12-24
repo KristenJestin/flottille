@@ -682,7 +682,8 @@ agent wrote is data.
    turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
    turn of its own that nobody sees files its memory, updates its notebook and its tasks and
    writes its checkpoint in fixed sections; its new session starts from its instructions and
-   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   notebook, the checkpoint, what Flottille holds of its work (its tasks, what waits for the user),
+   the user's most recent messages word for word within a budget (a
    share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
    and a failure changes nothing. Its cache is not let go cold on a whole context: a bot at rest
    whose context is worth it (a third of the size that compacts it) compacts the same way the

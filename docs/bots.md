@@ -614,10 +614,12 @@ The bot's own free-text working state, for itself: what it is in the middle of, 
 for, its next steps. No types. The user can read it and never has to.
 
 - **One text per bot**, kept with its settings in the store, at most **8,000 characters**.
-- **Written by the bot alone**, with its tool `notebook {action: read | write, text?}`
-  (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
-  refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
-  other agent has the tool, and no method writes it for the user.
+- **Written by the bot alone**, with its tool `notebook {action: read | edit | write, edits?,
+  text?}` (`docs/tools.md`, "The tree's tools"): `edit` corrects it where it changed (#2442), each
+  `{old, new}` of `edits` as `fs_edit`'s, the old text found exactly once, every one made or none;
+  `write` replaces the whole text; a text over the cap is refused, saying its size and the cap, so
+  that the bot prunes, and the text kept is unchanged. No other agent has the tool, and no method
+  writes it for the user.
 - **In the first prompt after its process starts**, before what woke it, framed as its data
   (`<notebook>`): after a restart, or on the new session of a compaction. **Never in its
   instructions**, which stay byte for byte the same at every start (`docs/design.md` §8), so that
@@ -732,16 +734,27 @@ session resumed after its cache expired**).
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
-  last (`memory note`), bring its notebook and its tasks up to date, then answer with its
-  checkpoint; it is given its previous checkpoint, to update rather than start over, and what
-  Flottille holds of its work (its open tasks, each with its sessions and their states). Its
-  prompts wait meanwhile.
-- **The checkpoint** has fixed sections, in this order: Goal, Waiting for the user, Open tasks,
-  Next, Done, Decisions, Constraints, Exact names and identifiers, Not verified. Flottille keeps
-  each section of the bot's answer, `None.` under one it left out or empty, masked.
+  last (`memory note`), bring its tasks up to date, correct its notebook where it changed
+  (`notebook edit`), then answer with its checkpoint; it is given its previous checkpoint, to update
+  rather than start over, and what Flottille holds of its work. Its prompts wait meanwhile.
+- **Each fact is asked once** (#2442), in the first of these that fits it, since the new session is
+  given them all: what lasts beyond the work, in its memory; the tasks, by `bot_task`; what it is in
+  the middle of, why, what else it waits for and its next steps, in its notebook; the rest, in its
+  checkpoint.
+- **What Flottille holds of its work** (`<flottille_state>`): its open tasks, each with its pull
+  requests, tickets, handoff, watches and sessions with their states; its last 20 tasks that ended, with
+  their proof or reason; its questions and requests that wait for their answer; its last 20 notes
+  the memory writer has not filed yet, which its digest does not hold; its agents that run. Read as
+  it is then, masked, for the memory-first turn and again for the new session.
+- **The checkpoint** has fixed sections, in this order: Goal, Done, Decisions, Constraints, Exact
+  names and identifiers, Not verified. Flottille keeps each section of the bot's answer, `None.` under one it left out or empty, masked. One of before
+  #2442 had three more (Waiting for the user, Open tasks, Next): it is given back whole, the next
+  memory-first turn asks the bot to move what still holds of them to its tasks or its notebook, and
+  one the bot still writes something under is kept, after the others.
 - **The new session** starts from its instructions (the role, the rules, the tools, cached), and its
   first message: its notebook ("Its notebook"), the checkpoint
-  (`<checkpoint>`), the messages the user wrote to it since it started, word for word with their
+  (`<checkpoint>`), what Flottille holds of its work (`<flottille_state>`), the
+  messages the user wrote to it since it started, word for word with their
   date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
 - **The user's messages have a budget**: a tenth of its context window (20k tokens while the
   window is not known), never more than a quarter of the size that compacts it, so that a bot of
@@ -763,7 +776,8 @@ session resumed after its cache expired**).
   (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
   memory-first turn: its instructions, its notebook, its digest built again as of then
   (`docs/memory.md`, "A bot's memory"), the checkpoint of its last
-  compaction (none when it was never compacted), the most recent messages the user wrote to it
+  compaction (none when it was never compacted), what Flottille holds of its work, the most recent
+  messages the user wrote to it
   within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 
 ## Its agents

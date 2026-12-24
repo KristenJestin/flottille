@@ -16,21 +16,22 @@ use serde_json::{Value, json};
 /// What the memory-first message starts with: the fake bot answers it with its checkpoint.
 const MEMORY_FIRST: &str = "Before Flottille compacts your conversation";
 
-/// The checkpoint the fake bot writes: two sections of the nine, the others left to Flottille.
+/// The checkpoint the fake bot writes: one section of the six, the others left to Flottille, and
+/// one of before #2442, which holds what the bot wrote under it.
 const WRITTEN: &str = "## Goal\nShip the CSV export.\n\n## Next\nMerge the pull request #12.";
 
 /// The fixed sections of a checkpoint, in order.
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 6] = [
     "## Goal",
-    "## Waiting for the user",
-    "## Open tasks",
-    "## Next",
     "## Done",
     "## Decisions",
     "## Constraints",
     "## Exact names and identifiers",
     "## Not verified",
 ];
+
+/// Those a checkpoint had before #2442: the notebook and what Flottille holds say them.
+const FORMER: [&str; 3] = ["## Waiting for the user", "## Open tasks", "## Next"];
 
 /// A value of the daemon's environment, which every text an agent stores is masked of.
 const SECRET: &str = "s3cr3t-history-value-7341";
@@ -387,9 +388,121 @@ fn the_checkpoint_holds_every_fixed_section_empty_ones_said_empty() {
         checkpoint.contains("## Next\nMerge the pull request #12."),
         "{checkpoint}"
     );
-    for empty in ["## Waiting for the user\nNone.", "## Not verified\nNone."] {
+    for empty in ["## Decisions\nNone.", "## Not verified\nNone."] {
         assert!(checkpoint.contains(empty), "{empty}: {checkpoint}");
     }
+}
+
+/// What is between `<tag>` and `</tag>` in `text`.
+fn block<'a>(text: &'a str, tag: &str) -> &'a str {
+    text.split_once(&format!("<{tag}>"))
+        .and_then(|(_, rest)| rest.split_once(&format!("</{tag}>")))
+        .map(|(block, _)| block)
+        .unwrap_or_else(|| panic!("no {tag} in {text}"))
+}
+
+/// The memory-first messages the bot was sent, in order.
+fn memory_asks(user: &User) -> Vec<String> {
+    prompts(user)
+        .into_iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .collect()
+}
+
+#[test]
+fn the_memory_turn_asks_for_each_fact_once() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let asked = memory_asks(&user).remove(0);
+    for section in SECTIONS {
+        assert_eq!(asked.matches(section).count(), 1, "{section}: {asked}");
+    }
+    // The tasks, what waits for the user and what is next are the tasks' and the notebook's.
+    for section in FORMER {
+        assert!(!asked.contains(section), "{section}: {asked}");
+    }
+    assert_eq!(asked.matches("your next steps").count(), 1, "{asked}");
+    // The notebook is corrected, not written whole.
+    assert!(asked.contains("notebook edit"), "{asked}");
+}
+
+#[test]
+fn a_new_session_starts_with_the_tasks_and_what_waits_for_the_user_though_the_checkpoint_does_not_hold_them()
+ {
+    let user = user_with(json!([{"say": "## Goal\nShip the CSV export."}]), "");
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let task = |arguments: Value| {
+        let answer = mcp.call("bot_task", arguments);
+        assert!(!answer.error, "{}", answer.text);
+        answer
+            .text
+            .strip_prefix("Task ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|task| task.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("no task in {}", answer.text))
+    };
+    let open = task(json!({"action": "add", "title": "Add the export"}));
+    task(
+        json!({"action": "update", "task": open, "state": "waiting_for_you",
+        "pull": "https://forge.example/app/pull/12", "ticket": "ABC-12"}),
+    );
+    let ended = task(json!({"action": "add", "title": "Fix the login"}));
+    task(json!({"action": "update", "task": ended, "state": "done",
+        "proof": "https://forge.example/app/pull/11"}));
+
+    send(&user, &id, "QUESTION");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    let (state, checkpoint) = (
+        block(&first, "flottille_state"),
+        block(&first, "checkpoint"),
+    );
+    for held in [
+        "\"Add the export\": waiting_for_you",
+        "https://forge.example/app/pull/12",
+        "ABC-12",
+        "\"Fix the login\": done",
+        "https://forge.example/app/pull/11",
+        "Which column comes first?",
+    ] {
+        assert!(state.contains(held), "{held}: {first}");
+        assert!(!checkpoint.contains(held), "{held}: {checkpoint}");
+    }
+}
+
+#[test]
+fn a_checkpoint_of_before_keeps_its_next_steps_and_the_bot_is_asked_to_move_them() {
+    // The fake bot writes a section a checkpoint no longer has.
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    let first = new_context(&user);
+    assert!(
+        block(&first, "checkpoint").contains("## Next\nMerge the pull request #12."),
+        "{first}"
+    );
+    assert!(!memory_asks(&user)[0].contains("no longer has"));
+
+    send(&user, &id, "MORE");
+    eventually("the second memory-first turn", || {
+        memory_asks(&user).len() == 2
+    });
+
+    let second = memory_asks(&user).remove(1);
+    assert!(second.contains("no longer has: Next."), "{second}");
+    assert!(
+        block(&second, "previous_checkpoint").contains("Merge the pull request #12."),
+        "{second}"
+    );
 }
 
 #[test]
