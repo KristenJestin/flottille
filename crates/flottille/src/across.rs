@@ -1820,7 +1820,10 @@ fn dropped(
                 .or(params["bot"].as_str())
                 .unwrap_or_default()
                 .to_owned();
-            title = session_title(daemon, &outgoing.machine, &agent);
+            title = match params["document"].as_str() {
+                Some(document) => crate::documents_away::title(daemon, &outgoing.machine, document),
+                None => session_title(daemon, &outgoing.machine, &agent),
+            };
             ("message".to_owned(), agent)
         }
         _ => (String::new(), String::new()),

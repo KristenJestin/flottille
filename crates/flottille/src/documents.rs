@@ -198,7 +198,17 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             };
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
-            let documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
+            let mut documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
+            // Every machine's, as its copy here says it.
+            let asked_of = |document: &Value| {
+                let is = |key: &str, asked: &Option<String>| {
+                    asked.as_deref().is_none_or(|asked| document[key] == asked)
+                };
+                is("agent", &asked.agent) && is("project", &asked.project)
+            };
+            let away = crate::documents_away::copies(daemon, None);
+            documents.extend(away.iter().map(|away| away.to_json()).filter(asked_of));
+            documents.sort_by_key(|document| std::cmp::Reverse(document["version"]["at"].as_u64()));
             Ok(json!({"documents": documents}))
         }
         "document.show" => show(daemon, serde_json::from_value(params)?),
@@ -260,7 +270,16 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 }
 
 fn found(daemon: &Daemon, id: &str) -> Result<Now, Failure> {
-    read(daemon, id)?.ok_or_else(|| Failure::new("not-found", format!("there is no document {id}")))
+    read(daemon, id)?.ok_or_else(|| {
+        // What is done to one of another machine is done there.
+        match crate::documents_away::copies(daemon, Some(id)).pop() {
+            Some(away) => Failure::refused(format!(
+                "the document {id} is on {}: ask it there (--machine {})",
+                away.machine, away.machine
+            )),
+            None => Failure::new("not-found", format!("there is no document {id}")),
+        }
+    })
 }
 
 fn version(daemon: &Daemon, id: &str, number: u64) -> Result<Text, Failure> {
@@ -275,6 +294,11 @@ fn version(daemon: &Daemon, id: &str, number: u64) -> Result<Text, Failure> {
 }
 
 fn show(daemon: &Daemon, asked: Named) -> Result<Value, Failure> {
+    if read(daemon, &asked.document)?.is_none()
+        && let Some(away) = crate::documents_away::show(daemon, &asked.document, asked.version)
+    {
+        return away;
+    }
     let now = found(daemon, &asked.document)?;
     let last = now.document.version.number;
     let number = asked.version.unwrap_or(last);
@@ -321,7 +345,7 @@ fn compare(daemon: &Daemon, asked: Compare) -> Result<Value, Failure> {
 }
 
 /// A text of the user's, masked as their messages are.
-fn of_user(text: &str) -> String {
+pub(crate) fn of_user(text: &str) -> String {
     merge::normal(&secrets::mask(text, &std::env::vars_os().collect()))
 }
 

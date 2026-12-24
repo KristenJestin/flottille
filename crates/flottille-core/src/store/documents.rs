@@ -2,9 +2,11 @@
 //! where their text is kept.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 
 use super::Store;
 use crate::Result;
+use crate::document::merge::Choice;
 use crate::document::{By, Document, MAX_VERSIONS, Text, Version};
 
 /// A document with its last version, whose text is only counted.
@@ -12,6 +14,36 @@ const DOCUMENT: &str = "SELECT d.id, d.agent, d.author, d.project, d.title, d.ki
     d.created_at, v.number, v.writer, v.said, v.at, length(v.text), d.numbered FROM documents d \
     JOIN document_versions v ON v.document = d.id AND v.number = \
     (SELECT max(number) FROM document_versions WHERE document = d.id)";
+
+/// The last copy this machine keeps of a document of another (`docs/documents.md`, "Machines are
+/// one").
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentCopy {
+    /// The key of its machine.
+    pub machine: String,
+    pub id: String,
+    /// The document as its machine's `document.list` gives it.
+    pub document: Value,
+    /// What it says; none when it was too long to be sent.
+    pub text: Option<String>,
+    /// What its agent handed last.
+    pub handed: String,
+    pub choices: Vec<Choice>,
+    pub mark: String,
+}
+
+fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<DocumentCopy> {
+    let (document, choices): (String, String) = (row.get(2)?, row.get(5)?);
+    Ok(DocumentCopy {
+        machine: row.get(0)?,
+        id: row.get(1)?,
+        document: serde_json::from_str(&document).unwrap_or_default(),
+        text: row.get(3)?,
+        handed: row.get(4)?,
+        choices: serde_json::from_str(&choices).unwrap_or_default(),
+        mark: row.get(6)?,
+    })
+}
 
 fn document_row(row: &rusqlite::Row) -> rusqlite::Result<Document> {
     let choices: String = row.get(6)?;
@@ -189,6 +221,60 @@ impl Store {
         Ok(())
     }
 
+    /// The copies of other machines' documents, only those named `id` when given.
+    pub fn document_copies(&self, id: Option<&str>) -> Result<Vec<DocumentCopy>> {
+        let mut statement = self.connection.prepare(
+            "SELECT machine, id, document, text, handed, choices, mark FROM document_copies \
+             WHERE ?1 IS NULL OR id = ?1",
+        )?;
+        let rows = statement.query_map(params![id], copy_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The mark of each copy of a document of `machine`, by its id.
+    pub fn document_marks(&self, machine: &str) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, mark FROM document_copies WHERE machine = ?1")?;
+        let rows = statement.query_map(params![machine], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps a copy in place of the one before, the `most` last changed of its machine.
+    pub fn keep_document_copy(&mut self, copy: &DocumentCopy, most: usize) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO document_copies \
+             (machine, id, document, text, handed, choices, mark) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                copy.machine,
+                copy.id,
+                copy.document.to_string(),
+                copy.text,
+                copy.handed,
+                serde_json::to_string(&copy.choices)?,
+                copy.mark,
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM document_copies WHERE machine = ?1 AND id NOT IN \
+             (SELECT id FROM document_copies WHERE machine = ?1 \
+              ORDER BY json_extract(document, '$.version.at') DESC LIMIT ?2)",
+            params![copy.machine, most as u64],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn forget_document_copy(&self, machine: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM document_copies WHERE machine = ?1 AND id = ?2",
+            params![machine, id],
+        )?;
+        Ok(())
+    }
+
     /// Whether there was one: it goes with its versions.
     pub fn remove_document(&mut self, id: &str) -> Result<bool> {
         let transaction = self.connection.transaction()?;
@@ -289,6 +375,36 @@ mod tests {
         assert!(store.remove_document("d1").unwrap());
         assert!(!store.remove_document("d1").unwrap());
         assert_eq!(store.document_versions("d1").unwrap(), []);
+    }
+
+    #[test]
+    fn the_last_copies_of_a_machine_are_kept_and_go_with_it() {
+        let (_dir, mut store) = store();
+        let copy = |id: &str, at: u64| DocumentCopy {
+            machine: "k1".into(),
+            id: id.into(),
+            document: serde_json::json!({"id": id, "version": {"at": at}}),
+            text: Some("One.\n".into()),
+            handed: "One.\n".into(),
+            choices: Vec::new(),
+            mark: at.to_string(),
+        };
+        for (id, at) in [("d1", 1), ("d2", 2), ("d3", 3), ("d1", 4)] {
+            store.keep_document_copy(&copy(id, at), 2).unwrap();
+        }
+        let mut marks = store.document_marks("k1").unwrap();
+        marks.sort();
+        assert_eq!(
+            marks,
+            [("d1".into(), "4".into()), ("d3".into(), "3".into())]
+        );
+        assert_eq!(store.document_copies(Some("d1")).unwrap(), [copy("d1", 4)]);
+        store
+            .forget_machine_sessions_except(&["k1".to_owned()])
+            .unwrap();
+        assert_eq!(store.document_copies(None).unwrap().len(), 2);
+        store.forget_machine_sessions_except(&[]).unwrap();
+        assert_eq!(store.document_copies(None).unwrap(), []);
     }
 
     #[test]

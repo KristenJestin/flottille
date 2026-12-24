@@ -4374,7 +4374,11 @@ Every change emits `routine.changed`, each run's outcome `routine.ran`, each res
 
 ### The document methods
 
-The documents bots and sessions hand their user (`docs/documents.md`), on this machine. A
+The documents bots and sessions hand their user (`docs/documents.md`). `document.list` and
+`document.show` give those of the user's other machines too, from their last copy here, with
+`machine`, its name, and `waiting`, how many corrections wait for it; any other method is asked of
+the document's machine, and refused here naming it. A correction sent to a machine that is off, its
+`from` given, waits here and is answered `{"waits": why}`. A
 **document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
 "created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
 null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A

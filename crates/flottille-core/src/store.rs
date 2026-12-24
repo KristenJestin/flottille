@@ -61,6 +61,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 mod bots;
 mod documents;
 use bots::NOT_A_BOT;
+pub use documents::DocumentCopy;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
@@ -2095,6 +2096,25 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         given    TEXT,
         at       INTEGER NOT NULL,
         PRIMARY KEY (document, number)
+    ) STRICT;
+"#,
+    ),
+    (
+        "document_copies",
+        r#"
+    -- The last copy of each document of another machine (`docs/documents.md`, "Machines are one"),
+    -- as that machine sent it: `document` as its `document.list` gives it, `text` null when it was
+    -- too long to be sent, `handed` what its agent handed last, `choices` as JSON, `mark` what
+    -- tells it from what it was.
+    CREATE TABLE document_copies (
+        machine  TEXT NOT NULL,
+        id       TEXT NOT NULL,
+        document TEXT NOT NULL,
+        text     TEXT,
+        handed   TEXT NOT NULL,
+        choices  TEXT NOT NULL,
+        mark     TEXT NOT NULL,
+        PRIMARY KEY (machine, id)
     ) STRICT;
 "#,
     ),
@@ -6124,6 +6144,10 @@ impl Store {
         // The ghosts of its sessions go with it, those of a machine that never listed included.
         transaction.execute(
             "DELETE FROM ghosts WHERE machine NOT IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(machines)?],
+        )?;
+        transaction.execute(
+            "DELETE FROM document_copies WHERE machine NOT IN (SELECT value FROM json_each(?1))",
             params![serde_json::to_string(machines)?],
         )?;
         transaction.commit()?;

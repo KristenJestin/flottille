@@ -5,10 +5,9 @@ as the conversation goes on. A **document** is a text it hands instead: Markdown
 and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
 2026-12-22).
 
-**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line.
-**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
-its return), the window, then Share, the search and the phone. A document of another machine is
-reached as everything there is while it is on: `flottille --machine <name> document …`.
+**Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
+the documents of the user's other machines. **Not yet**: the window, then Share, the search and the
+phone.
 
 ## Where it is
 
@@ -80,6 +79,22 @@ memory, never writes over the user's words. (Decided in the review of #2394.)
 
 One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
 text, is two passages, nothing saying that one is the other; quoted, it is one.
+
+## Machines are one
+
+- **A document stays on its machine**, and each of the user's other machines keeps its last copy
+  (`document_copies`): once a link to a runner is made it asks for those that changed since
+  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  only reflects, and goes when the document or its machine does. 500 a machine, the last changed.
+- **The list is every machine's**, each with its machine.
+- **It is read, corrected, compared and removed there**: `flottille document` asks its machine, by
+  itself. While that machine is off its last copy is read, and it is said.
+- **A correction waits** while its machine is off, as a message of the user's to it does
+  (`docs/remote.md`, "What the user writes to a machine that is off"), 30 days at most: the copy
+  reads as corrected meanwhile. It carries the text it was written from, so it is merged there with
+  what the agent wrote since, by the very code of one machine. Anything else is refused until that
+  machine is back.
+- A machine of before (0.7.x) has no document and refuses the question: nothing is asked again.
 
 ## What the agent reads
 

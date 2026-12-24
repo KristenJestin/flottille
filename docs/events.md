@@ -832,6 +832,8 @@ chosen, or the document removed.
 | `document` | The document, as `document.list` gives it. |
 | `removed` | `true` when the user removed it; not there otherwise. |
 
+The copy of one of another machine changing says it too, its `document` with `machine`.
+
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
 The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and

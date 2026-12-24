@@ -884,6 +884,13 @@ impl Remote {
             name.to_owned(),
             generation,
         ));
+        // The last copy of its documents, kept the same way.
+        tokio::spawn(crate::documents_away::follow(
+            self.clone(),
+            link.clone(),
+            name.to_owned(),
+            generation,
+        ));
         tokio::spawn(serve(self.clone(), link, name, generation));
     }
 
@@ -2726,6 +2733,14 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     ask,
                 ));
             }
+            Message::Machine(MachineMessage::Documents(ask)) => {
+                tokio::spawn(crate::documents_away::serve(
+                    remote.clone(),
+                    name.clone(),
+                    received,
+                    ask.clone(),
+                ));
+            }
             Message::Machine(MachineMessage::Call(call)) => {
                 let call = call.clone();
                 tokio::spawn(crate::across::serve_call(
@@ -4343,9 +4358,13 @@ fn time_of_day(since: u64) -> String {
 fn kept_write(request: &Value) -> Option<flottille_link::Request> {
     let request: flottille_link::Request = serde_json::from_value(request.clone()).ok()?;
     let params: Value = serde_json::from_str(&request.signed.params).ok()?;
+    // A correction is merged with what its document says by then: only one that says what it was
+    // written from can wait.
+    let merges = request.signed.method != "document.edit" || params["from"].is_string();
     (flottille_link::KEPT_WRITES.contains(&request.signed.method.as_str())
-        && params["upload"].is_null())
-    .then_some(request)
+        && params["upload"].is_null()
+        && merges)
+        .then_some(request)
 }
 
 /// A request a client of this machine signed for the machine it names (`docs/remote.md`,
