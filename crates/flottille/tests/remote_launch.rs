@@ -1275,11 +1275,17 @@ fn setup_reasons(request: &Value) -> Vec<String> {
 #[test]
 fn a_launch_from_another_machine_whose_setup_starts_an_agent_s_service_is_judged_on_its_line() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
-    let folder = server.folder();
-    server.user.git_init(&folder);
-    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-    server.git(&folder, &["add", "."]);
-    server.git(&folder, &["commit", "--quiet", "-m", "first"]);
+    // The same repository on both: the launch is of the project the server has.
+    let (from, to) = (pc.folder(), server.folder());
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
     // Only the user's word lets this line run there, never the judge's.
     let (_writer, services) = server.root("full");
     done(&services.call(
