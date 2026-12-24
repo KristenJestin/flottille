@@ -1893,3 +1893,49 @@ fn quote_goes_with_a_passage_out_of_view_and_comes_back_with_it(cx: &mut TestApp
         "the passage selected"
     );
 }
+
+#[gpui_kit::test]
+fn quote_comes_back_after_its_passage_was_out_of_sight_for_more_than_ten_seconds(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, at, cx) = long_session(&user, &lead, cx);
+    let selected = passage(&page, cx).expect("a passage");
+    let place = apart(at, cx);
+    for _ in 0..5 {
+        wheel(&lead, -400., cx);
+        settle(cx);
+    }
+    assert!(!in_sight(&page, at, cx), "the passage is far");
+
+    // The window looks every second whether a text is still selected, and after ten looks puts
+    // the messages back in one scope when none is (`text_scope.rs`).
+    for second in 1..=15 {
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            passage(&page, cx),
+            Some(selected.clone()),
+            "still selected after {second} s"
+        );
+        let held = cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx));
+        assert!(held, "the window still has it after {second} s");
+        assert!(!has(QUOTE_ID, cx), "out of sight");
+    }
+
+    for _ in 0..4 {
+        wheel(&lead, 20_000., cx);
+    }
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote stands there still");
+    same_place(apart(at, cx), place, "back in view");
+    assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+    press_quote(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert_eq!(quotes[0].text, selected.trim_matches('\n'));
+}
