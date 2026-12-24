@@ -183,8 +183,12 @@ class FaceComposeTest {
             }
         }
         fun asks(seconds: Double): Int {
-            Snapshot.sendApplyNotifications()
-            advance(0.2)
+            // Laid out again, then composed with where that put the face.
+            repeat(2) {
+                Snapshot.sendApplyNotifications()
+                rule.waitForIdle()
+                advance(0.1)
+            }
             val before = ticks.size
             advance(seconds)
             return ticks.size - before
@@ -193,11 +197,11 @@ class FaceComposeTest {
         rule.runOnIdle { runBlocking { scroll.scrollTo(600) } }
         assertEquals("scrolled away", 0, asks(10.0))
         rule.runOnIdle { runBlocking { scroll.scrollTo(0) } }
-        assertTrue("and back, once its next act comes", asks(8.0) > 30)
+        asks(8.0).let { assertTrue("and back, once its next act comes: $it", it > 30) }
         inFront = false
         assertEquals("on a page behind another", 0, asks(10.0))
         inFront = true
-        assertTrue("and back, once its next act comes", asks(8.0) > 30)
+        asks(8.0).let { assertTrue("and back, once its next act comes: $it", it > 30) }
     }
 
     @Test
