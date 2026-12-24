@@ -8,6 +8,7 @@
 //! outlines of a [`Drawing`]. No clock, no colour of a theme and no toolkit is known here.
 
 mod acts;
+mod family;
 mod geometry;
 mod life;
 mod look;
@@ -21,6 +22,7 @@ mod worn_tests;
 
 use std::time::Duration;
 
+pub use family::{COLOUR_LABELS, Family, NOTHING_LEFT, kept_said};
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
 pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
