@@ -12247,6 +12247,10 @@ impl Shell {
                     self.bot_to_open = Some(id.to_owned());
                     let name = made["bot"]["name"].as_str().unwrap_or("The bot");
                     toast(Toast::success(format!("{name} created.")), cx);
+                    let dialog = self.new_bot.read(cx);
+                    let machine = dialog.machine().map(str::to_owned);
+                    let sent = dialog.sent.clone();
+                    crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
                     self.sync_bots(window, cx);
                 }
             }
@@ -12277,7 +12281,14 @@ impl Shell {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
                     }
                     Some(_) => {}
-                    None => toast(Toast::success(format!("{name} saved.")), cx),
+                    None => {
+                        toast(Toast::success(format!("{name} saved.")), cx);
+                        let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
+                        if let (Ok(set), true) = (&answer, open) {
+                            let sent = self.bot_settings.read(cx).sent.clone();
+                            crate::bots::say_left_out(&sent, set, machine.as_deref(), cx);
+                        }
+                    }
                 }
             }
             crate::bots::Then::Removed(id) => {

@@ -68,6 +68,8 @@ pub struct Bot {
     pub name: String,
     pub role: String,
     pub look: BotLook,
+    /// What its face wore, when its look is none now: read with `bot.show`.
+    pub worn: Option<crate::face::Style>,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
     /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
@@ -161,6 +163,9 @@ impl Bot {
             name: text("name")?,
             role: text("role").unwrap_or_default(),
             look,
+            worn: value["worn"]["temper"]
+                .is_string()
+                .then(|| crate::face::style_of(&value["worn"])),
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             expression: text("expression"),
             unread_since: value["unread_since"].as_u64(),
