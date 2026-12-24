@@ -41,10 +41,10 @@ use std::time::{Duration, Instant};
 
 use flottille_face::{Drawing, Life, Rgb, Sketch, VIEW, seed_of};
 use gpui_kit::{
-    AnyElement, AnyWeakEntity, App, AppContext as _, Bounds, ElementId, Entity, EntityId, Global,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Render,
-    RenderOnce, Rgba, SharedString, Styled, Subscription, TestSupportExt, Window, WindowId, canvas,
-    div, point, px,
+    AnyElement, AnyWeakEntity, App, AppContext as _, Bounds, ElementId, Entity, EntityId,
+    FillOptions, FillRule, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, PathStyle, Pixels, Render, RenderOnce, Rgba, SharedString, Styled, Subscription,
+    TestSupportExt, Window, WindowId, canvas, div, point, px,
 };
 
 use crate::a11y::Told as _;
@@ -514,7 +514,8 @@ impl RenderOnce for Face {
     }
 }
 
-/// How often an act of a bot at rest is drawn: at every other tick, fifteen times a second.
+/// How often an act of an expression that lasts is drawn: at every other tick, fifteen times a
+/// second.
 const AT_EASE: u64 = clock::EVERY_OTHER;
 
 /// How long after it was due a face is seen again to have been out of sight.
@@ -540,15 +541,17 @@ fn paint(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64, window: &mut Windo
     };
     if let Some(pieces) = pieces {
         for piece in pieces {
-            let mut path = Path::new(origin);
+            // The edges two of them share are no edge of the piece: gone the same way round, they
+            // cancel out.
+            let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            }));
             for quad in &piece.quads {
-                let [a, b, c, d] = quad.map(at);
-                // Filled whole: no curved edge.
-                let full = (point(0., 1.), point(0., 1.), point(0., 1.));
-                path.push_triangle((a, b, c), full);
-                path.push_triangle((a, c, d), full);
+                path.add_polygon(&quad.map(at), true);
             }
-            window.paint_path(path, hsla_of(piece.rgb, piece.alpha * alpha));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla_of(piece.rgb, piece.alpha * alpha));
+            }
         }
         return;
     }

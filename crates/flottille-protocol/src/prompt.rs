@@ -12,6 +12,16 @@ pub fn is_replay(id: &str) -> bool {
         && id.contains(REPLAY)
 }
 
+/// What names a message of the user's among the deliveries of one conversation: given again (by a
+/// turn that failed, to a session that replaces one that was lost) it is the same message. The
+/// first one is given again under another id (`brief-<agent>-<epoch>`).
+pub fn same_message(id: &str) -> &str {
+    match id.starts_with("brief-") {
+        true => "brief",
+        false => id,
+    }
+}
+
 /// The deliveries of a prompt, each `(kind, body)`: the daemon starts each with a line
 /// `[flottille:<kind>]`, which no data can forge (it escapes the marker in every body). Text
 /// before the first marker is of no kind.

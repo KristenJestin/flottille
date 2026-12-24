@@ -36,6 +36,10 @@ object Motion {
     /** A modal and its scrim come or go. */
     const val MODAL = 180
 
+    /** What waits breathes, there and back; and a light goes over what fills. */
+    const val BREATHE = 2400
+    const val SHEEN = 2600
+
     /** The gap between siblings that arrive together, and the most that wait for it. */
     const val STAGGER = 70
     const val MAX_STAGGER = 8
