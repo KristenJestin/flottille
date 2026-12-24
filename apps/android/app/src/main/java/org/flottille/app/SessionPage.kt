@@ -82,6 +82,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -144,6 +145,7 @@ import org.flottille.core.FileLink
 import org.flottille.core.GivenLine
 import org.flottille.core.MachineState
 import org.flottille.core.OpenedTunnel
+import org.flottille.core.Part
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
@@ -178,6 +180,13 @@ private sealed interface Block {
 
     /** The message this work led to ([Entry.ledTo]). */
     val ledTo: Long
+
+    /** Whether the event [seq] is one of its entries. */
+    fun holds(seq: Long): Boolean = when (this) {
+        is Message -> entry.seq == seq
+        is Delivery -> entry.seq == seq
+        is Steps -> steps.any { it.seq == seq }
+    }
 
     data class Message(val entry: Entry, override val id: String) : Block {
         override val key get() = "m:$id"
@@ -556,7 +565,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -630,7 +639,7 @@ fun SessionPage(
                         val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
                         asks.map { it.asked }.filter { "ask:$it" in drawn }
                     },
-                    onSent = { text -> sending += Sending(sent++, text, page.entries.maxOfOrNull { it.seq } ?: 0L) },
+                    onSent = { parts -> sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L) },
                 )
             }
         }
@@ -774,7 +783,7 @@ internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?,
 
 /** The fill of a row or a line that is pressed: it fades over [Motion.HOVER], and back. */
 @Composable
-private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.graphics.Color {
+internal fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.graphics.Color {
     val palette = LocalPalette.current
     val pressed by source.collectIsPressedAsState()
     val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "pressed fill")
@@ -939,6 +948,9 @@ private fun LazyListState.nearTop(): Boolean {
     return shown.isNotEmpty() && shown.first().index <= shown.size
 }
 
+/** How long a message shown from a quote stays lit before its light fades: the window's. */
+private const val LIT = 1_600L
+
 /** The key of the list's first item, which says earlier messages remain. */
 private const val EARLIER = "earlier"
 
@@ -957,6 +969,7 @@ private fun ConversationList(
     requestCard: @Composable (Request, Modifier) -> Unit,
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
+    onQuotedGone: () -> Unit,
     onOpenSession: (String, String) -> Unit,
     onOlder: suspend () -> Unit,
 ) {
@@ -1071,6 +1084,55 @@ private fun ConversationList(
             long = true
         }
     }
+    // The quote whose chip was tapped (#2428): the list goes to the message it was written in and
+    // lights it, the messages before read until it is in them. A drag of the user's ends the search.
+    var sought by remember(key) { mutableStateOf<Part?>(null) }
+    var lit by remember(key) { mutableStateOf<String?>(null) }
+    val soughtFrom = remember(key) { arrayOf<Any?>(null) }
+    val onPassage: (Part) -> Unit = { part ->
+        soughtFrom[0] = null
+        when (part.agent) {
+            key.agent -> sought = part
+            // Written in the conversation of one of its agents: shown there.
+            in page.children.map { it.agent } -> onOpenSession(key.machine, part.agent)
+            else -> onQuotedGone()
+        }
+    }
+    LaunchedEffect(dragged) { if (dragged) sought = null }
+    LaunchedEffect(sought, page.entries, page.more, asking) {
+        val part = sought ?: return@LaunchedEffect
+        val from = page.entries.firstOrNull()?.seq
+        val found = current.firstOrNull { it is Item.Line && it.block.holds(part.seq) }?.key
+        when {
+            found != null -> {
+                sought = null
+                following = false
+                lit = found
+                // In the page's scope: this effect ends with the search. The light fades whether or
+                // not the user stops the list on its way.
+                scope.launch {
+                    withFrameNanos { }
+                    state.animateScrollToItem(current.indexOfFirst { it.key == found } + 1)
+                    if (!state.canScrollForward) following = true
+                }
+                scope.launch {
+                    delay(LIT)
+                    if (lit == found) lit = null
+                }
+            }
+            page.more && from != null && part.seq < from -> {
+                // Asked once from each: what does not come is not asked again and again.
+                if (!asking && soughtFrom[0] != from) {
+                    soughtFrom[0] = from
+                    older()
+                }
+            }
+            else -> {
+                sought = null
+                onQuotedGone()
+            }
+        }
+    }
     // While what it shows does not fill it (#2334), and as the user scrolls near its top (#2344), the
     // page asks for the messages before by itself, never twice from the same.
     val oldest = page.entries.firstOrNull()?.seq
@@ -1152,8 +1214,11 @@ private fun ConversationList(
                     placementSpec = Motion.spec(Motion.PANEL),
                     fadeOutSpec = Motion.spec(Motion.HOVER),
                 )
+                val light by animateFloatAsState(if (row.key == lit) 1f else 0f, Motion.spec(Motion.PANEL), label = "lit")
+                val shine = palette.acc
+                val lights = Modifier.drawBehind { if (light > 0f) drawRoundRect(shine.copy(alpha = 0.14f * light), cornerRadius = CornerRadius(8.dp.toPx())) }
                 // The tag is on what unfolds: the row's own size is what grows.
-                Unfold(animated, move.testTag(if (row is Item.Line) "line:${row.block.key}" else "line:${row.key}")) {
+                Unfold(animated, move.then(lights).then(if (row.key == lit) Modifier.semantics { selected = true } else Modifier).testTag(if (row is Item.Line) "line:${row.block.key}" else "line:${row.key}")) {
                     when (row) {
                         is Item.Line -> {
                             val line = row.block
@@ -1169,7 +1234,7 @@ private fun ConversationList(
                                         val offered = if (showWork || told !in offers) null else {
                                             MenuEntry(if (told in opened) HIDE_ITS_WORK else SEE_ITS_WORK) { toggleWork(told) }
                                         }
-                                        MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, offered)
+                                        MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
                                     }
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
@@ -1236,6 +1301,7 @@ private fun MessageView(
     opening: Opening,
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
+    onPassage: (Part) -> Unit,
     offered: MenuEntry?,
 ) {
     val palette = LocalPalette.current
@@ -1268,7 +1334,11 @@ private fun MessageView(
             ) {
                 // Each picture sent sits inside the bubble of its message, above its words.
                 entry.images.forEach { name -> PictureView(phone, key, name) }
-                if (entry.text.isNotEmpty()) Markdown(entry.text, onCopied = onCopied, onLink = onLink, onQuote = quote)
+                if (entry.parts.isNotEmpty()) {
+                    Selectable(onCopied = onCopied, onQuote = quote) { QuotedText(entry.parts, onPassage) }
+                } else if (entry.text.isNotEmpty()) {
+                    Markdown(entry.text, onCopied = onCopied, onLink = onLink, onQuote = quote)
+                }
             }
         }
     }
@@ -1594,7 +1664,7 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
 }
 
 /** A message sent to a bot that its conversation does not show yet: [after], the last event shown as it was sent. */
-private data class Sending(val id: Int, val text: String, val after: Long)
+private data class Sending(val id: Int, val parts: List<Part>, val after: Long)
 
 /**
  * The messages sent to a bot and not read yet, above its composer: each drawn as the user's
@@ -1626,7 +1696,10 @@ private fun SendingMessages(sending: List<Sending>) {
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (message.text.isNotEmpty()) Label(message.text)
+                        when {
+                            message.parts.any { it.number != 0 } -> QuotedText(message.parts)
+                            message.parts.isNotEmpty() -> Label(message.parts.single().words)
+                        }
                         Label(SENDING, style = Type.Small, color = palette.faint)
                     }
                 }
@@ -1652,7 +1725,7 @@ private fun Composer(
     toBot: Boolean = false,
     placeholder: String,
     inSight: () -> List<Long> = { emptyList() },
-    onSent: (String) -> Unit = {},
+    onSent: (List<Part>) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -1684,7 +1757,7 @@ private fun Composer(
             try {
                 if (toBot) {
                     phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
-                    onSent(readAs(text, kept))
+                    onSent(parts(text, kept))
                 } else {
                     phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                 }
@@ -2071,34 +2144,34 @@ class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) 
 }
 
 /**
- * The message as the agent reads it, in the order it was written (#2122): the words, then each
- * chip as its marker (`[Quote 1]`, as the window sends it) with what was typed after it, a line each.
+ * The message in the order it was written (#2122): the words, then each chip with what was typed
+ * after it, a line each. It is drawn so while it is sent, as its conversation shows it then.
  */
-fun written(text: String, quotes: List<Quoting>): String {
-    val lines = mutableListOf<String>()
-    if (text.isNotBlank()) lines += typed(text.trim())
-    quotes.forEachIndexed { at, quoting -> lines += "[Quote ${at + 1}] ${typed(quoting.answer.trim())}".trim() }
-    return lines.joinToString("\n")
+fun parts(text: String, quotes: List<Quoting>): List<Part> {
+    val parts = mutableListOf<Part>()
+    val words = StringBuilder(typed(text.trim()))
+    fun flush() {
+        if (words.isNotEmpty()) parts += Part(words.toString())
+        words.clear()
+    }
+    quotes.forEachIndexed { at, quoting ->
+        if (words.isNotEmpty() || parts.isNotEmpty()) words.append("\n")
+        flush()
+        parts += Part("", at + 1, quoting.text, quoting.agent, quoting.seq)
+        if (quoting.answer.isNotBlank()) words.append(" ").append(typed(quoting.answer.trim()))
+    }
+    flush()
+    return parts
 }
+
+/** The same as it is sent: each chip its marker (`[Quote 1]`, as the window sends it). */
+fun written(text: String, quotes: List<Quoting>): String =
+    parts(text, quotes).joinToString("") { if (it.number == 0) it.words else "[Quote ${it.number}]" }
 
 /** A quote's marker written by hand: a word joiner after its `[`, so that it stays words (as the window does). */
 private val TypedMarker = Regex("""\[(Quote \d+])""")
 
 fun typed(text: String): String = TypedMarker.replace(text, "[\u2060$1")
-
-/** The same message as the agent reads it, each passage a block quote where its chip was: never a marker. */
-fun readAs(text: String, quotes: List<Quoting>): String {
-    val read = StringBuilder()
-    if (text.isNotBlank()) read.append(typed(text.trim()))
-    for (quoting in quotes) {
-        if (read.isNotEmpty() && !read.endsWith("\n")) read.append("\n")
-        read.append(quoting.text.trim('\n').lines().joinToString("\n") { line -> if (line.isBlank()) ">" else "> ${line.trimEnd()}" })
-        // A blank line after the passage: what follows is never read as part of it.
-        read.append("\n\n")
-        if (quoting.answer.isNotBlank()) read.append(typed(quoting.answer.trim()))
-    }
-    return read.toString().trim()
-}
 
 /** How many of the passage's words its chip says. */
 private const val FIRST_WORDS = 3
@@ -2143,17 +2216,7 @@ private fun QuoteChip(quoting: Quoting, number: Int, before: FocusRequester, onG
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Space.Xs),
             ) {
-                // The number changes as one before it goes: it fades from one to the other.
-                Crossfade(targetState = number, animationSpec = Motion.spec(Motion.HOVER), label = "quote number") {
-                    Label("Quote $it", style = Type.Label, color = palette.text)
-                }
-                BasicText(
-                    firstWords(quoting.text),
-                    Modifier.widthIn(max = 96.dp),
-                    style = Type.Label.copy(color = palette.faint),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                QuoteFace(number, quoting.text)
                 IconButton(Icons.Close, "Remove quote", { quoting.remove() }, modifier = Modifier.testTag("quote:${quoting.id}:remove"), size = 28.dp)
             }
             BasicTextField(
