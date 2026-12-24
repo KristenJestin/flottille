@@ -645,7 +645,7 @@ fn a_tall_diagram_keeps_a_readable_scale_and_scrolls_in_its_card(cx: &mut TestAp
 
     let before = bounds_of(cx, id("picture")).origin;
     let at = bounds_of(cx, id("view")).center();
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: at,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
         ..Default::default()
@@ -736,7 +736,7 @@ fn a_zoomed_diagram_pans_by_dragging_and_fit_brings_it_whole(cx: &mut TestAppCon
 
     // Ctrl and the wheel zoom.
     let stage = bounds_of(cx, "picture-stage");
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: stage.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(10.))),
         modifiers: gpui_kit::Modifiers::control(),

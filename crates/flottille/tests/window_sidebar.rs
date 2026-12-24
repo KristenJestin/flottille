@@ -236,7 +236,7 @@ fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
     assert!(frames <= 1, "{frames} frames at rest");
 
     // Scrolled to, it is there in the frame that brings it, where it is drawn and clicked.
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: gpui_kit::point(px(100.), px(200.)),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
         ..Default::default()
@@ -255,7 +255,7 @@ fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
     let height = first.size.height;
     let mut top = last.top() - height * 8.;
     for _ in 0..80 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: gpui_kit::point(px(100.), px(200.)),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(6.))),
             ..Default::default()
@@ -272,7 +272,7 @@ fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
     }
     settle(cx);
     // Down once more: the row that came is one that is clicked.
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: gpui_kit::point(px(100.), px(200.)),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
         ..Default::default()
@@ -315,7 +315,7 @@ fn no_workspace_turns_for_ever_wherever_the_project_s_page_is_scrolled(cx: &mut 
     settle(cx);
     // To its end, back a little, to the middle, to the top, and to the end again.
     for by in [-5000., 30., 300., 5000., -200., -5000.] {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: gpui_kit::point(px(700.), px(150.)),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
             ..Default::default()
@@ -372,7 +372,7 @@ fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut T
     cx.simulate_resize(size(px(1280.), px(240.)));
     settle(cx);
     let turn = |cx: &mut VisualTestContext, by: f32| {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: gpui_kit::point(px(700.), px(150.)),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
             ..Default::default()
