@@ -9774,8 +9774,6 @@ fn markdown_view(
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             crate::text_scope::press(scope, window, cx)
         })
-        .on_mouse_up(MouseButton::Left, |_, _, cx| crate::text_scope::release(cx))
-        .on_mouse_up_out(MouseButton::Left, |_, _, cx| crate::text_scope::release(cx))
         .flex()
         .flex_col()
         .gap(TextViewStyle::default().paragraph_gap())
