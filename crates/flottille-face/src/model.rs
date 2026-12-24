@@ -7,7 +7,7 @@ use std::f64::consts::{PI, TAU};
 use super::acts::Act;
 
 /// A point of an outline, in units of the 32-unit square.
-pub(crate) type P = [f64; 2];
+pub type P = [f64; 2];
 
 // ── Easing ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -1105,13 +1105,13 @@ pub(crate) const fn detail(size: super::FaceSize) -> Detail {
 }
 
 /// The eyes' near-black, and the grey a head goes towards (offline), in 0–255 sRGB.
-pub(crate) const EYE_INK: [f64; 3] = [17.0, 19.0, 24.0];
+pub const EYE_INK: [f64; 3] = [17.0, 19.0, 24.0];
 
 /// The part of the plane a face's element shows, in units: its left, its top and its side. The
 /// head's square is 32 units, but its moves carry it beyond (a done hop lifts it 4 units, a sway
 /// or a shake about 1 to each side); the element shows them all, so that a row that cuts to its
 /// box never cuts the head. The square sits low in it, the room above for the hop.
-pub(crate) const VIEW: [f64; 3] = [-2.85, -4.5, 37.7];
+pub const VIEW: [f64; 3] = [-2.85, -4.5, 37.7];
 /// How far round the head each eye sits, in radians: turned aside, one comes nearer the middle and
 /// the other goes round, narrower. The face turns by `TURN` a unit of yaw.
 pub(crate) const EYE_ANGLE: f64 = 0.55;
@@ -1126,7 +1126,7 @@ pub(crate) const FREE_LIGHTNESS: [f64; 2] = [0.45, 0.72];
 /// The shade a face takes for a free colour `rgb` (`#rrggbb`, 0–255 sRGB), in every theme: its
 /// hue and saturation kept, its lightness held in [`FREE_LIGHTNESS`]. A colour already in the
 /// band is its own shade.
-pub(crate) fn free_shade(rgb: [f64; 3]) -> [f64; 3] {
+pub fn free_shade(rgb: [f64; 3]) -> [f64; 3] {
     let hi = rgb[0].max(rgb[1]).max(rgb[2]) / 255.0;
     let lo = rgb[0].min(rgb[1]).min(rgb[2]) / 255.0;
     let l = (hi + lo) / 2.0;
@@ -1546,7 +1546,7 @@ mod tests {
     fn a_free_colour_keeps_its_hue_with_its_lightness_in_the_palettes_band() {
         let [lo, hi] = FREE_LIGHTNESS;
         // The palette's shades are within the band: the rule leaves them as they are.
-        for (_, _, hex) in crate::machines::COLOURS {
+        for (_, hex) in crate::PALETTE {
             let rgb = [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff].map(f64::from);
             assert!((lo..=hi).contains(&lightness(rgb)), "{hex:06x}");
             assert_eq!(free_shade(rgb), rgb, "{hex:06x}");

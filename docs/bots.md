@@ -822,7 +822,7 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 A bot whose look is a face has round eyes on its head, in its colour, and a mouth when its look
 says so (`"mouth": true`; none by default, and then the face is drawn as without the option); the
-face is the window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+face is one model, `crates/flottille-face`, which the window paints (`crates/flottille-window/src/face`; its prototype `docs/research/face.html`). Its
 expression is the first of these that holds:
 
 | The bot | Its face |
@@ -926,9 +926,9 @@ eyes rise or sink by one unit.
 The phone draws the same faces (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
 #2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number
 for number, drawn with Compose on a canvas in a layer of its own. Both are held to one fixture the
-window makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, the acts
+crate makes (`crates/flottille-face/src/phone.txt`: every number of the model, the acts
 three seeds give each expression, and the frames of scenarios through each entry beat and life), the
-window by `face::phone`, the phone by `FaceFixtureTest`; CI runs both when either face changes.
+model by its `phone.rs`, the phone by `FaceFixtureTest`; CI runs both when either face changes.
 Another program shows the face too, by its look and expression as data, a still the window's code
 draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
 release carries (`docs/reference/face.md`). The phone's is in the Bots section's rows (22 dp), on the

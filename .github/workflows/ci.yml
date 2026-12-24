@@ -157,10 +157,10 @@ jobs:
               # The client metadata document is read by a test of the daemon (it must agree
               # with the client): a change of it runs the suite.
               site/oauth/*) rust=true; break ;;
-              # The phone's face is held to the window's by the window's unit tests
-              # (`face::phone`, #2027): a change of it runs them.
+              # The phone's face is held to the model's by the unit tests of
+              # `flottille-face` (`phone`, #2027): a change of it runs them.
               apps/android/app/src/main/java/org/flottille/app/face/*)
-                echo "::notice::$path: the Rust suite runs (the window's face holds it)."
+                echo "::notice::$path: the Rust suite runs (the face's model holds it)."
                 rust=true
                 break
                 ;;
@@ -177,7 +177,7 @@ jobs:
           if [ "$rust" = false ]; then echo "::notice::Only apps/android/ and site/ changed: the Rust suite does not run."; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
       # The Android job (`android`) runs for a pull request that changes the phone's own code: the
-      # app, the mobile core, or the window's face, which the phone's face is held to
+      # app, the mobile core, or the face's model, which the phone's face is held to
       # (`FaceFixtureTest`, #2027). What the core is built from (`flottille-link`, `Cargo.lock`)
       # is judged by the push of dev: every push runs the job, and a red one publishes nothing. A
       # failure here says nothing (`android` stays empty): it then runs.
@@ -192,7 +192,7 @@ jobs:
           android=false
           while IFS= read -r path; do
             case "$path" in
-              apps/android/* | crates/flottille-mobile/* | crates/flottille-window/src/face/* | .github/workflows/ci.yml)
+              apps/android/* | crates/flottille-mobile/* | crates/flottille-face/* | .github/workflows/ci.yml)
                 android=true
                 break
                 ;;

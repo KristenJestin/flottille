@@ -291,8 +291,8 @@ The jobs of the whole suite's run:
   `test-selected`, and its pull request says how long it took.
 - **`android`** (`apps/android/ci.sh`) builds the mobile core and runs the app's unit tests and
   its instrumentation tests. A pull request runs it only when it changes the phone's own code:
-  `apps/android/`, `crates/flottille-mobile/`, the window's face
-  (`crates/flottille-window/src/face/`, which the phone's is held to) or `ci.yml`; not for
+  `apps/android/`, `crates/flottille-mobile/`, the face's model
+  (`crates/flottille-face/`, which the phone's is held to) or `ci.yml`; not for
   `crates/flottille-link/` nor `Cargo.lock` alone, which the core is built from too. A push always
   runs it, and a red one keeps that push's build (dev's beta) from being published: a change of
   those that breaks the phone is seen there, and fixed by a pull request of its own. **The unit tests never fetch**:
@@ -347,7 +347,7 @@ The two jobs:
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.
   - **The face's fixture**: `face-fixture-<version>.txt`, the very
-    `crates/flottille-window/src/face/phone.txt` the window is held to, which a program that
+    `crates/flottille-face/src/phone.txt` the face's model is held to, which a program that
     ports the living face checks itself against (`docs/reference/face.md`).
   - **The notes**: the version, the channel and the commit, how to install it with the
     `install.sh` of that very commit, the system libraries the window needs (fontconfig, freetype,

@@ -18,6 +18,8 @@ test-support = []
 base64 = "0.22.1"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
+# What a bot's face is over time, as outlines, which `face/` paints.
+flottille-face = { version = "0.1.0", path = "../flottille-face" }
 # The device key that signs what the user does to the hub's list and each request to another
 # machine (`docs/remote.md`), as `flottille remote` signs it: already built for the binary.
 flottille-link = { version = "0.1.0", path = "../flottille-link" }

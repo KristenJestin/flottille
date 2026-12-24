@@ -8,7 +8,7 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 /*
- * What a face is at a time, as the window's (`face/life.rs`): its expression's pose, a change
+ * What a face is at a time, as the window's (`flottille-face`'s `life.rs`): its expression's pose, a change
  * under way, the entry beat of the new expression, the blinks and the acts it lives by (Acts.kt).
  * Time is in seconds since the face was first drawn. [Life.draw] gives the outlines to paint, in
  * the 32-unit square of the head, and the head's transform. A mouth, when the look has one, is part

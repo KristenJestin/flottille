@@ -8,7 +8,10 @@
 //! to any other starts from what is on screen, with anticipation and overshoot. A face says its
 //! state by its expression and its moves alone: nothing is drawn beside it nor on it.
 //!
-//! A face lives by acts (`acts.rs`): short scores drawn by chance from its seed, which is its id,
+//! What a face is over time is `flottille-face`'s [`Life`], with no GPUI in it; this module tells
+//! it what the bot does and when it is, and paints the outlines it gives.
+//!
+//! A face lives by acts (its `acts.rs`): short scores drawn by chance from its seed, which is its id,
 //! with nothing moving between two of them. It is drawn again on the window's clock (`clock.rs`),
 //! which all the faces of the window share: at each tick while something moves, then at the one of
 //! its next event (a blink, an act); one out of sight, or in a window nobody sees, asks for none.
@@ -22,16 +25,11 @@
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
 //! outline grown with round joins, a glint fitted to what the lids leave of its eye.
 
-mod acts;
-mod geometry;
-mod life;
-mod model;
-#[cfg(test)]
-mod phone;
 #[cfg(feature = "test-support")]
 pub mod seen;
 mod still;
 
+pub use flottille_face::{Expression, FaceSize, Head};
 pub use still::Still;
 
 use std::cell::RefCell;
@@ -40,6 +38,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flottille_face::{Drawing, EYE_INK, Life, P, Rgb, Sketch, VIEW, seed_of};
 use gpui_kit::{
     AnyElement, AnyWeakEntity, App, AppContext as _, Bounds, ElementId, Entity, EntityId, Global,
     Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce,
@@ -49,143 +48,6 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::clock;
-use life::{Drawing, Life, Rgb, Sketch, seed_of};
-use model::EYE_INK;
-
-/// The shape of a head.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Head {
-    Squircle,
-    Dome,
-    Pill,
-    Circle,
-    /// A hexagon with soft corners.
-    Hexagon,
-    /// A rounded trapezoid.
-    Tv,
-    Bean,
-    Egg,
-    /// A capsule with ears.
-    Eared,
-    Cloud,
-}
-
-impl Head {
-    pub const ALL: [Self; 10] = [
-        Self::Squircle,
-        Self::Dome,
-        Self::Pill,
-        Self::Circle,
-        Self::Hexagon,
-        Self::Tv,
-        Self::Bean,
-        Self::Egg,
-        Self::Eared,
-        Self::Cloud,
-    ];
-
-    /// The head's name, in lower case, as a bot's look keeps it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Squircle => "squircle",
-            Self::Dome => "dome",
-            Self::Pill => "pill",
-            Self::Circle => "circle",
-            Self::Hexagon => "hexagon",
-            Self::Tv => "tv",
-            Self::Bean => "bean",
-            Self::Egg => "egg",
-            Self::Eared => "eared",
-            Self::Cloud => "cloud",
-        }
-    }
-}
-
-/// What a face says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Expression {
-    /// At rest: lids at ease, the corners of its mouth just lifted.
-    Awake,
-    /// At rest for a while: the eyes closed, breathing now and then.
-    Asleep,
-    /// In its turn: it talks to itself.
-    Busy,
-    /// What it launched works: it watches something go by.
-    Waiting,
-    /// A message of it was not seen: it cannot keep still, then it is tired.
-    Unread,
-    /// Something waits for the user: wide eyes, the head tilted.
-    Asking,
-    /// Something broke: sad eyes, after a shake.
-    Error,
-    /// Its usage limit is reached: a frown, a huff now and then.
-    Blocked,
-    /// Getting ready: the eyes at two heights, hopping one after the other.
-    Loading,
-    /// Asleep, grey and dim, quite still.
-    Offline,
-    /// Something went well: happy eyes, after a hop. A reaction, never a state.
-    Done,
-}
-
-impl Expression {
-    pub const ALL: [Self; 11] = [
-        Self::Awake,
-        Self::Asleep,
-        Self::Busy,
-        Self::Waiting,
-        Self::Unread,
-        Self::Asking,
-        Self::Error,
-        Self::Blocked,
-        Self::Loading,
-        Self::Offline,
-        Self::Done,
-    ];
-
-    /// The expression's name, in lower case.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Awake => "awake",
-            Self::Asleep => "asleep",
-            Self::Busy => "busy",
-            Self::Waiting => "waiting",
-            Self::Unread => "unread",
-            Self::Asking => "asking",
-            Self::Error => "error",
-            Self::Blocked => "blocked",
-            Self::Loading => "loading",
-            Self::Offline => "offline",
-            Self::Done => "done",
-        }
-    }
-
-    /// The expression of this name ([`Expression::name`]). A machine of before 0.7.4 says
-    /// `thinking` of a turn that thinks: a turn is busy.
-    pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "thinking" => Some(Self::Busy),
-            _ => Self::ALL.into_iter().find(|e| e.name() == name),
-        }
-    }
-
-    /// What the face says, read aloud.
-    fn label(self) -> &'static str {
-        match self {
-            Self::Awake => "Awake",
-            Self::Asleep => "Asleep",
-            Self::Busy => "Busy",
-            Self::Waiting => "Waiting for its sessions",
-            Self::Unread => "Has a message for you",
-            Self::Asking => "Asking a question",
-            Self::Error => "Error",
-            Self::Blocked => "Blocked",
-            Self::Loading => "Loading",
-            Self::Offline => "Offline",
-            Self::Done => "Done",
-        }
-    }
-}
 
 /// Something of a bot's that went well ([`Expression::Done`]) or wrong ([`Expression::Error`]):
 /// its face plays it once, over its state. `nth` tells it from the one before: a face first drawn
@@ -194,54 +56,6 @@ impl Expression {
 pub struct Reaction {
     pub kind: Expression,
     pub nth: u64,
-}
-
-/// The sizes of a face, each with its own tuning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaceSize {
-    /// 14 px, tuned as 16: an avatar beside a line of text (a bell's group, a session's row).
-    Mini,
-    /// 16 px: no glint.
-    Tiny,
-    /// 22 px, the main size: a row of a list.
-    Small,
-    /// 36 px, a bot's row of the sidebar (#2202): tuned between 22 and 40 px, with one glint.
-    Row,
-    /// 40 px: a second glint.
-    Medium,
-    /// 128 px: a page's header.
-    Large,
-}
-
-impl FaceSize {
-    /// The size of a face drawn `side` px: the slot's own (14, 16, 22, 36, 40), else the next
-    /// one up.
-    pub fn of_side(side: f32) -> Self {
-        if side <= 14. {
-            Self::Mini
-        } else if side <= 16. {
-            Self::Tiny
-        } else if side <= 22. {
-            Self::Small
-        } else if side <= 36. {
-            Self::Row
-        } else if side <= 40. {
-            Self::Medium
-        } else {
-            Self::Large
-        }
-    }
-
-    fn side(self) -> f32 {
-        match self {
-            Self::Mini => 14.,
-            Self::Tiny => 16.,
-            Self::Small => 22.,
-            Self::Row => 36.,
-            Self::Medium => 40.,
-            Self::Large => 128.,
-        }
-    }
 }
 
 /// A face: `Face::new(id, head, colour, expression)`, 22 px unless `.size(..)` says otherwise.
@@ -434,7 +248,10 @@ fn rgb_of(colour: Hsla) -> Rgb {
 /// The shade a face takes for a free colour (`#rrggbb`), in every theme: its hue kept, its
 /// lightness held in the palette's band, so that its eyes and glints read on it.
 pub fn free_shade(colour: Hsla) -> Hsla {
-    hsla_of(model::free_shade(rgb_of(colour)), f64::from(colour.a))
+    hsla_of(
+        flottille_face::free_shade(rgb_of(colour)),
+        f64::from(colour.a),
+    )
 }
 
 fn hsla_of(rgb: Rgb, alpha: f64) -> Hsla {
@@ -665,7 +482,7 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
         return;
     }
     let side = f64::from(f32::from(bounds.size.width.min(bounds.size.height)));
-    let [left, top, view] = model::VIEW;
+    let [left, top, view] = VIEW;
     let unit = side / view;
     let origin = bounds.origin;
     let at = |p| {
@@ -676,7 +493,7 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
                 px(((y - top) * unit) as f32),
             )
     };
-    let fill = |outlines: &[&[model::P]], colour: Hsla, window: &mut Window| {
+    let fill = |outlines: &[&[P]], colour: Hsla, window: &mut Window| {
         let mut path = PathBuilder::fill();
         for points in outlines {
             path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
@@ -696,5 +513,75 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
     if !drawing.mouth.is_empty() {
         let (ink, share) = drawing.mouth_ink();
         fill(&[&drawing.mouth], hsla_of(ink, share * alpha), window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEAL: Rgb = [46.0, 196.0, 182.0];
+
+    #[test]
+    fn a_new_colour_eases_as_the_theme_cross_fades() {
+        use gpui_design_system::motion::{COVER, Motion};
+        // The theme's palette moves over COVER with the kit's easing: a face's colour that
+        // follows it moves on the same curve, never behind it.
+        let red: Rgb = [229.0, 83.0, 75.0];
+        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let at = 10.0;
+        life.set_colour(red, at, false);
+        let start = std::time::Instant::now();
+        let mut theme = Motion::settled(0.0);
+        theme.animate(1.0, COVER, start, false);
+        for step in 0..=10 {
+            let gone = COVER.mul_f64(f64::from(step) / 10.0);
+            let k = f64::from(theme.value(start + gone));
+            let drawn = {
+                let sketch = life.sketch(at + gone.as_secs_f64(), false);
+                life.build(&sketch).rgb
+            };
+            for i in 0..3 {
+                let theirs = TEAL[i] + (red[i] - TEAL[i]) * k;
+                assert!(
+                    (drawn[i] - theirs).abs() < 0.5,
+                    "{step}/10 of COVER: {drawn:?}, the theme's curve says {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_head_eases_as_the_kits_motion_does() {
+        use gpui_design_system::motion::{COVER, ease_out_cubic};
+        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let at = 10.0;
+        life.set_head(Head::Cloud, at, false);
+        for step in 0..=10 {
+            let x = f64::from(step) / 10.0;
+            let share = life.head_progress(at + x * COVER.as_secs_f64());
+            assert!(
+                (share - f64::from(ease_out_cubic(x as f32))).abs() < 1e-3,
+                "{step}/10 of COVER: {share}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_faces_curve_is_the_kits() {
+        use gpui_design_system::motion;
+        assert_eq!(flottille_face::COVER, motion::COVER);
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            assert_eq!(flottille_face::ease_out_cubic(t), motion::ease_out_cubic(t));
+        }
+    }
+
+    #[test]
+    fn the_windows_palette_is_the_faces() {
+        assert_eq!(
+            crate::machines::COLOURS.map(|(key, _, shade)| (key, shade)),
+            flottille_face::PALETTE
+        );
     }
 }
