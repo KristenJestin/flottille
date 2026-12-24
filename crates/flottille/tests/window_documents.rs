@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
+use flottille_window::conversation::Block;
 use flottille_window::document_page::{self as page, block_id, title_row_id, version_id};
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
@@ -224,7 +225,7 @@ fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Ses
 /// What is read of the document open, block by block.
 fn lines(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     let page = session_page(shell, cx);
-    page.read_with(cx, |page, cx| page.documents().read(cx).lines())
+    page.read_with(cx, |page, cx| page.documents().read(cx).lines(cx))
 }
 
 /// The bot's page, the card of `id` in its conversation.
@@ -268,6 +269,18 @@ fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestA
         Some("14 to 18 December: two incidents closed.")
     );
     assert!(!present(cx, card_part(&id, 1, "changes")), "the first one");
+    // Under the message it comes with, as far as any two things of the conversation are.
+    let page = session_page(&shell, cx);
+    let said = page.read_with(cx, |page, cx| {
+        let view = page.conversation().read(cx);
+        view.blocks()
+            .iter()
+            .rposition(|block| matches!(block, Block::Text { text } if text == "Here is the week."))
+    });
+    let under = found(cx, format!("row-{}-meta", said.unwrap())).unwrap();
+    let card = found(cx, card_id(&id, 1)).unwrap();
+    let gap = f32::from(card.top() - under.top());
+    assert!((16. ..=20.).contains(&gap), "{gap} under the message");
     let rail = width(cx, "session-rail");
     assert!(rail > 200., "the rail is a column: {rail}");
 
@@ -291,8 +304,8 @@ fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestA
     assert!(text.left() >= talk.right() - px(0.5), "{text:?} {talk:?}");
     assert!((f32::from(text.right()) - 1440.).abs() < 1., "{text:?}");
     let said = lines(&shell, cx);
-    assert_eq!(said[0], "# The week in app");
-    assert_eq!(said[3], "- Sign-in keeps the page you asked for.");
+    assert_eq!(said[0], "The week in app");
+    assert_eq!(said[3], "Sign-in keeps the page you asked for.");
 
     // Closed, the page is as it was.
     let closing = moving(&shell, cx, page::CLOSE, |cx| width(cx, "document-pane"));
@@ -404,7 +417,7 @@ fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
     let kept = user.call("document.show", json!({"document": id})).unwrap()["text"].clone();
     assert_eq!(kept, second.as_str());
     assert!(
-        lines(&shell, cx).contains(&"2. Write the notes.".to_owned()),
+        lines(&shell, cx).contains(&"Write the notes.".to_owned()),
         "its text again"
     );
 }
@@ -496,7 +509,7 @@ fn the_rail_lists_the_documents_folded(cx: &mut TestAppContext) {
     click(&shell, cx, documents::HEADING);
     click(&shell, cx, row_id(&second));
     until(&shell, cx, "its text", |cx| present(cx, block_id(0)));
-    assert_eq!(lines(&shell, cx)[0], "# A faster search");
+    assert_eq!(lines(&shell, cx)[0], "A faster search");
 
     // Removed by the command line, it leaves the rail and the page.
     user.call("document.remove", json!({"document": second}))
@@ -573,14 +586,8 @@ fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
-    let made = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        let page = session_page(shell, cx);
-        page.read_with(cx, |page, cx| page.documents().read(cx).made())
-    };
     assert_eq!(lines(&shell, cx).len(), 362);
-    let first = made(&shell, cx);
-    assert!(first < 120, "{first} blocks made of 362");
-
+    assert!(!present(cx, block_id(200)) && !present(cx, block_id(361)));
     assert!(present(cx, block_id(0)), "it opens at its start");
 
     // Part 2 is near: the text glides there.

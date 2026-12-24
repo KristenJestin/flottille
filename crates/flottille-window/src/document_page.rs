@@ -257,7 +257,7 @@ impl DocumentPage {
     }
 
     /// What is read of it, block by block, as the scenarios look at it.
-    pub fn lines(&self) -> Vec<String> {
+    pub fn lines(&self, cx: &App) -> Vec<String> {
         let words = |runs: &[Run]| -> String {
             runs.iter()
                 .map(|(mark, words)| match mark {
@@ -272,12 +272,12 @@ impl DocumentPage {
         };
         if shown.compared.is_none() {
             let written = shown.written.as_ref();
-            return written.map_or(Vec::new(), |written| written.passages());
+            return written.map_or(Vec::new(), |written| written.passages(cx));
         }
         (shown.drawn.iter())
             .map(|drawn| match drawn {
                 Drawn::Passage { passage, .. } => match &passage.body {
-                    Body::Same(text) => text.clone(),
+                    Body::Same(_, text) => text.clone(),
                     Body::Words(_, runs) => words(runs),
                     Body::Cells(cells) => cells.iter().map(|cell| words(cell)).collect(),
                 },
@@ -1168,10 +1168,15 @@ impl DocumentPage {
             Drawn::Passage { passage, view } => {
                 let level = passage.level as f32;
                 let content = match &passage.body {
-                    Body::Same(text) => view
-                        .get_or_insert_with(|| MarkdownPiece::article(text, scope, cx))
-                        .clone()
-                        .into_any_element(),
+                    Body::Same(mark, text) => {
+                        let same = view
+                            .get_or_insert_with(|| MarkdownPiece::article(text, scope, cx))
+                            .clone();
+                        match passage.kind {
+                            Kind::Item => item_line(item_mark(numbered(mark), None, cx), same),
+                            _ => same.into_any_element(),
+                        }
+                    }
                     Body::Words(mark, runs) => changed_words(passage, mark.as_deref(), runs, cx),
                     Body::Cells(_) => div().into_any_element(),
                 };
@@ -1351,7 +1356,7 @@ fn being_read(shown: &Shown, cx: &App) -> Option<usize> {
 }
 
 /// How far an item is under the one that holds it.
-const UNDER: f32 = 22.;
+const UNDER: f32 = 26.;
 
 /// What a block is, for the room around it.
 #[derive(Clone, Copy, PartialEq)]
@@ -1382,7 +1387,8 @@ fn gap(before: Option<Form>, this: Form) -> Pixels {
         Form::Title(1) => space::MD,
         Form::Title(2) => space::SM,
         Form::Title(_) => space::XS,
-        Form::Item if this == Form::Item => return space::XS,
+        // As far apart as the prototype's, between two steps of the scale.
+        Form::Item if this == Form::Item => return px(6.),
         Form::Item | Form::Text => space::MD,
         Form::Table => space::LG,
     };
@@ -1425,6 +1431,60 @@ fn marked(runs: &[Run], cx: &App) -> StyledText {
     StyledText::new(text).with_highlights(marks)
 }
 
+/// The number a comparison gives an item (`3.`).
+fn numbered(mark: &Option<String>) -> Option<usize> {
+    mark.as_ref()?.trim_end_matches('.').parse().ok()
+}
+
+/// The mark of an item: its number, whether it is done, or a dot.
+fn item_mark(number: Option<usize>, done: Option<bool>, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    match (done, number) {
+        (Some(done), _) => div()
+            .size(px(13.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(p.line2)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(done, |d| {
+                d.child(icon(Icon::Check).size(px(9.)).text_color(p.mute))
+            })
+            .into_any_element(),
+        (None, Some(number)) => div()
+            .text_size(px(13.5))
+            .text_color(p.faint)
+            .child(SharedString::from(format!("{number}.")))
+            .into_any_element(),
+        (None, None) => div()
+            .mr(px(2.))
+            .size(px(5.))
+            .rounded_full()
+            .bg(p.faint)
+            .into_any_element(),
+    }
+}
+
+/// An item: its mark in the column at the left of its words, on their first line.
+fn item_line(mark: AnyElement, words: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .child(
+            div()
+                .flex_none()
+                .w(px(UNDER))
+                .h(px(15. * 1.65))
+                .pr(space::SM)
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(mark),
+        )
+        .child(div().flex_1().min_w_0().child(words))
+        .into_any_element()
+}
+
 fn changed_words(passage: &Compared, number: Option<&str>, runs: &[Run], cx: &App) -> AnyElement {
     let p = palette(cx);
     let words = marked(runs, cx);
@@ -1439,17 +1499,13 @@ fn changed_words(passage: &Compared, number: Option<&str>, runs: &[Run], cx: &Ap
                 .child(words)
                 .into_any_element()
         }
-        Kind::Item => line(div())
-            .flex()
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(UNDER))
-                    .text_color(p.faint)
-                    .child(SharedString::from(number.unwrap_or("•").to_owned())),
+        Kind::Item => {
+            let number = number.map(str::to_owned);
+            item_line(
+                item_mark(numbered(&number), None, cx),
+                line(div()).child(words),
             )
-            .child(div().flex_1().min_w_0().child(words))
-            .into_any_element(),
+        }
         Kind::Code => div()
             .p(space::MD)
             .rounded(px(7.))

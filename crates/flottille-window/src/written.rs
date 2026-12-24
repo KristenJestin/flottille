@@ -80,6 +80,7 @@ impl Written {
     pub fn field_on(text: &str, cx: &mut Context<MarkdownField>) -> MarkdownField {
         let kept = std::cell::RefCell::new(std::collections::HashMap::new());
         MarkdownField::new("document-block", "Text of the document", text, cx)
+            .mono_links(reading::is_reference)
             .on_link(|url, _, cx| crate::tunnels::open_markdown_link(url, cx))
             .highlighter(move |code, language, cx| {
                 let Some(lang) = crate::highlight::Lang::of(language) else {
@@ -120,10 +121,9 @@ impl Written {
         &self.field
     }
 
-    /// Each passage as it is written.
-    pub fn passages(&self) -> Vec<String> {
-        let text = merge::passages(&self.known);
-        text.into_iter().map(|passage| passage.text).collect()
+    /// The words of each passage.
+    pub fn passages(&self, cx: &App) -> Vec<String> {
+        self.field.read(cx).passages().map(|p| p.words).collect()
     }
 
     fn text(&self, cx: &App) -> String {

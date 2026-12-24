@@ -7739,6 +7739,16 @@ impl ConversationView {
         }
     }
 
+    /// Whether the card of a document is the next thing in sight under the row `at`: work folded
+    /// away stands between nothing.
+    fn over_card(&self, at: usize) -> bool {
+        let shown = self.work.target() == 1.0;
+        let blocks = self.model.blocks();
+        (at + 1..blocks.len())
+            .find(|&next| !is_hidden(&blocks[next]) && (shown || !self.model.is_work(next)))
+            .is_some_and(|next| matches!(blocks[next], Block::Document(_)))
+    }
+
     /// The document `open` is the one beside, or none is: its cards say so.
     fn document_opened(&mut self, open: Option<String>, cx: &mut Context<Self>) {
         self.document = open;
@@ -8339,6 +8349,13 @@ impl ConversationView {
             Some(Segment::Row(at)) if self.held.contains(at) => div().into_any_element(),
             Some(Segment::Row(at)) => {
                 let (at, more) = (*at, self.more[*at]);
+                let over_card = self.over_card(at);
+                if self.rows[at].read(cx).over_card != over_card {
+                    self.rows[at].update(cx, |row, cx| {
+                        row.over_card = over_card;
+                        cx.notify();
+                    });
+                }
                 if piece == 0 {
                     // Between the pieces of one reply, the gap of its paragraphs.
                     let below = match more {
@@ -8365,7 +8382,9 @@ impl ConversationView {
                 // The last piece of a long reply carries its time and Copy.
                 if piece == more {
                     let p = palette(cx);
-                    let said = row.said_text(div().children(shown), work, p);
+                    let tight = tight_line(at, over_card, window, cx);
+                    let row = self.rows[at].read(cx);
+                    let said = row.said_text(div().children(shown), work, tight, p);
                     let said = self.told(at, piece, said.into_any_element(), window, cx);
                     return centred(column(below).child(said));
                 }
@@ -8855,6 +8874,8 @@ pub struct Row {
     work: Option<bool>,
     /// The document of its card is the one open.
     document_open: bool,
+    /// The card of a document is right under it: the line under it takes no more than the gap.
+    over_card: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -8949,6 +8970,7 @@ impl Row {
                 task: None,
                 work: None,
                 document_open: false,
+                over_card: false,
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -10128,6 +10150,14 @@ impl Render for MarkdownPiece {
                     ),
                     (drawn, None) => drawn,
                 };
+                let drawn = match self.document {
+                    true => Some(
+                        drawn
+                            .unwrap_or_default()
+                            .plugin(crate::references::References),
+                    ),
+                    false => drawn,
+                };
                 if let Some(drawn) = drawn {
                     view = view.markdown_extensions(drawn);
                 }
@@ -10385,7 +10415,9 @@ impl ItsWork {
 /// A message with what a hover shows under it: when it was said, and Copy, which puts its text
 /// on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
 /// that is always there, so that nothing moves around them. `end`: on the right, under the user's
-/// bubble. `work`: See its work beside them, which the Tab key reaches too.
+/// bubble. `work`: See its work beside them, which the Tab key reaches too. `tight`, 0 to 1: how
+/// far the line gives its height back to what is under it, down to the gap between the two.
+#[allow(clippy::too_many_arguments)]
 fn said(
     id: String,
     content: impl IntoElement,
@@ -10393,6 +10425,7 @@ fn said(
     when: Option<u64>,
     text: String,
     work: Option<ItsWork>,
+    tight: f32,
     p: Palette,
 ) -> impl IntoElement {
     let part = move |part: &str| ElementId::Name(format!("{id}-{part}").into());
@@ -10409,8 +10442,9 @@ fn said(
             let line = div()
                 .id(meta)
                 .flex_none()
-                .h(px(28.))
-                .mt(space::XS)
+                .h(px(28.) * (1. - tight) + row_gap() * tight)
+                .mt(space::XS * (1. - tight))
+                .mb(row_gap() * -tight)
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -10442,6 +10476,12 @@ fn said(
             d.child(line)
         },
     )
+}
+
+/// How far the line under the message of row `at` is in the gap over the card of a document.
+fn tight_line(at: usize, over_card: bool, window: &mut Window, cx: &mut App) -> f32 {
+    let id = ElementId::Name(format!("row-{at}-over-card").into());
+    fade(id, over_card, PANEL, window, cx)
 }
 
 /// The button that copies a file's whole path, the one a line cut with an ellipsis stands for.
@@ -10716,7 +10756,18 @@ impl Row {
                     Some(key) => format!("pending-{key}"),
                     None => format!("row-{}", self.at),
                 };
-                said(said_id, message, true, self.when, text.clone(), None, p).into_any_element()
+                let tight = tight_line(self.at, self.over_card, window, cx);
+                said(
+                    said_id,
+                    message,
+                    true,
+                    self.when,
+                    text.clone(),
+                    None,
+                    tight,
+                    p,
+                )
+                .into_any_element()
             }
             // Another session's words, or what this one sent it: the agent's side, marked with
             // who it is from or to, never drawn as the user's.
@@ -10932,6 +10983,7 @@ impl Row {
                     self.when,
                     text.clone(),
                     None,
+                    0.,
                     p,
                 )
                 .into_any_element()
@@ -11080,7 +11132,8 @@ impl Row {
                     true => reply.into_any_element(),
                     false => {
                         let work = self.its_work(window, cx);
-                        self.said_text(reply, work, p).into_any_element()
+                        let tight = tight_line(self.at, self.over_card, window, cx);
+                        self.said_text(reply, work, tight, p).into_any_element()
                     }
                 }
             }
@@ -12142,6 +12195,7 @@ impl Row {
         &self,
         content: impl IntoElement,
         work: Option<ItsWork>,
+        tight: f32,
         p: Palette,
     ) -> impl IntoElement {
         let text = match &*self.block {
@@ -12155,6 +12209,7 @@ impl Row {
             self.when,
             text,
             work,
+            tight,
             p,
         )
     }
