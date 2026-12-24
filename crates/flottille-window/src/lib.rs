@@ -92,6 +92,7 @@ pub mod setup;
 pub mod shared_mark;
 pub mod shell;
 pub mod shown_files;
+mod sight;
 pub mod sign_in;
 pub mod skills;
 pub mod state;

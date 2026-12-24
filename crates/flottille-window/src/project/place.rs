@@ -197,6 +197,8 @@ pub struct PlaceBlock {
     _highlight: Option<Task<()>>,
     /// Where it was last drawn, which the page scrolls to.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// One of its dialogs is open, as it was last drawn.
+    asks: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
     shown_times: Vec<String>,
     renders: usize,
@@ -252,6 +254,7 @@ impl PlaceBlock {
             highlighted: false,
             _highlight: None,
             bounds: Rc::new(Cell::new(None)),
+            asks: Rc::new(Cell::new(false)),
             _subscriptions: Vec::new(),
             shown_times: Vec::new(),
             renders: 0,
@@ -295,6 +298,9 @@ impl PlaceBlock {
         self.teardown_checked = self.data.teardown.iter().map(|s| s.checked).collect();
         self.confirming = true;
         cx.notify();
+        // Out of sight, it is the page that builds it.
+        self.asks.set(true);
+        self.page.update(cx, |_, cx| cx.notify()).ok();
     }
 
     /// A box of the removal's teardown clicked.
@@ -312,6 +318,23 @@ impl PlaceBlock {
     /// Where it was last drawn.
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
+    }
+
+    /// Set while one of its dialogs is open: it is built wherever it is.
+    pub(super) fn asks(&self) -> Rc<Cell<bool>> {
+        self.asks.clone()
+    }
+
+    /// It is built again after it was out of sight: its rows are there at once, as they were.
+    pub(super) fn returns(&mut self) {
+        self.step_rows = Listing::default().at_rest();
+        self.session_rows = Listing::default().at_rest();
+        self.run_rows = Listing::default().at_rest();
+    }
+
+    /// Where that is kept, which the page fills in for a block it does not build.
+    pub(super) fn placed(&self) -> crate::sight::Placed {
+        self.bounds.clone()
     }
 
     /// Drawn in the accent for a moment, which fades: a link scrolled to it.
@@ -1555,6 +1578,7 @@ impl Render for PlaceBlock {
             })
         };
         let link = place.is_some().then(|| self.link_modal(&name, window, cx));
+        self.asks.set(self.confirming || self.linking);
         let bounds = self.bounds.clone();
         div()
             .id(super::place::block_id(&name))
