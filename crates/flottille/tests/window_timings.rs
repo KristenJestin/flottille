@@ -200,6 +200,49 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
 }
 
 #[test]
+fn the_frames_say_which_views_were_built_by_type_and_nothing_while_off() {
+    struct Quiet;
+    struct Often;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon_file = dir.path().join("timings.jsonl");
+    let file = dir.path().join("timings-window.jsonl");
+    let timings = Arc::new(Timings::default());
+    // Off, nothing is counted.
+    timings.built::<Often>();
+    timings.frames();
+    timings.follow(true, &daemon_file);
+    for _ in 0..3 {
+        timings.built::<Often>();
+    }
+    timings.built::<Quiet>();
+    timings.frames();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lines_of(&file).is_empty() {
+        assert!(Instant::now() < deadline, "no line");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let lines = lines_of(&file);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let built = lines[0]["built"].as_array().unwrap();
+    let said: Vec<(bool, u64)> = built
+        .iter()
+        .map(|row| {
+            let often = row["view"].as_str().unwrap().ends_with("::Often");
+            (often, row["count"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(said, [(true, 3), (false, 1)], "the most often first");
+    let summary = flottille_core::timings::summary(&lines, None);
+    assert_eq!(summary["frames"]["a_second"], 0.0, "no window drew");
+    let text = flottille_core::timings::said(&summary).join("\n");
+    assert!(
+        text.contains("The window last drew 0.0 frames a second"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_slow_frame_is_recorded_with_its_view() {
     let dir = tempfile::tempdir().unwrap();
     let daemon_file = dir.path().join("timings.jsonl");

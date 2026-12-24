@@ -9,6 +9,8 @@ use image::{
     imageops,
 };
 
+pub use flottille_protocol::pictures::{Marker, marker, markers};
+
 /// Most pictures one message carries. The providers take far more per request (the Claude API
 /// 100 or more, the OpenAI API 1500, OpenCode defers to its provider); 20 is also where the
 /// Claude API starts to ask every picture to be at most `MAX_SIDE` px on its long side.
@@ -344,57 +346,6 @@ fn encode(picture: &DynamicImage, format: ImageFormat) -> Option<Vec<u8>> {
         _ => picture.write_to(&mut out, format).ok()?,
     }
     Some(out.into_inner())
-}
-
-/// The text that stands for a picture where it was put in a message, and where the agent finds
-/// it: `[Image 1: photo.png]`, numbered from 1 in the message's order. Its name never holds a
-/// `]` nor a line break, so that the marker reads back whole.
-pub fn marker(number: usize, name: &str) -> String {
-    let name: String = name
-        .chars()
-        .map(|c| if c == ']' || c.is_control() { ' ' } else { c })
-        .collect();
-    format!("[Image {number}: {}]", name.trim())
-}
-
-/// A marker found in a text by [`markers`]: where it is, its number and its picture's name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Marker {
-    pub range: std::ops::Range<usize>,
-    pub number: usize,
-    pub name: String,
-}
-
-/// The markers of `text` ([`marker`]), in their order.
-pub fn markers(text: &str) -> Vec<Marker> {
-    const OPEN: &str = "[Image ";
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find(OPEN).map(|at| from + at) {
-        from = at + OPEN.len();
-        let rest = &text[from..];
-        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let Some(after) = rest[digits..].strip_prefix(": ") else {
-            continue;
-        };
-        let Some(close) = after
-            .find([']', '\n'])
-            .filter(|&close| after[close..].starts_with(']'))
-        else {
-            continue;
-        };
-        let Ok(number) = rest[..digits].parse() else {
-            continue;
-        };
-        let end = from + digits + 2 + close + 1;
-        found.push(Marker {
-            range: at..end,
-            number,
-            name: after[..close].to_owned(),
-        });
-        from = end;
-    }
-    found
 }
 
 #[cfg(test)]

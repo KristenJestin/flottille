@@ -1,6 +1,7 @@
 package org.flottille.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -38,6 +39,19 @@ class FlottilleApplication : Application() {
     /** What the runners told, drawn once each for the life of the process; a test starts its own. */
     lateinit var notices: Notices
 
+    private val ownUpdates: UpdateModel? by lazy { updatesOf(this) }
+    private var playedUpdates: UpdateModel? = null
+
+    /** The app's own update; none for a build that looks for nothing. A test plays it, as it does the core. */
+    var updates: UpdateModel?
+        get() = playedUpdates ?: ownUpdates
+        set(value) {
+            playedUpdates = value
+        }
+
+    /** The activity in front, which opens the installer's page. */
+    var front: Activity? = null
+
     /** The core. A test that plays it (a fake core and a fake server) sets this before the screens start. */
     var phone: Phone
         get() = played ?: real
@@ -66,6 +80,20 @@ class FlottilleApplication : Application() {
 /** The pictures shared to the app, waiting for the session they go to. */
 class Incoming : ViewModel() {
     var shared by mutableStateOf(Pictured(emptyList()))
+        private set
+    private var hold: AutoCloseable? = null
+
+    /** [shared] waits for its session, and an update of the app waits for it: [uncut]. */
+    fun take(shared: Pictured, uncut: Uncut?) {
+        val last = hold
+        hold = if (shared.pictures.isEmpty()) null else uncut?.hold(Until.Placed)
+        last?.close()
+        this.shared = shared
+    }
+
+    override fun onCleared() {
+        hold?.close()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -109,14 +137,42 @@ class MainActivity : ComponentActivity() {
                 pictures = pictures,
                 shared = incoming.shared.pictures,
                 sharedNote = incoming.shared.refused,
-                onSharedPlaced = { incoming.shared = Pictured(emptyList()) },
+                onSharedPlaced = { incoming.take(Pictured(emptyList()), uncut) },
                 open = open,
+                // Taken: the same session's next notification opens it again.
+                onOpened = { open = null },
                 tunnels = tunnels,
                 background = background,
                 sounds = sounds,
+                updates = (application as FlottilleApplication).updates,
             )
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as FlottilleApplication
+        app.front = this
+        app.updates?.inFront()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val app = application as FlottilleApplication
+        // Another one may be in front already.
+        if (app.front === this) {
+            app.front = null
+            app.updates?.behind()
+        }
+    }
+
+    override fun onDestroy() {
+        // Left for good with the camera open: its picture comes to nobody.
+        if (isFinishing) uncut?.picked()
+        super.onDestroy()
+    }
+
+    private val uncut: Uncut? get() = (application as FlottilleApplication).updates?.uncut
 
     private fun keepReachable() {
         HubService.start(this)
@@ -141,9 +197,7 @@ class MainActivity : ComponentActivity() {
             // Read off the main thread: a picture can be megabytes. Nothing is sent: the pictures
             // wait for the user to say which session they go to.
             lifecycleScope.launch {
-                incoming.shared = withContext(Dispatchers.IO) {
-                    readPictures(sharedUris(intent), ResolverReader(contentResolver))
-                }
+                incoming.take(withContext(Dispatchers.IO) { readPictures(sharedUris(intent), ResolverReader(contentResolver)) }, uncut)
             }
         }
     }
