@@ -424,9 +424,6 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "switch row fill")
-    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
-    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
-    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
     Row(
         modifier
             .fillMaxWidth()
@@ -438,13 +435,23 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label(text, Modifier.weight(1f))
-        Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
-            Box(
-                Modifier
-                    .offset(x = thumb, y = 2.dp)
-                    .size(20.dp)
-                    .background(knob, CircleShape),
-            )
-        }
+        Switched(on)
+    }
+}
+
+/** The switch of a row, at its end: its track and its thumb move over [Motion.PANEL]. The row is the control. */
+@Composable
+fun Switched(on: Boolean) {
+    val palette = LocalPalette.current
+    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
+    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
+    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
+    Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
+        Box(
+            Modifier
+                .offset(x = thumb, y = 2.dp)
+                .size(20.dp)
+                .background(knob, CircleShape),
+        )
     }
 }

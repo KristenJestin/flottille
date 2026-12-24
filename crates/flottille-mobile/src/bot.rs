@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::MobileError;
+use crate::face::FaceLook;
 use crate::mobile::Core;
 
 /// The entries of a bot's own memory a read lists, as the window's first page does.
@@ -19,6 +20,8 @@ const CEILING: u64 = 120_000;
 pub struct BotSettings {
     pub name: String,
     pub role: String,
+    /// Its face, when its look is one.
+    pub face: Option<FaceLook>,
     /// `ask`, `auto` or `full`.
     pub mode: String,
     /// It covers every project, as they are registered; else [`BotSettings::scope`].
@@ -49,6 +52,9 @@ pub struct BotChanges {
     pub name: Option<String>,
     #[uniffi(default = None)]
     pub role: Option<String>,
+    /// Its look becomes this face; what it leaves empty stays as the bot has it.
+    #[uniffi(default = None)]
+    pub face: Option<FaceLook>,
     #[uniffi(default = None)]
     pub mode: Option<String>,
     /// `true` covers every project; [`BotChanges::scope`] is then not read.
@@ -91,6 +97,7 @@ pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
     BotSettings {
         name: text(&bot["name"]),
         role: text(&bot["role"]),
+        face: FaceLook::said(&bot["look"]["face"]),
         mode: text(&bot["mode"]),
         all_projects: !bot["scope"].is_array(),
         scope: bot["scope"]
@@ -134,6 +141,10 @@ pub(crate) fn set_params(bot: &str, changes: BotChanges) -> Value {
     );
     put("mode", changes.mode.map(Value::from));
     put("role", changes.role.map(Value::from));
+    put(
+        "look",
+        changes.face.map(|face| json!({"face": face.sent()})),
+    );
     put("stale_days", changes.stale_days.map(Value::from));
     put("ceiling", changes.ceiling.map(Value::from));
     put("apart", changes.apart.map(Value::from));
@@ -173,16 +184,19 @@ impl Core {
     }
 
     /// Changes what `changes` says of the bot `bot` (`bot.set`): its settings, its default, its
-    /// "Show its work". Refused in its machine's words.
+    /// "Show its work". Refused in its machine's words. `false` when its machine, of before what a
+    /// face wears, kept a part only of the face given.
     pub async fn set_bot(
         &self,
         machine: String,
         bot: String,
         changes: BotChanges,
-    ) -> Result<(), MobileError> {
-        self.call(machine, "bot.set", set_params(&bot, changes))
-            .await
-            .map(drop)
+    ) -> Result<bool, MobileError> {
+        let face = changes.face.clone();
+        let kept = self
+            .call(machine, "bot.set", set_params(&bot, changes))
+            .await?;
+        Ok(face.is_none_or(|face| face.whole_in(&kept["bot"]["look"]["face"])))
     }
 
     /// The bot's notebook, read only (`bot.notebook`).
@@ -236,5 +250,47 @@ impl Core {
         self.inner
             .on(async move { inner.call(&machine, method, params).await })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_face_chosen_goes_whole_to_the_bots_machine() {
+        let face = json!({"head": "dome", "colour": "teal", "mouth": true, "eyes": "iris",
+            "top": "cook", "mark": "none", "temper": "shy"});
+        let shown = json!({"bot": {"name": "Ada", "look": {"face": face}}});
+        let read = settings("server", &shown).face.expect("a face");
+        let changes = BotChanges {
+            face: Some(read.clone()),
+            ..BotChanges::default()
+        };
+        assert_eq!(
+            set_params("b1", changes),
+            json!({"bot": "b1", "look": {"face": face}})
+        );
+        assert!(read.whole_in(&face));
+
+        // A bot of before, never given eyes nor temper: nothing is said of them.
+        let plain = json!({"head": "dome", "colour": "teal"});
+        let shown = json!({"bot": {"name": "Ada", "look": {"face": plain}}});
+        let before = settings("server", &shown).face.unwrap();
+        assert_eq!(
+            before.sent(),
+            json!({"head": "dome", "colour": "teal", "mouth": false})
+        );
+        let shown = json!({"bot": {"name": "Ada", "look": {"colour": "#4f8cf7"}}});
+        assert_eq!(settings("server", &shown).face, None);
+    }
+
+    #[test]
+    fn a_machine_of_before_keeps_a_part_of_the_face_and_the_phone_knows() {
+        let worn = json!({"head": "dome", "colour": "teal", "mouth": true, "eyes": "iris",
+            "top": "cook", "mark": "none", "temper": "shy"});
+        let face = FaceLook::said(&worn).unwrap();
+        let kept = json!({"head": "dome", "colour": "teal", "mouth": true});
+        assert!(!face.whole_in(&kept));
     }
 }

@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex};
 
 use flottille_face::{
-    Drawing, Expression, FaceSize, Head, Life, PALETTE, Rgb, Sketch, Style, VIEW, free_shade,
+    Drawing, Expression, FaceSize, Head, Life, Look, PALETTE, Rgb, Sketch, Style, VIEW, free_shade,
     seed_of,
 };
 
@@ -62,6 +62,47 @@ impl FaceLook {
     fn head(&self) -> Head {
         let named = Head::ALL.into_iter().find(|head| head.name() == self.head);
         named.unwrap_or(Head::Squircle)
+    }
+
+    /// The face as the model draws it.
+    pub(crate) fn drawn(&self) -> Look {
+        let [r, g, b] = shade(&self.colour).map(|v| v.round() as u32);
+        Look {
+            head: self.head(),
+            colour: r << 16 | g << 8 | b,
+            mouth: self.mouth,
+            style: self.style(),
+        }
+    }
+
+    /// The `face` of a look, as `bot.set` takes it: what it does not say is what the bot has.
+    pub(crate) fn sent(&self) -> serde_json::Value {
+        let mut face = serde_json::json!({
+            "head": self.head, "colour": self.colour, "mouth": self.mouth,
+        });
+        for (key, name) in self.worn() {
+            if !name.is_empty() {
+                face[key] = name.into();
+            }
+        }
+        face
+    }
+
+    /// Whether `kept`, the face its machine answered with, has all it wears: a machine of before
+    /// what a face wears says nothing of what it drops.
+    pub(crate) fn whole_in(&self, kept: &serde_json::Value) -> bool {
+        let mut worn = self.worn().into_iter();
+        worn.all(|(key, name)| name.is_empty() || kept[key] == *name)
+    }
+
+    /// What it has beside its head, its colour and its mouth, by its key in a look.
+    fn worn(&self) -> [(&'static str, &str); 4] {
+        [
+            ("eyes", &self.eyes),
+            ("top", &self.top),
+            ("mark", &self.mark),
+            ("temper", &self.temper),
+        ]
     }
 
     fn style(&self) -> Style {

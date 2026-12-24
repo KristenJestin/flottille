@@ -92,6 +92,8 @@ data class FileLink(
     val refused: String = "",
     /** The machine it is on when it is another than its session's, which serves it; empty otherwise. */
     val machine: String = "",
+    /** Its face, when its look is one. */
+    val face: FaceLook? = null,
 )
 
 /** A command of the session that runs and reports an address: [url] opens through a tunnel. */
@@ -193,6 +195,8 @@ data class BotChanges(
     val apart: Boolean? = null,
     val showWork: Boolean? = null,
     val default: Boolean? = null,
+    /** Its look becomes this face; what it leaves empty stays as the bot has it. */
+    val face: FaceLook? = null,
 )
 
 /** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
@@ -540,7 +544,7 @@ interface Phone {
     suspend fun botSettings(machine: String, bot: String): BotSettings
 
     /** Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work". */
-    suspend fun setBot(machine: String, bot: String, changes: BotChanges)
+    suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean
 
     /** The bot's notebook, read only (`bot.notebook`). */
     suspend fun botNotebook(machine: String, bot: String): String

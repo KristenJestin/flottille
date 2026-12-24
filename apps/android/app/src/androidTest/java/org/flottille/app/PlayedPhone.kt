@@ -136,7 +136,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun botSettings(machine: String, bot: String): BotSettings = throw PhoneException("no bot on the played phone")
 
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) = Unit
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean = true
 
     override suspend fun botNotebook(machine: String, bot: String): String = ""
 

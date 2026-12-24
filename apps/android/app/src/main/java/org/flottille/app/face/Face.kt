@@ -194,6 +194,20 @@ fun facePicture(look: FaceLook, expression: String, side: Int): ImageBitmap {
     return picture
 }
 
+/**
+ * A face at rest, for a choice among many: drawn once for its [look], it asks for nothing. Its name is for
+ * what holds it to say.
+ */
+@Composable
+fun StillFace(look: FaceLook, side: Dp, modifier: Modifier = Modifier) {
+    val painted = remember(look, side) {
+        Painted().also { painted ->
+            FaceLife("still", "awake", look).tick(side.value, 0.0, still = true, has = 0).drawing?.let(painted::set)
+        }
+    }
+    Canvas(modifier.sized(side)) { drawIntoCanvas { painted.on(it, size.minDimension) } }
+}
+
 /** The size a picture is tuned for, in dp: the largest. */
 private const val PICTURE = 128f
 

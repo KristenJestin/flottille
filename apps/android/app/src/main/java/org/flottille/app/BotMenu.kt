@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -58,6 +59,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
@@ -309,8 +311,8 @@ private fun <T> ChoiceRows(items: List<T>, perRow: Int, said: (T) -> String, cho
 
 /**
  * A bot's settings (`bot.show`, then `bot.set` with what changed), as the window's: its name, its
- * role, its scope, its mode, its tasks' days and its compaction are changed here; its look, its
- * models and its machine are read.
+ * role, its face, its scope, its mode, its tasks' days and its compaction are changed here; another
+ * look, its models and its machine are read.
  */
 @Composable
 private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: Boolean, onClose: () -> Unit, onToast: (String) -> Unit) {
@@ -327,12 +329,16 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
     var apart by remember(bot.bot) { mutableStateOf(false) }
     var error by remember(bot.bot) { mutableStateOf<String?>(null) }
     var saving by remember(bot.bot) { mutableStateOf(false) }
+    // The face being chosen, when its look is one, and the family whose page is open over the sheet.
+    var face by remember(bot.bot) { mutableStateOf<FaceDraft?>(null) }
+    var family by remember(bot.bot) { mutableStateOf<String?>(null) }
 
     // Read each time it opens: what changed elsewhere is what it shows.
     LaunchedEffect(visible) {
         if (!visible) return@LaunchedEffect
         read = null
         error = null
+        family = null
         try {
             val settings = phone.botSettings(bot.machine, bot.bot)
             name = settings.name
@@ -344,6 +350,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             days = settings.staleDays
             ceiling = settings.ceiling
             apart = settings.apart
+            face = settings.face?.let(::FaceDraft)
             read = settings
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -369,6 +376,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             staleDays = days.takeIf { it != was.staleDays },
             ceiling = ceiling.takeIf { it != was.ceiling },
             apart = apart.takeIf { it != was.apart },
+            face = face?.look?.takeIf { it != was.face },
         )
         if (changes == BotChanges()) {
             onClose()
@@ -377,8 +385,9 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
         saving = true
         scope.launch {
             try {
-                phone.setBot(bot.machine, bot.bot, changes)
-                onToast("Bot saved")
+                val whole = phone.setBot(bot.machine, bot.bot, changes)
+                // A machine of before what a face wears keeps its head, its colour and its mouth.
+                onToast(if (whole) "Bot saved" else "${name.trim()} has a part of its face only. Update Flottille on ${bot.machine} to keep the rest of it.")
                 onClose()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -391,7 +400,8 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
     }
 
     val open by rememberUpdatedState(visible)
-    Holding(Until.Written) { open && read?.let { name != it.name || role != it.role } == true }
+    Holding(Until.Written) { open && read?.let { name != it.name || role != it.role || face?.look != it.face } == true }
+    val draws = "bot-face-draft-${bot.machine}-${bot.bot}"
     Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = onClose) {
         Crossfade(read, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { settings ->
             if (settings == null) {
@@ -402,9 +412,19 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
                 Label("Changes apply from its next message.", style = Type.Label, color = palette.mute)
                 Section("Name and look", "How it shows in the sidebar.") {
                     Field("Name", name, { name = it }, tag = "bot-settings-name")
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-                        BotAvatar(phone, bot, size = 28.dp)
-                        Label("Its look changes in the window.", style = Type.Small, color = palette.faint)
+                    val draft = face
+                    if (draft == null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                            BotAvatar(phone, bot, size = 28.dp)
+                            Label("Its look changes in the window.", style = Type.Small, color = palette.faint)
+                        }
+                    } else {
+                        // Unlike the user's other bots, whichever machine they are on.
+                        val others = view.bots.filterNot { it.machine == bot.machine && it.bot == bot.bot }.mapNotNull { it.face }
+                        // Under the page of a family, it is out of sight.
+                        CompositionLocalProvider(LocalInSight provides (LocalInSight.current && !covered(family != null))) {
+                            FaceForm(draft, draws, onSurprise = { draft.surprise(others, role) }, onOpen = { family = it })
+                        }
                     }
                 }
                 Section("Role", "In your own words.") {
@@ -466,6 +486,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             }
         }
     }
+    face?.let { FacePage(it, draws, family.takeIf { visible }, role, onBack = { family = null }) }
 }
 
 /** The bot's notebook (`bot.notebook`), read only: what it keeps for itself. */
