@@ -186,12 +186,14 @@ fn bot_list_json_gives_a_faces_head_colour_and_mouth_and_each_looks_kind() {
 
     assert_eq!(
         listed(&user, &face)["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true})
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null})
     );
     // A face without a mouth says so: nothing is left to guess.
     assert_eq!(
         listed(&user, &plain)["appearance"],
-        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false})
+        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null})
     );
     assert_eq!(
         listed(&user, &colour)["appearance"],

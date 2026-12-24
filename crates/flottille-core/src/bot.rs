@@ -74,6 +74,85 @@ pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
 
+/// The eyes a face may have, by the names of `flottille-face`, which a look keeps (a test of that
+/// crate holds each of these lists to its own).
+pub const FACE_EYES: [&str; 12] = [
+    "round", "tall", "dots", "glossy", "close", "apart", "sleepy", "almond", "square", "lashes",
+    "iris", "odd",
+];
+
+/// What a face may have on its head: nothing, something of its own, then the hats.
+pub const FACE_TOPS: [&str; 35] = [
+    "none",
+    "cat",
+    "bear",
+    "rabbit",
+    "floppy",
+    "antenna",
+    "sprout",
+    "leaves",
+    "flower",
+    "fringe",
+    "mohawk",
+    "bun",
+    "cap",
+    "mushroom",
+    "musician",
+    "builder",
+    "cook",
+    "painter",
+    "gardener",
+    "scientist",
+    "student",
+    "detective",
+    "captain",
+    "pilot",
+    "astronaut",
+    "doctor",
+    "athlete",
+    "banker",
+    "shopkeeper",
+    "reporter",
+    "knight",
+    "wizard",
+    "jester",
+    "pirate",
+    "royal",
+];
+
+/// The marks a face may have.
+pub const FACE_MARKS: [&str; 16] = [
+    "none",
+    "patch",
+    "mask",
+    "chin",
+    "half",
+    "muzzle",
+    "glasses",
+    "square",
+    "cheeks",
+    "freckles",
+    "paint",
+    "stripes",
+    "spot",
+    "brows",
+    "moustache",
+    "whiskers",
+];
+
+/// The tempers a face may have.
+pub const FACE_TEMPERS: [&str; 6] = ["calm", "lively", "dreamy", "shy", "proud", "grumpy"];
+
+/// Every family of a face's look and its names, by the key a look keeps it under.
+pub const FACE_FAMILIES: [(&str, &[&str]); 6] = [
+    ("head", &FACE_HEADS),
+    ("colour", &FACE_COLOURS),
+    ("eyes", &FACE_EYES),
+    ("top", &FACE_TOPS),
+    ("mark", &FACE_MARKS),
+    ("temper", &FACE_TEMPERS),
+];
+
 /// The expressions a face shows, by the name the window and its clients give them.
 pub const FACE_EXPRESSIONS: [&str; 11] = [
     "awake", "asleep", "busy", "waiting", "unread", "asking", "error", "blocked", "loading",
@@ -179,7 +258,66 @@ pub enum Look {
         colour: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mouth: bool,
+        #[serde(flatten)]
+        style: FaceStyle,
     },
+}
+
+/// What tells a face from another beside its head, its colour and its mouth (`docs/bots.md`, "Its
+/// look"): one of [`FACE_EYES`], [`FACE_TOPS`], [`FACE_MARKS`] and [`FACE_TEMPERS`], or a name of a
+/// later version, which is kept and draws nothing. `None` is what no one chose: a client of before
+/// says none of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaceStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temper: Option<String>,
+}
+
+impl FaceStyle {
+    /// It, with what it does not say as `had` says it. Once anything of it is chosen, its eyes, its
+    /// top and its mark are all said, `none` too: what is missing is what nobody chose.
+    pub fn over(self, had: &FaceStyle) -> FaceStyle {
+        let style = FaceStyle {
+            eyes: self.eyes.or_else(|| had.eyes.clone()),
+            top: self.top.or_else(|| had.top.clone()),
+            mark: self.mark.or_else(|| had.mark.clone()),
+            temper: self.temper.or_else(|| had.temper.clone()),
+        };
+        if style == FaceStyle::default() {
+            return style;
+        }
+        FaceStyle {
+            eyes: style.eyes.or_else(|| Some("round".to_owned())),
+            top: style.top.or_else(|| Some("none".to_owned())),
+            mark: style.mark.or_else(|| Some("none".to_owned())),
+            temper: style.temper,
+        }
+    }
+
+    /// What is wrong with a name of it that `had` does not hold already, when something is.
+    fn refusal(&self, had: &FaceStyle) -> Option<String> {
+        [
+            ("eyes", &FACE_EYES[..], &self.eyes, &had.eyes),
+            ("top", &FACE_TOPS[..], &self.top, &had.top),
+            ("mark", &FACE_MARKS[..], &self.mark, &had.mark),
+            ("temper", &FACE_TEMPERS[..], &self.temper, &had.temper),
+        ]
+        .into_iter()
+        .filter(|(_, _, said, had)| said != had)
+        .find_map(|(family, names, said, _)| {
+            let said = said.as_deref().filter(|said| !names.contains(said))?;
+            Some(format!(
+                "a face's {family}: one of {}, not {said}",
+                names.join(", ")
+            ))
+        })
+    }
 }
 
 /// An icon look: the kit's icon by its name, on one of [`FACE_COLOURS`] or any `#rrggbb`. Said `{"name",
@@ -232,9 +370,9 @@ pub fn is_hex(colour: &str) -> bool {
 
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
-    /// `{"kind": "face", "head", "colour", "mouth"}`, `{"kind": "icon", "icon", "colour"}` (no
-    /// colour for an icon kept before it had one), `{"kind": "colour", "colour"}`, or
-    /// `{"kind": "picture"}`.
+    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper` null
+    /// for a face with none), `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
+    /// before it had one), `{"kind": "colour", "colour"}`, or `{"kind": "picture"}`.
     pub fn appearance(&self) -> serde_json::Value {
         use serde_json::json;
         match self {
@@ -247,12 +385,51 @@ impl Look {
                 head,
                 colour,
                 mouth,
-            } => json!({"kind": "face", "head": head, "colour": colour, "mouth": mouth}),
+                style,
+            } => json!({
+                "kind": "face", "head": head, "colour": colour, "mouth": mouth,
+                "eyes": style.eyes.as_deref().unwrap_or("round"),
+                "top": style.top.as_deref().unwrap_or("none"),
+                "mark": style.mark.as_deref().unwrap_or("none"),
+                "temper": style.temper,
+            }),
+        }
+    }
+
+    /// What a face has beside its head, its colour and its mouth; nothing for another look.
+    pub fn style(&self) -> FaceStyle {
+        match self {
+            Look::Face { style, .. } => style.clone(),
+            _ => FaceStyle::default(),
+        }
+    }
+
+    /// The look with `style` in the place of what it has, when it is a face.
+    pub fn with_style(self, style: FaceStyle) -> Look {
+        match self {
+            Look::Face {
+                head,
+                colour,
+                mouth,
+                ..
+            } => Look::Face {
+                head,
+                colour,
+                mouth,
+                style,
+            },
+            look => look,
         }
     }
 
     /// What is wrong with the look, when something is.
     pub fn refusal(&self) -> Option<String> {
+        self.refusal_over(&FaceStyle::default())
+    }
+
+    /// What is wrong with the look given to a bot whose face has `had`, when something is: a name of
+    /// a later version it has already is no one's mistake.
+    pub fn refusal_over(&self, had: &FaceStyle) -> Option<String> {
         match self {
             Look::Colour(colour) => {
                 (!is_hex(colour)).then(|| format!("a colour is #rrggbb, not {colour}"))
@@ -275,7 +452,12 @@ impl Look {
                 }
             }
             Look::Picture(_) => None,
-            Look::Face { head, colour, .. } => {
+            Look::Face {
+                head,
+                colour,
+                style,
+                ..
+            } => {
                 if !FACE_HEADS.contains(&head.as_str()) {
                     Some(format!(
                         "a face's head is one of {}, not {head}",
@@ -287,7 +469,7 @@ impl Look {
                         FACE_COLOURS.join(", ")
                     ))
                 } else {
-                    None
+                    style.refusal(had)
                 }
             }
         }
@@ -313,6 +495,7 @@ impl Look {
                 head: head.trim().to_lowercase(),
                 colour: colour.trim().to_lowercase(),
                 mouth,
+                style: FaceStyle::default(),
             },
             _ => {
                 return Err(format!(
@@ -662,10 +845,12 @@ mod tests {
             head: "dome".into(),
             colour: "teal".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(
             face.appearance(),
-            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false})
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null})
         );
         assert_eq!(Look::Picture(true).appearance(), json!({"kind": "picture"}));
         assert_eq!(
@@ -723,6 +908,7 @@ mod tests {
             head: "dome".into(),
             colour: "teal".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(
             serde_json::to_value(&face).unwrap(),
@@ -742,6 +928,7 @@ mod tests {
                     head: head.into(),
                     colour: colour.into(),
                     mouth: false,
+                    style: FaceStyle::default(),
                 };
                 assert!(look.refusal().is_none(), "{head} {colour}");
             }
@@ -752,6 +939,7 @@ mod tests {
                 head: head.into(),
                 colour: colour.into(),
                 mouth: false,
+                style: FaceStyle::default(),
             }
             .refusal()
         };
@@ -770,6 +958,7 @@ mod tests {
                 head: "egg".into(),
                 colour: "#12ab34".into(),
                 mouth: false,
+                style: FaceStyle::default(),
             }),
             "any #rrggbb, kept in lower case"
         );
@@ -801,6 +990,7 @@ mod tests {
                 head: "dome".into(),
                 colour: "teal".into(),
                 mouth: false,
+                style: FaceStyle::default(),
             },
             "a look kept before the mouth has none"
         );
@@ -816,12 +1006,91 @@ mod tests {
         assert!(face.refusal().is_none());
     }
 
+    /// A look as 0.7.3 reads it, from the store, a request or another machine.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LookOf073 {
+        Face {
+            head: String,
+            colour: String,
+            #[serde(default)]
+            mouth: bool,
+        },
+    }
+
+    fn worn(eyes: &str, top: &str, mark: &str, temper: Option<&str>) -> FaceStyle {
+        FaceStyle {
+            eyes: Some(eyes.into()),
+            top: Some(top.into()),
+            mark: Some(mark.into()),
+            temper: temper.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_machine_of_before_draws_the_head_and_the_colour_it_knows() {
+        let look = Look::face_of("face:dome:teal:mouth")
+            .unwrap()
+            .with_style(worn("iris", "wizard", "none", Some("shy")));
+        let said = serde_json::to_value(&look).unwrap();
+        assert_eq!(
+            said,
+            json!({"face": {"head": "dome", "colour": "teal", "mouth": true, "eyes": "iris",
+                "top": "wizard", "mark": "none", "temper": "shy"}})
+        );
+        assert_eq!(serde_json::from_value::<Look>(said.clone()).unwrap(), look);
+        assert_eq!(
+            serde_json::from_value::<LookOf073>(said).unwrap(),
+            LookOf073::Face {
+                head: "dome".into(),
+                colour: "teal".into(),
+                mouth: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_style_keeps_what_is_not_said_and_says_none() {
+        let had = worn("iris", "wizard", "freckles", Some("shy"));
+        // What a client of before says of it.
+        assert_eq!(FaceStyle::default().over(&had), had);
+        // Nothing chosen on either side: nothing is written.
+        assert_eq!(
+            FaceStyle::default().over(&FaceStyle::default()),
+            FaceStyle::default()
+        );
+        let bare = FaceStyle {
+            top: Some("none".into()),
+            ..FaceStyle::default()
+        };
+        assert_eq!(
+            bare.clone().over(&had),
+            worn("iris", "none", "freckles", Some("shy"))
+        );
+        assert_eq!(
+            bare.over(&FaceStyle::default()),
+            worn("round", "none", "none", None)
+        );
+    }
+
+    #[test]
+    fn a_name_of_a_later_version_is_refused_unless_the_bot_has_it() {
+        let later = worn("round", "halo", "none", None);
+        let look = Look::face_of("face:dome:teal")
+            .unwrap()
+            .with_style(later.clone());
+        let why = look.refusal().unwrap();
+        assert!(why.contains("halo") && why.contains("wizard"), "{why}");
+        assert_eq!(look.refusal_over(&later), None);
+    }
+
     #[test]
     fn a_face_look_is_written_and_read_as_face_head_colour() {
         let face = Look::Face {
             head: "cloud".into(),
             colour: "purple".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(Look::face_of("face:cloud:purple"), Ok(face));
         assert!(Look::face_of("face:cloud").is_err());
@@ -831,6 +1100,7 @@ mod tests {
                 head: "cloud".into(),
                 colour: "purple".into(),
                 mouth: true,
+                style: FaceStyle::default(),
             }),
             "a face with a mouth"
         );

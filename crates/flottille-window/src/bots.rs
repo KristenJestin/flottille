@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line, spaced, stack};
-use crate::face::{Expression, Face, FaceSize, Head, Reaction};
+use crate::face::{Expression, Face, FaceSize, Head, Reaction, Style};
 use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus, Launched};
@@ -191,6 +191,7 @@ pub fn face(
         head,
         colour,
         mouth,
+        style,
     } = &bot.look
     else {
         return None;
@@ -206,6 +207,7 @@ pub fn face(
     let face = Face::new(id, face_head(head), face_shade(colour), expression)
         .size(size)
         .mouth(*mouth)
+        .style(*style)
         .since(bot.unread_since)
         .reaction(reaction_of(bot, cx))
         .life(format!(
@@ -1102,6 +1104,9 @@ pub struct LookChoice {
     pub shown_face: usize,
     /// The face has a mouth.
     pub mouth: bool,
+    /// What the bot's face has beside them: drawn here, and kept by its daemon, which is not told
+    /// it (a key it is not given keeps what the bot has). Chosen here from the next step on (#2429).
+    pub style: Style,
     /// The picture chosen, in base64, and the name of its file.
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
@@ -1195,10 +1200,12 @@ impl LookChoice {
                 head,
                 colour,
                 mouth,
+                style,
             } => {
                 let face = Self {
                     kind: LookKind::Face,
                     mouth: *mouth,
+                    style: *style,
                     face: flottille_core::bot::FACE_HEADS
                         .iter()
                         .position(|known| known == head)
@@ -1445,6 +1452,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
             )
             .size(FaceSize::Large)
             .mouth(choice.mouth)
+            .style(choice.style)
             .view(window, cx),
         ),
         (LookKind::Icon, _) if choice.icon > 0 => (
@@ -1511,6 +1519,7 @@ fn face_tiles<T: Looks>(
             )
             .size(FaceSize::Medium)
             .mouth(choice.mouth)
+            .style(choice.style)
             .view(window, cx);
             let picks = cx.entity().downgrade();
             let mut tile = div()

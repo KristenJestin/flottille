@@ -4100,16 +4100,20 @@ result:
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
-  to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
+  to an agent, or `{"face": {"head", "colour", "mouth"?, "eyes"?, "top"?, "mark"?, "temper"?}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
   `yellow`, `green`, `teal`, `blue`, `purple` or any `#rrggbb` (`invalid-params` otherwise; a free
   colour is drawn in the shade of `docs/reference/face.md`, "A free colour"), which the window draws
-  as a face following the bot's state (`docs/bots.md`, "Its face"). Carried between machines as
-  the others are.
+  as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
+  `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
+  `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
+  keeps what the bot has (`mouth` left out is none). A client shows nothing for a name it does not
+  know. Carried between machines as the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
   machine is off: it comes back by itself).
 - `appearance`: the look as another program draws it, its kind first and nothing left to a
-  default: `{"kind": "face", "head", "colour", "mouth"}` (`mouth` `true` or `false`),
+  default: `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`mouth` `true` or
+  `false`; `round` eyes and `none` for a face that says nothing of them, `temper` `null`),
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine

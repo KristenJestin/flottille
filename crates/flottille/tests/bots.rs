@@ -905,3 +905,294 @@ fn bot_set_refuses_an_effort_its_model_does_not_offer() {
     assert_eq!(shown["bot"]["models"]["bot"], "fake-small", "{shown:#}");
     assert_eq!(shown["bot"]["models"]["bot_effort"], "low", "{shown:#}");
 }
+
+/// What the command line answers, which it must do well.
+fn ran(user: &User, args: &[&str]) -> Value {
+    let output = user.run(args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Why the command line refuses `args`.
+fn refused(user: &User, args: &[&str]) -> String {
+    let output = user.run(args);
+    assert!(!output.status.success(), "{args:?} is refused");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A face in teal of `head`, with what it wears.
+fn face(head: &str, eyes: &str, top: &str, mark: &str, temper: &str) -> Value {
+    json!({"face": {"head": head, "colour": "teal", "eyes": eyes, "top": top, "mark": mark,
+        "temper": temper}})
+}
+
+#[test]
+fn a_look_keeps_its_eyes_its_hat_its_mark_and_its_temper() {
+    let user = user();
+    let made = ran(
+        &user,
+        &[
+            "bot",
+            "create",
+            "Ada",
+            "--look",
+            "face:dome:teal",
+            "--eyes",
+            "iris",
+            "--top",
+            "wizard",
+            "--mark",
+            "freckles",
+            "--temper",
+            "shy",
+            "--json",
+        ],
+    );
+    let worn = face("dome", "iris", "wizard", "freckles", "shy");
+    assert_eq!(made["bot"]["look"], worn);
+    assert_eq!(
+        made["bot"]["appearance"],
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
+            "eyes": "iris", "top": "wizard", "mark": "freckles", "temper": "shy"})
+    );
+
+    // One of them changed alone; what is taken off is written as such.
+    let set = ran(&user, &["bot", "set", "Ada", "--top", "none", "--json"]);
+    let bare = face("dome", "iris", "none", "freckles", "shy");
+    assert_eq!(set["bot"]["look"], bare);
+
+    // As the store keeps it: the same once the daemon started again.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(listed(&user)[0]["look"], bare);
+}
+
+#[test]
+fn a_client_of_before_that_saves_a_head_keeps_the_rest() {
+    let user = user();
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": face("dome", "iris", "wizard", "freckles", "shy")}),
+    )
+    .unwrap();
+    // What the window of 0.7.3 sends for another head.
+    let set = user
+        .call(
+            "bot.set",
+            json!({"bot": "Ada", "look": {"face": {"head": "egg", "colour": "teal"}}}),
+        )
+        .unwrap();
+    assert_eq!(
+        set["bot"]["look"],
+        face("egg", "iris", "wizard", "freckles", "shy")
+    );
+    // And for a mouth, then for none, which it says by leaving it out.
+    for (look, mouth) in [
+        (
+            json!({"head": "egg", "colour": "teal", "mouth": true}),
+            true,
+        ),
+        (json!({"head": "egg", "colour": "teal"}), false),
+    ] {
+        let set = user
+            .call("bot.set", json!({"bot": "Ada", "look": {"face": look}}))
+            .unwrap();
+        assert_eq!(set["bot"]["appearance"]["mouth"], mouth);
+        assert_eq!(set["bot"]["appearance"]["top"], "wizard");
+    }
+}
+
+#[test]
+fn a_value_of_a_later_version_is_kept_and_draws_nothing() {
+    let user = user();
+    let id = bot(&user, "Ada");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    // The store as a later version left it.
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        let mut ada = store.bot(&id).unwrap().unwrap();
+        ada.look =
+            serde_json::from_value(face("dome", "round", "halo", "none", "jealous")).unwrap();
+        store.update_bot(&ada, None).unwrap();
+    }
+    assert_eq!(
+        listed(&user)[0]["look"],
+        face("dome", "round", "halo", "none", "jealous")
+    );
+    let still = user.run(&["bot", "face", "Ada"]);
+    assert!(still.status.success());
+    let plain = flottille_window::face::Still::named("dome", "teal", "awake", 128, false).unwrap();
+    assert_eq!(String::from_utf8(still.stdout).unwrap(), plain.svg());
+
+    // Another head, other eyes: the hat no one here knows stays.
+    let set = ran(
+        &user,
+        &[
+            "bot",
+            "set",
+            "Ada",
+            "--look",
+            "face:egg:teal",
+            "--eyes",
+            "tall",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        set["bot"]["look"],
+        face("egg", "tall", "halo", "none", "jealous")
+    );
+}
+
+#[test]
+fn a_name_that_does_not_exist_is_refused_with_those_that_do() {
+    let user = user();
+    let worn = face("dome", "iris", "wizard", "freckles", "shy");
+    user.call("bot.create", json!({"name": "Ada", "look": worn}))
+        .unwrap();
+    for (flag, one) in [
+        ("--eyes", "almond"),
+        ("--top", "astronaut"),
+        ("--mark", "moustache"),
+        ("--temper", "grumpy"),
+    ] {
+        for args in [
+            &["bot", "set", "Ada", flag, "nope"][..],
+            &[
+                "bot",
+                "create",
+                "Bo",
+                "--look",
+                "face:egg:red",
+                flag,
+                "nope",
+            ][..],
+        ] {
+            let why = refused(&user, args);
+            assert!(why.contains(one) && why.contains("nope"), "{args:?}: {why}");
+        }
+    }
+    let bots = listed(&user);
+    assert_eq!(bots.len(), 1, "{bots:?}");
+    assert_eq!(bots[0]["look"], worn);
+
+    // They are a face's: a bot that has none says how to give it one.
+    bot(&user, "Cy");
+    let why = refused(&user, &["bot", "set", "Cy", "--top", "cat"]);
+    assert!(
+        why.contains("--look") && why.contains("--surprise"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_surprise_gives_another_face_and_keeps_what_is_kept() {
+    let user = user();
+    let made = ran(&user, &["bot", "create", "Ada", "--surprise", "--json"]);
+    let first = made["bot"]["look"]["face"].clone();
+    for family in ["head", "colour", "eyes", "top", "mark", "temper"] {
+        assert!(first[family].is_string(), "{family}: {first}");
+    }
+    let set = ran(
+        &user,
+        &[
+            "bot",
+            "set",
+            "Ada",
+            "--surprise",
+            "--keep",
+            "head,colour",
+            "--json",
+        ],
+    );
+    let second = &set["bot"]["look"]["face"];
+    assert_eq!(second["head"], first["head"]);
+    assert_eq!(second["colour"], first["colour"]);
+    assert_ne!(*second, first);
+}
+
+#[test]
+fn bot_looks_lists_every_family_and_its_names() {
+    let user = user();
+    let looks = ran(&user, &["bot", "looks", "--json"]);
+    let families: Vec<&String> = looks.as_object().unwrap().keys().collect();
+    assert_eq!(families.len(), 6, "{families:?}");
+    let said = user.run(&["bot", "looks"]);
+    let said = String::from_utf8(said.stdout).unwrap();
+    for (family, name) in [
+        ("head", "squircle"),
+        ("colour", "purple"),
+        ("eyes", "iris"),
+        ("top", "wizard"),
+        ("mark", "moustache"),
+        ("temper", "grumpy"),
+    ] {
+        let names = looks[family].as_array().unwrap();
+        assert!(names.contains(&json!(name)), "{family}: {names:?}");
+        let line = said.lines().find(|line| line.starts_with(family)).unwrap();
+        assert!(line.contains(name), "{line}");
+    }
+}
+
+#[test]
+fn a_bot_of_before_gets_its_own_face_once_and_keeps_its_head_and_colour() {
+    let user = user();
+    let make = |name: &str, role: &str, look: Value| {
+        user.call(
+            "bot.create",
+            json!({"name": name, "role": role, "look": look}),
+        )
+        .unwrap();
+    };
+    let plain = json!({"face": {"head": "egg", "colour": "#12ab34", "mouth": true}});
+    make("Ada", "Keeps the recipes.", plain.clone());
+    make(
+        "Bo",
+        "Keeps the recipes.",
+        json!({"icon": {"name": "key", "colour": "blue"}}),
+    );
+    make(
+        "Cy",
+        "",
+        json!({"face": {"head": "dome", "colour": "teal", "top": "none"}}),
+    );
+    let look = |user: &User, name: &str| {
+        let bots = listed(user);
+        bots.iter().find(|bot| bot["name"] == name).unwrap()["look"].clone()
+    };
+    let again = |user: &User| assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // Not until the window lets the user change it.
+    again(&user);
+    assert_eq!(look(&user, "Ada"), plain);
+    let icon = look(&user, "Bo");
+
+    again(&user);
+    let user = user.with_env("FLOTTILLE_TEST_OWN_FACES", "1");
+    let own = look(&user, "Ada");
+    for (key, kept) in [
+        ("head", "egg"),
+        ("colour", "#12ab34"),
+        ("top", "cook"),
+        ("mark", "none"),
+    ] {
+        assert_eq!(own["face"][key], kept, "{own}");
+    }
+    assert_eq!(own["face"]["mouth"], true);
+    assert!(own["face"]["eyes"].is_string() && own["face"]["temper"].is_string());
+    assert_eq!(look(&user, "Bo"), icon, "no face: left alone");
+    assert_eq!(
+        look(&user, "Cy")["face"]["top"],
+        "none",
+        "what was chosen stays"
+    );
+
+    // Once: what the user takes off after it stays off.
+    ran(&user, &["bot", "set", "Ada", "--top", "none", "--json"]);
+    let bare = look(&user, "Ada");
+    again(&user);
+    assert_eq!(look(&user, "Ada"), bare);
+}

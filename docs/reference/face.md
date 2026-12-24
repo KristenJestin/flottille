@@ -5,12 +5,13 @@ window (`crates/flottille-window/src/face`). Another program shows it in one of 
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
-  kind, head, colour and mouth) and its `expression` now, the daemon's one answer, which the
+  kind, head, colour, mouth, eyes, top, mark and temper) and its `expression` now, the daemon's one answer, which the
   window and the phone show too and no client computes;
   `flottille watch` says each change of it as `bot.state`, and what plays over it as
   `bot.reaction` (`docs/protocol.md`, "The bot methods"; `docs/events.md`). **A face says its state
-  by its expression and its moves alone**: draw nothing but the head, the eyes and the mouth. A name the program
-  does not know is shown as a face it knows.
+  by its expression and its moves alone**: draw nothing but the head, the eyes, the mouth and what its
+  look wears, which says who the bot is, never what it does. An expression the program does not know
+  is shown as a face it knows, and a name it does not know of the rest draws nothing.
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
   writes the face's resting frame, drawn by the window's geometry (`docs/cli.md`). A tile, a
   launcher's icon or a notification needs no port.
@@ -23,8 +24,8 @@ cheapest:
   (`phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
   client does what that test does.
 
-What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its face") are not in it yet: no look
-names them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
+What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its look") are not in it yet: a port
+draws the face without them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
 of its own (`crates/flottille-face/src/worn.txt`, written by `docs/research/face-worn-fixture.js`).
 
 ## The file

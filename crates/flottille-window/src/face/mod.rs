@@ -257,6 +257,13 @@ fn rgb_of(colour: Hsla) -> Rgb {
     [c.r, c.g, c.b].map(|v| f64::from(v) * 255.0)
 }
 
+/// What the `face` of a bot's look, as the protocol says it, has beside its head, its colour and its
+/// mouth: what it does not say, or says by a name of a later version, draws nothing.
+pub fn style_of(face: &serde_json::Value) -> Style {
+    let said = |family: &str| face[family].as_str();
+    Style::named(said("eyes"), said("top"), said("mark"), said("temper"))
+}
+
 /// The shade a face takes for a free colour (`#rrggbb`), in every theme: its hue kept, its
 /// lightness held in the palette's band, so that its eyes and glints read on it.
 pub fn free_shade(colour: Hsla) -> Hsla {

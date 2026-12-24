@@ -2377,6 +2377,7 @@ dependencies = [
  "flate2",
  "flottille-client",
  "flottille-core",
+ "flottille-face",
  "flottille-hub",
  "flottille-link",
  "flottille-protocol",

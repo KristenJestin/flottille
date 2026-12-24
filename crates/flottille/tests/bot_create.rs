@@ -426,6 +426,23 @@ fn a_bot_creates_a_bot_with_a_face() {
         answer.text
     );
     assert!(named(&user, "Iris").is_none());
+
+    // What it wears too, by the same names.
+    let worn = |top: &str| {
+        json!({"name": "Wren", "instructions": "Docs.", "look": {"face": {"head": "egg",
+            "colour": "red", "eyes": "tall", "top": top, "mark": "none", "temper": "calm"}}})
+    };
+    let answer = mcp.call("bot_create", worn("halo"));
+    assert!(
+        answer.error && answer.text.contains("wizard"),
+        "{}",
+        answer.text
+    );
+    passed(&mcp.call("bot_create", worn("wizard")));
+    assert_eq!(
+        named(&user, "Wren").unwrap()["look"],
+        worn("wizard")["look"]
+    );
 }
 
 #[test]
