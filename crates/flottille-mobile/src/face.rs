@@ -75,28 +75,8 @@ impl FaceLook {
         }
     }
 
-    /// The `face` of a look, as `bot.set` takes it: what it does not say is what the bot has.
-    pub(crate) fn sent(&self) -> serde_json::Value {
-        let mut face = serde_json::json!({
-            "head": self.head, "colour": self.colour, "mouth": self.mouth,
-        });
-        for (key, name) in self.worn() {
-            if !name.is_empty() {
-                face[key] = name.into();
-            }
-        }
-        face
-    }
-
-    /// Whether `kept`, the face its machine answered with, has all it wears: a machine of before
-    /// what a face wears says nothing of what it drops.
-    pub(crate) fn whole_in(&self, kept: &serde_json::Value) -> bool {
-        let mut worn = self.worn().into_iter();
-        worn.all(|(key, name)| name.is_empty() || kept[key] == *name)
-    }
-
     /// What it has beside its head, its colour and its mouth, by its key in a look.
-    fn worn(&self) -> [(&'static str, &str); 4] {
+    pub(crate) fn worn(&self) -> [(&'static str, &str); 4] {
         [
             ("eyes", &self.eyes),
             ("top", &self.top),

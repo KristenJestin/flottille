@@ -75,6 +75,7 @@ import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Type
+import org.flottille.core.FaceChange
 import org.flottille.core.Bot
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
@@ -376,7 +377,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             staleDays = days.takeIf { it != was.staleDays },
             ceiling = ceiling.takeIf { it != was.ceiling },
             apart = apart.takeIf { it != was.apart },
-            face = face?.look?.takeIf { it != was.face },
+            face = was.face?.let { had -> face?.look?.takeIf { it != had }?.let { FaceChange(had, it, was.takesParts) } },
         )
         if (changes == BotChanges()) {
             onClose()

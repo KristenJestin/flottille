@@ -2277,7 +2277,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
-  mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
+  mode, tasks' days and compaction changed, its face too when its look is one (`docs/bots.md`,
+  "Choosing a face"), its models and machine read), **Notebook** (read
   only), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
   switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
   sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page

@@ -23,6 +23,7 @@ import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FaceChange
 import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -121,7 +122,7 @@ class FaceMakerTest {
         assertTrue("nothing is kept before Save", phone.botSets.isEmpty())
         save()
         val face = had.copy(mouth = false, eyes = "iris", top = "wizard")
-        assertEquals(listOf(FakePhone.BotSet(machine, bot, BotChanges(face = face))), phone.botSets)
+        assertEquals(listOf(FakePhone.BotSet(machine, bot, BotChanges(face = FaceChange(had, face)))), phone.botSets)
         rule.onNodeWithText("Bot saved").assertIsDisplayed()
         assertEquals(face, phone.view.bots.first { it.bot == bot }.face)
     }

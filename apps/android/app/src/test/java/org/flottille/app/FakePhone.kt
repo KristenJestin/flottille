@@ -222,7 +222,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
                         name = changes.name ?: it.name,
                         showWork = changes.showWork ?: it.showWork,
                         default = changes.default ?: it.default,
-                        face = changes.face?.let { face -> if (machine in before) face.copy(eyes = "", top = "", mark = "", temper = "") else face } ?: it.face,
+                        face = changes.face?.look?.let { face -> if (machine in before) face.copy(eyes = "", top = "", mark = "", temper = "") else face } ?: it.face,
                     )
                     // One default at most on a machine.
                     changes.default == true && it.machine == machine -> it.copy(default = false)

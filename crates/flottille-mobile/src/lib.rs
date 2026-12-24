@@ -25,7 +25,7 @@ mod start;
 mod tunnel;
 mod view;
 
-pub use bot::{BotChanges, BotSettings, MemoryEntry};
+pub use bot::{BotChanges, BotSettings, FaceChange, MemoryEntry};
 pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
