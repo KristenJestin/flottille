@@ -54,6 +54,9 @@ const KNOWN_MS: u64 = HOUR_MS;
 const READ_MS: u64 = 15 * 60_000;
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
+/// What Flottille tells an agent that does nothing: no news of its work.
+const NUDGES: [&str; 2] = ["reminder", "children-status"];
+
 /// The models a limit can be of alone, by the word their ids and the provider's sentence share.
 const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
@@ -349,10 +352,13 @@ pub fn waits(daemon: &Daemon, id: &str) -> bool {
         .is_ok_and(|wait| wait.is_some_and(|wait| wait.waits()))
 }
 
-/// Whether a turn of `agent` would hit a limit reached, or waits its turn to go on after one:
-/// nothing starts one for it but the user.
+/// Whether a turn of `agent` would hit a limit reached, or it waits after one, its turn to go on or
+/// the user's word: Flottille starts none for it, nor nudges it.
 pub fn limited(daemon: &Daemon, agent: &Agent) -> bool {
-    waits(daemon, &agent.id) || limit_of(&limits(daemon), agent).is_some()
+    daemon
+        .read(|store| store.quota_wait(&agent.id))
+        .is_ok_and(|wait| wait.is_some_and(|wait| !wait.going))
+        || limit_of(&limits(daemon), agent).is_some()
 }
 
 /// What the parent of `child`, stopped by its usage limit, is told of it: once, not at each try.
@@ -399,12 +405,13 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
     if wait.as_ref().is_some_and(|wait| wait.going) {
         return false;
     }
-    // Not resumed, it stays at rest until something new comes.
+    // Not resumed, it stays at rest until something new comes: a nudge of Flottille's is none.
+    let nudges = |delivery: &Delivery| NUDGES.contains(&delivery.kind.as_str());
     if let Some(held) = wait.as_ref().and_then(|wait| wait.held.as_ref())
         && queued
             .iter()
             .filter(wakes)
-            .any(|delivery| !held.contains(&delivery.id))
+            .any(|delivery| !held.contains(&delivery.id) && !nudges(delivery))
     {
         end(daemon, &agent.id, "something new came");
         wait = None;

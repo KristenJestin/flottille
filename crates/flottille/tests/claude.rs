@@ -1395,7 +1395,11 @@ fn a_sign_in_of_claude_lifts_the_limit_of_its_account() {
 
     user.call("signin.start", json!({"program": "claude"}))
         .unwrap();
-    user.approve_sign_in("claude");
+    user.call(
+        "signin.code",
+        json!({"program": "claude", "code": "abc123"}),
+    )
+    .unwrap();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while waits() {
