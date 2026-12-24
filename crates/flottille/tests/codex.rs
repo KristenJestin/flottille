@@ -446,14 +446,14 @@ fn a_codex_limit_its_windows_do_not_show_is_not_tried_at_each_reading() {
         "codexErrorInfo": "usageLimitExceeded"});
     user.codex_script(json!({"limits": limits, "turns": [
         {"when": "hello", "do": [], "error": refused},
-        {"when": "Your quota has reset", "do": [], "error": refused}]}));
+        {"when": "continue where you stopped", "do": [], "error": refused}]}));
     let id = run(&user, "hello").0;
     eventually("the limit", || agent(&user, &id)["quota"].is_object());
     assert_eq!(agent(&user, &id)["quota"]["reset_at"], Value::Null);
     let tries = || {
         sent(&user, "turn/start")
             .iter()
-            .filter(|turn| turn.to_string().contains("Your quota has reset"))
+            .filter(|turn| turn.to_string().contains("continue where you stopped"))
             .count()
     };
 

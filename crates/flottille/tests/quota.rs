@@ -16,6 +16,8 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 const RESUME: &str = "Your quota has reset: continue where you stopped.";
+/// What every message that lets a session go on says, a try's too.
+const GO_ON: &str = "continue where you stopped.";
 const MINUTE: u64 = 60_000;
 
 /// The step in which the provider reports a spent limit, as the bridge does at the end of a turn.
@@ -142,7 +144,7 @@ fn prompts(user: &User) -> Vec<String> {
 fn resumes(user: &User) -> usize {
     prompts(user)
         .iter()
-        .filter(|prompt| prompt.contains(RESUME))
+        .filter(|prompt| prompt.contains(GO_ON))
         .count()
 }
 
@@ -225,7 +227,7 @@ fn a_spent_quota_is_recognised_and_its_reset_read_in_its_zone() {
 
 #[test]
 fn a_limit_with_no_known_reset_is_tried_by_one_session_later_and_later() {
-    let user = user_with(json!([{"when": RESUME, "times": 1, "do": [
+    let user = user_with(json!([{"when": GO_ON, "times": 1, "do": [
         limit("You've hit your limit · resets whenever")]}]));
     let id = session(&user, "unreadable");
     let other = limited_by(&user, "unreadable");
@@ -239,13 +241,15 @@ fn a_limit_with_no_known_reset_is_tried_by_one_session_later_and_later() {
     advance(&user, 2 * MINUTE);
     eventually("one tries", || resumes(&user) == 1);
     eventually("it waits again", || quota(&user, &id).is_object());
+    assert!(!prompted_with(&user, RESUME), "nobody knows that it reset");
     advance(&user, 40 * MINUTE);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(resumes(&user), 1, "an hour now, and one alone");
     assert!(quota(&user, &other).is_object());
 
-    // The next one runs: it is over for both.
+    // The next is the one that tried the least. It runs: it is over for both.
     advance(&user, 21 * MINUTE);
+    eventually("the other tries", || quota(&user, &other).is_null());
     eventually("it tries again", || resumes(&user) >= 2);
     advance(&user, 31_000);
     eventually("the other goes on", || resumes(&user) == 3);
@@ -783,7 +787,8 @@ fn a_refusal_just_after_the_reset_is_the_same_limit_tried_later() {
 
 #[test]
 fn what_was_only_held_goes_at_the_reset_with_the_setting_off() {
-    let user = user();
+    let user = user_with(json!([{"when": "Write the export.", "times": 1, "do": [
+        limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]}]));
     let id = session(&user, "hello");
     resume_setting(&user, false);
     let launched = mcp(&user).call(
@@ -801,6 +806,13 @@ fn what_was_only_held_goes_at_the_reset_with_the_setting_off() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(resumes(&user), 0, "the one stopped does not go on");
+
+    // Refused as it goes, the child keeps its right to: it was only held.
+    advance(&user, 11 * MINUTE);
+    eventually("the child tries again", || resumes(&user) == 1);
+    advance(&user, 24 * 60 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(resumes(&user), 1, "it alone");
 }
 
 #[test]
@@ -862,6 +874,8 @@ fn a_turn_already_running_that_is_answered_lifts_the_limit() {
             "kind": "other", "status": status}})
     };
     user.fake_script(json!({"turns": [
+        {"when": GO_ON, "times": 1, "do": [
+            limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
         {"when": "long", "do": [
             {"hold": "before"},
             call("c1", "tool_call", "in_progress"),
@@ -884,5 +898,31 @@ fn a_turn_already_running_that_is_answered_lifts_the_limit() {
 
     std::fs::write(user.path("fake/result"), "").unwrap();
     eventually("it goes on", || resumes(&user) == 1);
+    // Said again, it is the same limit: that proof was weak.
+    eventually("it is refused", || quota(&user, &id).is_object());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(told(&user).len(), 1);
     std::fs::write(user.path("fake/end"), "").unwrap();
+}
+
+#[test]
+fn an_hour_already_tried_is_never_tomorrow_s() {
+    let user = user_with(json!([{"when": GO_ON, "times": 4, "do": [
+        limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]}]));
+    let id = session(&user, "hello");
+    past_the_reset(&user, &id);
+    eventually("the resume", || resumes(&user) == 1);
+    for (tries, minutes) in [(2, 11), (3, 21), (4, 41)] {
+        eventually("it is refused", || quota(&user, &id).is_object());
+        assert_eq!(quota(&user, &id)["reset_at"], Value::Null);
+        advance(&user, minutes * MINUTE);
+        eventually("it tries again", || resumes(&user) == tries);
+    }
+
+    // It is past two: one o'clock is still today's.
+    eventually("it is refused", || quota(&user, &id).is_object());
+    assert_eq!(quota(&user, &id)["reset_at"], Value::Null);
+    advance(&user, 61 * MINUTE);
+    eventually("it runs", || resumes(&user) == 5);
+    eventually("it waits no more", || quota(&user, &id).is_null());
 }

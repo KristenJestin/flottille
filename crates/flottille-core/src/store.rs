@@ -2082,6 +2082,7 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         tries    INTEGER NOT NULL DEFAULT 0,
         try_at   INTEGER,
         over_at  INTEGER,
+        passed_at INTEGER,
         PRIMARY KEY (provider, account, model)
     ) STRICT;
     -- `stopped`: a turn of the agent's own was stopped, or it only holds what would wake it; every
@@ -2280,6 +2281,8 @@ pub struct QuotaLimit {
     pub try_at: Option<u64>,
     /// When it was over, kept a while: said again, it is the same one.
     pub over_at: Option<u64>,
+    /// The last reset it said that passed without lifting it.
+    pub passed_at: Option<u64>,
 }
 
 /// How many cut tool results of one agent keep their whole text (`docs/tools.md`, "Long
@@ -2539,6 +2542,7 @@ impl Store {
             steps,
             teardown: serde_json::from_str(&teardown)?,
             ticket,
+            waits_for_disk: false,
         })
     }
 
@@ -2816,23 +2820,25 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a workspace and moves the agent that worked in it to the project's `folder`
+    /// Forgets the workspace, when one is given, and moves the agent that worked in it to the project's `folder`
     /// (`main`), its instructions now saying so, with their events, in one transaction: the agent
     /// is never left in a workspace that is gone. The pending requests the agent made are
     /// cancelled in it (`why`): they were asked in the workspace, and would otherwise be performed
     /// in `main`. The events, then the requests cancelled.
-    pub fn remove_workspace_moving(
+    pub fn move_to_main(
         &mut self,
-        workspace: i64,
+        workspace: Option<i64>,
         agent: &str,
         folder: &Path,
         instructions: &str,
-        events: [(&str, Value); 2],
+        events: Vec<(&str, Value)>,
         why: &str,
     ) -> Result<(Vec<Event>, Vec<Request>)> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
-        forget_launches_workspace(&transaction, workspace)?;
+        if let Some(workspace) = workspace {
+            transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
+            forget_launches_workspace(&transaction, workspace)?;
+        }
         transaction.execute(
             "UPDATE agents SET workspace = NULL, folder = ?2, instructions = ?3, updated_at = ?4 \
              WHERE id = ?1",
@@ -4336,7 +4342,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
-             judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6 \
+             judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
+             kind = ?7 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -4348,6 +4355,7 @@ impl Store {
                 serde_json::to_string(&asked.reasons)?,
                 asked.base,
                 asked.digest,
+                asked.kind.as_str(),
             ],
         )?;
         if changed == 0 {
@@ -5319,8 +5327,8 @@ impl Store {
         match &after {
             Some(limit) => transaction.execute(
                 "INSERT OR REPLACE INTO quota_limits (provider, account, model, reset_at, since, \
-                 seq, windows, tries, try_at, over_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 seq, windows, tries, try_at, over_at, passed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     provider,
                     account,
@@ -5331,7 +5339,8 @@ impl Store {
                     limit.windows.to_string(),
                     limit.tries,
                     limit.try_at,
-                    limit.over_at
+                    limit.over_at,
+                    limit.passed_at
                 ],
             )?,
             None => transaction.execute(
@@ -7844,6 +7853,16 @@ impl Store {
         Ok(found)
     }
 
+    /// The bots with a message the user has not seen, each with when the newest one came.
+    pub fn unread_told(&self) -> Result<std::collections::BTreeMap<String, u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session, MAX(at) FROM notifications \
+             WHERE kind = 'told' AND read_at IS NULL AND session IS NOT NULL GROUP BY session",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The notifications numbered `ids`, oldest first, each with its `source` (what it is about:
     /// `request:3`), which the rows say no more of.
     pub fn notifications_of(&self, ids: &[u64]) -> Result<Vec<(Notification, String)>> {
@@ -9058,8 +9077,8 @@ fn quota_wait_in(connection: &Connection, agent: &str) -> Result<Option<QuotaWai
 
 fn quota_limits_in(connection: &Connection) -> Result<Vec<QuotaLimit>> {
     let mut statement = connection.prepare_cached(
-        "SELECT provider, account, model, reset_at, since, seq, windows, tries, try_at, over_at \
-         FROM quota_limits",
+        "SELECT provider, account, model, reset_at, since, seq, windows, tries, try_at, over_at, \
+         passed_at FROM quota_limits",
     )?;
     let rows = statement.query_map([], |row| {
         let windows: String = row.get(6)?;
@@ -9074,6 +9093,7 @@ fn quota_limits_in(connection: &Connection) -> Result<Vec<QuotaLimit>> {
             tries: row.get(7)?,
             try_at: row.get(8)?,
             over_at: row.get(9)?,
+            passed_at: row.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -9995,6 +10015,7 @@ mod tests {
             ],
             teardown: Vec::new(),
             ticket: None,
+            waits_for_disk: false,
         }
     }
 

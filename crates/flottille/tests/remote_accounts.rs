@@ -127,7 +127,7 @@ fn a_session_on_another_machine_waits_for_its_limit_and_resumes_there() {
         server
             .prompts()
             .iter()
-            .any(|prompt| prompt.contains("Your quota has reset"))
+            .any(|prompt| prompt.contains("continue where you stopped"))
     });
     eventually("it waits no more", || server.agent(&id)["quota"].is_null());
 }

@@ -1369,6 +1369,110 @@ pub fn starts_said(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -> 
     }
 }
 
+/// What a call of `run` or `services start` runs that it names rather than writes, as it is now: its
+/// line, where it runs and what it needs, in words, and their `pin`. `None` for a call that writes
+/// its line, or that does not fit (the tool refuses it).
+pub fn named(
+    daemon: &Daemon,
+    place: &Place,
+    tool: &str,
+    args: &Value,
+) -> Option<(String, Vec<String>)> {
+    let services = load(daemon).unwrap_or_default();
+    let (what, words, folder, mut service, beside) = match tool {
+        "run" => {
+            let task = runs::named(daemon, place, args)?;
+            // Another `PATH` is another program: its variables are those of its place.
+            let beside = json!([place.variables, task.restarts]);
+            let what = format!("It runs the task {}", task.name);
+            (what, task.words, task.folder, task.service, beside)
+        }
+        "services" if args["action"] == "start" => {
+            let name = args["name"].as_str()?;
+            let service = services.get(name)?.clone();
+            let folder = service.folder_in(place.home.as_deref()).ok()?;
+            let words = flottille_core::command::split_line(&service.line).ok()?;
+            let folder = place.resolve(&folder, ".");
+            (
+                format!("It starts the service {name}"),
+                words,
+                folder,
+                service,
+                Value::Null,
+            )
+        }
+        _ => return None,
+    };
+    let held = json!([
+        words,
+        folder.path.to_string_lossy(),
+        service.ready,
+        service.url,
+        beside
+    ]);
+    let pin = pin(daemon, &services, &held, &service.needs);
+    service.folder = Some(match (folder.shown.as_str(), &place.workspace) {
+        (".", Some(workspace)) => format!("the workspace {workspace}"),
+        (".", None) => "the project folder".to_owned(),
+        (shown, _) => shown.to_owned(),
+    });
+    let mut said = format!("{what}: {}", said(&service));
+    if let Some(restarts) = beside[1].as_array().filter(|names| !names.is_empty()) {
+        let names: Vec<&str> = restarts.iter().filter_map(Value::as_str).collect();
+        said.push_str(&format!(
+            "; once it exits with 0, it restarts {} where it ran",
+            names.join(", ")
+        ));
+    }
+    Some((said, pin))
+}
+
+/// What a call runs and what it would start for it, as digests, never the words, which may hold a
+/// secret the card masks: that of `what`, then `<name> <digest>` for each service it `needs`, those
+/// they need included, with ` up` after one Flottille runs now.
+pub fn pin(
+    daemon: &Daemon,
+    services: &BTreeMap<String, Service>,
+    what: &Value,
+    needs: &[String],
+) -> Vec<String> {
+    let digest = |value: Value| crate::files::sha256(value.to_string().as_bytes());
+    let needed = service::in_order(services, needs).into_iter().map(|name| {
+        let service = &services[&name];
+        let digest = digest(json!([
+            service.line,
+            service.folder,
+            service.ready,
+            service.url
+        ]));
+        let up = match flottille_runs(daemon, &name) {
+            true => UP,
+            false => "",
+        };
+        format!("{name} {digest}{up}")
+    });
+    std::iter::once(digest(json!([what, needs])))
+        .chain(needed)
+        .collect()
+}
+
+const UP: &str = " up";
+
+/// Whether what was `read` (a `pin`) is what the call would run `now`: the same lines, and those of
+/// the services it would start. One that is up is not started, and compares nothing; one that was up
+/// then and is not now would start on a line nobody read, and is not the same.
+pub fn same(read: &[String], now: &[String]) -> bool {
+    let own = |pin: &[String]| -> Vec<String> {
+        let own = pin.iter().filter(|each| !each.contains(' '));
+        own.cloned().collect()
+    };
+    own(read) == own(now)
+        && now
+            .iter()
+            .filter(|each| each.contains(' ') && !each.ends_with(UP))
+            .all(|each| read.contains(each))
+}
+
 /// How the line begins that says the services a call starts before what it names.
 pub const STARTS_FIRST: &str = "It starts first what it needs, shared by every project: ";
 
@@ -1429,7 +1533,7 @@ fn said(service: &Service) -> String {
     if service.ask_before_running {
         notes.push("judged each time it starts".into());
     }
-    format!("`{}` ({})", service.line, notes.join(", "))
+    runs::visible(&format!("`{}` ({})", service.line, notes.join(", ")))
 }
 
 /// The `services` tool, once the gate let it through.

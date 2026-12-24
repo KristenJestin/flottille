@@ -447,6 +447,9 @@ pub struct Daemon {
     /// Those of `preparing` held by a removal: nothing starts in them until they are gone, and a
     /// refusal says they are being removed.
     pub removing_workspaces: Lock<HashSet<i64>>,
+    /// Those of `removing_workspaces` whose removal waits for a disk that is not mounted: a removal
+    /// asked again takes one from here, and ends the wait.
+    pub waiting_removals: Lock<HashMap<i64, workspaces::Waiting>>,
     /// When it started, in milliseconds since the Unix epoch: a removal asked before it may be
     /// said in the words of an older Flottille.
     pub started_at: u64,
@@ -472,6 +475,8 @@ pub struct Daemon {
     pub agents: Live,
     /// What the daemon keeps of its bots between their events (`bots`).
     pub bots: crate::bots::Bots,
+    /// What the faces of its bots last played.
+    pub reactions: crate::reactions::Reactions,
     /// The agents' MCP server: its tokens, and what its tools keep (reads, runs).
     pub mcp: mcp::Server,
     /// The services of the machine: their runs, and one start of each at a time.
@@ -698,6 +703,7 @@ impl Daemon {
             projects: Lock::named("projects", projects),
             preparing: Lock::named("preparing", HashSet::new()),
             removing_workspaces: Lock::named("removing_workspaces", HashSet::new()),
+            waiting_removals: Lock::named("waiting_removals", HashMap::new()),
             started_at: flottille_core::store::now_ms(),
             landing: tokio::sync::Mutex::new(()),
             making_projects: tokio::sync::Mutex::new(()),
@@ -707,6 +713,7 @@ impl Daemon {
             step_outputs: Lock::named("step_outputs", HashMap::new()),
             agents: Live::default(),
             bots: Default::default(),
+            reactions: Default::default(),
             mcp: mcp::Server::new(port),
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
@@ -1226,6 +1233,7 @@ async fn serve(
     // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
     // and the MCP server serves those bots alone.
     daemon.stopping.send_replace(true);
+    workspaces::stop_waiting(&daemon);
     agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;

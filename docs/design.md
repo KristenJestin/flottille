@@ -732,19 +732,21 @@ went down (a limit they never showed is not lifted by them), or when the user si
 account removed takes its limit with it. While something waits, Codex's are read again every 15
 minutes, with no turn and nothing of the quota; Claude Code says them during a turn only.
 
-**No hold is without an end.** With no known reset, one session, the first stopped of those that may
-go on, tries by itself, after 15 minutes, then every hour (after 5 minutes, then twice as long each
+**No hold is without an end.** With no known reset, one session, the one that tried the least of those
+that may go on, the first stopped before the others, tries by itself, after 15 minutes, then every hour (after 5 minutes, then twice as long each
 time, for a reset just passed): it lifts the limit for all if it runs.
 
 **What waits then goes, by default**: the bots first, three at once, the next ones 30 seconds later,
 so that a limit that still holds stops only the first. An agent whose turn was stopped is delivered
 one message, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never
-the user's), with all that was queued, in one turn; another is woken with what was queued. The sweep
+the user's; `Your provider refused your last turn and may answer now: continue where you stopped.`
+for a try, since nobody knows), with all that was queued, in one turn; another is woken with what was queued. The sweep
 does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
 soon as it can. A wait is taken in one write, so each goes once; one whose turn fails before the
 provider answers (the network) waits on, as a passing refusal does. "Resume when the quota resets",
 `resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
-it off, for the sessions the limit stopped: one that only held what came is woken by it all the same.
+it off, for the sessions the limit stopped: one that only held what came is woken by it all the same,
+and goes on trying if it is refused then.
 The session's own choice wins over it (`agent.quota_resume`, for its tree). One not resumed is sent
 nothing when the limit is over, nor started by what came meanwhile, even at Flottille's next start: it
 reads it with what comes next, or when the user writes to it, which lets its tree go on too. A

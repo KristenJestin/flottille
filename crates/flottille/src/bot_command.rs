@@ -395,7 +395,7 @@ fn still_of(
     let state = bot["state"].as_str().unwrap_or_default();
     let expression = expression
         .or_else(|| bot["expression"].as_str())
-        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false, false, false));
+        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
     Ok(flottille_window::face::Still::named(
         text("head"),

@@ -1,9 +1,10 @@
 //! The face's numbers, as `docs/research/face.html` gives them ("The model"): the outlines of
 //! the eyes and of the heads, the expressions, the timing, the glint and the tuning of each size.
-//! Everything is in a square of 32 units, y down. Only what Flottille draws is carried: round eyes,
-//! a mouth as an option (the prototype v8's), a flat face, and the wave loading.
+//! Everything is in a square of 32 units, y down. What a face does over time is `acts.rs`.
 
 use std::f64::consts::{PI, TAU};
+
+use super::acts::Act;
 
 /// A point of an outline, in units of the 32-unit square.
 pub(crate) type P = [f64; 2];
@@ -57,7 +58,7 @@ pub(crate) fn bump(q: f64) -> f64 {
     }
 }
 
-// ── Chance and noise ───────────────────────────────────────────────────────────────────────────
+// ── Chance ───────────────────────────────────────────────────────────────────────────
 
 /// A seeded generator: the same seed, the same story (xorshift, as the prototype's).
 #[derive(Clone, Debug)]
@@ -85,26 +86,6 @@ impl Rng {
     }
 }
 
-fn hash(i: i64, seed: u32) -> f64 {
-    let mut h = ((i as i32 as u32) ^ seed.wrapping_mul(0x9e37_79b1)).wrapping_mul(0x27d4_eb2d);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 13;
-    f64::from(h) / 4_294_967_296.0 * 2.0 - 1.0
-}
-
-fn noise(x: f64, seed: u32) -> f64 {
-    let i = x.floor();
-    let f = x - i;
-    let i = i as i64;
-    lerp(hash(i, seed), hash(i + 1, seed), f * f * (3.0 - 2.0 * f))
-}
-
-/// Smooth value noise in [-1, 1], two octaves: drifts without ever repeating a visible loop.
-pub(crate) fn fbm(x: f64, seed: u32) -> f64 {
-    0.65 * noise(x, seed) + 0.35 * noise(x * 2.3 + 17.1, seed.wrapping_add(101))
-}
-
 // ── Timing (seconds) ───────────────────────────────────────────────────────────────────────────
 
 pub(crate) mod timing {
@@ -114,7 +95,6 @@ pub(crate) mod timing {
     pub(crate) const TO_OFFLINE: f64 = 1.3;
     pub(crate) const FROM_SLEEP: f64 = 0.9;
     pub(crate) const TO_ERROR: f64 = 0.42;
-    pub(crate) const TO_LOADING: f64 = 0.45;
     /// The head and the gaze move on inOutBack(c); the eye outlines on outBack(s).
     pub(crate) const POSE_C: f64 = 1.0;
     pub(crate) const SHAPE_S: f64 = 1.3;
@@ -123,13 +103,18 @@ pub(crate) mod timing {
     pub(crate) const BLINK_HOLD: f64 = 0.03;
     pub(crate) const BLINK_OPEN: f64 = 0.16;
     pub(crate) const BLINK_DOUBLE_GAP: f64 = 0.12;
-    pub(crate) const BLINK_ON_SACCADE: f64 = 0.35;
     pub(crate) const BLINK_INTERVAL_BIAS: f64 = 1.5;
+    /// One eye blinks up to this late after the other.
+    pub(crate) const BLINK_LAG: f64 = 0.035;
 
     pub(crate) const SACCADE: f64 = 0.09;
     pub(crate) const SACCADE_S: f64 = 1.0;
     pub(crate) const HEAD_FOLLOW_DELAY: f64 = 0.08;
     pub(crate) const HEAD_FOLLOW: f64 = 0.7;
+    /// How long the head follows the eyes in an act, and what is added to it for how long one
+    /// moves.
+    pub(crate) const FOLLOW_ACT: f64 = 0.42;
+    pub(crate) const GLANCE_MOVES: f64 = 0.17;
 
     pub(crate) const HOP_ANTICIPATE: f64 = 0.12;
     pub(crate) const HOP_RISE: f64 = 0.22;
@@ -157,31 +142,23 @@ pub(crate) mod timing {
     pub(crate) const FUME_POP_RISE: f64 = 0.07;
     pub(crate) const FUME_POP_FALL: f64 = 0.17;
     pub(crate) const FUME_POP: f64 = 0.06;
-    pub(crate) const FUME_EVERY: [f64; 2] = [2.6, 5.0];
 
-    /// A still face's glance, Flottille's and not the prototype's (which gives a still face no
-    /// life): every 3 to 8 s, the eyes to a point of this area around their resting gaze, the
-    /// head following as an alive face's does, and tilting a little towards it, in degrees per
-    /// unit of gaze, to be seen at 22 px.
-    pub(crate) const STILL_GLANCE_EVERY: [f64; 2] = [3.0, 8.0];
-    pub(crate) const STILL_GLANCE_AREA: [[f64; 2]; 2] = [[-0.45, 0.45], [-0.3, 0.25]];
-    pub(crate) const STILL_GLANCE_ROLL: f64 = 5.0;
-
-    /// A still face's breath, Flottille's too: asleep, one slow breath (in and out over
-    /// `BREATH_PERIOD`, as deep as an alive face's) every 7 to 13 s, so that even it is not
-    /// frozen; nothing moves between two.
-    pub(crate) const STILL_BREATH_EVERY: [f64; 2] = [7.0, 13.0];
+    /// Asking's glance: every 3 to 8 s, the eyes to a point of this area around their resting
+    /// gaze, the head following and tilting a little towards it, in degrees per unit of gaze.
+    pub(crate) const GLANCE_EVERY: [f64; 2] = [3.0, 8.0];
+    pub(crate) const GLANCE_AREA: [[f64; 2]; 2] = [[-0.45, 0.45], [-0.3, 0.25]];
+    pub(crate) const GLANCE_ROLL: f64 = 5.0;
 
     pub(crate) const WAKE: f64 = 0.6;
-    pub(crate) const BREATH_PERIOD: f64 = 4.3;
-    pub(crate) const BREATH_DRIFT: f64 = 1.4;
 
-    pub(crate) const WAVE_PERIOD: f64 = 1.2;
-    pub(crate) const WAVE_AMPLITUDE: f64 = 1.1;
-    pub(crate) const WAVE_RIGHT_LAG: f64 = 0.15;
-    pub(crate) const SHIMMER: f64 = 1.6;
-    pub(crate) const SHIMMER_ALPHA: f64 = 0.32;
-    pub(crate) const SHIMMER_WIDTH: f64 = 9.0;
+    /// How long a message is unread before its face is tired, which it is from then on, and how
+    /// long it takes to sink.
+    pub(crate) const TIRED_AFTER: f64 = 600.0;
+    pub(crate) const TIRED_IN: f64 = 1.4;
+
+    /// How long a reaction plays over the state.
+    pub(crate) const DONE_PLAYS: f64 = 3.4;
+    pub(crate) const ERROR_PLAYS: f64 = 3.8;
 
     /// The mouth turned on or off: it grows from this share of its size and fades in, over
     /// `VARIANT` on smoothstep, while the eyes rise by `MOUTH_EYES_UP`. A blink pushes it down
@@ -201,7 +178,7 @@ pub(crate) const TOP: usize = 12;
 pub(crate) const EYE_POINTS: usize = 2 * TOP;
 
 /// The one round eye, and the lids that cut into it. Shapes are drawn as the right eye (x > 0 is
-/// outward): `top_slope > 0` drops the outer corner (sad), `< 0` the inner one (angry).
+/// outward): `top_slope > 0` drops the outer corner (sad), `< 0` the inner one (stuck).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EyeDef {
     pub rx: f64,
@@ -215,10 +192,14 @@ pub(crate) struct EyeDef {
 pub(crate) enum Eye {
     Round,
     Wide,
-    Soft,
+    /// Lids at ease.
+    Ease,
+    /// A little larger than round.
+    Keen,
     Focus,
     Sad,
-    Angry,
+    /// A frown, softer than anger.
+    Stuck,
     Happy,
     Sleep,
 }
@@ -244,10 +225,17 @@ impl Eye {
                 top_slope: 0.0,
                 bottom: None,
             },
-            Self::Soft => lidded(Some(-2.5), 0.0, None),
+            Self::Keen => EyeDef {
+                rx: 3.85,
+                ry: 4.1,
+                top: None,
+                top_slope: 0.0,
+                bottom: None,
+            },
+            Self::Ease => lidded(Some(-1.85), 0.0, None),
             Self::Focus => lidded(Some(-1.4), 0.0, None),
             Self::Sad => lidded(Some(-1.0), 0.42, None),
-            Self::Angry => lidded(Some(-0.9), -0.42, None),
+            Self::Stuck => lidded(Some(-1.1), -0.3, None),
             Self::Happy => lidded(None, 0.0, Some(0.5)),
             Self::Sleep => lidded(Some(0.7), 0.0, Some(1.5)),
         }
@@ -714,25 +702,9 @@ fn curve(cx: f64, cy: f64, f: impl Fn(f64, f64, f64) -> P) -> Vec<P> {
 
 // ── Expressions ────────────────────────────────────────────────────────────────────────────────
 
-/// What a living face does at rest, on top of its expression's pose.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Idle {
-    Breathe,
-    Ponder,
-    Scan,
-    Ask,
-    None,
-    Wave,
-    Sway,
-    Tremble,
-    Fume,
-    /// A still face's glance, alive: now and then the eyes elsewhere, the head following.
-    Glance,
-}
-
 /// Where the head and the eyes rest: yaw, pitch in [-1, 1]; roll in degrees; gx, gy the gaze in
-/// [-1, 1]; bob and hx in units; sx, sy the head's scale; drop the eyes pressed down; load the
-/// loading's share.
+/// [-1, 1]; bob in units; sy the head's height; drop the eyes pressed down; squint the lower lids
+/// raised; eyes each eye moved up or down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Look {
     pub yaw: f64,
@@ -741,11 +713,10 @@ pub(crate) struct Look {
     pub gx: f64,
     pub gy: f64,
     pub bob: f64,
-    pub hx: f64,
-    pub sx: f64,
     pub sy: f64,
     pub drop: f64,
-    pub load: f64,
+    pub squint: f64,
+    pub eyes: [f64; 2],
 }
 
 pub(crate) const REST: Look = Look {
@@ -755,19 +726,29 @@ pub(crate) const REST: Look = Look {
     gx: 0.0,
     gy: 0.0,
     bob: 0.0,
-    hx: 0.0,
-    sx: 1.0,
     sy: 1.0,
     drop: 0.0,
-    load: 0.0,
+    squint: 0.0,
+    eyes: [0.0, 0.0],
 };
+
+/// What an expression does over time: one act among `acts`, by weight, `every` so many seconds,
+/// the first `first` seconds after its change ended; `start` opens it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ActDef {
+    pub every: [f64; 2],
+    pub first: f64,
+    pub start: Option<Act>,
+    pub acts: &'static [(Act, f64)],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ExpressionDef {
     pub eye: Eye,
     pub weight: f64,
     pub look: Look,
-    pub idle: Idle,
+    /// Asking has none (it glances), nor has offline (it is still).
+    pub life: Option<ActDef>,
     /// The bounds of the time between two blinks, and the chance of a double blink.
     pub blink: Option<([f64; 2], f64)>,
     pub alpha: f64,
@@ -777,13 +758,36 @@ pub(crate) struct ExpressionDef {
     pub calm: bool,
 }
 
+const fn lives(every: [f64; 2], first: f64, acts: &'static [(Act, f64)]) -> Option<ActDef> {
+    Some(ActDef {
+        every,
+        first,
+        start: None,
+        acts,
+    })
+}
+
+const fn opens(
+    start: Act,
+    every: [f64; 2],
+    first: f64,
+    acts: &'static [(Act, f64)],
+) -> Option<ActDef> {
+    Some(ActDef {
+        every,
+        first,
+        start: Some(start),
+        acts,
+    })
+}
+
 pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionDef {
     use super::Expression as E;
     let lively = ExpressionDef {
         eye: Eye::Round,
         weight: 0.6,
         look: REST,
-        idle: Idle::None,
+        life: None,
         blink: None,
         alpha: 1.0,
         grey: 0.0,
@@ -791,32 +795,52 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
         calm: false,
     };
     match expression {
+        E::Awake => ExpressionDef {
+            look: Look {
+                pitch: -0.08,
+                roll: 2.5,
+                squint: 0.3,
+                ..REST
+            },
+            life: lives(
+                [3.2, 7.5],
+                1.2,
+                &[
+                    (Act::Aside, 4.0),
+                    (Act::Hum, 2.4),
+                    (Act::SlowBlink, 2.0),
+                    (Act::Breath, 2.0),
+                    (Act::LookUp, 1.5),
+                    (Act::Yawn, 0.6),
+                    (Act::Sneeze, 0.4),
+                ],
+            ),
+            blink: Some(([2.8, 6.5], 0.2)),
+            glint: 1.1,
+            ..lively
+        },
         E::Asleep => ExpressionDef {
             eye: Eye::Sleep,
             weight: 1.2,
             look: Look {
                 pitch: 0.25,
                 bob: 0.8,
-                roll: 3.0,
+                roll: 4.0,
                 sy: 0.97,
                 ..REST
             },
-            idle: Idle::Breathe,
+            life: lives(
+                [6.0, 12.0],
+                0.8,
+                &[
+                    (Act::SleepBreath, 5.0),
+                    (Act::DeepBreath, 3.0),
+                    (Act::Shift, 1.6),
+                    (Act::Snort, 0.7),
+                ],
+            ),
             glint: 0.35,
             calm: true,
-            ..lively
-        },
-        E::Thinking => ExpressionDef {
-            eye: Eye::Soft,
-            look: Look {
-                yaw: -0.12,
-                roll: -3.0,
-                gx: 0.38,
-                gy: -0.55,
-                ..REST
-            },
-            idle: Idle::Ponder,
-            blink: Some(([2.4, 6.5], 0.15)),
             ..lively
         },
         E::Busy => ExpressionDef {
@@ -826,10 +850,59 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
                 gy: 0.5,
                 ..REST
             },
-            idle: Idle::Scan,
-            // As thinking's: busy is a working bot's face, in every row of working bots, and
-            // each blink is a frame (`docs/bots.md`, "Its face").
-            blink: Some(([2.4, 6.5], 0.15)),
+            life: lives(
+                [0.05, 0.35],
+                0.0,
+                &[
+                    (Act::Phrase, 4.0),
+                    (Act::Rush, 2.4),
+                    (Act::Grumble, 2.2),
+                    (Act::List, 1.6),
+                    (Act::Exclaim, 1.8),
+                    (Act::Hm2, 1.7),
+                    (Act::Nono, 1.2),
+                    (Act::Aha, 0.8),
+                    (Act::Sneeze, 0.35),
+                ],
+            ),
+            blink: Some(([1.8, 4.8], 0.2)),
+            ..lively
+        },
+        E::Waiting => ExpressionDef {
+            eye: Eye::Ease,
+            look: Look {
+                yaw: -0.34,
+                gx: -0.66,
+                gy: 0.12,
+                roll: -1.5,
+                ..REST
+            },
+            life: lives(
+                [3.0, 6.2],
+                0.5,
+                &[
+                    (Act::GoesBy, 5.0),
+                    (Act::Zips, 2.0),
+                    (Act::PassesOver, 2.4),
+                    (Act::FollowsNod, 1.8),
+                    (Act::GlanceBack, 1.8),
+                    (Act::Yawn, 0.7),
+                ],
+            ),
+            blink: Some(([2.6, 6.0], 0.15)),
+            ..lively
+        },
+        E::Unread => ExpressionDef {
+            eye: Eye::Keen,
+            look: Look {
+                roll: 1.0,
+                sy: 1.01,
+                ..REST
+            },
+            // Its acts are drawn by how far it is in its crescendo (`Acts::impatient`).
+            life: lives([0.0, 0.3], 0.3, &[]),
+            blink: Some(([1.6, 4.0], 0.4)),
+            glint: 1.3,
             ..lively
         },
         E::Asking => ExpressionDef {
@@ -840,7 +913,6 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
                 bob: -0.4,
                 ..REST
             },
-            idle: Idle::Ask,
             blink: Some(([2.2, 5.2], 0.3)),
             glint: 1.25,
             ..lively
@@ -861,49 +933,76 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
             ..lively
         },
         E::Loading => ExpressionDef {
-            look: Look { load: 1.0, ..REST },
-            idle: Idle::Wave,
+            look: Look {
+                eyes: [0.45, -0.75],
+                ..REST
+            },
+            life: lives(
+                [0.7, 1.3],
+                0.1,
+                &[
+                    (Act::Wave, 3.0),
+                    (Act::WaveBack, 3.0),
+                    (Act::Juggle, 2.0),
+                    (Act::Swap, 2.4),
+                    (Act::Yawn, 1.0),
+                ],
+            ),
             ..lively
         },
         E::Done => ExpressionDef {
             eye: Eye::Happy,
             look: Look {
                 pitch: -0.1,
+                squint: 0.25,
                 ..REST
             },
-            idle: Idle::Sway,
-            glint: 1.2,
+            life: opens(
+                Act::Joy,
+                [6.0, 12.0],
+                0.42,
+                &[(Act::Nod, 3.0), (Act::SlowBlink, 2.0), (Act::Hum, 2.0)],
+            ),
+            glint: 1.25,
             ..lively
         },
         E::Error => ExpressionDef {
             eye: Eye::Sad,
             look: Look {
-                pitch: 0.15,
-                bob: 0.3,
+                pitch: 0.2,
+                bob: 0.5,
                 drop: 0.5,
                 ..REST
             },
-            idle: Idle::Tremble,
+            life: opens(
+                Act::Ohno,
+                [4.0, 8.0],
+                -0.25,
+                &[(Act::Tremble, 2.0), (Act::Sigh, 3.0), (Act::LookDown, 2.4)],
+            ),
             blink: Some(([3.5, 7.0], 0.1)),
             ..lively
         },
         E::Blocked => ExpressionDef {
-            eye: Eye::Angry,
+            eye: Eye::Stuck,
             look: Look {
                 pitch: 0.2,
                 bob: 0.4,
                 drop: 0.7,
                 ..REST
             },
-            idle: Idle::Fume,
-            glint: 0.8,
-            ..lively
-        },
-        // Flottille's and not the prototype's: a bot at rest is always on, so its face is
-        // awake, the eyes open on the resting look, blinking calmly and glancing now and then.
-        E::Awake => ExpressionDef {
-            idle: Idle::Glance,
-            blink: Some(([2.8, 7.0], 0.15)),
+            life: lives(
+                [4.0, 8.0],
+                2.5,
+                &[
+                    (Act::Huff, 3.0),
+                    (Act::Sulk, 2.4),
+                    (Act::Sigh, 1.5),
+                    (Act::TapTap, 0.6),
+                ],
+            ),
+            blink: Some(([4.0, 8.0], 0.05)),
+            glint: 0.9,
             ..lively
         },
     }
@@ -918,7 +1017,6 @@ pub(crate) fn change_length(from: super::Expression, to: super::Expression) -> f
         (_, E::Offline) => TO_OFFLINE,
         (E::Asleep | E::Offline, _) => FROM_SLEEP,
         (_, E::Error) => TO_ERROR,
-        (_, E::Loading) => TO_LOADING,
         _ => CHANGE,
     }
 }
@@ -1014,6 +1112,10 @@ pub(crate) const EYE_INK: [f64; 3] = [17.0, 19.0, 24.0];
 /// or a shake about 1 to each side); the element shows them all, so that a row that cuts to its
 /// box never cuts the head. The square sits low in it, the room above for the hop.
 pub(crate) const VIEW: [f64; 3] = [-2.85, -4.5, 37.7];
+/// How far round the head each eye sits, in radians: turned aside, one comes nearer the middle and
+/// the other goes round, narrower. The face turns by `TURN` a unit of yaw.
+pub(crate) const EYE_ANGLE: f64 = 0.55;
+pub(crate) const TURN: f64 = 0.5;
 pub(crate) const NEUTRAL: [f64; 3] = [138.0, 143.0, 152.0];
 
 /// The band a free colour's lightness (HSL's, 0 to 1) is held in, the palette's own: under it the
@@ -1117,57 +1219,26 @@ impl MouthShape {
     }
 }
 
-/// How an expression's mouth moves, with every number it uses (seconds and units).
+/// How an expression's mouth moves by itself, beside what its acts do to it (seconds and units).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MouthMotion {
-    /// Asleep: with the head's breath, top and bottom × (1 + open·b), w × (1 − narrow·b).
-    Breathe { open: f64, narrow: f64 },
-    /// Thinking: pushed by `follow`·gaze; now and then, on noise, pursed into a small "o".
-    Purse {
-        follow: f64,
-        rate: f64,
-        from: f64,
-        band: f64,
-        pursed_w: f64,
-        pursed_h: f64,
-    },
-    /// Busy: pushed by `follow`·gaze; parts for `tick` at each stop of the eyes.
-    Mutter {
-        follow: f64,
-        tick: f64,
-        open: f64,
-        narrow: f64,
-    },
-    /// Asking: pops from `from` on outBack(s) at the alert, a little at each tilt of the head, and
-    /// breathes.
+    Still,
+    /// Pushed by so much of the gaze.
+    Follow(f64),
+    /// Asking: pops from `from` on outBack(s) at the alert.
     Pop {
         from: f64,
         duration: f64,
         s: f64,
-        flip: f64,
-        flip_duration: f64,
-        breath: f64,
-        breathe: f64,
     },
-    /// Offline: its width drifts by `narrow` over `period`.
-    Still { narrow: f64, period: f64 },
-    /// Loading: bobs `lag` behind the eyes' wave, and opens at the top.
-    Ride { lag: f64, bob: f64, open: f64 },
-    /// Error: its wave drifts, grows with the shake and with each tremble.
-    Wobble {
-        drift: f64,
-        shake: f64,
-        tremble: f64,
-        tremble_for: f64,
-    },
-    /// Blocked: jitters at `jitter_hz` with the fume's tremble, shortens at its puff.
+    /// Error: its wave grows and drifts with the shake.
+    Wobble(f64),
+    /// Blocked: jitters at `hz` with the fume's tremble.
     Clench {
         jitter: f64,
-        jitter_hz: f64,
-        squeeze: f64,
-        press: f64,
+        hz: f64,
     },
-    /// Done: its candidate's ([`DONE`]).
+    /// Done: lets out a short breath after the hop ([`DONE`]).
     Settle,
 }
 
@@ -1180,14 +1251,19 @@ pub(crate) struct MouthDef {
     pub motion: MouthMotion,
 }
 
-const fn line(w: f64, top: f64, weight: f64, motion: MouthMotion) -> MouthDef {
+/// A band `w` wide, `h` high above and under its line.
+const fn band(w: f64, h: f64) -> MouthShape {
+    MouthShape {
+        w,
+        top: h,
+        bottom: h,
+        ..MOUTH_BASE
+    }
+}
+
+const fn mouth(shape: MouthShape, weight: f64, motion: MouthMotion) -> MouthDef {
     MouthDef {
-        shape: MouthShape {
-            w,
-            top,
-            bottom: top,
-            ..MOUTH_BASE
-        },
+        shape,
         weight,
         alpha: 1.0,
         motion,
@@ -1197,299 +1273,127 @@ const fn line(w: f64, top: f64, weight: f64, motion: MouthMotion) -> MouthDef {
 pub(crate) const fn mouth_def(expression: super::Expression) -> MouthDef {
     use super::Expression as E;
     match expression {
-        E::Asleep => line(
-            0.8,
-            0.5,
-            1.0,
-            MouthMotion::Breathe {
-                open: 0.45,
-                narrow: 0.1,
-            },
-        ),
-        E::Thinking => MouthDef {
-            shape: MouthShape {
-                w: 1.2,
-                tilt: -0.22,
+        E::Awake => mouth(
+            MouthShape {
+                w: 1.15,
+                top: 0.1,
+                bottom: 0.12,
+                curve: -0.2,
                 ..MOUTH_BASE
             },
-            weight: 1.1,
-            alpha: 1.0,
-            motion: MouthMotion::Purse {
-                follow: 2.2,
-                rate: 0.3,
-                from: 0.05,
-                band: 0.35,
-                pursed_w: 0.6,
-                pursed_h: 0.5,
-            },
-        },
-        E::Busy => line(
-            1.8,
-            0.08,
-            1.1,
-            MouthMotion::Mutter {
-                follow: 0.8,
-                tick: 0.2,
-                open: 0.35,
-                narrow: 0.18,
-            },
+            1.05,
+            MouthMotion::Still,
         ),
-        E::Asking => line(
+        E::Asleep => mouth(band(0.8, 0.5), 1.0, MouthMotion::Still),
+        E::Busy => mouth(band(1.8, 0.08), 1.1, MouthMotion::Follow(0.8)),
+        E::Waiting => mouth(
+            MouthShape {
+                curve: -0.06,
+                ..band(1.05, 0.1)
+            },
             1.1,
-            1.25,
+            MouthMotion::Follow(0.9),
+        ),
+        E::Unread => mouth(
+            MouthShape {
+                tilt: -0.18,
+                ..band(1.05, 0.1)
+            },
+            1.2,
+            MouthMotion::Still,
+        ),
+        E::Asking => mouth(
+            band(1.1, 1.25),
             1.1,
             MouthMotion::Pop {
                 from: 0.45,
                 duration: 0.38,
                 s: 2.4,
-                flip: 0.14,
-                flip_duration: 0.42,
-                breath: 1.7,
-                breathe: 0.06,
             },
         ),
         E::Offline => MouthDef {
             alpha: 0.6,
-            ..line(
-                1.4,
-                0.04,
-                0.8,
-                MouthMotion::Still {
-                    narrow: 0.08,
-                    period: 9.0,
-                },
-            )
+            ..mouth(band(1.4, 0.04), 0.8, MouthMotion::Still)
         },
-        E::Loading => line(
-            0.7,
-            0.65,
-            1.0,
-            MouthMotion::Ride {
-                lag: 0.075,
-                bob: 0.7,
-                open: 0.35,
-            },
-        ),
-        E::Done => {
-            let done = DONE.def();
-            MouthDef {
-                shape: done.shape,
-                weight: done.weight,
-                alpha: 1.0,
-                motion: MouthMotion::Settle,
-            }
-        }
-        E::Error => MouthDef {
-            shape: MouthShape {
-                w: 2.1,
-                curve: 0.7,
-                top: 0.08,
-                bottom: 0.08,
-                wave: 0.2,
+        E::Loading => mouth(band(0.7, 0.5), 1.0, MouthMotion::Still),
+        E::Done => mouth(
+            MouthShape {
+                w: 1.4,
+                top: 0.12,
+                bottom: 0.16,
+                curve: -0.27,
                 ..MOUTH_BASE
             },
-            weight: 1.1,
-            alpha: 1.0,
-            motion: MouthMotion::Wobble {
-                drift: 0.55,
-                shake: 0.4,
-                tremble: 0.25,
-                tremble_for: 0.45,
+            1.1,
+            MouthMotion::Settle,
+        ),
+        E::Error => mouth(
+            MouthShape {
+                curve: 0.95,
+                wave: 0.3,
+                ..band(2.3, 0.12)
             },
-        },
-        E::Blocked => MouthDef {
-            shape: MouthShape {
-                w: 1.75,
+            1.1,
+            MouthMotion::Wobble(0.4),
+        ),
+        E::Blocked => mouth(
+            MouthShape {
                 curve: 0.25,
-                top: 0.06,
-                bottom: 0.06,
                 wave: 0.11,
                 freq: 4.0,
-                ..MOUTH_BASE
+                ..band(1.75, 0.06)
             },
-            weight: 1.2,
-            alpha: 1.0,
-            motion: MouthMotion::Clench {
+            1.2,
+            MouthMotion::Clench {
                 jitter: 0.24,
-                jitter_hz: 9.0,
-                squeeze: 0.35,
-                press: 0.25,
-            },
-        },
-        // Flottille's, as awake is: a short calm line, almost still (alive, its width drifts a
-        // little), following the head and its glances.
-        E::Awake => line(
-            1.3,
-            0.06,
-            1.0,
-            MouthMotion::Still {
-                narrow: 0.06,
-                period: 7.0,
+                hz: 9.0,
             },
         ),
     }
 }
-
-/// Done has no smile and no surprised "o": the whole face says "finished, and fine". Four
-/// candidates, each a mouth, its motion and what the rest of the face does; [`DONE`] is the one
-/// drawn, the maintainer's pick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// The candidates not drawn are kept for the maintainer to pick, and in the phone's fixture.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum Done {
-    /// After the hop the head nods while the mouth lets out a short breath, the lower lids rise
-    /// into a content squint, and the mouth rests as a short soft line, corners lifted a hair.
-    Settled,
-    /// A "phew": the mouth puffs as the head sinks with the breath out; the lids lift a touch.
-    Exhale,
-    /// The lower lids rise into a happy squint; the mouth, almost flat, breathes.
-    Squint,
-    /// The head dips once, firmly; the mouth, pressed, relaxes and widens as it comes back up.
-    Nod,
-}
-
-/// The done candidate drawn.
-pub(crate) const DONE: Done = Done::Settled;
 
 /// The content squint: the lower lid's line in eye units, `y + curve·x²`, rising towards the
 /// centre (a cheek pushing up).
-pub(crate) const DONE_SQUINT: [f64; 2] = [-0.55, 0.11];
+pub(crate) const SQUINT: [f64; 2] = [-0.55, 0.11];
 
-/// A bump of the time since done began: from `at`, over `len`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Beat {
-    pub at: f64,
-    pub len: f64,
-    /// What it moves: the mouth's w and h (puff), w and h's factors (press), the head's pitch
-    /// and bob (nod), sy and bob (sigh).
-    pub a: f64,
-    pub b: f64,
-}
-
-/// A done candidate. After the hop (0.95 s), `d` seconds since done began: the mouth puffs by
-/// bump((d − at) / len) to a small round `a` × `b`, its curve to 0; or starts pressed (w × a,
-/// height × b) and relaxes on 1 − smoothstep; it widens on the hop's squash (× 1 − squash·sy) and
-/// breathes. The lower lids rise by squint·smoothstep((d − squint_at) / squint_in); the head nods
-/// (pitch + a·bump, bob + b·bump) or sighs (sy − a·bump, bob + b·bump).
+/// What the whole face does in done, `d` seconds after it began: past the hop (0.95 s) the mouth
+/// lets out a breath, going to a small round `puff_w` × `puff_h` by bump((d − puff_at) / puff_for);
+/// the lower lids rise by squint·smoothstep((d − squint_at) / squint_in) and the head nods (pitch
+/// and bob by bump((d − nod_at) / nod_for)). The mouth widens on the hop's squash
+/// (× 1 − squash·sy).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DoneDef {
-    pub shape: MouthShape,
-    pub weight: f64,
     pub squash: f64,
-    pub breathe: f64,
-    pub narrow: f64,
-    pub puff: Option<Beat>,
-    pub press: Option<Beat>,
+    pub puff_at: f64,
+    pub puff_for: f64,
+    pub puff_w: f64,
+    pub puff_h: f64,
     pub squint: f64,
     pub squint_at: f64,
     pub squint_in: f64,
-    pub nod: Option<Beat>,
-    pub sigh: Option<Beat>,
+    pub nod_at: f64,
+    pub nod_for: f64,
+    pub nod_pitch: f64,
+    pub nod_bob: f64,
 }
 
-const fn soft(w: f64, h: f64, curve: f64) -> MouthShape {
-    MouthShape {
-        w,
-        top: h,
-        bottom: h,
-        curve,
-        ..MOUTH_BASE
-    }
-}
+pub(crate) const DONE: DoneDef = DoneDef {
+    squash: 0.6,
+    puff_at: 0.78,
+    puff_for: 0.5,
+    puff_w: 0.62,
+    puff_h: 0.34,
+    squint: 0.75,
+    squint_at: 0.8,
+    squint_in: 0.5,
+    nod_at: 0.85,
+    nod_for: 0.75,
+    nod_pitch: 0.22,
+    nod_bob: 0.35,
+};
 
-impl Done {
-    pub(crate) const fn def(self) -> DoneDef {
-        let base = DoneDef {
-            shape: soft(1.0, 0.1, -0.16),
-            weight: 1.1,
-            squash: 0.6,
-            breathe: 0.25,
-            narrow: 0.05,
-            puff: None,
-            press: None,
-            squint: 0.75,
-            squint_at: 0.8,
-            squint_in: 0.5,
-            nod: None,
-            sigh: None,
-        };
-        match self {
-            Self::Settled => DoneDef {
-                puff: Some(Beat {
-                    at: 0.78,
-                    len: 0.5,
-                    a: 0.62,
-                    b: 0.34,
-                }),
-                nod: Some(Beat {
-                    at: 0.85,
-                    len: 0.75,
-                    a: 0.22,
-                    b: 0.35,
-                }),
-                ..base
-            },
-            Self::Exhale => DoneDef {
-                shape: soft(1.05, 0.1, -0.2),
-                breathe: 0.3,
-                puff: Some(Beat {
-                    at: 0.72,
-                    len: 0.6,
-                    a: 0.68,
-                    b: 0.42,
-                }),
-                squint: 0.35,
-                squint_at: 0.9,
-                sigh: Some(Beat {
-                    at: 0.72,
-                    len: 0.9,
-                    a: 0.035,
-                    b: 0.4,
-                }),
-                ..base
-            },
-            Self::Squint => DoneDef {
-                shape: soft(0.95, 0.09, -0.12),
-                breathe: 0.22,
-                narrow: 0.04,
-                squint: 1.0,
-                squint_at: 0.75,
-                squint_in: 0.55,
-                ..base
-            },
-            Self::Nod => DoneDef {
-                shape: soft(1.1, 0.09, -0.1),
-                breathe: 0.22,
-                press: Some(Beat {
-                    at: 0.85,
-                    len: 0.7,
-                    a: 0.78,
-                    b: 0.8,
-                }),
-                squint: 0.3,
-                squint_at: 0.9,
-                nod: Some(Beat {
-                    at: 0.85,
-                    len: 0.8,
-                    a: 0.32,
-                    b: 0.5,
-                }),
-                ..base
-            },
-        }
-    }
-
-    /// When the last of its beats ends, after done began.
-    pub(crate) fn length(self) -> f64 {
-        let d = self.def();
-        let end = |b: Option<Beat>| b.map_or(0.0, |b| b.at + b.len);
-        end(d.puff)
-            .max(end(d.press))
-            .max(end(d.nod))
-            .max(end(d.sigh))
-            .max(d.squint_at + d.squint_in)
-    }
-}
+/// How long done's start moves, its nod the last.
+pub(crate) const START: f64 = 1.75;
 
 #[cfg(test)]
 mod tests {
@@ -1526,43 +1430,19 @@ mod tests {
         use timing::*;
         let change = line("change:");
         assert_eq!(
-            [
-                CHANGE, TO_ASLEEP, TO_OFFLINE, FROM_SLEEP, TO_ERROR, TO_LOADING
-            ],
-            [
-                "default",
-                "toAsleep",
-                "toOffline",
-                "fromSleep",
-                "toError",
-                "toLoading"
-            ]
-            .map(|key| number(change, key))
+            [CHANGE, TO_ASLEEP, TO_OFFLINE, FROM_SLEEP, TO_ERROR],
+            ["default", "toAsleep", "toOffline", "fromSleep", "toError"]
+                .map(|key| number(change, key))
         );
         let blink = line("blink: { close");
         assert_eq!(
             [BLINK_CLOSE, BLINK_HOLD, BLINK_OPEN, BLINK_DOUBLE_GAP],
             ["close", "hold", "open", "doubleGap"].map(|key| number(blink, key))
         );
-        let wave = line("wave:   { period");
+        let reactions = line("const REACTIONS");
         assert_eq!(
-            [
-                WAVE_PERIOD,
-                WAVE_AMPLITUDE,
-                WAVE_RIGHT_LAG,
-                SHIMMER,
-                SHIMMER_ALPHA,
-                SHIMMER_WIDTH
-            ],
-            [
-                "period",
-                "amplitude",
-                "rightLag",
-                "shimmer",
-                "shimmerAlpha",
-                "shimmerWidth"
-            ]
-            .map(|key| number(wave, key))
+            [DONE_PLAYS, ERROR_PLAYS],
+            ["done", "error"].map(|key| number(reactions, key))
         );
         let fume = line("fume: { trembleFrom");
         assert_eq!(
@@ -1575,10 +1455,10 @@ mod tests {
             [Eye::Round.def().rx, Eye::Round.def().ry],
             [number(round, "rx"), number(round, "ry")]
         );
-        let angry = line("angry: { kind");
+        let stuck = line("stuck: { kind");
         assert_eq!(
-            [Eye::Angry.def().top.unwrap(), Eye::Angry.def().top_slope],
-            [number(angry, "top"), number(angry, "topSlope")]
+            [Eye::Stuck.def().top.unwrap(), Eye::Stuck.def().top_slope],
+            [number(stuck, "top"), number(stuck, "topSlope")]
         );
 
         let squircle = line("squircle: {");
@@ -1594,7 +1474,7 @@ mod tests {
             ["eyesY", "spread", "base"].map(|key| number(egg, key))
         );
 
-        let blocked = line("blocked:  {");
+        let blocked = line("blocked: { eye");
         let def = expression_def(Expression::Blocked);
         assert_eq!(
             [def.look.pitch, def.look.drop, def.glint],
@@ -1645,14 +1525,12 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_drifts_and_the_generator_is_seeded() {
+    fn the_generator_is_seeded() {
         let (mut a, mut b) = (Rng::new(7), Rng::new(7));
         assert_eq!(
             (0..5).map(|_| a.next()).collect::<Vec<_>>(),
             (0..5).map(|_| b.next()).collect::<Vec<_>>()
         );
-        assert!((0..100).all(|i| fbm(i as f64 * 0.37, 3).abs() <= 1.0));
-        assert_ne!(fbm(1.5, 3), fbm(1.5, 4), "a seed per face");
     }
 
     /// The lightness of `rgb` (0–255), HSL's.

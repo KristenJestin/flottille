@@ -25,7 +25,7 @@ use crate::deliveries;
 use crate::projects::Failure;
 use crate::tree;
 
-const EVERY: Duration = Duration::from_secs(5);
+pub(crate) const EVERY: Duration = Duration::from_secs(5);
 /// A turn with no sign of activity this long, nothing else explaining it, is stuck.
 pub const STUCK_MS: u64 = 5 * 60 * 1000;
 /// A lead between turns, its children running, with no delivery this long, is told how they are;
