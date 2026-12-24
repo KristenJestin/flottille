@@ -112,7 +112,8 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
  * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
  * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
  * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work";
- * [expression] is what its face shows, as its machine says it (`awake`, `busy`, `thinking`…).
+ * [expression] is what its face shows, as its machine says it (`awake`, `busy`, `unread`…), [unreadSince]
+ * when the message it says is not seen came, in ms after the epoch; [reaction] what it plays once, the last that came.
  */
 data class Bot(
     val machine: String,
@@ -129,7 +130,12 @@ data class Bot(
     val faceMouth: Boolean = false,
     val showWork: Boolean = false,
     val expression: String = "awake",
+    val unreadSince: Long? = null,
+    val reaction: BotReaction? = null,
 )
+
+/** Something of a bot's that went well, or wrong when [error]; [nth] tells it from the one before. */
+data class BotReaction(val error: Boolean, val nth: Long)
 
 /**
  * A task of a bot's, as it is now: [said] its state in words, [open] while it is in the bot's rail,

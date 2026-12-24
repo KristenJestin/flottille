@@ -4,7 +4,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
@@ -56,7 +55,7 @@ internal fun inOutBack(k: Double, c: Double): Double {
 /** sin²(πq) on 0 < q < 1, else 0. */
 internal fun bump(q: Double): Double = if (q <= 0.0 || q >= 1.0) 0.0 else sin(PI * q).pow(2)
 
-// ── Chance and noise ────────────────────────────────────────────────────────────────────────────
+// ── Chance ────────────────────────────────────────────────────────────────────────────
 
 /** An unsigned 32-bit number held in an Int, as a Double. */
 private fun unsigned(v: Int): Double = (v.toLong() and 0xffffffffL).toDouble()
@@ -80,26 +79,10 @@ internal class Rng(seed: Int) {
     }
 
     /** A number between the two bounds. */
-    fun within(bounds: DoubleArray): Double = bounds[0] + next() * (bounds[1] - bounds[0])
-}
+    fun within(bounds: DoubleArray): Double = within(bounds[0], bounds[1])
 
-private fun hash(i: Long, seed: Int): Double {
-    var h = (i.toInt() xor (seed * 0x9e3779b1.toInt())) * 0x27d4eb2d
-    h = h xor (h ushr 15)
-    h *= 0x85ebca6b.toInt()
-    h = h xor (h ushr 13)
-    return unsigned(h) / 4_294_967_296.0 * 2.0 - 1.0
+    fun within(a: Double, b: Double): Double = a + next() * (b - a)
 }
-
-private fun noise(x: Double, seed: Int): Double {
-    val i = floor(x)
-    val f = x - i
-    val n = i.toLong()
-    return lerp(hash(n, seed), hash(n + 1, seed), f * f * (3.0 - 2.0 * f))
-}
-
-/** Smooth value noise in [-1, 1], two octaves: drifts without ever repeating a visible loop. */
-internal fun fbm(x: Double, seed: Int): Double = 0.65 * noise(x, seed) + 0.35 * noise(x * 2.3 + 17.1, seed + 101)
 
 /** A seed for a face from its name: the same face, the same life (FNV-1a, as the window's). */
 fun seedOf(name: String): Int = name.toByteArray(Charsets.UTF_8).fold(0x811c9dc5.toInt()) { h, b ->
@@ -115,7 +98,6 @@ internal object Timing {
     const val TO_OFFLINE = 1.3
     const val FROM_SLEEP = 0.9
     const val TO_ERROR = 0.42
-    const val TO_LOADING = 0.45
 
     /** The head and the gaze move on inOutBack(c); the eye outlines on outBack(s). */
     const val POSE_C = 1.0
@@ -125,13 +107,19 @@ internal object Timing {
     const val BLINK_HOLD = 0.03
     const val BLINK_OPEN = 0.16
     const val BLINK_DOUBLE_GAP = 0.12
-    const val BLINK_ON_SACCADE = 0.35
     const val BLINK_INTERVAL_BIAS = 1.5
+
+    /** One eye blinks up to this late after the other. */
+    const val BLINK_LAG = 0.035
 
     const val SACCADE = 0.09
     const val SACCADE_S = 1.0
     const val HEAD_FOLLOW_DELAY = 0.08
     const val HEAD_FOLLOW = 0.7
+
+    /** How long the head follows the eyes in an act, and what is added to it for how long one moves. */
+    const val FOLLOW_ACT = 0.42
+    const val GLANCE_MOVES = 0.17
 
     const val HOP_ANTICIPATE = 0.12
     const val HOP_RISE = 0.22
@@ -159,26 +147,21 @@ internal object Timing {
     const val FUME_POP_RISE = 0.07
     const val FUME_POP_FALL = 0.17
     const val FUME_POP = 0.06
-    val FUME_EVERY = doubleArrayOf(2.6, 5.0)
 
-    /** A still face's glance, the window's: every 3 to 8 s, the head following and tilting. */
-    val STILL_GLANCE_EVERY = doubleArrayOf(3.0, 8.0)
-    val STILL_GLANCE_AREA = arrayOf(doubleArrayOf(-0.45, 0.45), doubleArrayOf(-0.3, 0.25))
-    const val STILL_GLANCE_ROLL = 5.0
-
-    /** A still face's breath, the window's: asleep, one slow breath every 7 to 13 s. */
-    val STILL_BREATH_EVERY = doubleArrayOf(7.0, 13.0)
+    /** Asking's glance: every 3 to 8 s, the eyes to a point of this area, the head following and tilting a little towards it. */
+    val GLANCE_EVERY = doubleArrayOf(3.0, 8.0)
+    val GLANCE_AREA = arrayOf(doubleArrayOf(-0.45, 0.45), doubleArrayOf(-0.3, 0.25))
+    const val GLANCE_ROLL = 5.0
 
     const val WAKE = 0.6
-    const val BREATH_PERIOD = 4.3
-    const val BREATH_DRIFT = 1.4
 
-    const val WAVE_PERIOD = 1.2
-    const val WAVE_AMPLITUDE = 1.1
-    const val WAVE_RIGHT_LAG = 0.15
-    const val SHIMMER = 1.6
-    const val SHIMMER_ALPHA = 0.32
-    const val SHIMMER_WIDTH = 9.0
+    /** How long a message is unread before its face is tired, and how long it takes to sink. */
+    const val TIRED_AFTER = 600.0
+    const val TIRED_IN = 1.4
+
+    /** How long a reaction plays over the state. */
+    const val DONE_PLAYS = 3.4
+    const val ERROR_PLAYS = 3.8
 
     /** How long the theme's cross-fade takes (the kit's `COVER`): a new head or colour eases in over it. */
     const val COVER = 0.42
@@ -204,7 +187,7 @@ internal const val EYE_POINTS = 2 * TOP
 
 /**
  * The one round eye, and the lids that cut into it. Shapes are drawn as the right eye (x > 0 is
- * outward): `topSlope > 0` drops the outer corner (sad), `< 0` the inner one (angry).
+ * outward): `topSlope > 0` drops the outer corner (sad), `< 0` the inner one (stuck).
  */
 internal data class EyeDef(val rx: Double, val ry: Double, val top: Double?, val topSlope: Double, val bottom: Double?)
 
@@ -213,10 +196,17 @@ private fun lidded(top: Double?, topSlope: Double, bottom: Double?) = EyeDef(3.5
 internal enum class Eye(val def: EyeDef) {
     Round(lidded(null, 0.0, null)),
     Wide(EyeDef(4.1, 4.4, null, 0.0, null)),
-    Soft(lidded(-2.5, 0.0, null)),
+
+    /** Lids at ease. */
+    Ease(lidded(-1.85, 0.0, null)),
+
+    /** A little larger than round. */
+    Keen(EyeDef(3.85, 4.1, null, 0.0, null)),
     Focus(lidded(-1.4, 0.0, null)),
     Sad(lidded(-1.0, 0.42, null)),
-    Angry(lidded(-0.9, -0.42, null)),
+
+    /** A frown, softer than anger. */
+    Stuck(lidded(-1.1, -0.3, null)),
     Happy(lidded(null, 0.0, 0.5)),
     Sleep(lidded(0.7, 0.0, 1.5)),
     ;
@@ -450,45 +440,56 @@ private fun curve(cx: Double, cy: Double, f: (Double, Double, Double) -> P): Lis
 
 // ── Expressions ─────────────────────────────────────────────────────────────────────────────────
 
-/** What a face says. */
+/** What a face says, by the name its machine says it with, in lower case (`flottille_core::bot::FACE_EXPRESSIONS`), in its order. */
 enum class Expression(val label: String) {
-    /** At rest: the eyes closed, breathing. */
+    /** At rest: lids at ease, the corners of its mouth just lifted. */
+    Awake("Awake"),
+
+    /** At rest for a while: the eyes closed, breathing now and then. */
     Asleep("Asleep"),
 
-    /** Working, looking up and aside. */
-    Thinking("Thinking"),
-
-    /** Working, reading along lines. */
+    /** In its turn: it talks to itself. */
     Busy("Busy"),
 
-    /** A question waits: wide eyes, the head tilted. */
+    /** What it launched works: it watches something go by. */
+    Waiting("Waiting for its sessions"),
+
+    /** A message of it was not seen: it cannot keep still, then it is tired. */
+    Unread("Has a message for you"),
+
+    /** Something waits for the user: wide eyes, the head tilted. */
     Asking("Asking a question"),
 
-    /** Asleep, grey and dim, with no blinks. */
-    Offline("Offline"),
-
-    /** The eyes bobbing in turn, a shimmer crossing the head. */
-    Loading("Loading"),
-
-    /** Happy eyes, after a hop. */
-    Done("Done"),
-
-    /** Sad eyes, after a shake. */
+    /** Something broke: sad eyes, after a shake. */
     Error("Error"),
 
-    /** Angry lids, the eyes pressed down, the head trembling. */
+    /** Its usage limit is reached: a frown, a huff now and then. */
     Blocked("Blocked"),
 
-    /** At rest and awake: open eyes looking ahead, calm blinks, a glance now and then. */
-    Awake("Awake"),
-}
+    /** Getting ready: the eyes at two heights, hopping one after the other. */
+    Loading("Loading"),
 
-/** What a living face does at rest, on top of its expression's pose. */
-internal enum class Idle { Breathe, Ponder, Scan, Ask, None, Wave, Sway, Tremble, Fume, Glance }
+    /** Asleep, grey and dim, quite still. */
+    Offline("Offline"),
+
+    /** Something went well: happy eyes, after a hop. A reaction, never a state. */
+    Done("Done"),
+    ;
+
+    companion object {
+        /**
+         * The expression its machine says by [name]; a machine of before 0.7.4 says `thinking` of a turn that
+         * thinks, and a turn is busy. Loading for a name the phone does not know.
+         */
+        fun of(name: String): Expression =
+            if (name == "thinking") Busy else entries.firstOrNull { it.name.lowercase() == name } ?: Loading
+    }
+}
 
 /**
  * Where the head and the eyes rest: yaw, pitch in [-1, 1]; roll in degrees; gx, gy the gaze in
- * [-1, 1]; bob and hx in units; sx, sy the head's scale; drop the eyes pressed down; load the loading's share.
+ * [-1, 1]; bob in units; sy the head's height; drop the eyes pressed down; squint the lower lids
+ * raised; left and right each eye moved up or down.
  */
 internal data class Look(
     val yaw: Double = 0.0,
@@ -497,21 +498,28 @@ internal data class Look(
     val gx: Double = 0.0,
     val gy: Double = 0.0,
     val bob: Double = 0.0,
-    val hx: Double = 0.0,
-    val sx: Double = 1.0,
     val sy: Double = 1.0,
     val drop: Double = 0.0,
-    val load: Double = 0.0,
+    val squint: Double = 0.0,
+    val left: Double = 0.0,
+    val right: Double = 0.0,
 )
 
 /** The bounds of the time between two blinks, and the chance of a double blink. */
 internal class Blinks(val between: DoubleArray, val double: Double)
 
-internal data class ExpressionDef(
+/** What an expression does over time: one act among [acts], by weight, [every] so many seconds, the first [first] seconds after its change ended; [start] opens it. */
+internal class ActDef(val every: DoubleArray, val first: Double, val start: Act?, val acts: List<Weighed>)
+
+private fun lives(least: Double, most: Double, first: Double, vararg acts: Pair<Act, Double>, start: Act? = null) =
+    ActDef(doubleArrayOf(least, most), first, start, acts.map { (act, weight) -> Weighed(act, weight) })
+
+internal class ExpressionDef(
     val eye: Eye = Eye.Round,
     val weight: Double = 0.6,
     val look: Look = Look(),
-    val idle: Idle = Idle.None,
+    /** Asking has none (it glances), nor has offline (it is still). */
+    val life: ActDef? = null,
     val blink: Blinks? = null,
     val alpha: Double = 1.0,
     val grey: Double = 0.0,
@@ -520,40 +528,66 @@ internal data class ExpressionDef(
     val calm: Boolean = false,
 )
 
-internal fun expressionDef(expression: Expression): ExpressionDef =
+private fun defOf(expression: Expression): ExpressionDef =
     when (expression) {
-        Expression.Asleep -> ExpressionDef(
-            eye = Eye.Sleep, weight = 1.2, look = Look(pitch = 0.25, bob = 0.8, roll = 3.0, sy = 0.97),
-            idle = Idle.Breathe, glint = 0.35, calm = true,
+        Expression.Awake -> ExpressionDef(
+            look = Look(pitch = -0.08, roll = 2.5, squint = 0.3),
+            life = lives(3.2, 7.5, 1.2, Act.Aside to 4.0, Act.Hum to 2.4, Act.SlowBlink to 2.0, Act.Breath to 2.0, Act.LookUp to 1.5, Act.Yawn to 0.6, Act.Sneeze to 0.4),
+            blink = Blinks(doubleArrayOf(2.8, 6.5), 0.2), glint = 1.1,
         )
-        Expression.Thinking -> ExpressionDef(
-            eye = Eye.Soft, look = Look(yaw = -0.12, roll = -3.0, gx = 0.38, gy = -0.55),
-            idle = Idle.Ponder, blink = Blinks(doubleArrayOf(2.4, 6.5), 0.15),
+        Expression.Asleep -> ExpressionDef(
+            eye = Eye.Sleep, weight = 1.2, look = Look(pitch = 0.25, bob = 0.8, roll = 4.0, sy = 0.97),
+            life = lives(6.0, 12.0, 0.8, Act.SleepBreath to 5.0, Act.DeepBreath to 3.0, Act.Shift to 1.6, Act.Snort to 0.7),
+            glint = 0.35, calm = true,
         )
         Expression.Busy -> ExpressionDef(
             eye = Eye.Focus, look = Look(pitch = 0.18, gy = 0.5),
-            idle = Idle.Scan, blink = Blinks(doubleArrayOf(2.4, 6.5), 0.15),
+            life = lives(0.05, 0.35, 0.0, Act.Phrase to 4.0, Act.Rush to 2.4, Act.Grumble to 2.2, Act.List to 1.6, Act.Exclaim to 1.8, Act.Hm2 to 1.7, Act.Nono to 1.2, Act.Aha to 0.8, Act.Sneeze to 0.35),
+            blink = Blinks(doubleArrayOf(1.8, 4.8), 0.2),
+        )
+        Expression.Waiting -> ExpressionDef(
+            eye = Eye.Ease, look = Look(yaw = -0.34, gx = -0.66, gy = 0.12, roll = -1.5),
+            life = lives(3.0, 6.2, 0.5, Act.GoesBy to 5.0, Act.Zips to 2.0, Act.PassesOver to 2.4, Act.FollowsNod to 1.8, Act.GlanceBack to 1.8, Act.Yawn to 0.7),
+            blink = Blinks(doubleArrayOf(2.6, 6.0), 0.15),
+        )
+        Expression.Unread -> ExpressionDef(
+            eye = Eye.Keen, look = Look(roll = 1.0, sy = 1.01),
+            life = lives(0.0, 0.3, 0.3),
+            blink = Blinks(doubleArrayOf(1.6, 4.0), 0.4), glint = 1.3,
         )
         Expression.Asking -> ExpressionDef(
             eye = Eye.Wide, look = Look(pitch = -0.15, roll = -8.0, bob = -0.4),
-            idle = Idle.Ask, blink = Blinks(doubleArrayOf(2.2, 5.2), 0.3), glint = 1.25,
+            blink = Blinks(doubleArrayOf(2.2, 5.2), 0.3), glint = 1.25,
         )
         Expression.Offline -> ExpressionDef(
             eye = Eye.Sleep, weight = 1.2, look = Look(pitch = 0.3, bob = 1.0, sy = 0.96),
             alpha = 0.5, grey = 0.85, glint = 0.2, calm = true,
         )
-        Expression.Loading -> ExpressionDef(look = Look(load = 1.0), idle = Idle.Wave)
-        Expression.Done -> ExpressionDef(eye = Eye.Happy, look = Look(pitch = -0.1), idle = Idle.Sway, glint = 1.2)
+        Expression.Loading -> ExpressionDef(
+            look = Look(left = 0.45, right = -0.75),
+            life = lives(0.7, 1.3, 0.1, Act.Wave to 3.0, Act.WaveBack to 3.0, Act.Juggle to 2.0, Act.Swap to 2.4, Act.Yawn to 1.0),
+        )
+        Expression.Done -> ExpressionDef(
+            eye = Eye.Happy, look = Look(pitch = -0.1, squint = 0.25),
+            life = lives(6.0, 12.0, 0.42, Act.Nod to 3.0, Act.SlowBlink to 2.0, Act.Hum to 2.0, start = Act.Joy),
+            glint = 1.25,
+        )
         Expression.Error -> ExpressionDef(
-            eye = Eye.Sad, look = Look(pitch = 0.15, bob = 0.3, drop = 0.5),
-            idle = Idle.Tremble, blink = Blinks(doubleArrayOf(3.5, 7.0), 0.1),
+            eye = Eye.Sad, look = Look(pitch = 0.2, bob = 0.5, drop = 0.5),
+            life = lives(4.0, 8.0, -0.25, Act.Tremble to 2.0, Act.Sigh to 3.0, Act.LookDown to 2.4, start = Act.Ohno),
+            blink = Blinks(doubleArrayOf(3.5, 7.0), 0.1),
         )
         Expression.Blocked -> ExpressionDef(
-            eye = Eye.Angry, look = Look(pitch = 0.2, bob = 0.4, drop = 0.7), idle = Idle.Fume, glint = 0.8,
+            eye = Eye.Stuck, look = Look(pitch = 0.2, bob = 0.4, drop = 0.7),
+            life = lives(4.0, 8.0, 2.5, Act.Huff to 3.0, Act.Sulk to 2.4, Act.Sigh to 1.5, Act.TapTap to 0.6),
+            blink = Blinks(doubleArrayOf(4.0, 8.0), 0.05), glint = 0.9,
         )
-        // The window's, not the prototype's: a bot at rest is always on, so its face is awake.
-        Expression.Awake -> ExpressionDef(idle = Idle.Glance, blink = Blinks(doubleArrayOf(2.8, 7.0), 0.15))
     }
+
+// Made at the first use: the eyes' own table is made with this file's.
+private val expressionDefs by lazy { Expression.entries.map(::defOf) }
+
+internal fun expressionDef(expression: Expression): ExpressionDef = expressionDefs[expression.ordinal]
 
 /** How long a change takes, by where it goes. */
 internal fun changeLength(from: Expression, to: Expression): Double =
@@ -562,7 +596,6 @@ internal fun changeLength(from: Expression, to: Expression): Double =
         to == Expression.Offline -> Timing.TO_OFFLINE
         from == Expression.Asleep || from == Expression.Offline -> Timing.FROM_SLEEP
         to == Expression.Error -> Timing.TO_ERROR
-        to == Expression.Loading -> Timing.TO_LOADING
         else -> Timing.CHANGE
     }
 
@@ -579,6 +612,9 @@ enum class FaceSize(val side: Int) {
     /** 22 dp, the main size: a row of a list. */
     Small(22),
 
+    /** 36 dp, the window's row: tuned between 22 and 40, with one glint. */
+    Row(36),
+
     /** 40 dp: a second glint. */
     Medium(40),
 
@@ -587,12 +623,13 @@ enum class FaceSize(val side: Int) {
     ;
 
     companion object {
-        /** The face's size for an avatar of [dp]: the slot's own (14, 16, 22, 40), else the next one up, as the window's. */
+        /** The face's size for an avatar of [dp]: the slot's own (14, 16, 22, 36, 40), else the next one up, as the window's. */
         fun of(dp: Float): FaceSize =
             when {
                 dp <= 14f -> Mini
                 dp <= 16f -> Tiny
                 dp <= 22f -> Small
+                dp <= 36f -> Row
                 dp <= 40f -> Medium
                 else -> Large
             }
@@ -621,6 +658,7 @@ internal fun detail(size: FaceSize): Detail =
         // 14 dp is tuned as 16: no glint, the eyes and the stroke as large.
         FaceSize.Mini, FaceSize.Tiny -> Detail(eye = 1.19, spread = 1.0, weight = 1.5, gain = 1.2, lid = 0.8, glint = 0.0, glint2 = false, mouth = 1.25, mouthWave = 0.35)
         FaceSize.Small -> Detail(eye = 1.2, spread = 1.04, weight = 1.32, gain = 1.12, lid = 0.85, glint = 1.3, glint2 = false, mouth = 1.35, mouthWave = 0.8)
+        FaceSize.Row -> Detail(eye = 1.083, spread = 1.009, weight = 1.133, gain = 1.058, lid = 0.928, glint = 1.067, glint2 = false, mouth = 1.311, mouthWave = 0.956)
         FaceSize.Medium -> Detail(eye = 1.05, spread = 1.0, weight = 1.08, gain = 1.04, lid = 0.95, glint = 1.0, glint2 = true, mouth = 1.3, mouthWave = 1.0)
         FaceSize.Large -> Detail(eye = 1.0, spread = 1.0, weight = 1.0, gain = 1.0, lid = 1.0, glint = 1.0, glint2 = true, mouth = 1.25, mouthWave = 1.0)
     }
@@ -633,6 +671,13 @@ internal val EYE_INK = doubleArrayOf(17.0, 19.0, 24.0)
  * head's moves carry it beyond its 32-unit square (a hop, a sway); the element shows them all.
  */
 internal val VIEW = doubleArrayOf(-2.85, -4.5, 37.7)
+
+/** How far round the head each eye sits, in radians, and how much the face turns by a unit of yaw. */
+internal const val EYE_ANGLE = 0.55
+internal const val TURN = 0.5
+
+/** How long done's start moves, its nod the last. */
+internal const val START = 1.75
 
 /** The grey a head goes towards (offline), in 0–255 sRGB. */
 internal val NEUTRAL = doubleArrayOf(138.0, 143.0, 152.0)
@@ -722,108 +767,73 @@ internal data class MouthShape(
 
 internal val MOUTH_BASE = MouthShape()
 
-/** How an expression's mouth moves, with every number it uses (seconds and units), as the window's. */
+/** How an expression's mouth moves by itself, beside what its acts do to it (seconds and units), as the window's. */
 internal sealed interface MouthMotion {
-    data class Breathe(val open: Double, val narrow: Double) : MouthMotion
-    data class Purse(val follow: Double, val rate: Double, val from: Double, val band: Double, val pursedW: Double, val pursedH: Double) : MouthMotion
-    data class Mutter(val follow: Double, val tick: Double, val open: Double, val narrow: Double) : MouthMotion
-    data class Pop(
-        val from: Double,
-        val duration: Double,
-        val s: Double,
-        val flip: Double,
-        val flipDuration: Double,
-        val breath: Double,
-        val breathe: Double,
-    ) : MouthMotion
-    data class Still(val narrow: Double, val period: Double) : MouthMotion
-    data class Ride(val lag: Double, val bob: Double, val open: Double) : MouthMotion
-    data class Wobble(val drift: Double, val shake: Double, val tremble: Double, val trembleFor: Double) : MouthMotion
-    data class Clench(val jitter: Double, val jitterHz: Double, val squeeze: Double, val press: Double) : MouthMotion
+    data object Still : MouthMotion
+
+    /** Pushed by so much of the gaze. */
+    data class Follow(val follow: Double) : MouthMotion
+
+    /** Asking: pops at the alert. */
+    data class Pop(val from: Double, val duration: Double, val s: Double) : MouthMotion
+
+    /** Error: its wave grows and drifts with the shake. */
+    data class Wobble(val shake: Double) : MouthMotion
+
+    /** Blocked: jitters with the fume's tremble. */
+    data class Clench(val jitter: Double, val hz: Double) : MouthMotion
+
+    /** Done: lets out a short breath after the hop ([DONE]). */
     data object Settle : MouthMotion
 }
 
 /** An expression's mouth: its resting shape, stroke weight, opacity and motion. */
-internal data class MouthDef(val shape: MouthShape, val weight: Double, val alpha: Double, val motion: MouthMotion)
+internal class MouthDef(val shape: MouthShape, val weight: Double, val motion: MouthMotion = MouthMotion.Still, val alpha: Double = 1.0)
 
-internal fun mouthDef(expression: Expression): MouthDef =
+private fun mouthOf(expression: Expression): MouthDef =
     when (expression) {
-        Expression.Asleep -> MouthDef(MouthShape(w = 0.8, top = 0.5, bottom = 0.5), 1.0, 1.0, MouthMotion.Breathe(open = 0.45, narrow = 0.1))
-        Expression.Thinking -> MouthDef(
-            MouthShape(w = 1.2, tilt = -0.22), 1.1, 1.0,
-            MouthMotion.Purse(follow = 2.2, rate = 0.3, from = 0.05, band = 0.35, pursedW = 0.6, pursedH = 0.5),
-        )
-        Expression.Busy -> MouthDef(
-            MouthShape(w = 1.8, top = 0.08, bottom = 0.08), 1.1, 1.0,
-            MouthMotion.Mutter(follow = 0.8, tick = 0.2, open = 0.35, narrow = 0.18),
-        )
-        Expression.Asking -> MouthDef(
-            MouthShape(w = 1.1, top = 1.25, bottom = 1.25), 1.1, 1.0,
-            MouthMotion.Pop(from = 0.45, duration = 0.38, s = 2.4, flip = 0.14, flipDuration = 0.42, breath = 1.7, breathe = 0.06),
-        )
-        Expression.Offline -> MouthDef(MouthShape(w = 1.4, top = 0.04, bottom = 0.04), 0.8, 0.6, MouthMotion.Still(narrow = 0.08, period = 9.0))
-        Expression.Loading -> MouthDef(MouthShape(w = 0.7, top = 0.65, bottom = 0.65), 1.0, 1.0, MouthMotion.Ride(lag = 0.075, bob = 0.7, open = 0.35))
-        Expression.Done -> DONE.def.let { MouthDef(it.shape, it.weight, 1.0, MouthMotion.Settle) }
-        Expression.Error -> MouthDef(
-            MouthShape(w = 2.1, curve = 0.7, top = 0.08, bottom = 0.08, wave = 0.2), 1.1, 1.0,
-            MouthMotion.Wobble(drift = 0.55, shake = 0.4, tremble = 0.25, trembleFor = 0.45),
-        )
+        Expression.Awake -> MouthDef(MouthShape(w = 1.15, top = 0.1, bottom = 0.12, curve = -0.2), 1.05)
+        Expression.Asleep -> MouthDef(MouthShape(w = 0.8, top = 0.5, bottom = 0.5), 1.0)
+        Expression.Busy -> MouthDef(MouthShape(w = 1.8, top = 0.08, bottom = 0.08), 1.1, MouthMotion.Follow(0.8))
+        Expression.Waiting -> MouthDef(MouthShape(w = 1.05, curve = -0.06), 1.1, MouthMotion.Follow(0.9))
+        Expression.Unread -> MouthDef(MouthShape(w = 1.05, tilt = -0.18), 1.2)
+        Expression.Asking -> MouthDef(MouthShape(w = 1.1, top = 1.25, bottom = 1.25), 1.1, MouthMotion.Pop(from = 0.45, duration = 0.38, s = 2.4))
+        Expression.Error -> MouthDef(MouthShape(w = 2.3, curve = 0.95, top = 0.12, bottom = 0.12, wave = 0.3), 1.1, MouthMotion.Wobble(0.4))
         Expression.Blocked -> MouthDef(
-            MouthShape(w = 1.75, curve = 0.25, top = 0.06, bottom = 0.06, wave = 0.11, freq = 4.0), 1.2, 1.0,
-            MouthMotion.Clench(jitter = 0.24, jitterHz = 9.0, squeeze = 0.35, press = 0.25),
+            MouthShape(w = 1.75, curve = 0.25, top = 0.06, bottom = 0.06, wave = 0.11, freq = 4.0), 1.2,
+            MouthMotion.Clench(jitter = 0.24, hz = 9.0),
         )
-        // The window's, as awake is: a short calm line, almost still.
-        Expression.Awake -> MouthDef(MouthShape(w = 1.3, top = 0.06, bottom = 0.06), 1.0, 1.0, MouthMotion.Still(narrow = 0.06, period = 7.0))
+        Expression.Loading -> MouthDef(MouthShape(w = 0.7, top = 0.5, bottom = 0.5), 1.0)
+        Expression.Offline -> MouthDef(MouthShape(w = 1.4, top = 0.04, bottom = 0.04), 0.8, alpha = 0.6)
+        Expression.Done -> MouthDef(MouthShape(w = 1.4, top = 0.12, bottom = 0.16, curve = -0.27), 1.1, MouthMotion.Settle)
     }
 
-/** A bump of the time since done began, from `at` over `len`, and the two numbers it moves. */
-internal data class Beat(val at: Double, val len: Double, val a: Double, val b: Double)
+private val mouthDefs by lazy { Expression.entries.map(::mouthOf) }
 
-/** A done candidate, as the window's (`model.rs`, `DoneDef`). */
-internal data class DoneDef(
-    val shape: MouthShape = MouthShape(w = 1.0, top = 0.1, bottom = 0.1, curve = -0.16),
-    val weight: Double = 1.1,
-    val squash: Double = 0.6,
-    val breathe: Double = 0.25,
-    val narrow: Double = 0.05,
-    val puff: Beat? = null,
-    val press: Beat? = null,
-    val squint: Double = 0.75,
-    val squintAt: Double = 0.8,
-    val squintIn: Double = 0.5,
-    val nod: Beat? = null,
-    val sigh: Beat? = null,
-) {
-    /** When the last of its beats ends, after done began. */
-    val length: Double
-        get() = listOfNotNull(puff, press, nod, sigh).fold(squintAt + squintIn) { end, b -> maxOf(end, b.at + b.len) }
-}
-
-/** Done has no smile and no surprised "o": four candidates; [DONE] is the one drawn, the maintainer's pick. */
-internal enum class Done(val def: DoneDef) {
-    Settled(DoneDef(puff = Beat(0.78, 0.5, 0.62, 0.34), nod = Beat(0.85, 0.75, 0.22, 0.35))),
-    Exhale(
-        DoneDef(
-            shape = MouthShape(w = 1.05, top = 0.1, bottom = 0.1, curve = -0.2), breathe = 0.3,
-            puff = Beat(0.72, 0.6, 0.68, 0.42), squint = 0.35, squintAt = 0.9, sigh = Beat(0.72, 0.9, 0.035, 0.4),
-        ),
-    ),
-    Squint(
-        DoneDef(
-            shape = MouthShape(w = 0.95, top = 0.09, bottom = 0.09, curve = -0.12), breathe = 0.22, narrow = 0.04,
-            squint = 1.0, squintAt = 0.75, squintIn = 0.55,
-        ),
-    ),
-    Nod(
-        DoneDef(
-            shape = MouthShape(w = 1.1, top = 0.09, bottom = 0.09, curve = -0.1), breathe = 0.22,
-            press = Beat(0.85, 0.7, 0.78, 0.8), squint = 0.3, squintAt = 0.9, nod = Beat(0.85, 0.8, 0.32, 0.5),
-        ),
-    ),
-}
-
-/** The done candidate drawn. */
-internal val DONE = Done.Settled
+internal fun mouthDef(expression: Expression): MouthDef = mouthDefs[expression.ordinal]
 
 /** The content squint: the lower lid's line in eye units, `y + curve·x²`, rising towards the centre. */
-internal val DONE_SQUINT = doubleArrayOf(-0.55, 0.11)
+internal val SQUINT = doubleArrayOf(-0.55, 0.11)
+
+/** What the whole face does in done, after the hop, as the window's (`DoneDef`): the mouth's breath, the lids' squint and the head's nod. */
+internal class DoneDef(
+    val squash: Double,
+    val puffAt: Double,
+    val puffFor: Double,
+    val puffW: Double,
+    val puffH: Double,
+    val squint: Double,
+    val squintAt: Double,
+    val squintIn: Double,
+    val nodAt: Double,
+    val nodFor: Double,
+    val nodPitch: Double,
+    val nodBob: Double,
+)
+
+internal val DONE = DoneDef(
+    squash = 0.6,
+    puffAt = 0.78, puffFor = 0.5, puffW = 0.62, puffH = 0.34,
+    squint = 0.75, squintAt = 0.8, squintIn = 0.5,
+    nodAt = 0.85, nodFor = 0.75, nodPitch = 0.22, nodBob = 0.35,
+)

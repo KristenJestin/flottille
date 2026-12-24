@@ -20,8 +20,8 @@ cheapest:
   `WRITTEN`) the ones to port. The fixture is
   `crates/flottille-window/src/face/phone.txt`, attached to every release as
   `face-fixture-<version>.txt` (`docs/releases.md`). The window makes it and is held to it
-  (`face/phone.rs`), and an outside client does what that test does. (The phone is held to the
-  fixture of 0.7.3, `FaceFixtureTest`, until it follows.)
+  (`face/phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
+  client does what that test does.
 
 ## The file
 

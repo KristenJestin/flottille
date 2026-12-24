@@ -2175,10 +2175,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   colours moving over `PANEL`; the phone runs nothing, so every bot is another machine's to it.
   The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
-  "Its face"), still in its row and alive in its page's header, its expression following its
-  state as its machine says it (`expression`). The phone draws the faces of 0.7.3, and shows a bot
-  that waits for its sessions as busy and a message not seen as awake, until it follows the
-  window's of 0.7.4 (`docs/bots.md`, "Its face").
+  "Its face"), in its row and in its page's header, its expression the one its machine says
+  (`expression`), and plays what its machine says of it (`bot.reaction`), none older than five
+  seconds. The phone's face and the window's are held to one fixture the window makes
+  (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name and
