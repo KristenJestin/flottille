@@ -2196,8 +2196,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   pressed however long, clickable from the first frame of its fade-in where it stands (it never
   moves under the pointer, and a press on its edge is its click), and kept while a click goes on
   a sequence (the triple click that selects the sentence after the double click that selected a
-  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
-  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). It goes with its
+  passage in the same frame, whatever moves it: a scroll, a message that comes, a step that
+  unfolds above, the window resized. It fades out where the passage leaves the conversation's view
+  and in again where it comes back, the selection kept, and stays inside that view: never over the
+  header nor the composer, under the passage when there is no room above it (#2440). Quote puts
+  the passage in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
   between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
   several are numbered in the order of the field. The selection is cleared and the caret goes
   right after the chip, ready to answer. A quote is in the message as a picture is: its chip is

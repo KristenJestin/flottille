@@ -44,12 +44,12 @@ use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::base::{ElementExt as _, TextSelection, TextSelectionScopeId};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FollowMode, ImageCacheError, ImageSource, InteractiveElement,
-    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SharedUri, Stateful, StatefulInteractiveElement, Styled,
-    StyledImage as _, Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window,
-    canvas, div, list, px, radians,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FollowMode, ImageCacheError, ImageSource,
+    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, SharedUri, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    Transformation, WeakEntity, Window, canvas, div, list, point, px, radians,
 };
 
 use crate::actions::{
@@ -750,10 +750,10 @@ pub struct SessionPage {
     quoted_wanted: Option<QuoteSource>,
     /// The message sought is no quote's: not finding it says nothing.
     quietly_sought: bool,
-    /// Where a selection in the conversation ended, and what it selected in which row (its
+    /// Where in the conversation's text a selection ended, and what it selected in which row (its
     /// event): Quote stands there until it is used or the selection goes. The passage is kept
     /// here, as a press on Quote clears the selection before its click arrives.
-    quote_at: Option<gpui_kit::Point<Pixels>>,
+    quote_at: Option<QuoteAt>,
     quote_passage: Option<(u64, String)>,
     /// A press begun while Quote stood is still down: the press cleared the selection, but Quote
     /// stays until the press is released, so that a click on it held longer than its fade still
@@ -941,7 +941,6 @@ impl SessionPage {
         let says = crate::ask_dock::Says {
             conversation: conversation.clone(),
             starting: None,
-            quote_at: None,
             behind: None,
             unread: None,
             checks: None,
@@ -2321,9 +2320,16 @@ impl SessionPage {
     /// A press of the mouse in the conversation ended at `at`: Quote stands there when it ended
     /// a selection, and goes when it did not.
     fn selection_ended(&mut self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
-        self.quote_passage = self.conversation.read(cx).selected_passage(cx);
-        let quote_at = self.quote_passage.is_some().then_some(at);
+        let conversation = self.conversation.read(cx);
+        self.quote_passage = conversation.selected_passage(cx);
+        let quote_at = match self.quote_passage {
+            Some(_) => conversation.quote_at(at, cx),
+            None => None,
+        };
         if self.quote_at != quote_at {
+            if let Some(quote) = &quote_at {
+                conversation.keep_drawn(quote, cx);
+            }
             self.quote_at = quote_at;
             cx.notify();
         }
@@ -2353,11 +2359,6 @@ impl SessionPage {
         cx: &mut Context<Self>,
     ) {
         self.selection_ended(event.position, cx);
-    }
-
-    /// Whether Quote stands by a selection, and where.
-    pub fn quote_offered(&self) -> Option<gpui_kit::Point<Pixels>> {
-        self.quote_at
     }
 
     /// Quotes what is selected in the conversation into the session's composer (Quote, or
@@ -4479,7 +4480,6 @@ impl SessionPage {
         crate::ask_dock::Says {
             conversation: self.conversation.clone(),
             starting: self.starting.clone(),
-            quote_at: self.quote_at,
             behind: self.behind.clone(),
             unread: self.unread_line(),
             checks: crate::extensions::review::waiting_for(&self.tree, &self.shown)
@@ -4488,15 +4488,14 @@ impl SessionPage {
         }
     }
 
-    /// `conversation` with what the page draws over it: a session that starts, and Quote where a
-    /// selection ends (#1933).
+    /// `conversation` with what the page draws over it, a session that starts, and what follows
+    /// the selections in it: Quote stands by where one ends (#1933).
     pub(crate) fn over_conversation(
         page: WeakEntity<Self>,
         conversation: Div,
         starting: Option<Entity<SessionStarting>>,
-        quote_at: Option<gpui_kit::Point<Pixels>>,
     ) -> Div {
-        let (begun, released, quote) = (page.clone(), page.clone(), page.clone());
+        let (begun, released) = (page.clone(), page.clone());
         conversation
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 begun
@@ -4510,16 +4509,6 @@ impl SessionPage {
             })
             .child(quote_hold(page))
             .children(starting)
-            .child(
-                gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
-                    .leading(Icon::Quote)
-                    .at(quote_at)
-                    .on_click(move |_, window, cx| {
-                        quote
-                            .update(cx, |page, cx| page.quote_offer(window, cx))
-                            .ok();
-                    }),
-            )
     }
 
     /// The dock of the asks that wait.
@@ -4992,6 +4981,7 @@ impl Render for SessionPage {
         if self.quote_at.is_some() && !self.quote_held && !TextSelection::has_selection(window, cx)
         {
             self.quote_at = None;
+            self.conversation.update(cx, |_, cx| cx.notify());
         }
         if !self.memory_started {
             self.memory_started = true;
@@ -6842,6 +6832,130 @@ impl ConversationView {
         })
     }
 
+    /// The list's item that holds the piece `piece` of row `at`; none while it is folded away.
+    fn item_of_piece(&self, at: usize, piece: usize) -> Option<usize> {
+        match &self.segments[*self.segment_of.get(at)?] {
+            Segment::Group(group) => {
+                let shown = group.items.iter().any(|shown| shown.at == at);
+                shown.then(|| self.item(at))
+            }
+            Segment::Row(_) => Some(self.item(at) + piece.min(self.more[at])),
+        }
+    }
+
+    /// The place of the text selected that is the nearest to `at`, a point of the window: where
+    /// Quote stands by it.
+    fn quote_at(&self, at: gpui_kit::Point<Pixels>, cx: &App) -> Option<QuoteAt> {
+        let row =
+            (self.rows.iter()).position(|row| !row.read(cx).selected_text(cx).trim().is_empty())?;
+        let pieces = self.rows[row].read(cx).markdown.iter().enumerate();
+        let (_, piece, item, text) = pieces
+            .filter_map(|(piece, markdown)| {
+                let state = markdown.read(cx).state.read(cx);
+                if state.selected_text().trim().is_empty() {
+                    return None;
+                }
+                let item = self.list.bounds_for_item(self.item_of_piece(row, piece)?)?;
+                let away = (item.top() - at.y).max(at.y - item.bottom()).max(px(0.));
+                Some((away, piece, item, state.bounds()))
+            })
+            .min_by_key(|(away, ..)| *away)?;
+        let y = at.y.clamp(item.top(), item.bottom());
+        let head = text.top() - item.top();
+        Some(QuoteAt {
+            row: self.rows[row].downgrade(),
+            piece,
+            head,
+            at: point(at.x - text.left(), y - item.top() - head),
+            text: text.size,
+            under: y - quote_height() < self.list.viewport_bounds().top(),
+        })
+    }
+
+    /// The row Quote stands in now, and the list's item that holds its text.
+    fn place_of(&self, quote: &QuoteAt) -> Option<(usize, usize)> {
+        let row = (self.rows.iter()).position(|row| row.entity_id() == quote.row.entity_id())?;
+        Some((row, self.item_of_piece(row, quote.piece)?))
+    }
+
+    /// Has the list go on drawing the text Quote stands by once it is scrolled out of sight: a
+    /// text no longer drawn loses its selection. The list does it for the item that holds the
+    /// focus, which a press on a text gives it.
+    fn keep_drawn(&self, quote: &QuoteAt, cx: &App) {
+        let Some((row, item)) = self.place_of(quote) else {
+            return;
+        };
+        let Some(piece) = self.rows[row].read(cx).markdown.get(quote.piece) else {
+            return;
+        };
+        let focus = piece.read(cx).state.read(cx).focus_handle().clone();
+        let top = self.list.logical_scroll_top();
+        self.list.splice_focusable(item..item + 1, [Some(focus)]);
+        // An item replaced at the top of the list is shown from its start.
+        if top.item_ix == item && !self.list.is_following_tail() {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// The point of the window Quote stands over now, inside the list: none while its passage is
+    /// out of the list's sight. Read once the list is laid out.
+    fn quote_stands(&self, quote: &QuoteAt, cx: &App) -> Option<gpui_kit::Point<Pixels>> {
+        let (row, item) = self.place_of(quote)?;
+        let item = self.list.bounds_for_item(item)?;
+        let piece = self.rows[row].read(cx).markdown.get(quote.piece)?;
+        // Only its sides and its size: a row the list scrolls as it was painted keeps the height
+        // it was painted at.
+        let text = piece.read(cx).state.read(cx).bounds();
+        let mut at = quote.at;
+        // The text is wrapped anew in another width, and nothing says where its passage went:
+        // it is about as far along.
+        if (text.size.width - quote.text.width).abs() > px(0.5) {
+            at.x *= text.size.width / quote.text.width.max(px(1.));
+            at.y *= text.size.height / quote.text.height.max(px(1.));
+        }
+        let (x, y) = (text.left() + at.x, item.top() + quote.head + at.y);
+        let view = self.list.viewport_bounds();
+        if y > item.bottom() || y < view.top() || y > view.bottom() {
+            return None;
+        }
+        let height = quote_height();
+        let bottom = match quote.under {
+            true => y + QUOTE_UNDER + height,
+            false => y,
+        };
+        // Never over the header nor the composer.
+        let bottom = bottom.min(view.bottom()).max(view.top() + height);
+        Some(point(x, bottom))
+    }
+
+    /// Quote, by the passage it is offered for. It is placed once the list is laid out, so that it
+    /// moves in the very frame its passage does.
+    fn quote(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (view, page) = (cx.entity(), self.page.clone());
+        canvas(
+            move |_, window, cx| {
+                let offered = page
+                    .upgrade()
+                    .and_then(|page| page.read(cx).quote_at.clone());
+                let at = offered.and_then(|quote| view.read(cx).quote_stands(&quote, cx));
+                let mut quote = gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
+                    .leading(Icon::Quote)
+                    .at(at)
+                    .on_click(move |_, window, cx| {
+                        page.update(cx, |page, cx| page.quote_offer(window, cx))
+                            .ok();
+                    })
+                    .into_any_element();
+                let room = window.viewport_size().map(AvailableSpace::Definite);
+                quote.prepaint_as_root(point(px(0.), px(0.)), room, window, cx);
+                quote
+            },
+            |_, mut quote, window, cx| quote.paint(window, cx),
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// Where the list is drawn, in the window: what is inside it is in sight.
     pub fn viewport(&self) -> Bounds<Pixels> {
         self.list.viewport_bounds()
@@ -7311,6 +7425,9 @@ impl ConversationView {
             // Earlier pages read: the rows shown before stay where they were, below them.
             false => {
                 self.list.reset(items);
+                if let Some(quote) = &page.quote_at {
+                    self.keep_drawn(quote, cx);
+                }
                 match anchor {
                     Some(anchor) => self.restore(&anchor),
                     None if at_end => self.list.scroll_to_end(),
@@ -8465,6 +8582,7 @@ impl Render for ConversationView {
                 .size_full(),
             )
             .children(measure)
+            .child(self.quote(cx))
             .child(self.to_end.clone())
             .child(self.loading.clone())
             .test_support();
@@ -9789,6 +9907,32 @@ fn quote_hold(page: WeakEntity<SessionPage>) -> impl IntoElement {
     )
     .absolute()
     .size_0()
+}
+
+/// Where Quote stands: a place in the text of the conversation, not in the window, so that it goes
+/// wherever the conversation takes that text (#2440).
+#[derive(Clone, PartialEq)]
+struct QuoteAt {
+    row: WeakEntity<Row>,
+    /// Which piece of the row's Markdown.
+    piece: usize,
+    /// How far under the top of its item in the list the piece's text starts.
+    head: Pixels,
+    /// From the corner of the piece's text, and how large that text was.
+    at: gpui_kit::Point<Pixels>,
+    text: gpui_kit::Size<Pixels>,
+    /// It stands under the passage: there was no room over it when it was selected.
+    under: bool,
+}
+
+/// How far under the end of a selection Quote stands when it has no room over it: its line, which
+/// the next click of a sequence is still for.
+const QUOTE_UNDER: Pixels = px(14.);
+
+/// How tall Quote is: the kit's floating button, its frame and the gap under it.
+fn quote_height() -> Pixels {
+    let look = gpui_design_system::look();
+    look.sizes.button + (space::XS + look.border) * 2. + space::XS
 }
 
 /// The button that stands by a selection in the conversation: `quote-selection`, its button
