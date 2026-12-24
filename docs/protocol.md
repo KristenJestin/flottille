@@ -4199,8 +4199,11 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 
-`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
-message, delivered as a session's is; its process starts in its own folder.
+`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?, "quotes"?}` → `{"bot", "after", "delivery"}`: the user's
+message, delivered as a session's is; its process starts in its own folder. Its `quotes` are
+`agent.send`'s, read, kept and drawn the same way (#2428). The window and the phone send the
+passages in the words, each a block quote where its marker stood, to a machine that refuses the
+message for `quotes` alone.
 
 #### `bot.set`
 

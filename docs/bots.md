@@ -1003,7 +1003,9 @@ what waits for it waits there; it comes back by itself with its machine.
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
   of its machine when it is another), then its rail's toggle, a Settings button and its "⋯"; the
-  messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
+  messages; the composer, whose placeholder is `Write to Ada…`. A passage quoted in a message to it
+  is a session's in every way (`docs/design.md` §10, #2428): its chip in the field and in the
+  message sent, a click on it back to the passage. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
   (#2043).
