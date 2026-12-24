@@ -221,10 +221,15 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
                 steps,
             };
             let removed = ask("workspace.remove", serde_json::to_value(asked)?)?;
+            let left = crate::workspaces::left_said(&removed);
             let text = format!(
-                "Removed workspace {} of {}: its copies of the repositories and its folder.{}{}\n",
+                "Removed workspace {} of {}{}{}{}\n",
                 text(&removed, "removed"),
                 text(&removed, "project"),
+                left.as_deref().map_or(
+                    ": its copies of the repositories and its folder.".to_owned(),
+                    |left| format!(".{left}")
+                ),
                 crate::workspaces::branches_said(text(&removed, "branch"), &removed["branches"]),
                 crate::workspaces::teardown_said(&removed["teardown"])
             );

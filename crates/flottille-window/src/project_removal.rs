@@ -38,6 +38,8 @@ pub struct WorkspaceLoss {
     pub losses: Vec<String>,
     /// Its state as read, given back with a discard: opaque.
     pub digest: String,
+    /// Where its files stay: it is forgotten without its disk, which is not mounted.
+    pub left: Option<String>,
 }
 
 impl WorkspaceLoss {
@@ -86,6 +88,7 @@ impl Removal {
                         .map(text)
                         .collect(),
                     digest: text(&w["digest"]),
+                    left: w["left"].as_str().map(str::to_owned),
                 })
                 .collect(),
         }
@@ -261,6 +264,16 @@ pub fn done_said(done: &Value) -> Option<String> {
     if removed > 0 {
         parts.push(format!("removed {}", plural(removed, "workspace")));
     }
+    let left: Vec<&str> = done["workspaces"]["removed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w["left"].as_str())
+        .collect();
+    if !left.is_empty() {
+        let left = left.join(", ");
+        parts.push(format!("files stay in {left} if the disk comes back"));
+    }
     // Those whose losses appeared after the dialog read them are said apart.
     for (changed, why) in [
         (false, "unsaved work"),
@@ -372,7 +385,10 @@ impl Render for ProjectRemoval {
                     true => "kept",
                     false => "removed",
                 };
-                let said = format!("{} · {fate}", workspace.state_said());
+                let said = match &workspace.left {
+                    Some(left) => format!("its disk is not mounted, files stay in {left} · {fate}"),
+                    None => format!("{} · {fate}", workspace.state_said()),
+                };
                 let key = format!("workspace-{}", workspace.name);
                 let (name, built) = (workspace.name.clone(), said.clone());
                 changing(id(format!("{key}-fade")), said, move |_| {

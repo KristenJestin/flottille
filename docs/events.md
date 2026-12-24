@@ -73,6 +73,10 @@ where it is: it holds more than what the launch sent (`docs/remote.md`, "Which p
 its name (the folder's, for one a version before 0.7.4 left), `folder` its path, and `found` the first thing found, by its place in that folder. The user
 is told by a notification.
 
+Emitted too, once, when that folder waits to be deleted: `why`, one line in words, takes the place of
+`found`. Its disk is not mounted (its parent folder is not there, or is on another disk), or it could not be looked at; it is deleted once it can be, with nothing
+to do, and the project may still be listed until then.
+
 ### `project.removed`
 
 The project was removed (`project.remove`), or its file is gone. Never its folder: a removal
@@ -1010,7 +1014,8 @@ the project's base branch ([`forges.md`](forges.md), "A workspace's base").
 ### `workspace.removed`
 
 The workspace's worktrees, folder and record are gone. Its local branches whose work landed are
-deleted after it, which the answer to `workspace.remove` says, not an event.
+deleted after it, which the answer to `workspace.remove` says, not an event. With `left`, its folder, it was
+forgotten without its disk, which is not mounted: its files stay there.
 
 | Field | |
 |---|---|
@@ -1021,8 +1026,9 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 
 The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
 finish: the workspace is still listed, and its removal may be asked again. Emitted too when a removal
-finished after a restart is still deleting its folder after 30 min: `why` then says that it goes on,
-and nothing is to be asked.
+finished after a restart is still deleting its folder after 30 min, or waits for the disk of its folder,
+which is not mounted (`agent` is then `null`: the user is told, the agent that asked by a delivery too): `why`
+then says that it goes on, and nothing has to be asked.
 
 | Field | |
 |---|---|
@@ -1137,7 +1143,8 @@ An agent was written, before its process starts.
 
 The agent removed its own workspace and works in the project folder (`main`) now: the same
 session, written with `workspace.removed` in one transaction, just after it
-([`tools.md`](tools.md), "The workspace").
+([`tools.md`](tools.md), "The workspace"); alone, before it, when that removal waits for a disk that is not
+mounted.
 
 | Field | |
 |---|---|

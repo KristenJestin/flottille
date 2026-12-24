@@ -49,6 +49,9 @@ pub struct Workspace {
     /// `ABC-123` (`docs/tickets.md`).
     #[serde(default)]
     pub ticket: Option<String>,
+    /// Its removal waits for its disk, which is not mounted: the daemon's to say, never kept here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_disk: bool,
 }
 
 /// One step of a workspace's teardown, snapshotted from the project's when it was made.
