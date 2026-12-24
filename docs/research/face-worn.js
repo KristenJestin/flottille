@@ -4,7 +4,7 @@
 // marks and the tempers. `crates/flottille-face` draws them; `face-worn-fixture.js` writes from
 // here the drawings it is held to. Two things differ from the page: what a face wears is stiffer
 // or looser by a generator of its own (`loose`), so that a face plays the acts it always did, and
-// the words of the page are left out.
+// what only the page used (its words, the loading moves it tried) is left out.
 "use strict";
 // =============================================================================================
 // Easing and numbers. Every curve the face moves on is one of these, named in TIMING.
@@ -54,9 +54,6 @@ const TIMING = {
   mouth: { growFrom: 0.4, eyesUp: 1.0, blinkNudge: 0.15, blinkSquash: 0.1 },
   loading: {
     wave:   { period: 1.2, amplitude: 1.1, rightLag: 0.15, shimmer: 1.6, shimmerAlpha: 0.32, shimmerWidth: 9 },
-    spin:   { period: 3.2, swaps: 2, depthScale: 0.14, depthDrop: 0.5 },
-    roll:   { period: 2.4, hold: 0.6, curve: "inOutCubic", eyeAngle: 0.6, radius: 0.9, maxScale: 1.15, fade: 0.25 },
-    gather: { period: 2.8, grow: 0.3, headPeriod: 3.2, yaw: 0.12, pitch: 0.08 },
   },
 };
 
@@ -71,7 +68,7 @@ function ellipse(rx, ry) {
   for (let j = 1; j < TOP; j++) { const s = Math.PI * j / TOP; p.push([rx * Math.cos(s), ry * Math.sin(s)]); }
   return p;
 }
-/** The BoopFace way: one round eye, with straight lids cutting into it. The upper lid holds every point
+/** One round eye, with straight lids cutting into it. The upper lid holds every point
  *  below y = top + topSlope·x, the lower lid every point above y = bottom + bottomSlope·x (null: no lid). */
 function lidded(rx, ry, top, topSlope, bottom, bottomSlope) {
   return ellipse(rx, ry).map(([x, y]) => {
@@ -98,7 +95,7 @@ function build(def) {
   return def.at ? p.map(([x, y]) => [x + def.at[0], y + def.at[1]]) : p;
 }
 
-// Every eye is the same round eye: only lids cut into it (as BoopFace does), and "wide" is the same eye larger.
+// Every eye is the same round eye: only lids cut into it, and "wide" is the same eye larger.
 // x > 0 is outward: topSlope > 0 drops the outer corner (sad), < 0 the inner one (angry).
 const EYE_DEFS = {
   round: { kind: "ellipse", rx: 3.5, ry: 3.6 },
@@ -150,8 +147,8 @@ const MOUTHS = {
               anim: { kind: "still", narrow: 0.08, period: 9 },
               text: "A thin, flat, dim line. It barely moves: its width drifts by 8 % over 9 s, like the head, which is still." },
   loading:  { shape: { w: 0.7, top: 0.65, bottom: 0.65 }, weight: 1.0, alpha: 1,
-              anim: { kind: "ride", lag: 0.075, bob: 0.7, open: 0.35, swing: 0.6, spinDrop: 1.3, latitude: 0.85, gatherOpen: -0.4, gatherWide: -0.3, gatherDrop: 1.4 },
-              text: "A small “o” riding the loading: on the Wave it bobs half a beat after the eyes and opens at the top (Spin: it swings, and ducks as the eyes pass in front of it; Roll: it rolls round with the face; Gather: it shrinks to a dot and ducks as the eyes merge)." },
+              anim: { kind: "ride", lag: 0.075, bob: 0.7, open: 0.35 },
+              text: "A small “o” riding the loading: on the Wave it bobs half a beat after the eyes and opens at the top." },
   error:    { shape: { w: 2.1, curve: 0.7, top: 0.08, bottom: 0.08, wave: 0.2, freq: 2 }, weight: 1.1, alpha: 1,
               anim: { kind: "wobble", drift: 0.55, shake: 0.4, tremble: 0.25, trembleFor: 0.45 },
               text: "A down-turned wavy line, its wave always drifting; it wobbles hard with the shake and again with each small tremble." },
@@ -333,7 +330,7 @@ function changeLength(from, to) {
   return c.default;
 }
 
-/** BoopFace's "angry" beat, our numbers: a tremble while the eyes settle, then a quick puff. `d` in seconds. */
+/** Anger: a tremble while the eyes settle, then a quick puff. `d` in seconds. */
 function fume(d, phase) {
   const F = TIMING.fume, out = {};
   const on = smooth((d - F.trembleFrom) / F.trembleIn) * (1 - smooth((d - F.trembleTo + F.trembleOut) / F.trembleOut));
@@ -459,34 +456,6 @@ function fitGlint(poly, at, r0, rx) {
   return { c, r, fade: k };
 }
 const SVGNS = "http://www.w3.org/2000/svg";
-const LOADING_STYLES = {
-  wave:   { label: "Wave (v4, current)", follows: "waiting-wave", text: "Round eyes bob up and down, the right one a beat behind; a soft shimmer crosses the head." },
-  spin:   { label: "Spin",   follows: "waiting-spin (the default)", text: "The eyes circle round each other like a carousel seen from the front, swapping places twice a cycle; the near one is a little larger and lower." },
-  roll:   { label: "Roll",   follows: "waiting-wrap", text: "The face rolls round the head like a ball: the eyes slide off one side, shrinking, and come back from the other; it rests facing you between turns." },
-  gather: { label: "Gather", follows: "waiting-bloom (round-eyed)", text: "The eyes draw together into one round eye in the middle that swells, then part again, while the head circles gently." },
-};
-const LOADING_ORDER = Object.keys(LOADING_STYLES);
-const inOutCubic = (k) => { const q = clamp(k); return q < 0.5 ? 4 * q * q * q : 1 - (-2 * q + 2) ** 3 / 2; };
-/** Where one eye is in a loading style at time t: dx, dy from its resting place, k its size (round, uniform), fade, depth. */
-function loadingEye(style, side, t, spread) {
-  const S = TIMING.loading[style];
-  switch (style) {
-    case "wave": return { dx: 0, dy: S.amplitude * Math.sin(2 * Math.PI * (t / S.period - (side > 0 ? S.rightLag : 0))), k: 1, fade: 1, depth: 0 };
-    case "spin": {
-      const ph = 2 * Math.PI * S.swaps * t / S.period, depth = -side * Math.sin(ph);
-      return { dx: side * spread * (Math.cos(ph) - 1), dy: S.depthDrop * depth, k: 1 + S.depthScale * depth, fade: 1, depth };
-    }
-    case "roll": {
-      const u = ((t % S.period) + S.period) % S.period, th = -2 * Math.PI * inOutCubic((u - S.hold) / (S.period - S.hold));
-      const r = S.radius * spread / Math.sin(S.eyeAngle), a = th + side * S.eyeAngle, c = Math.cos(a);
-      return { dx: r * Math.sin(a) - side * spread, dy: 0, k: Math.min(S.maxScale, Math.max(0, c) / Math.cos(S.eyeAngle)), fade: clamp(c / S.fade), depth: c };
-    }
-    case "gather": {
-      const g = smooth(0.5 - 0.5 * Math.cos(2 * Math.PI * t / S.period));
-      return { dx: -side * spread * g, dy: 0, k: 1 + S.grow * g, fade: 1, depth: side < 0 ? 0.01 : 0 };
-    }
-  }
-}
 
 /** A closed curve through the midpoints of an outline, each point a control. */
 function smoothPath(pts) {

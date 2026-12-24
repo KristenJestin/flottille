@@ -450,7 +450,7 @@ eye 0.68 24 18.53,16.53 19.97,15.07 22.75,16.24 25.24,17.29 25.98,17.84 24.54,20
 glint 11.515 16.624 0.889 0.88
 glint 22.676 17.544 0.889 0.88
 mouth 12.387 21.698 19.613 24.577
-w head=squircle colour=teal eyes=round top=cap mark=none temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=round top=beanie mark=none temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 fill a6e5e0 1 24 13.74,-0.08 14.61,-1.53 16.3,-1.96 17.81,-1.13 18.26,0.48 17.39,1.93 15.7,2.36 14.19,1.53
 fill 287a77 1 48 18.47,1.22 27.82,5.62 27.64,7.01 27.06,7.01 13.53,7.01 4.44,7.01 4.36,7.01 4.94,4.65
@@ -462,7 +462,7 @@ glint 8.85 15.986 0.356 0.44
 glint 23.29 13.03 0.847 0.88
 glint 21.05 15.986 0.356 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=egg colour=grey eyes=round top=cap mark=none temper=none size=22 expression=busy seed=still still
+w head=egg colour=grey eyes=round top=beanie mark=none temper=none size=22 expression=busy seed=still still
 head 0 0.121 0 1 1
 fill cbcdd1 1 24 13.74,-1.68 14.61,-3.13 16.3,-3.56 17.81,-2.73 18.26,-1.12 17.39,0.33 15.7,0.76 14.19,-0.07
 fill 585b62 1 48 16.94,-0.49 24.64,6.33 24.64,6.33 24.64,6.33 15.06,6.33 7.36,6.33 7.36,6.33 7.42,5.54
@@ -1084,7 +1084,7 @@ eye 0.792 24 17.07,14.76 18.83,11.53 22.21,10.56 25.25,12.43 26.16,16.04 24.4,19
 glint 11.955 13.497 1.718 0.88
 glint 23.187 13.497 1.718 0.88
 mouth 13.803 21.332 18.197 23.468
-w head=squircle colour=teal eyes=round top=none mark=glasses temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=round top=none mark=round-glasses temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 fill d7f3f1 1 6 15.13,13.17 16.88,13.17 17.75,13.87 16.88,14.17 15.13,14.17 14.25,13.87
 fill d7f3f1 1 24 4.59,13.77 6.64,10.22 10.6,9.16 14.15,11.21 15.21,15.17 13.16,18.72 9.2,19.78 5.65,17.73
@@ -1098,7 +1098,7 @@ glint 8.85 15.986 0.356 0.44
 glint 23.29 13.03 0.847 0.88
 glint 21.05 15.986 0.356 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=cloud colour=teal eyes=round top=none mark=glasses temper=none size=36 expression=error seed=still still
+w head=cloud colour=teal eyes=round top=none mark=round-glasses temper=none size=36 expression=error seed=still still
 head 0 0.627 0 1 1
 fill d7f3f1 1 6 15.39,14.04 16.61,14.04 17.21,14.74 16.61,15.04 15.39,15.04 14.79,14.74
 fill d7f3f1 1 24 4.55,14.6 6.71,10.86 10.88,9.75 14.62,11.9 15.74,16.07 13.58,19.81 9.41,20.93 5.67,18.77
@@ -1110,7 +1110,7 @@ eye 0.68 24 18.13,15.33 19.56,13.87 22.34,15.04 24.83,16.09 25.58,16.64 24.14,18
 glint 11.919 15.424 0.889 0.88
 glint 22.273 16.344 0.889 0.88
 mouth 12.387 21.098 19.613 23.977
-w head=squircle colour=teal eyes=round top=none mark=square temper=none size=128 expression=awake seed=still still
+w head=squircle colour=teal eyes=round top=none mark=square-glasses temper=none size=128 expression=awake seed=still still
 head 0 -0.048 2.5 1 1
 fill 1c4546 1 8 5,10.06 9.9,10.06 14.8,10.06 14.55,14.32 14.31,18.59 9.9,18.59 5.49,18.59 5.25,14.32
 fill 9ce2dd 1 8 6.1,11.16 9.9,11.16 13.7,11.16 13.51,14.32 13.32,17.49 9.9,17.49 6.48,17.49 6.29,14.32
@@ -1124,7 +1124,7 @@ glint 8.85 15.986 0.356 0.44
 glint 23.29 13.03 0.847 0.88
 glint 21.05 15.986 0.356 0.44
 mouth 14.05 20.637 17.95 22.094
-w head=dome colour=blue eyes=round top=none mark=square temper=none size=22 expression=busy seed=still still
+w head=dome colour=blue eyes=round top=none mark=square-glasses temper=none size=22 expression=busy seed=still still
 head 0 0.121 0 1 1
 fill 223556 1 8 4.18,11.98 9.62,11.83 15.05,11.68 14.77,16.55 14.49,21.43 9.45,21.43 4.41,21.43 4.3,16.71
 fill a7c6fb 1 8 5.43,13.16 9.62,13.04 13.8,12.93 13.58,16.55 13.37,20.18 9.49,20.18 5.61,20.18 5.52,16.67
