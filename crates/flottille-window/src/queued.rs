@@ -412,8 +412,9 @@ impl Render for QueuedMessages {
             .into_iter()
             .map(|(key, entry, placement)| {
                 let height = self.heights.entry(key.clone()).or_default().clone();
-                // Read: the conversation has its words, only its room is left to fold away.
-                if placement.gone && self.is_read(&entry) {
+                // Read, it is on its way out: the conversation has its words, its room alone folds
+                // away.
+                if self.is_read(&entry) {
                     return Item::new(
                         ElementId::Name(format!("queued-item-{key}").into()),
                         placement,
