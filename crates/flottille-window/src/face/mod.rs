@@ -375,9 +375,12 @@ impl Render for FaceView {
 /// last face that draws it. The global itself is never written once set: it is asked while a view
 /// is drawn.
 #[derive(Default)]
-struct Lives(RefCell<HashMap<(WindowId, SharedString), Weak<RefCell<Lived>>>>);
+struct Lives(RefCell<HashMap<Whose, Weak<RefCell<Lived>>>>);
 
 impl Global for Lives {}
+
+/// The window a life is in, and whose it is.
+type Whose = (WindowId, SharedString);
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Lives::default());
