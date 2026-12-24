@@ -1922,7 +1922,7 @@ fn quote_comes_back_after_its_passage_was_out_of_sight_for_more_than_ten_seconds
             Some(selected.clone()),
             "still selected after {second} s"
         );
-        let held = cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx));
+        let held = cx.update(gpui_kit::base::TextSelection::has_selection);
         assert!(held, "the window still has it after {second} s");
         assert!(!has(QUOTE_ID, cx), "out of sight");
     }
