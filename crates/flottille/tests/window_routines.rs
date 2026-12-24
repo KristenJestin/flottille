@@ -977,6 +977,8 @@ fn the_form_makes_a_routine_of_what_a_program_says(cx: &mut TestAppContext) {
     )
     .unwrap();
     let (shell, cx) = open_form(&user, cx);
+    // Tall enough for the whole form: what is scrolled away is not clicked.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     let form = shell.read_with(cx, |s, cx| {
         s.main()
             .read(cx)
@@ -1080,6 +1082,43 @@ fn a_routine_of_other_minutes_keeps_them_when_it_is_edited(cx: &mut TestAppConte
         .clone();
     assert_eq!(kept["event"]["at_most_once"], "25m", "{kept}");
     assert_eq!(kept["event"]["source"], "trainer", "{kept}");
+}
+
+#[gpui_kit::test]
+fn the_form_turns_a_signal_into_another_event_and_clears_its_minutes(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Log",
+        LIST_REVIEWS,
+        json!({"schedule": null, "event": {"kind": "signal", "source": "trainer",
+            "at_most_once": "10m"}}),
+    );
+    let (shell, cx) = open_routine(&user, "Log", cx);
+    // Tall enough for the whole form: what is scrolled away is not clicked.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    click(cx, "routine-more");
+    click(cx, "routine-edit");
+    until(&shell, cx, "the form opens", |cx| {
+        present(cx, "routine-form")
+    });
+    settle(cx);
+    click(cx, "routine-event-kind");
+    click(cx, "routine-event-kind-mentioned");
+    settle(cx);
+    click(cx, "routine-event-at-most-once");
+    click(cx, "routine-event-at-most-once-");
+    settle(cx);
+    click(cx, "routine-save");
+    until(&shell, cx, "the form closes", |cx| {
+        !present(cx, "routine-form")
+    });
+    let kept = user
+        .call("routine.show", json!({"routine": "Log"}))
+        .unwrap()["routine"]
+        .clone();
+    assert_eq!(kept["event"]["kind"], "mentioned", "{kept}");
+    assert!(kept["event"]["at_most_once"].is_null(), "{kept}");
 }
 
 #[gpui_kit::test]

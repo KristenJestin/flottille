@@ -103,6 +103,8 @@ pub struct RoutineForm {
     at_most_once: String,
     /// The minutes of the routine edited, when `AT_MOST_ONCE` has not them.
     own_minutes: Option<String>,
+    /// The routine edited runs on a signal, which a daemon lets go only for an edit that says so.
+    was_signal: bool,
     /// The programs Flottille heard, each with its signals (`signal.list`).
     heard: Vec<(String, Vec<String>)>,
     new_session: bool,
@@ -130,6 +132,7 @@ impl RoutineForm {
             outcome: 0,
             at_most_once: String::new(),
             own_minutes: None,
+            was_signal: false,
             heard: Vec::new(),
             new_session: false,
             mode: 0,
@@ -243,6 +246,7 @@ impl RoutineForm {
         self.outcome = 0;
         self.at_most_once = String::new();
         self.own_minutes = None;
+        self.was_signal = false;
         self.new_session = false;
         self.mode = 0;
         self.rings = 0;
@@ -303,6 +307,7 @@ impl RoutineForm {
                 .position(|(k, _)| *k == event.outcome)
                 .unwrap_or(0);
             self.at_most_once = event.at_most_once.clone().unwrap_or_default();
+            self.was_signal = event.kind == "signal";
             self.own_minutes = Some(self.at_most_once.clone())
                 .filter(|once| !AT_MOST_ONCE.contains(&once.as_str()));
             self.new_session = event.new_session;
@@ -484,7 +489,17 @@ impl RoutineForm {
                     format!("{} {:02}:{:02}", DAYS[self.days].0, hour.0, hour.1).into(),
                 );
             }
-            Trigger::Event => put("event", self.event(cx).to_json()),
+            Trigger::Event => {
+                let mut event = self.event(cx).to_json();
+                // None is said: left out, a daemon keeps the minutes the routine had.
+                if event["at_most_once"].is_null() {
+                    event["at_most_once"] = Value::Null;
+                }
+                if self.was_signal && event["kind"] != "signal" {
+                    put("replaces", "signal".into());
+                }
+                put("event", event);
+            }
         }
         // An empty text sets what may be left to the defaults back to them, on an edit.
         let (provider, model) = match &self.model {
