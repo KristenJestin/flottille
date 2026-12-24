@@ -5352,18 +5352,17 @@ impl Shell {
                 edit,
                 taken,
             } => {
-                let queued = self
+                let page = self
                     .session_page
                     .clone()
                     .filter(|page| page.read(cx).id() == session);
-                let queued = queued.map(|page| page.read(cx).queued().clone());
                 // Gone from the queue whether it was taken back, or the root read it first.
                 let left = match &taken {
                     Ok(_) => true,
                     Err(why) => why == crate::queued::ALREADY_READ,
                 };
-                if let Some(queued) = queued {
-                    queued.update(cx, |list, cx| list.answered(&delivery, left, cx));
+                if let Some(page) = page {
+                    page.update(cx, |page, cx| page.waiting_answered(&delivery, left, cx));
                 }
                 match taken {
                     Ok((text, pictures, quotes)) if edit => {
@@ -5386,13 +5385,13 @@ impl Shell {
                 delivery,
                 refused,
             } => {
-                let queued = self
+                let page = self
                     .session_page
                     .clone()
                     .filter(|page| page.read(cx).id() == session);
-                if let Some(queued) = queued.map(|page| page.read(cx).queued().clone()) {
+                if let Some(page) = page {
                     let left = refused.as_deref() == Some(crate::queued::ALREADY_READ);
-                    queued.update(cx, |list, cx| list.answered(&delivery, left, cx));
+                    page.update(cx, |page, cx| page.waiting_answered(&delivery, left, cx));
                 }
                 if let Some(why) = refused {
                     gpui_design_system::toast(

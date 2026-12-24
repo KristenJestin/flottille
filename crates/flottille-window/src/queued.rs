@@ -251,18 +251,20 @@ impl QueuedMessages {
         }
     }
 
-    /// The answers given from the cards of `dock` that wait.
+    /// The answers given from the cards of `dock` that wait: whether they changed.
     pub fn set_answers(
         &mut self,
         answers: Vec<GivenAnswers>,
         dock: WeakEntity<AskDock>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.dock = dock;
-        if self.answers != answers {
+        let changed = self.answers != answers;
+        if changed {
             self.answers = answers;
             cx.notify();
         }
+        changed
     }
 
     /// The messages being sent that are to wait here.

@@ -1144,7 +1144,16 @@ impl SessionPage {
     /// Tells the composer whether something waits over it: what is sent next goes after it.
     fn say_what_waits(&self, cx: &mut Context<Self>) {
         let waits = self.queued.read(cx).holds_any();
-        self.reply.update(cx, |reply, _| reply.waits = waits);
+        if self.reply.read(cx).waits != waits {
+            self.reply.update(cx, |reply, _| reply.waits = waits);
+        }
+    }
+
+    /// The daemon answered for the waiting message `delivery` (`QueuedMessages::answered`).
+    pub fn waiting_answered(&mut self, delivery: &str, left: bool, cx: &mut Context<Self>) {
+        self.queued
+            .update(cx, |queued, cx| queued.answered(delivery, left, cx));
+        self.say_what_waits(cx);
     }
 
     /// What the root's events say of its prompt cache: expired, the composer offers to compact
@@ -5005,9 +5014,14 @@ impl Render for SessionPage {
         let asks = self.asks(cx);
         if let Some(given) = self.given_answers(&asks, cx) {
             let dock = self.ask_dock.downgrade();
-            self.queued
+            let changed = self
+                .queued
                 .update(cx, |queued, cx| queued.set_answers(given, dock, cx));
-            self.say_what_waits(cx);
+            // Never at each render: the composer written as the page is drawn is drawn again, and
+            // the page with it (#2439).
+            if changed {
+                self.say_what_waits(cx);
+            }
         }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
