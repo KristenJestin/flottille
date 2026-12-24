@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
+    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, TestSupportExt, Window,
     canvas, div, point, px, relative,
 };
 
 use crate::a11y::Told as _;
+use crate::clock;
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
 use gpui_design_system::theme::{Palette, palette, radius};
 use gpui_design_system::{Icon, Type};
@@ -177,40 +178,32 @@ pub const PULSE_PERIOD: Duration = Duration::from_millis(1800);
 /// the wait is new, then a page with a request left open draws no frame (#1036). A cycle ends
 /// with its halo gone, so the dot stops without a jump.
 pub const PULSE_SPAN: Duration = Duration::from_millis(5400);
-/// The spinner turns at a low frame rate: the cost of an animation is the frames it asks for.
-const SPIN_FRAME: Duration = Duration::from_millis(40);
-const PULSE_FRAME: Duration = Duration::from_millis(66);
 
-/// What a state view shares: the state it shows, the swap in when it changes, the ticker while
-/// its mark moves.
+/// What a state view shares: the state it shows, the swap in when it changes, since when its mark
+/// moves.
 struct Shown {
     status: Entity<Status>,
     state: AgentState,
     swap: Motion,
     since: Instant,
-    ticker: Option<Task<()>>,
     _observe: Subscription,
 }
 
 impl Shown {
-    fn new<V: 'static>(status: Entity<Status>, ticks: bool, cx: &mut Context<V>) -> Self {
+    fn new<V: 'static>(status: Entity<Status>, cx: &mut Context<V>) -> Self {
         let state = status.read(cx).state();
         let _observe = cx.observe(&status, |_, _, cx| cx.notify());
-        let mut shown = Self {
+        Self {
             status,
             state,
             swap: Motion::settled(1.0),
             since: cx.background_executor().now(),
-            ticker: None,
             _observe,
-        };
-        if ticks {
-            shown.tick(cx);
         }
-        shown
     }
 
-    /// Catches up with the model, and asks for a frame only while the swap runs.
+    /// Catches up with the model, and asks for a frame only while the swap runs, and for a tick
+    /// of the window's clock while the mark moves, when it `ticks`.
     fn sync<V: 'static>(&mut self, ticks: bool, window: &mut Window, cx: &mut Context<V>) -> f32 {
         let now = cx.background_executor().now();
         let state = self.status.read(cx).state();
@@ -225,46 +218,30 @@ impl Shown {
                 now,
                 cx.reduce_motion(),
             );
-            if ticks {
-                self.tick(cx);
-            }
         }
         if self.swap.is_running(now) {
             window.request_animation_frame();
         } else {
             self.swap.settle(now);
         }
+        if ticks {
+            self.tick(now, window, cx);
+        }
         self.swap.value(now)
     }
 
-    /// Starts the ticker if the mark moves (and motion is allowed), stops it otherwise.
-    fn tick<V: 'static>(&mut self, cx: &mut Context<V>) {
-        let frame = match self.state {
-            AgentState::Running => SPIN_FRAME,
-            AgentState::NeedsYou => PULSE_FRAME,
-            _ => {
-                self.ticker = None;
-                return;
-            }
+    /// Asks to be drawn again on the window's clock while the mark moves (and motion is allowed):
+    /// the spinner at each tick, the pulse at every other one until it rests.
+    fn tick<V: 'static>(&self, now: Instant, window: &mut Window, cx: &mut Context<V>) {
+        let pulses = now.saturating_duration_since(self.since) < PULSE_SPAN;
+        let pace = match self.state {
+            AgentState::Running => clock::EACH,
+            AgentState::NeedsYou if pulses => clock::EVERY_OTHER,
+            _ => return,
         };
-        if cx.reduce_motion() {
-            self.ticker = None;
-            return;
+        if !cx.reduce_motion() {
+            clock::draw_at(cx.weak_entity(), cx.entity_id(), now, pace, window, cx);
         }
-        let ends = (self.state == AgentState::NeedsYou).then(|| self.since + PULSE_SPAN);
-        self.ticker = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(frame).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-                // The tick that finds the pulse over drew its last frame: a ticker never runs
-                // for a mark that no longer moves.
-                if ends.is_some_and(|ends| cx.background_executor().now() >= ends) {
-                    break;
-                }
-            }
-        }));
     }
 
     /// How far into its pulse the dot of a wait for the user is, 0 to 1: 1 once it rested.
@@ -303,7 +280,7 @@ pub struct StateIcon {
 impl StateIcon {
     pub fn new(status: Entity<Status>, cx: &mut Context<Self>) -> Self {
         Self {
-            shown: Shown::new(status, true, cx),
+            shown: Shown::new(status, cx),
         }
     }
 
@@ -533,7 +510,7 @@ pub struct Pill {
 impl Pill {
     pub fn new(status: Entity<Status>, cx: &mut Context<Self>) -> Self {
         Self {
-            shown: Shown::new(status, false, cx),
+            shown: Shown::new(status, cx),
             quiet_running: false,
             quiet_needs_you: false,
         }

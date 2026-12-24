@@ -233,6 +233,81 @@ fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_onc
     );
 }
 
+/// A bot of the server's, which is off since pc listed it, and two messages two commands of pc's
+/// wrote to it: its id.
+fn written_twice(pc: &Machine, server: &Machine) -> String {
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(pc, &id).is_some());
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    // Each command numbers its requests from 1.
+    for message in ["hello first", "hello second"] {
+        let sent = pc.on("server", &["bot", "send", &id, message]);
+        let said = String::from_utf8_lossy(&sent.stdout);
+        assert!(
+            sent.status.success() && said.starts_with("Kept here until its machine is back: "),
+            "{said}{}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+    }
+    id
+}
+
+/// Both messages of [`written_twice`] reach the bot once its machine is back, in order, each once.
+fn both_told(server: &Machine, id: &str) {
+    server.user.status();
+    let told = || {
+        let shown = server.user.call("agent.show", json!({"agent": id}));
+        shown.map(|shown| said_to(&shown)).unwrap_or_default()
+    };
+    eventually("the last message reaches the bot", || {
+        told().contains("hello second")
+    });
+    let told = told();
+    assert_eq!(told.matches("hello first").count(), 1, "{told}");
+    assert_eq!(told.matches("hello second").count(), 1, "{told}");
+    assert!(
+        told.find("hello first") < told.find("hello second"),
+        "{told}"
+    );
+}
+
+#[test]
+fn two_messages_of_two_commands_to_a_bot_of_a_machine_that_is_off_are_both_told() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    let id = written_twice(&pc, &server);
+    both_told(&server, &id);
+}
+
+#[test]
+fn a_message_an_earlier_version_kept_for_a_machine_that_is_off_is_still_sent() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    let id = written_twice(&pc, &server);
+    // The first as an earlier version named it: by its request's number.
+    assert!(pc.user.run(&["daemon", "stop"]).status.success());
+    let store = rusqlite::Connection::open(pc.user.path("state/flottille/flottille.db")).unwrap();
+    let renamed = store
+        .execute(
+            "UPDATE outbox SET id = 'write-' || substr(machine, 1, 16) || '-1' \
+             WHERE seq = (SELECT min(seq) FROM outbox WHERE id LIKE 'write-%')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(renamed, 1);
+    drop(store);
+    pc.user.status();
+    both_told(&server, &id);
+}
+
 /// What the user wrote to an agent, as the conversation `shown` gives it.
 fn said_to(shown: &Value) -> String {
     shown["events"]
@@ -889,4 +964,48 @@ fn the_messages_of_a_bot_of_another_machine() {
         page["messages"][1]["text"], "Hello from the **server**.",
         "{page}"
     );
+}
+
+/// #2436: what the user writes from another machine is taken at once too, while the bot files its
+/// memory: that turn is cut.
+#[test]
+fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_once() {
+    // Its daemon stopped as the test ends, the turn that hangs is cut at once.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_STOP_COMPACTION_MS", "500");
+    server.fake_script(json!({"turns": [
+        {"when": "Before Flottille compacts your conversation", "do": [{"hang": true}]},
+        {"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
+        {"when": "again", "do": [{"say": "Here again."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);
+    add_app(&server.user);
+    let made = json_of(pc.on(
+        "server",
+        &["bot", "create", "Ada", "--colour", "#4f8cf7", "--json"],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    pc.on("server", &["bot", "send", &id, "FULL"]);
+    let prompted = |words: &str| {
+        server
+            .user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|prompt| prompt.to_string().contains(words))
+    };
+    eventually("its memory-first turn", || {
+        prompted("Before Flottille compacts your conversation")
+    });
+
+    pc.on("server", &["bot", "send", &id, "again"]);
+    eventually("its answer", || {
+        said(
+            &server
+                .user
+                .call("agent.show", json!({"agent": id}))
+                .unwrap(),
+        )
+        .contains("Here again.")
+    });
+    assert_eq!(server.user.received_requests("session/new").len(), 1);
 }

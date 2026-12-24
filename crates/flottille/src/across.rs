@@ -1331,9 +1331,18 @@ pub(crate) fn keep_write(
     name: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
+    // Named by its nonce, which no other request has: each command numbers its own from 1, and one
+    // kept under another's number would take its place.
+    let nonce: String = request
+        .signed
+        .nonce
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let outgoing = Outgoing {
         seq: 0,
-        id: format!("write-{}-{}", &machine[..machine.len().min(16)], request.id),
+        id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
