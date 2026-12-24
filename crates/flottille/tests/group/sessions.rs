@@ -89,6 +89,8 @@ mod session_subject;
 mod session_title;
 #[path = "../session_titles.rs"]
 mod session_titles;
+#[path = "../signals.rs"]
+mod signals;
 #[path = "../task_copy.rs"]
 mod task_copy;
 #[path = "../task_history.rs"]

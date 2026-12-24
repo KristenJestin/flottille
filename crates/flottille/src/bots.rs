@@ -942,7 +942,16 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     }
     // A call of a project names it when its scope has more than one: no hidden default.
     // The workspace of a session it launched on another machine is that session's.
+    // A routine of its own conversation is in no project.
+    let of_no_project = tool == crate::routine_tool::TOOL
+        && crate::routine_tool::of_no_project(daemon, caller, args);
+    if of_no_project && args["target"] == "bot" && project_named(tool, args).is_some() {
+        return Some(
+            "refused: a routine that wakes you is in no project: leave project out".to_owned(),
+        );
+    }
     if needs_a_project(tool, args)
+        && !of_no_project
         && project_named(tool, args).is_none()
         && !crate::across::removes_a_launch_s(daemon, caller, tool, args)
     {

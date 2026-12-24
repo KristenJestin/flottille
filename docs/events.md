@@ -782,13 +782,14 @@ A routine was added, edited, paused, resumed, delayed or removed, or a run of it
 | `routine` | The routine as `routine.show` gives it; `{"id", "name"}` alone when it was removed. |
 | `run` | The run that started, with its session; absent for any other change. |
 | `removed` | `true` when it was removed; absent otherwise. |
-| `project` | The routine's project. |
+| `project` | The routine's project; null for one that wakes its bot. |
 
 ### `routine.ran`
 
 A run of a routine has its outcome: it ended with its result (`something`, `nothing`, or
 `goes_on`, its session going on), it was skipped (its last run still ran, it was missed too
-long ago, or its event was delivered to the last run's session still open), or it failed (its session ended without its result, or could not start). The
+long ago, or its event was delivered to the last run's session still open), it woke its bot in the
+bot's own conversation (`woke`), or it failed (its session ended without its result, or could not start). The
 notification centre makes a row of a run with something to say whose routine rings (`rings`
 `something`, or `new` when the run's `items` hold one marked `new`), and of a run that could not
 start; nothing else rings.
@@ -797,7 +798,7 @@ start; nothing else rings.
 |---|---|
 | `routine` | The routine, as `routine.show` gives it. |
 | `run` | The run, its `outcome`, `summary`, `why`, `session` and `trigger` (what started a run of an event). |
-| `project` | The routine's project. |
+| `project` | The routine's project; null for one that wakes its bot. |
 
 ### `routine.opened`
 
@@ -807,7 +808,7 @@ The user opened a run's result (`routine.open`): its routine has one result less
 |---|---|
 | `routine` | `{"id", "name", "running", "unread"}`: what it holds once this result is opened (`routine.list`). |
 | `run` | The run, with `opened` true. |
-| `project` | The routine's project. |
+| `project` | The routine's project; null for one that wakes its bot. |
 
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 

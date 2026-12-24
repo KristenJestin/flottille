@@ -411,6 +411,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `routine.resume` | drive |
 | `routine.remove` | drive |
 | `routine.open` | drive |
+| `signal.say` | drive |
+| `signal.list` | read |
 | `usage.stats` | read |
 | `done.show` | read |
 | `memory.list` | read |
@@ -4233,7 +4235,8 @@ session of the routine's project, at its time or when its event comes. A routine
  "schedule": "weekdays 08:30", "event": null, "zone": "Europe/Paris", "mode": "read_only",
  "rings": "something", "paused": false, "missed_hours": 12,
  "next_at": 1795000200000, "delayed": null, "created_at": 1794900000000,
- "updated_at": 1794900000000, "made_by": null, "edited_by": null, "bot": null}
+ "updated_at": 1794900000000, "made_by": null, "edited_by": null, "bot": null,
+ "target": "session"}
 ```
 
 - `schedule`: days and an hour, never a cron line: `every day 07:00` (`daily 07:00`),
@@ -4253,11 +4256,14 @@ session of the routine's project, at its time or when its event comes. A routine
   of the project's; `started_by` one of `schedule`, `push`, `manual`, `pull_request`, `any`: `any`
   is a schedule, a push or a run by hand, never a pull request's, and a fork's run never counts;
   `outcome` `failed` or `any`), `review_requested` (`repository`, null for any), `mentioned` (`tracker_project`, null for
-  any), `assigned` (`tracker_project`, `type`, each null for any). A repository is named by its
+  any), `assigned` (`tracker_project`, `type`, each null for any), `signal` (`source`, the program
+  that says it, and `name`, the signals of it as a list, null for every one; one is given as a text
+  too, and both are kept without their capitals: "The signal methods"). A repository is named by its
   path in the project or `owner/name`; a tracker's project by its Jira key (`ABC`), or the
   `owner/name` of a tracker of GitHub issues. Every kind also has `not_before` (`HH:MM` in the
   routine's zone, or null: an event earlier in the day is held until then), `at_most_once` (`day`,
-  `hour` or null: an event once a run started in that period is let go) and `new_session` (false:
+  `hour`, a number of minutes as `10m`, 1 to 1440, or null: an event once a run started in that
+  period is let go, a signal held until it is over) and `new_session` (false:
   an event while the last run's session is open is delivered to it). A field left out is its
   default (null, `any`, false); a field that is not the kind's is `invalid-params`
   (`docs/design.md`, "Routines").
@@ -4287,16 +4293,21 @@ session of the routine's project, at its time or when its event comes. A routine
   it is now: the bot that made it with the tool `routine`, which each run's end wakes. Null for
   one the user or a session made, and once the bot is removed: the routine stays, the user's.
   Set when it is made, never changed by an edit.
+- `target`: `session` (each run is a new session of `project`), or `bot`: each run wakes `bot` in
+  its own conversation. `project` is then null, `mode` the bot's mode now (`ask`, `auto` or
+  `full`), `rings` and `agent` mean nothing, and the routine goes with its bot. A client of before
+  reads the field as absent. Set when it is made, never changed by an edit.
 - `name`: unique across projects; one shaped as a routine's id (twelve hexadecimal digits) is
   refused, since `routine` takes an id or a name.
 
 A run in a result: `{"id", "routine", "due_at", "started_at", "ended_at", "session", "mode",
 "outcome", "summary", "why", "trigger", "opened", "items", "left", "body"}`. `session` is its root session (null for a skipped run), kept once it
 ended; `mode` the routine's when it started; `outcome` is `running`, `something`, `nothing`,
-`goes_on` (it said something and its session goes on as any session), `skipped` or `failed`;
+`goes_on` (it said something and its session goes on as any session), `skipped`, `failed` or
+`woke` (it woke its bot: `session` null, `summary` `Woke Ada`);
 `summary` the one line its result said; `why` why it was skipped or failed (`delivered to its
 session still open, <session>` for an event given to the last run's session instead); `trigger`
-what started a run of an event, as the forge or the tracker said it (masked), null otherwise; `opened` whether the
+what started a run of an event, as the forge, the tracker or a program said it (masked), null otherwise; `opened` whether the
 user opened its result (`routine.open`). `items` is the list its result gave, in the agent's
 order (`routine_result`, `docs/tools.md`): each `{"id", "title", "link", "text", "tags", "group",
 "new"}`, `link`, `text` and `group` null when not given, `tags` an array, and `new` true when the
@@ -4307,7 +4318,8 @@ for a run with no list. The texts are masked and have no control character.
 
 #### `routine.list`
 
-`{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
+`{"project"?, "bot"?}` (`bot`, those that wake this one in its own conversation):
+`{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
 the first, `running` whether a run of it is under way (one running, or one whose work goes on in
 a session still open), whatever came after it (a run due meanwhile is skipped and is then the
 last), and `unread` its results with something to say not opened: what a project's Routines tab
@@ -4322,9 +4334,11 @@ without its own runs in, null when the machine's has none.
 
 #### `routine.add`
 
-`{"name", "project", "prompt", "schedule" | "event", "zone"?, "mode"?, "rings"?, "provider"?,
+`{"name", "project" | "bot", "prompt", "schedule" | "event", "zone"?, "mode"?, "rings"?, "provider"?,
 "model"?, "effort"?, "missed_hours"?}`, a `schedule` or an `event`; `mode` is `read_only` and
-`rings` `something` when left out.
+`rings` `something` when left out. With `bot`, a bot of this machine by its id or its name, in
+place of `project`, each run wakes it (`target` `bot`): `mode`, `rings`, `provider`, `model` and
+`effort` are then `invalid-params`, here and in `routine.edit`, which takes no `project` for it either.
 Answers `{"routine"}`. `invalid-params` for both a schedule and an event, or neither, a schedule,
 event, zone, mode or ring it cannot read, an empty name or prompt; `not-found` for a project Flottille does not know; `refused` for a name another
 routine has, or an agent that cannot be chosen.
@@ -4339,7 +4353,8 @@ are `invalid-params`. Answers `{"routine"}`.
 
 #### `routine.run`
 
-`{"routine"}`: starts a run now, whatever its schedule: `{"run"}`, its session given. `refused`
+`{"routine"}`: starts a run now, whatever its schedule: `{"run"}`, its session given (none for one
+that wakes its bot). `refused`
 while its last run is under way: a routine never runs twice at once.
 
 #### `routine.pause`, `routine.resume`
@@ -4363,6 +4378,39 @@ opened counts as opened. Emits `routine.opened`.
 
 Every change emits `routine.changed`, each run's outcome `routine.ran`, each result opened
 `routine.opened` (`docs/events.md`).
+
+### The signal methods
+
+What a program of the user's says (`docs/design.md`, "Routines", #2365; `flottille signal`).
+
+#### `signal.say`
+
+`{"source", "name", "data"?}`: the program, what happened, and any JSON it says of it. `source` and
+`name` are plain words (letters, digits, spaces, `-`, `_`, `.`; 64 characters at most, kept without
+their capitals), `data` 8,000 characters of JSON at most; `invalid-params` otherwise. A program
+that stays connected says as many as it likes on one connection. Answers at once:
+
+```json
+{"signal": {"source": "trainer", "name": "exercise-ended"}, "counted": false,
+ "followed": [{"routine": "Coach", "bot": "Ada", "machine": null, "state": "woken",
+               "until": null}]}
+```
+
+`followed` names each routine that follows it, on every machine of the user's (`machine`, null for
+this one), and the bot it wakes, null for one that starts a session; empty when nobody does, which
+is no failure. `state` is `woken` (it comes now, with those said in the same 2 seconds), `held` (a
+limit of the routine or its `not_before` holds it until `until`), `waits` (its machine is off: it
+is kept for it) or `lost` (too much waits for that machine already). `counted` is true for one past
+60 of its source, or 300 of all, in a minute: it reaches nobody, and the next that does says how
+many did not.
+
+#### `signal.list`
+
+`{}`: `{"sources": [{"source", "about", "read_more", "machine", "at", "signals": [{"name", "about",
+"fields", "data", "count", "at"}]}]}`: the programs heard, the last first, 50 at most and 20 signals
+of each, then those of this machine that describe themselves and said nothing yet (`at` null,
+`count` 0). `about`, `read_more` and `fields` are what the program says of itself, null when it
+does not; `machine` the other machine it was last said on; `data` the last, masked.
 
 ### `usage.stats`
 

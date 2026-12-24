@@ -64,12 +64,14 @@ use bots::NOT_A_BOT;
 mod memory;
 mod memory_corrections;
 mod routines;
+mod signals;
 pub use bots::WatchElsewhere;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
-pub use routines::{Listed, NewRun};
+pub use routines::{Listed, NewRun, earlier, earlier_of};
+pub use signals::HeardSource;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2061,6 +2063,30 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- What finishes the removal of the project a left folder was of (#2326), as JSON, kept before
     -- it is renamed. NULL for a folder left by a version before it.
     ALTER TABLE left_folders ADD COLUMN made TEXT;
+"#,
+    ),
+    (
+        "signals",
+        r#"
+    -- The programs heard (#2365, `docs/design.md`, "Routines"): each source that said a signal,
+    -- what it says of itself (JSON, null for one that does not), the machine of the user's it was
+    -- last said on when another; and each of its signals, with its last data and how many came.
+    CREATE TABLE signal_sources (
+        source  TEXT PRIMARY KEY,
+        about   TEXT,
+        machine TEXT,
+        at      INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE signals (
+        source TEXT NOT NULL REFERENCES signal_sources (source) ON DELETE CASCADE,
+        name   TEXT NOT NULL,
+        data   TEXT NOT NULL,
+        count  INTEGER NOT NULL,
+        at     INTEGER NOT NULL,
+        PRIMARY KEY (source, name)
+    ) STRICT;
+    -- A routine that wakes its bot in the bot's own conversation rather than start a session.
+    ALTER TABLE routines ADD COLUMN wakes_bot INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
 ];
@@ -6013,7 +6039,9 @@ impl Store {
         // What the machine says beside its sessions stays until it says it again: its bots too,
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words", "bots", "cards"] {
+        for part in [
+            "projects", "pilots", "routines", "words", "bots", "cards", "follows",
+        ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);

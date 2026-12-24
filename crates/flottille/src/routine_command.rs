@@ -16,9 +16,14 @@ pub enum RoutineAction {
     /// Add a routine: each run is a new session of the project, started at its time
     Add {
         name: String,
-        #[arg(long)]
-        project: String,
-        /// What its session is asked, in your own words
+        /// The project each run is a new session of
+        #[arg(long, required_unless_present = "bot")]
+        project: Option<String>,
+        /// Wake this bot in its own conversation rather than start sessions: it needs no project,
+        /// and has the bot's mode and model
+        #[arg(long, conflicts_with_all = ["project", "mode", "rings", "provider", "model", "effort"])]
+        bot: Option<String>,
+        /// What its session, or the bot, is asked, in your own words
         #[arg(long)]
         prompt: String,
         #[command(flatten)]
@@ -31,6 +36,9 @@ pub enum RoutineAction {
         /// Only this project's
         #[arg(long)]
         project: Option<String>,
+        /// Only those that wake this bot in its own conversation
+        #[arg(long, conflicts_with = "project")]
+        bot: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -113,7 +121,7 @@ pub struct Fields {
 #[derive(Args)]
 pub struct EventFields {
     /// Run on an event instead of a schedule
-    #[arg(long, value_parser = ["workflow-run", "review-requested", "mentioned", "assigned"])]
+    #[arg(long, value_parser = ["workflow-run", "review-requested", "mentioned", "assigned", "signal"])]
     on: Option<String>,
     /// The repository (`owner/name` or its path in the project); any by default
     #[arg(long)]
@@ -136,11 +144,17 @@ pub struct EventFields {
     /// The ticket's type (Bug, Story); any by default
     #[arg(long = "type", value_name = "TYPE")]
     kind: Option<String>,
+    /// The program whose signals it runs on (`--on signal`), as it says its name
+    #[arg(long)]
+    source: Option<String>,
+    /// The signal it runs on, once per signal; every one of the source by default
+    #[arg(long, value_name = "NAME")]
+    signal: Vec<String>,
     /// Hold a run until this hour (08:00)
     #[arg(long, value_name = "HH:MM")]
     not_before: Option<String>,
-    /// Run at most once a day or an hour
-    #[arg(long, value_parser = ["day", "hour"])]
+    /// Run at most once a day, an hour, or this many minutes (day, hour, 10m)
+    #[arg(long, value_name = "day|hour|<N>m")]
     at_most_once: Option<String>,
     /// Always start a new session, even while the last run's is open
     #[arg(long)]
@@ -159,12 +173,16 @@ impl EventFields {
             ("outcome", self.outcome),
             ("tracker_project", self.tracker_project),
             ("type", self.kind),
+            ("source", self.source),
             ("not_before", self.not_before),
             ("at_most_once", self.at_most_once),
         ] {
             if let Some(value) = value {
                 event.insert(key.into(), json!(value));
             }
+        }
+        if !self.signal.is_empty() {
+            event.insert("name".into(), json!(self.signal));
         }
         if self.new_session {
             event.insert("new_session".into(), json!(true));
@@ -212,13 +230,18 @@ pub fn run(paths: &Paths, action: RoutineAction) -> Result<()> {
         RoutineAction::Add {
             name,
             project,
+            bot,
             prompt,
             fields,
             json,
         } => {
             let mut params = Map::new();
             params.insert("name".into(), json!(name));
-            params.insert("project".into(), json!(project));
+            for (key, value) in [("project", project), ("bot", bot)] {
+                if let Some(value) = value {
+                    params.insert(key.into(), json!(value));
+                }
+            }
             params.insert("prompt".into(), json!(prompt));
             fields.into_params(&mut params)?;
             if !params.contains_key("schedule") && !params.contains_key("event") {
@@ -235,8 +258,9 @@ pub fn run(paths: &Paths, action: RoutineAction) -> Result<()> {
                 )
             });
         }
-        RoutineAction::List { project, json } => {
-            let listed = client()?.request("routine.list", json!({"project": project}))?;
+        RoutineAction::List { project, bot, json } => {
+            let listed =
+                client()?.request("routine.list", json!({"project": project, "bot": bot}))?;
             say(json, &listed, || {
                 let routines = listed["routines"].as_array().map_or(&[][..], Vec::as_slice);
                 if routines.is_empty() {
@@ -270,11 +294,9 @@ pub fn run(paths: &Paths, action: RoutineAction) -> Result<()> {
         }
         RoutineAction::Run { name, json } => {
             let ran = client()?.request("routine.run", json!({"routine": name}))?;
-            say(json, &ran, || {
-                format!(
-                    "Started a run of {name}: session {}.",
-                    ran["run"]["session"].as_str().unwrap_or_default()
-                )
+            say(json, &ran, || match ran["run"]["session"].as_str() {
+                Some(session) => format!("Started a run of {name}: session {session}."),
+                None => format!("{}.", ran["run"]["summary"].as_str().unwrap_or_default()),
             });
         }
         RoutineAction::Pause { name, json } => {
@@ -327,7 +349,13 @@ fn line(routine: &Value) -> String {
     format!(
         "{} ({}): {}, {}{next}{last}",
         routine["name"].as_str().unwrap_or_default(),
-        routine["project"].as_str().unwrap_or_default(),
+        match routine["target"] == "bot" {
+            true => format!(
+                "wakes {}",
+                routine["bot"]["name"].as_str().unwrap_or("its bot")
+            ),
+            false => routine["project"].as_str().unwrap_or_default().to_owned(),
+        },
         match routine["event"].is_object() {
             true => crate::routines::events::said(&routine["event"]),
             false => routine["schedule"].as_str().unwrap_or_default().to_owned(),
@@ -345,7 +373,7 @@ fn outcome(run: &Value) -> String {
     let why = run["why"].as_str().unwrap_or_default();
     match run["outcome"].as_str().unwrap_or_default() {
         "running" => "under way".to_owned(),
-        "something" => summary.to_owned(),
+        "something" | "woke" => summary.to_owned(),
         "nothing" => format!("nothing ({summary})"),
         "goes_on" => format!("{summary}, its session goes on"),
         "skipped" => format!("skipped: {why}"),

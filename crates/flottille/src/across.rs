@@ -1262,6 +1262,69 @@ pub(crate) fn keep_vault_renamed(
     )
 }
 
+/// The start of the id a signal is kept under.
+const SIGNAL_ID: &str = "signal-";
+/// How many signals wait for one machine at most: one more takes the place of the oldest.
+const MOST_SIGNALS_KEPT: usize = 20;
+
+/// Whether a signal waits for the machine of key `machine`.
+pub(crate) fn signals_wait(daemon: &Daemon, machine: &str) -> bool {
+    daemon
+        .read(|store| store.outgoing_named(Some(machine), SIGNAL_ID))
+        .is_ok_and(|waiting| !waiting.is_empty())
+}
+
+/// Keeps `signal` for the machine of key `machine`, named `name`, which follows it and is off, and
+/// sends it once it is back. Past [`MOST_SIGNALS_KEPT`] it takes the place of the oldest of its
+/// kind, which it counts, or else of the oldest of all.
+pub(crate) fn keep_signal(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    signal: &flottille_link::Signal,
+) -> Result<(), String> {
+    daemon
+        .write(|store| {
+            let mut signal = signal.clone();
+            let id = format!("{SIGNAL_ID}{}", signal.id);
+            let waiting: Vec<(String, Option<flottille_link::Signal>)> = store
+                .outgoing_named(Some(machine), SIGNAL_ID)?
+                .into_iter()
+                .map(|old| match serde_json::from_value(old.message) {
+                    Ok(MachineMessage::Signal(said)) => (old.id, Some(*said)),
+                    _ => (old.id, None),
+                })
+                .collect();
+            let mut forgotten = Vec::new();
+            if waiting.len() >= MOST_SIGNALS_KEPT {
+                let same = waiting.iter().find_map(|(id, said)| {
+                    said.as_ref()
+                        .filter(|said| said.source == signal.source && said.name == signal.name)
+                        .map(|said| (id.clone(), said.earlier + 1))
+                });
+                if let Some((_, earlier)) = &same {
+                    signal.earlier += earlier;
+                }
+                forgotten.push(same.map_or_else(|| waiting[0].0.clone(), |(id, _)| id));
+            } else if store.outgoing(Some(machine))?.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            let message = MachineMessage::Signal(Box::new(signal));
+            store
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, "", name, id, &message, false),
+                )
+                .map(|()| (Ok(()), None))
+        })
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
+    send_kept(daemon, machine);
+    Ok(())
+}
+
 /// How many messages a test plays waiting for another machine, once: in a test build, when the
 /// file `FLOTTILLE_TEST_KEPT_FULL_FILE` names exists, which it removes, the number it holds, or
 /// `MOST_KEPT` when it is empty.
@@ -1588,7 +1651,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
-                    if told_stand_ins(&outgoing) {
+                    if told_stand_ins(&outgoing) || outgoing.id.starts_with(SIGNAL_ID) {
                         continue;
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason);
@@ -1867,8 +1930,12 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
     // A mode is sent again whenever its machine links, and the user was told it waits.
-    let said =
-        |outgoing: &&Outgoing| !told_stand_ins(outgoing) && !outgoing.id.starts_with(MODE_ID);
+    // A signal is no message of the user's: one too old says nothing to them.
+    let said = |outgoing: &&Outgoing| {
+        !told_stand_ins(outgoing)
+            && !outgoing.id.starts_with(MODE_ID)
+            && !outgoing.id.starts_with(SIGNAL_ID)
+    };
     for outgoing in old.iter().filter(said) {
         eprintln!(
             "flottille daemon: a message kept 30 days for {} is dropped",

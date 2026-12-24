@@ -1844,7 +1844,7 @@ Work the daemon starts by itself: each run of a routine is a new session of its 
 at its time, or when its event comes, as a click would start it, one-shot (`docs/design.md`, "Routines"). Every command takes
 `--json`, which prints the daemon's answer (`docs/protocol.md`, "The routine methods").
 
-### `flottille routine add <name> --project <project> --prompt <text> (--schedule <when> | --on <event> [<its fields>]) [--zone <zone>] [--mode read-only|ask|auto] [--rings something|new|never] [--provider P] [--model M] [--effort E] [--missed-hours N]`
+### `flottille routine add <name> (--project <project> | --bot <bot>) --prompt <text> (--schedule <when> | --on <event> [<its fields>]) [--zone <zone>] [--mode read-only|ask|auto] [--rings something|new|never] [--provider P] [--model M] [--effort E] [--missed-hours N]`
 
 Adds a routine. `--schedule` is days and an hour: `every day 07:00`, `weekdays 08:30`,
 `mondays 09:00`, read in `--zone` (an IANA zone, the machine's by default). `--mode` is
@@ -1857,8 +1857,10 @@ start within `--missed-hours` (12).
 Instead of `--schedule`, `--on` names the event it runs on (`docs/protocol.md`, "The routine
 methods"): `workflow-run` (`--repository`, `--workflow`, `--branch`, `--started-by
 schedule|push|manual|pull_request|any`, `--outcome failed|any`), `review-requested`
-(`--repository`), `mentioned` (`--tracker-project`) or `assigned` (`--tracker-project`,
-`--type`); each with `--not-before HH:MM`, `--at-most-once day|hour` and `--new-session`. What is
+(`--repository`), `mentioned` (`--tracker-project`), `assigned` (`--tracker-project`,
+`--type`) or `signal` (`--source`, the program that says it, and `--signal`, once per signal, every
+one of the program when left out: "Signals"); each with `--not-before HH:MM`, `--at-most-once
+day|hour|<N>m` (`10m`) and `--new-session`. What is
 not given is any (`any` start is never a pull request's).
 
 ```
@@ -1869,6 +1871,17 @@ Added "Nightly fix".
 Nightly fix (app): when nightly.yml fails on dev, started by its schedule, not before 08:00, at most once a day, read only
 ```
 
+With `--bot` in place of `--project`, each run wakes that bot in its own conversation rather than
+start a session (`docs/bots.md`, "Its routines"): `--mode`, `--rings`, `--provider`, `--model` and
+`--effort` are the bot's, and refused.
+
+```
+$ flottille routine add Coach --bot Ada --on signal --source trainer --signal exercise-ended \
+    --prompt "Read the exercise and tell me what to work on"
+Added "Coach".
+Coach (wakes Ada): when trainer says exercise-ended, auto
+```
+
 ```
 $ flottille routine add "Tickets to review" --project app --schedule "weekdays 08:30" \
     --prompt "List the tickets waiting for my review"
@@ -1876,10 +1889,10 @@ Added "Tickets to review".
 Tickets to review (app): weekdays 08:30, read only, next Mon 2026-11-23 08:30
 ```
 
-### `flottille routine list [--project <project>]`
+### `flottille routine list [--project <project> | --bot <bot>]`
 
 Each routine on a line: its project, schedule or event, mode, next run (or `paused`) and last
-run.
+run. `--bot` gives those that wake that bot in its own conversation.
 
 ### `flottille routine show <name>`
 
@@ -1916,6 +1929,27 @@ Its next run is its schedule's next again.
 ### `flottille routine remove <name>`
 
 Forgets the routine and its history; the sessions of its runs stay, as any session.
+
+## Signals
+
+### `flottille signal <source> <name> [--data <json>] [--json]`
+
+Says one fact from a program, which wakes the bots and the routines that follow it, on every
+machine of the user's (`docs/design.md`, "Routines"). Nothing is declared first: the source and the
+name are plain words, the data any JSON, 8,000 characters at most. It answers at once who gets it,
+or that nobody does, which is no failure. It never starts Flottille, as with `--no-start`: when no
+daemon runs it ends with exit code 3, and the program goes on.
+
+```
+$ flottille signal trainer exercise-ended --data '{"exercise": 42, "score": 71}'
+Ada (routine Coach) is woken.
+$ flottille signal trainer exercise-left
+Nobody follows trainer exercise-left.
+```
+
+`flottille signal --list [--json]` gives the programs heard, each with its signals, how many came
+and the last data. A program may say what it is and what its signals mean, with a file it installs
+in `$XDG_DATA_HOME/flottille/signals/<source>.json` (`docs/design.md`, "Routines").
 
 ## The memory
 

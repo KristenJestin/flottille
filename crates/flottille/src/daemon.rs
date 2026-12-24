@@ -1534,6 +1534,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             "tunnel.",
             "whatsnew.",
             "signin.",
+            "signal.",
             "client.",
         ]
         .iter()
@@ -1591,6 +1592,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         crate::tunnel::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("signin.") {
                         crate::sign_in::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("signal.") {
+                        crate::signals::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("whatsnew.") {
                         crate::whatsnew::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("items.") {

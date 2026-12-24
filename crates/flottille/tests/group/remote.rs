@@ -113,6 +113,8 @@ mod remote_session_tools;
 mod remote_sessions;
 #[path = "../remote_settings.rs"]
 mod remote_settings;
+#[path = "../remote_signals.rs"]
+mod remote_signals;
 #[path = "../remote_stand_in_deliveries.rs"]
 mod remote_stand_in_deliveries;
 #[path = "../remote_told_again.rs"]

@@ -496,7 +496,12 @@ impl Store {
             "UPDATE agents SET detached_from = NULL WHERE detached_from = ?1",
             params![id],
         )?;
-        // Its routines stay, the user's: owned by nobody, made and edited by no agent any more.
+        // Those that wake it in its own conversation go with it: nobody is left to wake.
+        transaction.execute(
+            "DELETE FROM routines WHERE bot = ?1 AND wakes_bot = 1",
+            params![id],
+        )?;
+        // Its other routines stay, the user's: owned by nobody, made and edited by no agent any more.
         transaction.execute("UPDATE routines SET bot = NULL WHERE bot = ?1", params![id])?;
         transaction.execute(
             "UPDATE routines SET made_by = NULL WHERE made_by = ?1",

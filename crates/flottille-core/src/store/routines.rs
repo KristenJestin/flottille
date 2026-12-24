@@ -3,18 +3,24 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::Store;
-use crate::routine::{Left, ResultItem, Routine, Run};
+use crate::routine::{DELIVERED, Left, ResultItem, Routine, Run};
 use crate::{Error, Result};
 
 const ROUTINE: &str = "id, name, project, prompt, provider, model, effort, schedule, zone, mode, \
-    rings, paused, missed_hours, next_at, delayed, created_at, updated_at, event, made_by, edited_by, bot";
+    rings, paused, missed_hours, next_at, delayed, created_at, updated_at, event, made_by, edited_by, bot, \
+    wakes_bot";
 /// The most events held for a routine: the newest, the earlier ones only counted.
 pub const HELD: usize = 20;
 const EARLIER_START: &str = "(and ";
 const EARLIER_END: &str = " earlier events, not kept)";
 
+/// The line that says how many earlier events were let go.
+pub fn earlier(count: u64) -> String {
+    format!("{EARLIER_START}{count}{EARLIER_END}")
+}
+
 /// The count of the line that says how many earlier events were let go.
-fn earlier_of(line: &str) -> Option<u64> {
+pub fn earlier_of(line: &str) -> Option<u64> {
     line.strip_prefix(EARLIER_START)?
         .strip_suffix(EARLIER_END)?
         .parse()
@@ -62,6 +68,7 @@ fn routine_row(row: &rusqlite::Row) -> rusqlite::Result<Routine> {
         made_by: row.get(18)?,
         edited_by: row.get(19)?,
         bot: row.get(20)?,
+        wakes_bot: row.get(21)?,
     })
 }
 
@@ -144,18 +151,19 @@ impl Store {
             event,
             r.made_by,
             r.edited_by,
-            r.bot
+            r.bot,
+            r.wakes_bot
         ];
         match new {
             true => self.connection.execute(
                 &format!(
                     "INSERT INTO routines ({ROUTINE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
-                     ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
+                     ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"
                 ),
                 fields,
             )?,
-            // Who made it, and the bot that owns it, are said once, when it is made: no edit
-            // changes them (`?19` is unused, the bot not given).
+            // Who made it, the bot that owns it and whether it wakes that bot are said once, when it
+            // is made: no edit changes them (`?19` is unused, the last two not given).
             false => self.connection.execute(
                 "UPDATE routines SET name = ?2, project = ?3, prompt = ?4, provider = ?5, \
                  model = ?6, effort = ?7, schedule = ?8, zone = ?9, mode = ?10, rings = ?11, \
@@ -409,7 +417,7 @@ impl Store {
 
     /// Holds what an event said until `at` (its `not_before`), with what was held already: one
     /// held earlier keeps its time. The newest `HELD` are kept, and a first line says how many
-    /// earlier ones were let go.
+    /// earlier ones were let go; `said` may be such a line itself (`earlier`), which only counts.
     pub fn hold_routine_event(&self, id: &str, at: u64, said: &str) -> Result<()> {
         let held: Option<Option<String>> = self
             .connection
@@ -430,14 +438,17 @@ impl Store {
             }
             None => 0,
         };
-        held.push(said.to_owned());
+        match earlier_of(said) {
+            Some(more) => earlier += more,
+            None => held.push(said.to_owned()),
+        }
         if held.len() > HELD {
             let over = held.len() - HELD;
             held.drain(..over);
             earlier += over as u64;
         }
         if earlier > 0 {
-            held.insert(0, format!("{EARLIER_START}{earlier}{EARLIER_END}"));
+            held.insert(0, self::earlier(earlier));
         }
         self.connection.execute(
             "UPDATE routines SET held_at = coalesce(held_at, ?2), held = ?3 WHERE id = ?1",
@@ -446,14 +457,36 @@ impl Store {
         Ok(())
     }
 
-    /// How many of the routine's runs started a session since `since`.
-    pub fn routine_started_since(&self, routine: &str, since: u64) -> Result<u64> {
-        Ok(self.connection.query_row(
-            "SELECT count(*) FROM routine_runs WHERE routine = ?1 AND session IS NOT NULL \
-             AND started_at >= ?2",
-            params![routine, since],
-            |row| row.get(0),
-        )?)
+    /// When each of the routine's runs since `since` started its session or woke its bot, the
+    /// oldest first; `delivered` counts too the events given to a session still open.
+    pub fn routine_starts_since(
+        &self,
+        routine: &str,
+        since: u64,
+        delivered: bool,
+    ) -> Result<Vec<u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT started_at FROM routine_runs WHERE routine = ?1 AND started_at >= ?2 \
+             AND (session IS NOT NULL OR outcome = 'woke' OR (?3 AND why LIKE ?4 || '%')) \
+             ORDER BY started_at",
+        )?;
+        let rows = statement.query_map(params![routine, since, delivered, DELIVERED], |row| {
+            row.get(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// When what is held for the routine is due, none while nothing is.
+    pub fn routine_held_at(&self, id: &str) -> Result<Option<u64>> {
+        let at: Option<Option<u64>> = self
+            .connection
+            .query_row(
+                "SELECT held_at FROM routines WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(at.flatten())
     }
 
     /// The routines whose held events are due at `now`, with when they were.

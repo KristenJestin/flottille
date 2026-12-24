@@ -20,6 +20,7 @@ mod ring;
 mod serial;
 mod sessions;
 mod shared;
+mod signals;
 mod transport;
 mod tunnel;
 mod upload;
@@ -73,6 +74,10 @@ pub use sessions::{
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,
     SealedKey, check_shared,
+};
+pub use signals::{
+    FOLLOW_NAME_LIMIT, FollowList, LightFollow, MOST_FOLLOWED_NAMES, MOST_FOLLOWS,
+    SIGNAL_DATA_LIMIT, SIGNAL_NAME_LIMIT, Signal, names_a_signal,
 };
 pub use transport::TlsServer;
 pub use tunnel::TunnelStream;

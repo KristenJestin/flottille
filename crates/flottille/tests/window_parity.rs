@@ -118,6 +118,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("spec amendments", Window(&["spec.show"])),
     ("spec amendment accept|refuse", Window(&["spec.amendment"])),
     ("review", Window(&["review.start", "review.stop"])),
+    (
+        "signal",
+        Script("said by a program of the user's, not by the user: a bot or a routine follows it"),
+    ),
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),
     ("project list", Window(&["project.list", "project.hidden"])),
