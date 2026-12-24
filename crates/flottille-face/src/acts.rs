@@ -43,9 +43,14 @@ pub(crate) enum Key {
     /// Each eye a hair behind the other in a glance.
     LagL,
     LagR,
+    /// How far a temper keeps each upper lid down, as a share of what the expression leaves open.
+    CutL,
+    CutR,
     // The mouth's.
     MOpen,
     MWide,
+    MCurve,
+    MTilt,
     MRound,
     MDx,
     MDy,
@@ -54,7 +59,7 @@ pub(crate) enum Key {
 
 /// How many keys move on the pose's curve, how many a pose has, and how many there are.
 pub(crate) const BACK_KEYS: usize = Key::Drop as usize + 1;
-pub(crate) const POSE_KEYS: usize = Key::LagR as usize + 1;
+pub(crate) const POSE_KEYS: usize = Key::CutR as usize + 1;
 pub(crate) const KEYS: usize = Key::MPhase as usize + 1;
 
 /// A value that goes up, holds and comes back: key, start, rise, hold, fall, amount.
@@ -206,10 +211,44 @@ pub(crate) enum Act {
     WaveBack,
     Swap,
     Juggle,
+    // A temper's own, at rest and at work. Calm.
+    LongBlink,
+    DeepIn,
+    SlowTurn,
+    SlowNod,
+    ReadSlow,
+    // Lively.
+    Beat,
+    Bounce,
+    LookAll,
+    Sing,
+    Hurried,
+    // Dreamy.
+    Follows,
+    Floats,
+    ComesBack,
+    Lost,
+    Murmur,
+    // Shy.
+    PeekUp,
+    Shrink,
+    Fidget,
+    Whisper,
+    // Proud.
+    ChinUp,
+    Profile,
+    Swell,
+    Approves,
+    Dictate,
+    // Grumpy.
+    SideEye,
+    Puffs,
+    SaysNo,
+    Mumble,
 }
 
 /// How many acts there are.
-pub(crate) const ACTS: usize = Act::Juggle as usize + 1;
+pub(crate) const ACTS: usize = Act::Mumble as usize + 1;
 
 impl Act {
     /// Drawn about one time in twelve, and never one of the last eight.
@@ -235,7 +274,33 @@ impl Act {
             | Self::List
             | Self::Exclaim
             | Self::Sway
-            | Self::Swing => 0,
+            | Self::Swing
+            | Self::ReadSlow
+            | Self::Hurried
+            | Self::Murmur
+            | Self::Whisper
+            | Self::Dictate
+            | Self::Mumble => 0,
+            Self::DeepIn
+            | Self::SlowTurn
+            | Self::SlowNod
+            | Self::Beat
+            | Self::Bounce
+            | Self::LookAll
+            | Self::Sing
+            | Self::Follows
+            | Self::Floats
+            | Self::ComesBack
+            | Self::Lost
+            | Self::Shrink
+            | Self::Fidget
+            | Self::ChinUp
+            | Self::Profile
+            | Self::Swell
+            | Self::Approves
+            | Self::SideEye
+            | Self::Puffs
+            | Self::SaysNo => 1,
             Self::LookUp
             | Self::Yawn
             | Self::Sneeze
@@ -254,7 +319,9 @@ impl Act {
             | Self::Sulk
             | Self::Wave
             | Self::WaveBack
-            | Self::Juggle => 2,
+            | Self::Juggle
+            | Self::LongBlink
+            | Self::PeekUp => 2,
             _ => 3,
         }
     }
@@ -313,8 +380,8 @@ impl Acts {
         self.round = None;
     }
 
-    /// The next act at `t`, `since` seconds after the expression began, and when the one after it
-    /// comes. `opening` takes the place of the act drawn.
+    /// The next act at `t`, `since` seconds after the expression began, and how long the face rests
+    /// after it. `opening` takes the place of the act drawn.
     pub(crate) fn next(
         &mut self,
         expression: Expression,
@@ -346,7 +413,6 @@ impl Acts {
         } else {
             pause(def.every, r)
         };
-        let next = t + score.len / speed + pause;
         let playing = Playing {
             act,
             way,
@@ -358,7 +424,7 @@ impl Acts {
             lag,
             late,
         };
-        (playing, next)
+        (playing, pause)
     }
 
     /// The act drawn among `acts` by weight.
@@ -451,7 +517,7 @@ impl Acts {
         let last = self.last_way[act as usize].filter(|_| ways != 2 || r.next() >= 0.5);
         let mut way = (r.next() * (ways - usize::from(last.is_some())) as f64) as usize;
         if last.is_some_and(|last| way >= last) {
-            way += 1;
+            way = (way + 1) % ways;
         }
         self.last_way[act as usize] = Some(way);
         (score(act, way, r).varied(r), way)
@@ -501,6 +567,72 @@ impl Acts {
                 },
                 r,
             ),
+            Act::ReadSlow => phrase(
+                Phrase {
+                    syllables: [3.0, 5.0],
+                    open: [0.5, 0.8],
+                    nods: 0.0,
+                    pace: 1.75,
+                    ..PHRASE
+                },
+                r,
+            ),
+            Act::Hurried => phrase(
+                Phrase {
+                    syllables: [7.0, 12.0],
+                    open: [0.7, 1.1],
+                    nods: 0.2,
+                    pace: 0.75,
+                    breath: false,
+                    ..PHRASE
+                },
+                r,
+            ),
+            Act::Murmur => phrase(
+                Phrase {
+                    syllables: [3.0, 6.0],
+                    open: [0.45, 0.8],
+                    nods: 0.0,
+                    pace: 1.35,
+                    breath: false,
+                    ..PHRASE
+                },
+                r,
+            ),
+            Act::Whisper => phrase(
+                Phrase {
+                    syllables: [3.0, 6.0],
+                    open: [0.22, 0.42],
+                    nods: 0.0,
+                    pace: 0.95,
+                    breath: false,
+                    low: true,
+                    ..PHRASE
+                },
+                r,
+            ),
+            Act::Dictate => phrase(
+                Phrase {
+                    syllables: [3.0, 4.0],
+                    open: [0.95, 1.3],
+                    nods: 1.0,
+                    pace: 1.7,
+                    breath: false,
+                    ..PHRASE
+                },
+                r,
+            ),
+            Act::Mumble => phrase(
+                Phrase {
+                    syllables: [3.0, 6.0],
+                    open: [0.5, 0.8],
+                    nods: 0.05,
+                    breath: false,
+                    low: true,
+                    ..PHRASE
+                },
+                r,
+            ),
             Act::Sway => {
                 let n = count(r, 1.0, 4.0);
                 let (beat, roll) = (r.within([0.5, 0.75]), r.within([2.5, 5.0]));
@@ -535,6 +667,8 @@ struct Phrase {
     /// The share of syllables he nods on.
     nods: f64,
     pace: f64,
+    /// Whether he takes a breath at its end.
+    breath: bool,
     low: bool,
     lifted: bool,
 }
@@ -544,6 +678,7 @@ const PHRASE: Phrase = Phrase {
     open: [0.75, 1.2],
     nods: 0.35,
     pace: 1.0,
+    breath: true,
     low: false,
     lifted: false,
 };
@@ -600,8 +735,10 @@ fn phrase(p: Phrase, r: &mut Rng) -> Score {
         }
     }
     gaze.push([at + 0.04, 0.0, 0.0]);
-    env.push((Sy, at, 0.16, 0.02, 0.2, 0.03));
-    env.push((MRound, at, 0.12, 0.04, 0.16, 0.5));
+    if p.breath {
+        env.push((Sy, at, 0.16, 0.02, 0.2, 0.03));
+        env.push((MRound, at, 0.12, 0.04, 0.16, 0.5));
+    }
     Score {
         gaze,
         env,
@@ -677,6 +814,16 @@ fn hop(at: f64, v: f64) -> Vec<Env> {
         (Key::Bob, at + 0.09, 0.14, 0.02, 0.15, -v),
         (Key::Sy, at + 0.39, 0.06, 0.0, 0.14, -0.07),
     ]
+}
+
+/// One side or the other.
+fn either(r: &mut Rng) -> f64 {
+    if r.next() < 0.5 { -1.0 } else { 1.0 }
+}
+
+/// `v` to one side then the other, the `i`th.
+fn turns(i: f64, v: f64) -> f64 {
+    if i % 2.0 != 0.0 { -v } else { v }
 }
 
 /// Both lids lift, one less and later than the other.
@@ -1030,6 +1177,108 @@ fn score(act: Act, way: usize, r: &mut Rng) -> Score {
         (Act::Juggle, 1) => Score { env: [vec![(EyL, 0.0, 0.18, 0.02, 0.2, -1.8),
             (EyR, 0.03, 0.18, 0.02, 0.2, -1.8)], hop(0.0, 0.9),
             vec![(MOpen, 0.1, 0.1, 0.1, 0.15, 0.25)]].concat(), ..Score::default() },
+        // Calm.
+        (Act::LongBlink, 0) => Score { env: vec![(Lid, 0.0, 0.7, 0.9, 0.9, 1.0),
+            (Pitch, 0.1, 0.8, 0.7, 0.9, 0.3), (MCurve, 0.2, 0.6, 0.9, 0.8, -0.12)],
+            ..Score::default() },
+        (Act::LongBlink, 1) => Score { env: vec![(Lid, 0.0, 0.6, 1.4, 1.0, 1.0),
+            (Sy, 0.3, 0.8, 0.4, 1.0, 0.05), (MCurve, 0.2, 0.6, 1.2, 0.8, -0.12)],
+            ..Score::default() },
+        (Act::DeepIn, 0) => Score { env: vec![(Sy, 0.0, 1.2, 0.3, 1.5, 0.1),
+            (Sx, 0.0, 1.2, 0.3, 1.5, -0.03), (Bob, 0.0, 1.2, 0.3, 1.5, -0.5),
+            (Lid, 0.9, 0.5, 0.7, 0.9, 0.95), (MRound, 1.6, 0.3, 0.5, 0.6, 0.8)],
+            ..Score::default() },
+        (Act::SlowTurn, 0) => { let s = either(r); Score {
+            env: vec![(Yaw, 0.0, 1.1, 0.7, 1.2, 0.5 * s), (Gx, 0.0, 1.0, 0.8, 1.2, 0.45 * s)],
+            ..Score::default() } },
+        (Act::SlowNod, 0) => Score { env: vec![(Pitch, 0.0, 0.5, 0.15, 0.7, 0.6),
+            (Bob, 0.0, 0.5, 0.15, 0.7, 1.1), (Lid, 0.1, 0.4, 0.2, 0.6, 0.7)], ..Score::default() },
+        // Lively.
+        (Act::Bounce, 0) => { let s = either(r); Score { env: [hop(0.0, 1.9), hop(0.42, 1.5),
+            vec![(Roll, 0.05, 0.16, 0.08, 0.16, 9.0 * s), (Roll, 0.47, 0.16, 0.08, 0.2, -9.0 * s),
+            (MOpen, 0.05, 0.1, 0.5, 0.2, 0.5), (MCurve, 0.0, 0.1, 0.7, 0.2, -0.1)]].concat(),
+            ..Score::default() } },
+        (Act::Beat, 0) => { let n = count(r, 4.0, 6.0); let b = 0.24; let s = either(r); Score {
+            env: times(n, |i| vec![(Roll, i * b, b * 0.8, 0.0, b * 0.8, turns(i, 9.0 * s)),
+            (Hx, i * b, b * 0.8, 0.0, b * 0.8, turns(i, 1.1 * s)),
+            (Bob, i * b + b * 0.4, b * 0.4, 0.0, b * 0.4, 0.8)]), ..Score::default() } },
+        (Act::LookAll, 0) => { let s = either(r); Score { gaze: vec![[0.0, 0.95 * s, -0.2],
+            [0.32, -0.95 * s, -0.2], [0.66, 0.2 * s, -0.9], [0.95, 0.0, 0.0]],
+            env: vec![(Grow, 0.0, 0.1, 0.8, 0.2, 0.08)], ..Score::default() } },
+        (Act::Sing, 0) => { let n = count(r, 5.0, 8.0); let b = 0.22; let s = either(r); Score {
+            gaze: (0..n as usize).map(|i| i as f64)
+            .map(|i| [i * b, -0.6 + 1.2 * i / (n - 1.0), -0.05])
+            .chain([[n * b, 0.0, 0.0]]).collect(),
+            env: times(n, |i| vec![(Roll, i * b, b * 0.8, 0.0, b * 0.9, turns(i, 8.0 * s)),
+            (MOpen, i * b, 0.06, 0.03, 0.09, r.within([0.7, 1.2])),
+            (MWide, i * b, 0.06, 0.03, 0.09, if i % 2.0 != 0.0 { -0.5 } else { -0.2 }),
+            (Bob, i * b + b * 0.4, b * 0.35, 0.0, b * 0.4, -0.9)]), ..Score::default() } },
+        // Dreamy.
+        (Act::Follows, 0) => Score { mirror: true, env: vec![(Gx, 0.0, 1.5, 0.3, 1.5, -0.95),
+            (Gy, 0.5, 0.8, 0.0, 1.0, -0.15), (Yaw, 0.2, 1.5, 0.3, 1.5, -0.45),
+            (Roll, 0.0, 1.6, 0.3, 1.6, -13.0), (MRound, 0.8, 0.5, 0.8, 0.6, 0.6)],
+            ..Score::default() },
+        (Act::Floats, 0) => Score { env: vec![(Bob, 0.0, 1.3, 0.3, 1.6, -1.9),
+            (Sy, 0.0, 1.3, 0.3, 1.6, 0.04), (Roll, 0.2, 1.2, 0.4, 1.4, 4.0),
+            (Lid, 0.6, 0.8, 0.8, 0.9, 0.55)], ..Score::default() },
+        (Act::ComesBack, 0) => Score { env: vec![(Gx, 0.0, 0.1, 1.1, 1.2, -0.4),
+            (Gy, 0.0, 0.1, 1.1, 1.2, 0.95), (Roll, 0.0, 0.16, 1.0, 1.3, -8.0),
+            (Pitch, 0.0, 0.16, 1.0, 1.3, 0.35), (Lid, 0.12, 0.07, 0.02, 0.14, 1.0),
+            (Lid, 0.42, 0.07, 0.02, 0.14, 1.0), (Grow, 0.0, 0.1, 0.8, 0.8, 0.08),
+            (MRound, 0.0, 0.12, 0.6, 0.5, 0.7)], ..Score::default() },
+        (Act::Lost, 0) => Score { env: vec![(Gy, 0.0, 0.7, r.within([1.0, 2.0]), 0.12, -1.5),
+            (Gx, 0.0, 0.8, 1.2, 0.12, 0.6), (Pitch, 0.0, 0.8, 1.2, 0.2, -0.75),
+            (Roll, 0.0, 0.9, 1.1, 0.2, 9.0), (OpL, 0.1, 0.6, 1.2, 0.15, 0.7),
+            (OpR, 0.1, 0.6, 1.2, 0.15, 0.7), (MRound, 0.3, 0.5, 1.0, 0.15, 0.8)],
+            ..Score::default() },
+        // Shy.
+        (Act::PeekUp, 0) => Score { env: vec![(Gy, 0.0, 0.12, 0.75, 0.1, -1.05),
+            (Gx, 0.0, 0.12, 0.75, 0.1, 0.5), (Pitch, 0.1, 0.25, 0.45, 0.14, -0.3),
+            (OpL, 0.0, 0.1, 0.75, 0.1, 1.0), (OpR, 0.0, 0.1, 0.75, 0.1, 1.0),
+            (Bob, 0.98, 0.12, 0.5, 0.5, 1.5), (Sy, 0.98, 0.12, 0.5, 0.5, -0.08),
+            (Lid, 0.98, 0.1, 0.35, 0.3, 0.95)], ..Score::default() },
+        (Act::PeekUp, 1) => Score { env: vec![(Gy, 0.0, 0.12, 0.28, 0.1, -1.05),
+            (Gx, 0.0, 0.12, 0.28, 0.1, 0.5), (Gy, 0.75, 0.12, 0.6, 0.1, -1.05),
+            (Gx, 0.75, 0.12, 0.6, 0.1, 0.5), (OpL, 0.0, 0.1, 0.3, 0.1, 1.0),
+            (OpR, 0.0, 0.1, 0.3, 0.1, 1.0), (OpL, 0.75, 0.1, 0.6, 0.1, 1.0),
+            (OpR, 0.75, 0.1, 0.6, 0.1, 1.0), (Bob, 1.5, 0.12, 0.4, 0.5, 1.4),
+            (Sy, 1.5, 0.12, 0.4, 0.5, -0.07)], ..Score::default() },
+        (Act::Shrink, 0) => Score { env: vec![(Sy, 0.0, 0.25, 1.0, 0.8, -0.12),
+            (Sx, 0.0, 0.25, 1.0, 0.8, -0.05), (Bob, 0.0, 0.25, 1.0, 0.8, 1.1),
+            (Lid, 0.0, 0.2, 0.7, 0.5, 0.75), (MWide, 0.0, 0.2, 1.0, 0.5, -0.4)],
+            ..Score::default() },
+        (Act::Fidget, 0) => Score { env: vec![(Gx, 0.0, 0.09, 0.4, 0.09, 1.0),
+            (Gx, 0.7, 0.09, 0.3, 0.09, 1.0), (MDx, 0.0, 0.15, 0.9, 0.3, 0.8)],
+            osc: vec![(Hx, 0.1, 0.8, 4.0, 0.8)], ..Score::default() },
+        // Proud.
+        (Act::ChinUp, 0) => Score { env: vec![(Pitch, 0.0, 0.45, 1.0, 0.6, -0.55),
+            (Bob, 0.0, 0.45, 1.0, 0.6, -1.5), (Sy, 0.0, 0.45, 1.0, 0.6, 0.05),
+            (Lid, 0.2, 0.35, 0.8, 0.5, 1.0), (MCurve, 0.2, 0.3, 0.8, 0.5, -0.2),
+            (MWide, 0.2, 0.3, 0.8, 0.5, 0.25)], ..Score::default() },
+        (Act::Profile, 0) => { let s = either(r); Score {
+            env: vec![(Yaw, 0.0, 0.6, 1.1, 0.7, 0.95 * s), (Gx, 0.9, 0.12, 0.6, 0.14, -1.1 * s),
+            (if s > 0.0 { OpL } else { OpR }, 0.9, 0.14, 0.6, 0.3, 0.9),
+            (Bob, 0.0, 0.6, 1.1, 0.7, -0.6)], ..Score::default() } },
+        (Act::Swell, 0) => Score { env: vec![(Sx, 0.0, 0.5, 0.6, 0.18, 0.09),
+            (Sy, 0.0, 0.5, 0.6, 0.18, 0.08), (Bob, 0.0, 0.5, 0.6, 0.18, -0.6),
+            (MWide, 0.1, 0.4, 0.6, 0.2, -0.35)], ..Score::default() },
+        (Act::Approves, 0) => Score { env: vec![(Bob, 0.0, 0.2, 0.05, 0.35, 1.5),
+            (Pitch, 0.0, 0.2, 0.05, 0.35, 0.55), (Lid, 0.0, 0.2, 0.3, 0.4, 0.9),
+            (MCurve, 0.0, 0.2, 0.8, 0.4, -0.25), (Bob, 0.7, 0.2, 0.05, 0.4, 1.0),
+            (Pitch, 0.7, 0.2, 0.05, 0.4, 0.4)], ..Score::default() },
+        // Grumpy.
+        (Act::Puffs, 0) => Score { env: vec![(Sx, 0.0, 0.35, 0.45, 0.1, 0.11),
+            (Sy, 0.0, 0.35, 0.45, 0.1, 0.03), (MWide, 0.0, 0.3, 0.5, 0.08, -0.5),
+            (MOpen, 0.84, 0.06, 0.16, 0.25, 0.6), (Sy, 0.84, 0.1, 0.3, 0.6, -0.08),
+            (Bob, 0.84, 0.1, 0.3, 0.6, 1.2)], ..Score::default() },
+        (Act::SideEye, 0) => { let s = either(r); Score {
+            env: vec![(Yaw, 0.0, 0.35, 1.7, 0.6, 0.85 * s), (Gx, 0.0, 0.12, 0.6, 0.1, 0.5 * s),
+            (Gx, 0.85, 0.12, 0.8, 0.3, -1.05 * s), (Roll, 0.0, 0.35, 1.7, 0.6, 5.0 * s),
+            (MDx, 0.85, 0.15, 0.8, 0.3, -0.8 * s)], ..Score::default() } },
+        (Act::SaysNo, 0) => { let b = 0.2; Score { env: [times(count(r, 3.0, 4.0),
+            |i| vec![(Yaw, i * b, b * 0.7, 0.0, b * 0.8, turns(i, -0.5))]),
+            vec![(MOpen, 0.05, 0.07, 0.05, 0.1, 0.45), (MOpen, 0.38, 0.07, 0.05, 0.1, 0.55),
+            (Bob, 0.1, 0.2, 0.5, 0.4, 0.8)]].concat(), ..Score::default() } },
         _ => unreachable!("{act:?} has no way {way}"),
     }
 }

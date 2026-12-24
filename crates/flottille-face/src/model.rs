@@ -214,6 +214,15 @@ const fn lidded(top: Option<f64>, top_slope: f64, bottom: Option<f64>) -> EyeDef
     }
 }
 
+/// The outline an eye starts from, which the lids cut the same way whatever it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    Round,
+    Square,
+    /// Pointed, the outer corner up.
+    Almond,
+}
+
 impl Eye {
     pub(crate) const fn def(self) -> EyeDef {
         match self {
@@ -242,16 +251,30 @@ impl Eye {
     }
 
     /// The outline at a size: every lid cut moved towards the centre by `lid` (< 1: deeper).
+    #[cfg(test)]
     pub(crate) fn outline(self, lid: f64) -> [P; EYE_POINTS] {
+        self.formed(Form::Round, lid)
+    }
+
+    /// The outline of an eye of this form.
+    pub(crate) fn formed(self, form: Form, lid: f64) -> [P; EYE_POINTS] {
         let d = self.def();
         let mut points = [[0.0; 2]; EYE_POINTS];
         for (i, point) in points.iter_mut().enumerate() {
-            let [x, mut y] = if i <= TOP {
+            let [u, v] = if i <= TOP {
                 let s = PI * i as f64 / TOP as f64;
-                [-d.rx * s.cos(), -d.ry * s.sin()]
+                [-s.cos(), -s.sin()]
             } else {
                 let s = PI * (i - TOP) as f64 / TOP as f64;
-                [d.rx * s.cos(), d.ry * s.sin()]
+                [s.cos(), s.sin()]
+            };
+            let [x, mut y] = match form {
+                Form::Round => [d.rx * u, d.ry * v],
+                Form::Square => [d.rx * spow(u, 0.38), d.ry * spow(v, 0.38)],
+                Form::Almond => {
+                    let point = (1.0 - u * u).max(0.0).powf(0.3);
+                    [1.08 * d.rx * u, 0.98 * d.ry * v * point - 0.8 * u]
+                }
             };
             if let Some(top) = d.top {
                 y = y.max(top * lid + d.top_slope * x);
