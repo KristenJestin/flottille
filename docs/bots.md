@@ -960,14 +960,18 @@ eyes rise or sink by one unit.
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
 (`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
 things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
-and six tempers, each with a name in lower case that never changes. Nothing chooses them yet: every
+and six tempers, each with a name in lower case that never changes. A look that is chosen always has
+a temper, `calm` when nothing else is; `none` is a value of the other two families only. Nothing chooses them yet: every
 bot has round eyes, nothing worn and no temper, and that face is drawn as it always was.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
   those that look at the user.
 - What is on the head trails its moves on a small spring and stands up or droops with the
   expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
-  head too near its first. Every other tone is made from the head's colour, but for green leaves, the
+  head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
+  in every expression and on every head: lower, then smaller when that is not enough (`fit` in
+  `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
+  the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
   rose of the cheeks, petals, an iris and the dab of paint.
 - A mark is drawn under what is on the head, under the eyes and the mouth.
 - A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
@@ -979,7 +983,8 @@ bot has round eyes, nothing worn and no temper, and that face is drawn as it alw
   one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
   what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
 - **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
-  in French; none when nothing is found. No model is asked.
+  in French, a word whole or a plural, those that say something else as often left out; none when
+  nothing is found. No model is asked.
 
 A face that is off lets what is behind it show: with something worn, its layers are laid first and
 dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).

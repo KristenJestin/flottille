@@ -9,9 +9,9 @@ use super::geometry::{circle, fit_glint, grow, smooth};
 use super::look::{Eyes, Mark, Style, Top};
 use super::model::{
     CLOSED_WEIGHT, DONE, Detail, EYE_ANGLE, EYE_INK, EYE_POINTS, ExpressionDef, Eye, Form,
-    HEAD_POINTS, MouthMotion, NEUTRAL, P, Rng, SQUINT, START, TURN, bump, change_length, clamp01,
-    detail, expression_def, glint, head_def, in_cubic, in_out_back, lerp, mouth_def, out_back,
-    out_cubic, smooth as smoothstep, timing::*,
+    HEAD_POINTS, MouthMotion, NEUTRAL, P, Rng, SQUINT, START, TURN, VIEW, bump, change_length,
+    clamp01, detail, expression_def, glint, head_def, in_cubic, in_out_back, lerp, mouth_def,
+    out_back, out_cubic, smooth as smoothstep, timing::*,
 };
 use super::temper::{self, Habit, Posture};
 use super::worn::{self, Fill, How, Spots};
@@ -593,6 +593,8 @@ pub struct Life {
     eyes: Slide<12>,
     top: Worn<Top>,
     mark: Worn<Mark>,
+    /// How it is set in its box for what it wears ([`worn::fit`]).
+    fit: Slide<2>,
     postures: [Slide<KEYS>; 2],
     perk: Ease,
     hang: Ease,
@@ -625,6 +627,7 @@ pub struct Sketch {
     trail: [f64; 2],
     perk: f64,
     mark: (Mark, f64),
+    fit: [f64; 2],
 }
 
 /// What the face is drawn as at one time: outlines in the 32-unit square of the head, before the
@@ -656,6 +659,7 @@ pub struct Drawing {
     roll: f64,
     scale: [f64; 2],
     base: f64,
+    fit: [f64; 2],
 }
 
 /// One thing to fill, even-odd, before the face's own opacity.
@@ -764,15 +768,22 @@ impl Drawing {
         }
     }
 
-    /// A point of the head's square where it is drawn: scaled and tilted about the base, moved.
+    /// A point of the head's square where it is drawn: scaled and tilted about the base, moved, and
+    /// set in the box with what is worn.
     pub fn place(&self, [x, y]: P) -> P {
         let (cx, cy) = (16.0, self.base);
         let (x, y) = ((x - cx) * self.scale[0], (y - cy) * self.scale[1]);
         let (s, c) = self.roll.to_radians().sin_cos();
-        [
+        let (x, y) = (
             cx + x * c - y * s + self.translate[0],
             cy + x * s + y * c + self.translate[1],
-        ]
+        );
+        let [size, lower] = self.fit;
+        if size == 1.0 {
+            return [x, y + lower];
+        }
+        let bottom = VIEW[1] + VIEW[2];
+        [cx + (x - cx) * size, bottom + (y - bottom) * size + lower]
     }
 }
 
@@ -840,6 +851,7 @@ impl Life {
             eyes: Slide::at_rest(eye_look(Eyes::Round), VARIANT),
             top: Worn::at_rest(Top::None),
             mark: Worn::at_rest(Mark::None),
+            fit: Slide::at_rest(worn::fit(Top::None, head), SHRINKS + GROWS),
             postures: temper::postures(None).map(|p| Slide::at_rest(p, POSTURE_IN)),
             perk: Ease::at_rest(perks(state), PERK_IN),
             hang: Ease::at_rest(hangs(state), HANG_IN),
@@ -1033,6 +1045,7 @@ impl Life {
             return;
         }
         self.head_now = head;
+        self.refit(t, jump);
         let now = self.head.from.mix(&self.head.to, self.head.share(t));
         self.head = Tween {
             from: now,
@@ -1064,6 +1077,7 @@ impl Life {
         }
         if was.top != style.top {
             self.top.set(style.top, t, jump);
+            self.refit(t, jump);
         }
         if was.mark != style.mark {
             self.mark.set(style.mark, t, jump);
@@ -1076,11 +1090,20 @@ impl Life {
         }
     }
 
+    /// Sets it in its box for its head and what is on it.
+    fn refit(&mut self, t: f64, jump: bool) {
+        let fit = worn::fit(self.style.top, self.head_now);
+        if fit != self.fit.to {
+            self.fit.set(fit, t, jump);
+        }
+    }
+
     /// Whether its look is changing at `t`: the parts of its style, or what follows them.
     fn restyles(&self, t: f64) -> bool {
         self.eyes.running(t)
             || self.top.running(t)
             || self.mark.running(t)
+            || self.fit.running(t)
             || self.postures.iter().any(|posture| posture.running(t))
             || (self.top.is != Top::None && self.perk.running(t))
             || (self.eyes.to[LID] > 0.0 && self.hang.running(t))
@@ -1125,13 +1148,25 @@ impl Life {
             || self.done.running(t)
             || self.tired.running(t)
             || self.restyles(t)
-            || (self.top.is != Top::None && self.spring.on)
+            || self.trails()
+    }
+
+    /// Whether what is on the head has not settled behind it.
+    pub(crate) fn trails(&self) -> bool {
+        self.top.is != Top::None && self.spring.on
     }
 
     /// Whether what moves at `t` is only an act of a bot at rest: a slow one (a look aside, a
-    /// breath), of which fewer frames are drawn. A blink and a change are quick.
+    /// breath), of which fewer frames are drawn. A blink, a change, a temper's
+    /// quick acts and what trails the head are not slow.
     pub fn at_ease(&self, t: f64) -> bool {
-        matches!(self.state, Expression::Awake | Expression::Asleep)
+        let quick = self
+            .playing
+            .as_ref()
+            .is_some_and(|act| act.act.quick() && (t - act.t0) * act.speed < act.score.len);
+        !quick
+            && !self.trails()
+            && matches!(self.state, Expression::Awake | Expression::Asleep)
             && t >= self.busy_till
             && !self.blink.running(t)
             && !self.head.running(t)
@@ -1262,13 +1297,14 @@ impl Life {
                 &mut self.rand,
             );
             playing.speed *= habit.speed;
+            (playing.into, playing.out) = (habit.into, habit.out);
             self.act_at = t + playing.score.len / playing.speed + pause * habit.every;
             self.playing = Some(playing);
         }
         if let Some(act) = &self.playing {
             let d = (t - act.t0) * act.speed;
             if d < act.score.len {
-                play(act, d, &habit, add);
+                play(act, d, add);
             }
         }
         out
@@ -1503,6 +1539,11 @@ impl Life {
             trail,
             perk,
             mark,
+            fit: if still {
+                self.fit.to
+            } else {
+                self.fit.values(t)
+            },
         }
     }
 
@@ -1788,6 +1829,7 @@ impl Life {
             roll,
             scale: [q(Key::Sx), q(Key::Sy)],
             base: shape.base,
+            fit: sketch.fit,
         }
     }
 }
@@ -1806,8 +1848,8 @@ fn drawn(fills: Vec<Fill>) -> Vec<Fill> {
     fills.collect()
 }
 
-/// What the act `act` adds at `d` of its own seconds, each move begun and ended as `habit` does.
-fn play(act: &Playing, d: f64, habit: &Habit, mut add: impl FnMut(Key, f64)) {
+/// What the act `act` adds at `d` of its own seconds.
+fn play(act: &Playing, d: f64, mut add: impl FnMut(Key, f64)) {
     let (score, side) = (&act.score, act.side);
     if !score.gaze.is_empty() {
         let look = |d: f64| {
@@ -1818,7 +1860,7 @@ fn play(act: &Playing, d: f64, habit: &Habit, mut add: impl FnMut(Key, f64)) {
                     false => [x * side, y],
                 };
                 let k = out_back((d - at) / SACCADE, SACCADE_S);
-                let q = (habit.into)((d - at - act.follow) / FOLLOW_ACT);
+                let q = (act.into)((d - at - act.follow) / FOLLOW_ACT);
                 eyes = [0, 1].map(|i| lerp(eyes[i], to[i], k));
                 head = [0, 1].map(|i| lerp(head[i], to[i], q));
             }
@@ -1840,11 +1882,11 @@ fn play(act: &Playing, d: f64, habit: &Habit, mut add: impl FnMut(Key, f64)) {
             continue;
         }
         let share = if u < rise {
-            (habit.into)(u / rise)
+            (act.into)(u / rise)
         } else if u < rise + hold {
             1.0
         } else {
-            1.0 - (habit.out)((u - rise - hold) / fall)
+            1.0 - (act.out)((u - rise - hold) / fall)
         };
         put(key, v * share);
     }
@@ -2794,12 +2836,14 @@ mod tests {
                     roll: _,
                     scale: _,
                     base: _,
+                    fit,
                     // What says who the bot is, never its state: none unless it is given.
                     back,
                     over,
                     under,
                     within,
                 } = drawing;
+                assert_eq!(fit, [1.0, 0.0]);
                 assert!(back.is_empty() && over.is_empty());
                 assert!(under.iter().chain(&within).all(Vec::is_empty));
                 assert!(!head.is_empty() && eyes.iter().all(|eye| !eye.is_empty()));

@@ -249,7 +249,7 @@ mod tests {
     fn a_dressed_face_that_is_off_is_seen_as_its_layers_are_laid() {
         let teal = [57.0, 197.0, 187.0];
         for (top, mark) in [
-            (Top::Jester, Mark::Glasses),
+            (Top::Jester, Mark::RoundGlasses),
             (Top::Astronaut, Mark::Cheeks),
             (Top::Rabbit, Mark::Stripes),
         ] {

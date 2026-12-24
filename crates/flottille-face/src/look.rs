@@ -84,8 +84,7 @@ family! {
         Fringe "fringe",
         Mohawk "mohawk",
         Bun "bun",
-        /// A beanie.
-        Cap "cap",
+        Beanie "beanie",
         Mushroom "mushroom",
         // Hats: they make one think of someone.
         Musician "musician",
@@ -126,10 +125,8 @@ family! {
         /// One side pale.
         Half "half",
         Muzzle "muzzle",
-        /// Round glasses.
-        Glasses "glasses",
-        /// Square glasses.
-        Square "square",
+        RoundGlasses "round-glasses",
+        SquareGlasses "square-glasses",
         Cheeks "cheeks",
         Freckles "freckles",
         /// A dab of paint.
@@ -161,6 +158,8 @@ pub struct Style {
     pub eyes: Eyes,
     pub top: Top,
     pub mark: Mark,
+    /// Every look that is chosen has one, [`Temper::Calm`] when nothing else is. `None` is a face
+    /// nobody gave one, as all are today: it lives as it always did.
     pub temper: Option<Temper>,
 }
 
@@ -176,7 +175,7 @@ impl Top {
             // Two plants, two heads of hair, two soft hats.
             Self::Sprout | Self::Leaves => 0,
             Self::Fringe | Self::Bun => 1,
-            Self::Cap | Self::Mushroom => 2,
+            Self::Beanie | Self::Mushroom => 2,
             other => 3 + other as u8,
         }
     }
@@ -188,7 +187,7 @@ impl Mark {
         match self {
             Self::Patch | Self::Mask => 0,
             Self::Chin | Self::Muzzle => 1,
-            Self::Glasses | Self::Square => 2,
+            Self::RoundGlasses | Self::SquareGlasses => 2,
             Self::Cheeks | Self::Freckles => 3,
             other => 4 + other as u8,
         }
@@ -197,76 +196,288 @@ impl Mark {
 
 // ── The hat of a role ──────────────────────────────────────────────────────────────────────────
 
-/// What a role is searched for, for each hat, in English and in French, with no accent: the start
-/// of a word is enough, but for one of three letters or less, which is whole.
-fn words(top: Top) -> &'static str {
+/// The words of each hat, whole, in English and in French, with no accent; an "s" may follow one. A
+/// word that is as common for something else is left out (`son` is a sound and his, `cours` a course
+/// and under way, `order` a purchase and in order to): a wrong hat is worse than none.
+fn words(top: Top) -> &'static [&'static str] {
     match top {
-        Top::Musician => {
-            "music piano song audio sound podcast guitar playlist radio concert musi son chanson \
-             partition"
-        }
-        Top::Builder => {
-            "build site construction works repair house home renovation plumb electric chantier \
-             travaux maison batiment brico"
-        }
-        Top::Cook => "recipe cook food kitchen menu meal restaurant bak recette cuisine repas plat",
-        Top::Painter => {
-            "paint draw design art photo picture image colour color icon logo galler dessin peint \
-             illustr"
-        }
-        Top::Gardener => {
-            "garden plant flower seed farm weather tree vegetable harvest jardin fleur potager \
-             meteo ferme"
-        }
-        Top::Scientist => {
-            "data science research lab experiment statistic analys measure model chart donnee \
-             recherche mesure"
-        }
-        Top::Student => {
-            "school course lesson student exam learn teach class university quiz ecole cours \
-             eleve etudi devoir"
-        }
-        Top::Detective => {
-            "bug search find trace debug audit investigat log issue cherche enquete recherch"
-        }
-        Top::Captain => {
-            "fleet server deploy boat ship sea release harbour infrastructure cluster flotte \
-             serveur bateau mer"
-        }
-        Top::Pilot => {
-            "travel trip flight map journey plane itinerar holiday tour hotel voyage carte vol \
-             vacance trajet"
-        }
-        Top::Astronaut => {
-            "space rocket launch star planet moon satellite orbit espace fusee etoile lune"
-        }
-        Top::Doctor => "health medic doctor care patient hospital sleep pharma sante soin medec",
-        Top::Athlete => {
-            "sport run train fitness match team race bike football gym workout marathon jog pied \
-             courir velo entrain"
-        }
-        Top::Banker => {
-            "budget money bank invoice account tax expense price finance payment argent banque \
-             facture compta impot depense"
-        }
-        Top::Shopkeeper => {
-            "shop store order stock cart product sell customer market delivery boutique commande \
-             vente magasin client"
-        }
-        Top::Reporter => {
-            "writ blog news article journal book text newsletter document story ecri livre redact"
-        }
-        Top::Knight => {
-            "secur password vault guard protect backup firewall access key secret sauvegarde \
-             protec"
-        }
-        Top::Wizard => "automat script magic tool workflow assistant bot generat macro outil magi",
-        Top::Jester => "game play puzzle joke fun quiz card toy level jeu jouer blague",
-        Top::Pirate => "pirate treasure adventure island download torrent tresor aventure ile",
-        Top::Royal => {
-            "lead manage chief coordinat orchestrat supervis boss dirige chef pilote coordonn"
-        }
-        _ => "",
+        Top::Musician => &[
+            "music", "musical", "piano", "guitar", "playlist", "song", "audio", "podcast", "radio",
+            "concert", "musique", "guitare", "chanson",
+        ],
+        Top::Builder => &[
+            "construction",
+            "building site",
+            "building works",
+            "repair",
+            "renovation",
+            "plumbing",
+            "plumber",
+            "electrician",
+            "carpentry",
+            "chantier",
+            "travaux",
+            "batiment",
+            "bricolage",
+            "plomberie",
+        ],
+        Top::Cook => &[
+            "recipe",
+            "cook",
+            "cooking",
+            "food",
+            "kitchen",
+            "meal",
+            "restaurant",
+            "bakery",
+            "baking",
+            "recette",
+            "cuisine",
+            "repas",
+            "patisserie",
+            "boulangerie",
+        ],
+        Top::Painter => &[
+            "paint",
+            "painting",
+            "painter",
+            "draw",
+            "drawing",
+            "art",
+            "photo",
+            "photography",
+            "picture",
+            "logo",
+            "gallery",
+            "graphics",
+            "illustration",
+            "dessin",
+            "dessine",
+            "peinture",
+            "graphisme",
+        ],
+        Top::Gardener => &[
+            "garden",
+            "gardening",
+            "plant",
+            "flower",
+            "farm",
+            "weather",
+            "vegetable",
+            "harvest",
+            "jardin",
+            "jardinage",
+            "plante",
+            "fleur",
+            "potager",
+            "legume",
+            "meteo",
+        ],
+        Top::Scientist => &[
+            "science",
+            "scientific",
+            "research",
+            "lab",
+            "laboratory",
+            "experiment",
+            "statistics",
+            "dataset",
+            "recherche",
+            "laboratoire",
+            "statistiques",
+        ],
+        Top::Student => &[
+            "school",
+            "lesson",
+            "homework",
+            "student",
+            "teacher",
+            "teaching",
+            "exam",
+            "university",
+            "quiz",
+            "ecole",
+            "lecon",
+            "eleve",
+            "etudiant",
+            "devoirs",
+            "examen",
+            "universite",
+        ],
+        Top::Detective => &[
+            "bug",
+            "debug",
+            "debugging",
+            "investigate",
+            "investigation",
+            "audit",
+            "enquete",
+            "bogue",
+        ],
+        Top::Captain => &[
+            "server",
+            "deploy",
+            "deployment",
+            "boat",
+            "fleet",
+            "harbour",
+            "infrastructure",
+            "cluster",
+            "serveur",
+            "deploiement",
+            "flotte",
+            "bateau",
+            "mer",
+        ],
+        Top::Pilot => &[
+            "travel",
+            "trip",
+            "flight",
+            "journey",
+            "itinerary",
+            "itineraries",
+            "holiday",
+            "hotel",
+            "voyage",
+            "vacances",
+            "trajet",
+            "itineraire",
+        ],
+        Top::Astronaut => &[
+            "rocket",
+            "planet",
+            "moon",
+            "satellite",
+            "orbit",
+            "astronomy",
+            "fusee",
+            "planete",
+            "lune",
+            "astronomie",
+        ],
+        Top::Doctor => &[
+            "health",
+            "medical",
+            "medicine",
+            "medication",
+            "doctor",
+            "patients",
+            "hospital",
+            "pharmacy",
+            "sante",
+            "medecin",
+            "medecine",
+            "medicament",
+            "hopital",
+            "pharmacie",
+        ],
+        Top::Athlete => &[
+            "sport",
+            "fitness",
+            "football",
+            "gym",
+            "workout",
+            "marathon",
+            "jogging",
+            "cycling",
+            "bike",
+            "velo",
+            "entrainement",
+        ],
+        Top::Banker => &[
+            "budget",
+            "money",
+            "bank",
+            "invoice",
+            "accounting",
+            "tax",
+            "taxes",
+            "expense",
+            "price",
+            "finance",
+            "payment",
+            "argent",
+            "banque",
+            "facture",
+            "comptabilite",
+            "comptable",
+            "impot",
+            "depense",
+        ],
+        Top::Shopkeeper => &[
+            "shop",
+            "shopping",
+            "online store",
+            "customer",
+            "e commerce",
+            "ecommerce",
+            "boutique",
+            "magasin",
+            "vente",
+        ],
+        Top::Reporter => &[
+            "blog",
+            "article",
+            "news",
+            "newsletter",
+            "press",
+            "novel",
+            "writer",
+            "redaction",
+            "roman",
+        ],
+        Top::Knight => &[
+            "security",
+            "password",
+            "backup",
+            "vault",
+            "firewall",
+            "encryption",
+            "securite",
+            "sauvegarde",
+            "mot de passe",
+            "mots de passe",
+            "chiffrement",
+        ],
+        Top::Wizard => &[
+            "automation",
+            "automate",
+            "script",
+            "macro",
+            "magic",
+            "automatisation",
+            "automatise",
+            "magie",
+        ],
+        Top::Jester => &[
+            "game", "puzzle", "joke", "fun", "toy", "jeu", "jeux", "blague", "jouet",
+        ],
+        Top::Pirate => &[
+            "pirate",
+            "treasure",
+            "adventure",
+            "torrent",
+            "tresor",
+            "aventure",
+        ],
+        Top::Royal => &[
+            "boss",
+            "chief",
+            "leader",
+            "coordinate",
+            "coordinator",
+            "coordination",
+            "orchestrate",
+            "orchestrator",
+            "orchestration",
+            "supervise",
+            "supervisor",
+            "supervision",
+            "coordonne",
+            "dirige",
+            "superviseur",
+        ],
+        _ => &[],
     }
 }
 
@@ -286,8 +497,8 @@ fn bare(c: char) -> Option<char> {
     })
 }
 
-/// The hat a role suggests: the one with the most of its words found in it, the longest first; none
-/// when nothing is found. No model is asked.
+/// The hat a role suggests: the one with the most of its words in it, the longest first; none when
+/// nothing is found. No model is asked.
 pub fn hat_of(role: &str) -> Option<Top> {
     // An accent may be a character of its own, after its letter.
     let role: String = role
@@ -296,21 +507,24 @@ pub fn hat_of(role: &str) -> Option<Top> {
         .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| bare(c).unwrap_or(' '))
         .collect();
+    let said: Vec<&str> = role.split(' ').filter(|word| !word.is_empty()).collect();
+    // How many times the words of `entry` follow one another in it, the last one plural or not.
+    let count = |entry: &str| {
+        let entry: Vec<&str> = entry.split(' ').collect();
+        let same = |(said, word): (&&str, &&str)| said == word;
+        let found = said.windows(entry.len()).filter(|said| {
+            let (last, before) = (entry.len() - 1, said.iter().zip(&entry));
+            before.take(last).all(same)
+                && (said[last] == entry[last] || said[last].strip_suffix('s') == Some(entry[last]))
+        });
+        found.count()
+    };
     let mut best = (None, 0.0);
     for &top in Top::ALL {
-        let mut score = 0.0;
-        for said in role.split_whitespace() {
-            let found = words(top)
-                .split(' ')
-                .filter(|word| !word.is_empty())
-                .filter(|word| match said.strip_prefix(word) {
-                    Some(rest) => word.len() >= 4 || rest.is_empty() || rest == "s",
-                    None => false,
-                })
-                .map(str::len)
-                .max();
-            score += found.map_or(0.0, |len| 1.0 + len as f64 / 20.0);
-        }
+        let found = words(top).iter();
+        let score: f64 = found
+            .map(|entry| count(entry) as f64 * (1.0 + entry.len() as f64 / 20.0))
+            .sum();
         if score > best.1 {
             best = (Some(top), score);
         }
@@ -347,30 +561,30 @@ const PAIRS: [(Top, Mark); 21] = [
     (Top::Cat, Mark::Whiskers),
     (Top::Cat, Mark::Stripes),
     (Top::Bear, Mark::Muzzle),
-    (Top::Bear, Mark::Glasses),
+    (Top::Bear, Mark::RoundGlasses),
     (Top::Rabbit, Mark::Cheeks),
     (Top::Rabbit, Mark::Spot),
     (Top::Floppy, Mark::Patch),
     (Top::Floppy, Mark::Muzzle),
-    (Top::Antenna, Mark::Square),
+    (Top::Antenna, Mark::SquareGlasses),
     (Top::Antenna, Mark::Half),
     (Top::Sprout, Mark::Freckles),
     (Top::Leaves, Mark::Freckles),
     (Top::Flower, Mark::Freckles),
     (Top::Flower, Mark::Cheeks),
     (Top::Fringe, Mark::Cheeks),
-    (Top::Fringe, Mark::Square),
+    (Top::Fringe, Mark::SquareGlasses),
     (Top::Mohawk, Mark::Brows),
-    (Top::Mohawk, Mark::Square),
-    (Top::Bun, Mark::Glasses),
-    (Top::Cap, Mark::Freckles),
+    (Top::Mohawk, Mark::SquareGlasses),
+    (Top::Bun, Mark::RoundGlasses),
+    (Top::Beanie, Mark::Freckles),
     (Top::Mushroom, Mark::Cheeks),
 ];
 
 /// The marks that stay readable under a hat.
 const SMALL_MARKS: [Mark; 8] = [
-    Mark::Glasses,
-    Mark::Square,
+    Mark::RoundGlasses,
+    Mark::SquareGlasses,
     Mark::Cheeks,
     Mark::Freckles,
     Mark::Paint,
@@ -394,7 +608,7 @@ fn crowded(look: &Look) -> bool {
     let Style {
         eyes, top, mark, ..
     } = look.style;
-    let glasses = matches!(mark, Mark::Glasses | Mark::Square);
+    let glasses = matches!(mark, Mark::RoundGlasses | Mark::SquareGlasses);
     match eyes {
         Eyes::Glossy | Eyes::Close | Eyes::Apart | Eyes::Iris if glasses => true,
         Eyes::Lashes if glasses || mark == Mark::Brows => true,
@@ -494,8 +708,14 @@ impl Surprise {
             self.turn = 1 + (self.rand.next() * 3.0) as usize;
         }
         self.press += 1;
-        let hat = hat_of(role).filter(|_| self.press == self.turn);
-        let first = self.draw(look, locked, others, hat)?;
+        let mut hat = hat_of(role).filter(|_| self.press == self.turn);
+        let mut first = self.draw(look, locked, others, hat);
+        if first.is_none() && hat.is_some() {
+            // With what is locked, that hat gives nothing new: it is worn already, or a twin's.
+            hat = None;
+            first = self.draw(look, locked, others, hat);
+        }
+        let first = first?;
         // Unlike what is on the screen too: of three, the farthest from it.
         let mut best = (first, apart(&first, look));
         for _ in 0..2 {
@@ -661,7 +881,7 @@ mod tests {
                 0x39c5bb,
                 Eyes::Round,
                 Top::None,
-                Mark::Glasses,
+                Mark::RoundGlasses,
                 Temper::Calm,
             ),
             look(
@@ -682,7 +902,7 @@ mod tests {
             assert!(
                 names
                     .iter()
-                    .all(|name| name.chars().all(|c| c.is_ascii_lowercase())),
+                    .all(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '-')),
                 "{names:?}"
             );
             assert_eq!(names.iter().collect::<HashSet<_>>().len(), count);
@@ -802,25 +1022,80 @@ mod tests {
     }
 
     #[test]
+    fn a_hat_that_is_worn_already_does_not_stop_the_surprises() {
+        // Everything is locked but what is on the head, which is the hat of the role.
+        let locked = Locked {
+            head: true,
+            colour: true,
+            eyes: true,
+            top: false,
+            mark: true,
+            temper: true,
+        };
+        let worn = Look {
+            style: Style {
+                top: Top::Musician,
+                ..PLAIN.style
+            },
+            ..PLAIN
+        };
+        for seed in 0..30 {
+            let mut surprise = Surprise::new(seed);
+            let mut look = worn;
+            for press in 0..5 {
+                look = surprise
+                    .next(&look, locked, &[], "Keeps the piano app")
+                    .unwrap_or_else(|| panic!("nothing at press {press} of seed {seed}"));
+            }
+        }
+    }
+
+    #[test]
     fn the_hat_of_the_role_is_found_by_its_words() {
         for (role, hat) in [
             ("Keeps the piano app", Some(Top::Musician)),
             ("Plans the building site", Some(Top::Builder)),
+            ("Runs the bakery\u{2019}s web page", Some(Top::Cook)),
+            ("Watches over the household budget", Some(Top::Banker)),
+            ("Checks that backups are done", Some(Top::Knight)),
+            ("Fixes bugs", Some(Top::Detective)),
             // French, with its accents, whole or as characters of their own.
             ("Tient mon carnet de recettes", Some(Top::Cook)),
-            ("Prépare les leçons de l’école", Some(Top::Student)),
-            ("Prépare l’e\u{301}cole", Some(Top::Student)),
-            ("Checks that backups are done", Some(Top::Knight)),
-            ("Watches over the household budget", Some(Top::Banker)),
+            (
+                "Suit les le\u{e7}ons de l\u{2019}\u{e9}cole",
+                Some(Top::Student),
+            ),
+            ("Range l\u{2019}e\u{301}cole", Some(Top::Student)),
+            ("Garde les mots de passe", Some(Top::Knight)),
             // The one with the most words wins, whatever comes first.
-            ("Writes a blog about the garden", Some(Top::Reporter)),
-            // A short word is whole: neither "maple" nor "son" of "sonar".
-            ("Counts maples by sonar", None),
-            ("Draws maps", Some(Top::Painter)),
+            ("Writes the articles of a garden blog", Some(Top::Reporter)),
+            // A word that says something else, a part of one, or none at all.
+            ("G\u{e8}re son agenda", None),
+            ("Suit la plateforme", None),
+            ("Keeps the platform up", None),
+            ("Suit les demandes en cours", None),
+            ("Relit avec soin", None),
+            ("Sorts mail in order to answer it", None),
+            ("Keeps the docs", None),
+            ("Is careful with releases", None),
+            ("Builds the app and runs its tests", None),
+            ("Suit la ligne de commande et le chef de projet", None),
             ("Answers questions", None),
             ("", None),
         ] {
             assert_eq!(hat_of(role), hat, "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_hats_word_is_no_other_hats() {
+        let mut seen = HashSet::new();
+        for &top in Top::ALL {
+            for word in words(top) {
+                assert!(seen.insert(*word), "{word} is said twice");
+                let bare = word.chars().all(|c| c == ' ' || bare(c) == Some(c));
+                assert!(bare, "{word} is not as a role is read");
+            }
         }
     }
 }

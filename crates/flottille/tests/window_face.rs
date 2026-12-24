@@ -230,7 +230,7 @@ fn dress(view: &Entity<Faced>, style: Style, cx: &mut VisualTestContext) {
 const DRESSED: Style = Style {
     eyes: Eyes::Lashes,
     top: Top::Wizard,
-    mark: Mark::Glasses,
+    mark: Mark::RoundGlasses,
     temper: Some(Temper::Proud),
 };
 
