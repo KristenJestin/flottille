@@ -608,7 +608,7 @@ const SERVED: [Definition; 44] = [
                 "project": {"type": "string", "description": "A bot's: another project of its scope, whose routines it acts on."},
                 "routine": {"type": "string", "description": "show, result, edit, pause, resume, run, remove: the routine's name."},
                 "name": {"type": "string", "description": "create: its name, unique; edit: its new name."},
-                "target": {"type": "string", "enum": ["session", "bot"], "description": "create: bot, a bot's alone: each run wakes you in your own conversation, in your mode, in place of a new session; no project, mode, rings, provider, model nor effort. list: bot, those that wake you."},
+                "target": {"type": "string", "description": "create: bot, a bot's alone: each run wakes you in your own conversation, in your mode, in place of a new session; no project, mode, rings, provider, model nor effort. list: bot, those that wake you."},
                 "prompt": {"type": "string", "description": "create, edit: what each run's session, or you, is asked, the user's words."},
                 "schedule": {"type": "string", "description": "create, edit: days and an hour, `every day 07:00`, `weekdays 08:30`, `mondays 09:00`; or event."},
                 "event": {"type": "object", "description": "create, edit: the event it runs on instead of a schedule, {kind: workflow_run | review_requested | mentioned | assigned, ...its fields}, as `flottille routine add --on` takes it; or {kind: signal, source, name: one or a list, every one when left out}, what a program of the user's says (signals lists those heard). Every kind: not_before HH:MM, at_most_once day | hour | 10m."},
@@ -1704,9 +1704,8 @@ const BOT_ON_DEMAND: [(&str, &str); 12] = [
     ),
     (
         "routine",
-        "Work started by itself, on a schedule, an event or what a program says: each run a new \
-         session of a project asked its prompt, or, target bot, wakes you. Its mode is never \
-         above yours.",
+        "Work started by itself, on a schedule, an event or a program's signal: each run a new \
+         session or (target bot) your wake. Its mode is never above yours.",
     ),
     (
         "notebook",

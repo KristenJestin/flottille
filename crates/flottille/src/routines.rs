@@ -866,13 +866,14 @@ fn wake(
     let name = crate::bots::of_record(daemon, bot)
         .map(|bot| bot.name)
         .ok_or("the bot it wakes is gone")?;
+    let mode = mode_of_bot(daemon, routine);
     let run = daemon
         .read(|store| {
             store.add_routine_run(&NewRun {
                 routine: &routine.id,
                 due_at: due,
                 started_at: now_ms(),
-                mode: mode_of_bot(daemon, routine),
+                mode,
                 outcome: routine::RUNNING,
                 why: None,
                 trigger,

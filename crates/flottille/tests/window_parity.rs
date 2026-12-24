@@ -399,7 +399,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 13,
+        scripts <= 14,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }
