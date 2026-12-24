@@ -103,8 +103,7 @@ class HubService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_CONNECTED)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+        return noticeBuilder(this, CHANNEL_CONNECTED)
             .setContentTitle(
                 when {
                     hub.isEmpty() -> "Flottille is connected"
@@ -158,11 +157,23 @@ class HubService : Service() {
     }
 }
 
-/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again. */
+/**
+ * Every notification of the app starts here: its mark, on its own dark (the launcher icon's ground),
+ * never an icon of Android's nor the system's colour. A bot's face is its large picture.
+ */
+fun noticeBuilder(context: Context, channel: String): NotificationCompat.Builder =
+    NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setColor(context.getColor(R.color.ic_launcher_background))
+
+/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again; an update says it is in place. */
 class StartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as FlottilleApplication
         if (app.phone.view.joined) HubService.start(context)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            UpToDateNotice.replaced(context, context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+        }
     }
 }
 
@@ -254,8 +265,7 @@ class Notices(private val context: Context) {
         }
         val text = said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · ")
         val channel = ChannelSounds(context).channel
-        val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+        val builder = noticeBuilder(context, channel)
             .setContentTitle(title)
             .setContentText(text)
             // What is said whole is read whole, on as many lines as it takes.
@@ -264,8 +274,7 @@ class Notices(private val context: Context) {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                NotificationCompat.Builder(context, channel)
-                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                noticeBuilder(context, channel)
                     .setContentTitle(title)
                     .setContentText(notice.machine)
                     .build(),

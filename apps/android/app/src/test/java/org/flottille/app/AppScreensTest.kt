@@ -373,21 +373,19 @@ class AppScreensTest {
         rule.onNodeWithTag("open-settings").performClick()
 
         // This device's name and role, and the members; no way to add a device from a phone.
-        rule.onNodeWithTag("this-device").assertTextContains("pixel", substring = true)
-        rule.onNodeWithTag("this-device").assertTextContains("controller", substring = true)
+        rule.onNodeWithTag("member:pixel").assertTextContains("This phone").assertTextContains("Controller")
         rule.onNodeWithTag("member:server").assertIsDisplayed()
-        rule.onNodeWithTag("member:pixel").assertIsDisplayed()
         rule.onNodeWithText("Add a device").assertDoesNotExist()
 
         // Asked once: nothing is removed until the question is answered, and Cancel keeps it.
-        rule.onNodeWithText("Remove this device").performClick()
-        rule.onNodeWithText("Remove this device?").assertIsDisplayed()
+        rule.onNodeWithText("Remove this phone").performClick()
+        rule.onNodeWithText("Remove this phone?").assertIsDisplayed()
         assertEquals(0, phone.leaves)
         rule.onNodeWithText("Cancel").performClick()
-        rule.onNodeWithText("Remove this device?").assertDoesNotExist()
+        rule.onNodeWithText("Remove this phone?").assertDoesNotExist()
         assertEquals(0, phone.leaves)
 
-        rule.onNodeWithText("Remove this device").performClick()
+        rule.onNodeWithText("Remove this phone").performClick()
         rule.onNodeWithText("Remove").performClick()
         assertEquals(1, phone.leaves)
         // The phone is no member any more: it offers to join again, and says why.
@@ -408,6 +406,6 @@ class AppScreensTest {
         rule.onNodeWithTag("settings-back").assert(hasContentDescription("Back"))
         rule.onAllNodesWithText("Back").assertCountEquals(0)
         rule.onNodeWithTag("settings-back").performClick()
-        rule.onNodeWithTag("this-device").assertDoesNotExist()
+        rule.onNodeWithTag("settings").assertDoesNotExist()
     }
 }

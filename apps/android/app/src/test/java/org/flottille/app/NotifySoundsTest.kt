@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -113,8 +114,20 @@ class NotifySoundsTest {
     }
 
     @Test
-    fun settings_lists_the_sounds_by_group_and_the_one_tapped_is_chosen() {
+    fun the_sounds_have_their_own_page() {
         rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        rule.onNodeWithTag("sound:phone").assertDoesNotExist()
+        rule.onNodeWithTag("sound-row").assertTextContains("The phone's own").performClick()
+        rule.onNodeWithTag("sound:zen").performClick()
+        rule.onNodeWithTag("sounds-back").performClick()
+        rule.onNodeWithTag("sound:zen").assertDoesNotExist()
+        rule.onNodeWithTag("sound-row").assertTextContains("Zen")
+    }
+
+    @Test
+    fun its_page_lists_the_sounds_by_group_and_the_one_tapped_is_chosen() {
+        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        rule.onNodeWithTag("sound-row").performClick()
         (listOf(NotifySound.Phone, NotifySound.None) + NotifySound.families).forEach { rule.onNodeWithTag("sound:${it.id}").assertExists() }
         rule.onNodeWithTag("sound:phone").assertIsSelected()
         // A group's sounds unfold with a tap on its name.
@@ -130,9 +143,11 @@ class NotifySoundsTest {
     }
 
     @Test
-    fun the_group_of_the_chosen_sound_is_unfolded_as_settings_opens() {
+    fun the_group_of_the_chosen_sound_is_unfolded_as_its_page_opens() {
         sounds.choose(mention)
         rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        rule.onNodeWithTag("sound-row").assertTextContains("Mention").performClick()
+        rule.onNodeWithTag("sounds:Zen").assertTextContains("Mention")
         rule.onNodeWithTag("sound:${mention.id}").assertIsSelected()
         rule.onNodeWithTag("sound:minimal-info").assertDoesNotExist()
     }
