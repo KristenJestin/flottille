@@ -285,6 +285,54 @@ fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
 }
 
 #[gpui_kit::test]
+fn no_workspace_turns_for_ever_wherever_the_project_s_page_is_scrolled(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    for n in 0..8 {
+        let name = format!("work-{n}");
+        let made = json!({"project": "app", "name": name, "offline": true});
+        user.call("workspace.create", made).unwrap();
+        // Some hold sessions, whose rows rise as their block is built; the others say none.
+        if n % 3 == 0 {
+            user.call(
+                "agent.start",
+                json!({"project": "app", "message": "note", "workspace": name}),
+            )
+            .unwrap();
+        }
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(&shell, cx, "the project", |cx| {
+        cx.update(|window, _| window.try_find(project_id("app")).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(project_id("app"), cx));
+    until(&shell, cx, "its places", |cx| {
+        cx.update(|window, _| window.try_find("place-main").is_some())
+    });
+    settle(cx);
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    // To its end, back a little, to the middle, to the top, and to the end again.
+    for by in [-5000., 30., 300., 5000., -200., -5000.] {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: gpui_kit::point(px(700.), px(150.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        settle(cx);
+        cx.update(|window, _| window.reset_layout_stats());
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let frames = cx.update(|window, _| window.layout_stats().frames);
+        assert!(frames <= 2, "scrolled by {by}: {frames} frames in 300");
+    }
+}
+
+#[gpui_kit::test]
 fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");

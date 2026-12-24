@@ -156,6 +156,7 @@ pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_ki
     clock::init(cx);
     face::init(cx);
     text_scope::init(cx);
+    sight::init(cx);
 }
 
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.

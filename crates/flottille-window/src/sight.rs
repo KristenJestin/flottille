@@ -16,9 +16,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, Bounds, ElementId, FocusHandle, Global, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div,
 };
+
+/// How many times the user scrolled, in any column.
+#[derive(Default)]
+struct Scrolls(Cell<u64>);
+
+impl Global for Scrolls {}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Scrolls::default());
+}
+
+/// The user turns the wheel.
+pub(crate) fn scrolled(cx: &App) {
+    let scrolls = &cx.global::<Scrolls>().0;
+    scrolls.set(scrolls.get() + 1);
+}
 
 /// Where a row was last laid out, for what goes to it.
 pub(crate) type Placed = Rc<Cell<Option<Bounds<Pixels>>>>;
@@ -72,13 +88,14 @@ struct Kept {
     out: Cell<Option<Pixels>>,
     /// Since when it is cut whole: what unfolds is too, for a frame, and stays built.
     cut: Cell<Option<Instant>>,
+    /// At which of the user's scrolls it was last built again.
+    came: Cell<Option<u64>>,
     /// Around the row: one that holds the focus is built wherever it is, or it would lose it.
     focus: FocusHandle,
 }
 
 /// How far from what its column draws a row is built, in heights of the window, and from how far a
-/// built one is let go. Further: a blank and the row in its place are not laid out to the same
-/// pixel, and one at the edge would turn into the other at every frame.
+/// built one is let go: further, so that a small scroll back does not build it again.
 const BUILT: f32 = 0.5;
 const LET_GO: f32 = 0.75;
 
@@ -105,7 +122,12 @@ impl Kept {
     fn lets_go(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
         if !is_cut(window) {
             self.cut.set(None);
-            return !near(bounds, LET_GO, window);
+            // A row turns because the user scrolled, never because a turn moved it: a blank is not
+            // always as tall as the row in its place, and at the end of a column what one gains or
+            // loses moves all the others. Built again, a row stays so until the next scroll; it is
+            // never kept from being built, so that a scroll nobody counted shows no blank.
+            let stays = self.came.get() == Some(cx.global::<Scrolls>().0.get());
+            return !stays && !near(bounds, LET_GO, window);
         }
         let now = cx.background_executor().now();
         let Some(since) = self.cut.get() else {
@@ -142,6 +164,7 @@ impl RenderOnce for InSight {
                 Rc::new(Kept {
                     out: Cell::new(None),
                     cut: Cell::new(None),
+                    came: Cell::new(None),
                     focus: cx.focus_handle(),
                 })
             })
@@ -180,7 +203,10 @@ impl RenderOnce for InSight {
                             },
                             |_, (), _, _| {},
                         )
+                        // Over the row: with no place said, it would be laid out under it.
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full(),
                     )
                     .into_any_element()
@@ -189,6 +215,7 @@ impl RenderOnce for InSight {
                 move |bounds, window, cx| {
                     place(bounds);
                     near(bounds, BUILT, window).then(|| {
+                        kept.came.set(Some(cx.global::<Scrolls>().0.get()));
                         turn(&kept, None, window, cx);
                         if let Some(returns) = returns {
                             returns(cx);
