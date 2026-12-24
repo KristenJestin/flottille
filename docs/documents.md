@@ -6,10 +6,10 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 2026-12-22).
 
 **Built** (#2387): the store, the versions, the merge, the agent's tool, the command line; and in
-the window (#2418) the card, the document read beside its conversation, its versions.
-**Not yet**: the text corrected in the window, with what is left to choose; a document of a machine
-that is off (its last copy read, a correction that waits for its return); then Share, the search
-and the phone. A document of another machine is
+the window (#2424, #2418) the card, the document read and corrected beside its conversation, its
+versions.
+**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
+its return); then Share, the search and the phone. A document of another machine is
 reached as everything there is while it is on: `flottille --machine <name> document …`.
 
 ## Where it is
@@ -115,6 +115,15 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
   its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
   while it handed none; a session's is there once it handed one.
+- **The text is the field**: a click puts the caret in it, with no mode to enter. What is written
+  goes into the Markdown there, and the rest is not written again. It saves by itself once the user
+  pauses, or as the page is left; the header says `Saving…`, then `Saved`, which goes. The agent
+  reads it beside the user's next message, which a line over the composer says until then.
+- **A line in the margin** marks each passage the user corrected since the agent's last version.
+- **What both wrote** stays the user's, the agent's words shown under it in a card, what is new in
+  them marked: **Keep mine**, or **Take the bot's** (a session's: the agent's). A line over the text
+  counts them, with Show. A passage the user took out and the agent changed is shown so where it was.
+- A version handed while the user writes is merged with what they wrote, once it is saved.
 - A version handed while the document is read goes in where it changed something, marked a moment,
   and the text stays where the user reads. A long one builds what is in sight.
 - A document of another machine is the same: its session's page asks that machine.

@@ -621,7 +621,11 @@ pub enum SessionUpdate {
     /// attached to them do.
     BotTasks(crate::bot_tasks::Tasks),
     /// The documents the session handed its user (`document.list`), read again as they change.
-    Documents(Vec<crate::documents::Document>),
+    Documents {
+        documents: Vec<crate::documents::Document>,
+        /// The corrections the agent reads with the user's next message.
+        untold: usize,
+    },
     /// What the live view of the browser viewed heard (#1734): a frame, or a refusal.
     BrowserLive(crate::live_view::LiveNews),
 }
@@ -653,7 +657,7 @@ impl SessionUpdate {
             SessionUpdate::OptionsRefused(_) => "options refused".into(),
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
-            SessionUpdate::Documents(_) => "documents".into(),
+            SessionUpdate::Documents { .. } => "documents".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
     }
@@ -1546,7 +1550,10 @@ impl Link {
                 stale.browsers = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
-            if name == "document.changed" && data["document"]["agent"] == root {
+            // A message of the user's took their corrections with it.
+            if (name == "document.changed" && data["document"]["agent"] == root)
+                || (name == "agent.prompted" && data["agent"] == root)
+            {
                 stale.documents = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
@@ -2149,7 +2156,8 @@ impl Link {
     fn read_documents(&self, conn: &mut Conn) -> Result<(), String> {
         if let Ok(answer) = conn.ask("document.list", json!({"agent": self.root}))? {
             let documents = crate::documents::Document::all(&answer);
-            self.send(SessionUpdate::Documents(documents));
+            let untold = answer["untold"].as_u64().unwrap_or_default() as usize;
+            self.send(SessionUpdate::Documents { documents, untold });
         }
         Ok(())
     }

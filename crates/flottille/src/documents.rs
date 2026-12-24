@@ -200,7 +200,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
             let documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
-            Ok(json!({"documents": documents}))
+            let mut answer = json!({"documents": documents});
+            if let Some(agent) = &asked.agent {
+                answer["untold"] = json!(untold(daemon, agent));
+            }
+            Ok(answer)
         }
         "document.show" => show(daemon, serde_json::from_value(params)?),
         "document.history" => {
@@ -873,6 +877,22 @@ pub fn corrections(daemon: &Daemon, agent: &str) -> Option<Told> {
         told.known.push((document.id, now.text));
     }
     (!told.known.is_empty()).then_some(told)
+}
+
+/// How many corrections of the user's wait for their next message to `agent`, which reads them
+/// beside it.
+fn untold(daemon: &Daemon, agent: &str) -> usize {
+    let counted = daemon.read(|store| {
+        let mut count = 0;
+        for document in store.documents_corrected(agent)? {
+            let known = store.document_known(&document.id)?.unwrap_or_default();
+            if let Some(now) = store.document_text(&document.id, document.version.number)? {
+                count += merge::changes(&known, &now.text).len();
+            }
+        }
+        Ok(count)
+    });
+    counted.unwrap_or_default()
 }
 
 /// The documents of `agent` a line each, for a context that starts again (a compaction): empty

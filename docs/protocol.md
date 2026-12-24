@@ -4391,7 +4391,8 @@ document or a version that is not there.
 
 #### `document.list`
 
-`{"agent"?, "project"?}`: `{"documents": [...]}`, the last changed first.
+`{"agent"?, "project"?}`: `{"documents": [...], "untold"?}`, the last changed first. With `agent`,
+`untold` counts the user's corrections it reads with their next message.
 
 #### `document.show`
 

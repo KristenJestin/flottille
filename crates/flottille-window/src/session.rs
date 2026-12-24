@@ -140,6 +140,17 @@ pub fn bot_off(name: &str, machine: &str) -> String {
     format!("{name} runs on {machine}, which is off: what you write waits for it there.")
 }
 
+/// What the page says over its composer while the user's corrections of its documents wait to be
+/// read.
+pub fn corrections_read(bot: Option<&str>, count: usize) -> SharedString {
+    let what = match count {
+        1 => "correction".to_owned(),
+        count => format!("{count} corrections"),
+    };
+    let who = bot.unwrap_or("The agent");
+    format!("{who} reads your {what} with your next message.").into()
+}
+
 pub const SEND: &str = "Send";
 /// The line of the digest among a bot's work, what it was given folded under it.
 pub const BOTS_DIGEST: &str = crate::memory_given::OF_A_BOT;
@@ -621,6 +632,8 @@ pub struct SessionPage {
     /// One is open, and the page has the room of both: decided as it is drawn.
     document_open: bool,
     beside: bool,
+    /// The corrections of its documents the agent reads with the user's next message.
+    untold: usize,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -911,6 +924,11 @@ impl SessionPage {
         rail.update(cx, |rail, cx| rail.set_documents(listed.clone(), cx));
         let documents =
             cx.new(|_| DocumentPage::new(page.clone(), asks.clone(), opened.id.clone(), listed));
+        // A page left saves what was written a moment ago.
+        cx.on_release(|this: &mut Self, cx| {
+            this.documents.update(cx, |page, cx| page.save_now(cx));
+        })
+        .detach();
         cx.subscribe(
             &documents,
             |this, _, _: &crate::document_page::Moved, cx| this.document_moved(cx),
@@ -977,6 +995,7 @@ impl SessionPage {
             documents,
             document_open: false,
             beside: true,
+            untold: 0,
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -3399,9 +3418,12 @@ impl SessionPage {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
             }
-            SessionUpdate::Documents(documents) => self
-                .documents
-                .update(cx, |page, cx| page.set(documents, cx)),
+            SessionUpdate::Documents { documents, untold } => {
+                self.untold = untold;
+                self.documents
+                    .update(cx, |page, cx| page.set(documents, cx));
+                cx.notify();
+            }
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
                 let list = self.bot_tasks.clone();
@@ -5281,6 +5303,23 @@ impl Render for SessionPage {
                         .reads(said.clone())
                         .child(crate::bots::off_mark(p.faint))
                         .child(div().min_w_0().child(said))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
+            // What the user corrected in a document reaches the agent beside their next message.
+            .child(presence_of(
+                "session-corrections-line",
+                (root && self.untold > 0).then(|| corrections_read(self.bot_name(), self.untold)),
+                move |said| {
+                    div()
+                        .id("session-corrections")
+                        .px(space::LG)
+                        .pb(space::SM)
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .reads(said.clone())
+                        .child(said)
                         .test_support()
                         .into_any_element()
                 },

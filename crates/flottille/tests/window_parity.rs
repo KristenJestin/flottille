@@ -230,15 +230,18 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // ── Documents ────────────────────────────────────────────────────────────────────────────
     // The rail's Documents section lists them, a card of the conversation too; the document opens
     // beside it, its versions at its right: what one changed, any two compared, one restored.
-    // Corrected in place with the window's next step (#2418); saved to a file and removed with
-    // Share, the third step of #2248.
+    // Its text is corrected where it is read, and the words of a passage both wrote chosen there.
+    // Saved to a file and removed with Share, the third step of #2248.
     ("document list", Window(&["document.list"])),
     ("document show", Window(&["document.show"])),
     ("document history", Window(&["document.history"])),
     ("document compare", Window(&["document.compare"])),
     ("document restore", Window(&["document.restore"])),
     ("document export", Coming(2248)),
-    ("document edit", Coming(2418)),
+    (
+        "document edit",
+        Window(&["document.edit", "document.choose"]),
+    ),
     ("document remove", Coming(2248)),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
     // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
