@@ -46,6 +46,8 @@ pub(crate) struct DocumentSide {
     versions: Listing<Version>,
     outline_open: bool,
     versions_open: bool,
+    /// When it was, as the versions last said it.
+    now: u64,
 }
 
 impl DocumentSide {
@@ -57,6 +59,7 @@ impl DocumentSide {
             versions: Listing::default().at_rest(),
             outline_open: true,
             versions_open: true,
+            now: crate::shell::now_ms(),
         }
     }
 
@@ -71,7 +74,17 @@ impl DocumentSide {
             self.versions = Listing::default().at_rest();
         }
         self.said = said;
+        self.now = crate::shell::now_ms();
         cx.notify();
+    }
+
+    /// The times ago are looked at: it is drawn again only when a version says another.
+    pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        let moved = |version: &Version| ago(now, version.at) != ago(self.now, version.at);
+        if self.said.versions.iter().any(moved) {
+            self.now = now;
+            cx.notify();
+        }
     }
 
     fn title(
@@ -122,7 +135,7 @@ impl DocumentSide {
 
     fn version(&self, version: &Version, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let now = crate::shell::now_ms();
+        let now = self.now;
         let (number, page) = (version.number, self.page.clone());
         let chosen = self.said.chosen == Some(number);
         let name = SharedString::from(format!("Version {number}"));

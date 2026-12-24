@@ -5614,6 +5614,8 @@ impl SessionPage {
     pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
         let list = self.documents.read(cx).list().clone();
         list.update(cx, |list, cx| list.tick(now, cx));
+        self.documents
+            .update(cx, |documents, cx| documents.tick(now, cx));
     }
 
     /// The bot whose page this is, when its rail is a column (a wide window), not a drawer.

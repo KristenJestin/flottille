@@ -241,6 +241,11 @@ impl DocumentPage {
         &self.list
     }
 
+    /// The times ago its versions say are looked at.
+    pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        self.outline.update(cx, |side, cx| side.tick(now, cx));
+    }
+
     /// The document open.
     pub fn open_id(&self) -> Option<&str> {
         self.open.as_deref()
@@ -1100,9 +1105,14 @@ impl DocumentPage {
             .text_size(px(13.))
             .text_color(p.mute)
             .children(since)
-            .child(choice(TO, Some(to), afters, |number, (from, _)| {
-                (from, number)
-            }))
+            // In a line of its own, on the middle of the bar's: a select alone goes to its top.
+            .child(
+                div()
+                    .flex_none()
+                    .child(choice(TO, Some(to), afters, |number, (from, _)| {
+                        (from, number)
+                    })),
+            )
             .child(div().flex_1())
             .child(div().flex_none().child(presence_of(
                 "document-restore-shown",
