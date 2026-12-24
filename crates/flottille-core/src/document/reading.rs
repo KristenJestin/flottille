@@ -1,7 +1,8 @@
 //! A document as a window draws it: its blocks, the words that changed in a passage, and one
 //! version against another. Pure functions of its Markdown.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use markdown::ParseOptions;
 use markdown::mdast::Node;
@@ -132,6 +133,30 @@ pub fn is_reference(words: &str) -> bool {
 
 /// The words of a Markdown text, without its marks.
 pub fn plain(text: &str) -> String {
+    plain_of(text.trim_start(), &ParseOptions::gfm())
+}
+
+/// The words of a table's cell: a line of text whatever it starts with (`-`, `1.`, `#`).
+fn plain_cell(text: &str) -> String {
+    let mut options = ParseOptions::gfm();
+    options.constructs = markdown::Constructs {
+        block_quote: false,
+        code_fenced: false,
+        code_indented: false,
+        definition: false,
+        gfm_footnote_definition: false,
+        gfm_table: false,
+        heading_atx: false,
+        heading_setext: false,
+        html_flow: false,
+        list_item: false,
+        thematic_break: false,
+        ..options.constructs
+    };
+    plain_of(text.trim(), &options)
+}
+
+fn plain_of(text: &str, options: &ParseOptions) -> String {
     fn walk(node: &Node, said: &mut String) {
         match node {
             Node::Text(text) => said.push_str(&text.value.replace('\n', " ")),
@@ -141,6 +166,15 @@ pub fn plain(text: &str) -> String {
             Node::Html(html) => said.push_str(&html.value),
             Node::Break(_) => said.push(' '),
             _ => {
+                // Two blocks are not one word.
+                if matches!(
+                    node,
+                    Node::Paragraph(_) | Node::Heading(_) | Node::ListItem(_)
+                ) && !said.is_empty()
+                    && !said.ends_with(' ')
+                {
+                    said.push(' ');
+                }
                 for child in node.children().into_iter().flatten() {
                     walk(child, said);
                 }
@@ -148,7 +182,7 @@ pub fn plain(text: &str) -> String {
         }
     }
     let mut said = String::new();
-    if let Ok(root) = markdown::to_mdast(text.trim_start(), &ParseOptions::gfm()) {
+    if let Ok(root) = markdown::to_mdast(text, options) {
         walk(&root, &mut said);
     }
     said.trim().to_owned()
@@ -211,37 +245,17 @@ fn tokens(text: &str) -> Vec<&str> {
 pub fn words(before: &str, after: &str) -> Vec<Run> {
     let (a, b) = (tokens(before), tokens(after));
     let mut runs = Vec::new();
-    if a.len() * b.len() > MAX_PAIRS {
+    let Some(kept) = kept_in_both(&a, &b) else {
         put(&mut runs, Mark::Removed, before);
         put(&mut runs, Mark::Added, after);
         return runs;
-    }
-    // The longest words they share, from each place of both.
-    let wide = b.len() + 1;
-    let mut shared = vec![0u32; (a.len() + 1) * wide];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            shared[i * wide + j] = match a[i] == b[j] {
-                true => shared[(i + 1) * wide + j + 1] + 1,
-                false => shared[(i + 1) * wide + j].max(shared[i * wide + j + 1]),
-            };
-        }
-    }
+    };
     let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            put(&mut runs, Mark::Kept, a[i]);
-            i += 1;
-            j += 1;
-        } else if i < a.len()
-            && (j == b.len() || shared[(i + 1) * wide + j] >= shared[i * wide + j + 1])
-        {
-            put(&mut runs, Mark::Removed, a[i]);
-            i += 1;
-        } else {
-            put(&mut runs, Mark::Added, b[j]);
-            j += 1;
-        }
+    for (k, l) in kept.into_iter().chain([(a.len(), b.len())]) {
+        put(&mut runs, Mark::Removed, &a[i..k].concat());
+        put(&mut runs, Mark::Added, &b[j..l].concat());
+        put(&mut runs, Mark::Kept, a.get(k).unwrap_or(&""));
+        (i, j) = (k + 1, l + 1);
     }
     gathered(runs)
 }
@@ -304,6 +318,61 @@ fn changed(made: &mut Vec<Run>, out: &mut String, into: &mut String) {
     }
 }
 
+/// Which blocks of `new` stand for which of `old`, where the two differ, the first first: what is
+/// between two of them is the same in both.
+pub fn runs(old: &[Block], new: &[Block]) -> Vec<(Range<usize>, Range<usize>)> {
+    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let ends = old[first..].iter().rev().zip(new[first..].iter().rev());
+    let last = ends.take_while(|(a, b)| a == b).count();
+    let (a, b) = (&old[first..old.len() - last], &new[first..new.len() - last]);
+    if a.is_empty() && b.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let kept = kept_in_both(a, b).unwrap_or_default();
+    for (k, l) in kept.into_iter().chain([(a.len(), b.len())]) {
+        if i < k || j < l {
+            found.push((first + i..first + k, first + j..first + l));
+        }
+        (i, j) = (k + 1, l + 1);
+    }
+    found
+}
+
+/// The most of `a` that is in `b` in the same order: the places of each in both. None when they
+/// are too long to be compared.
+fn kept_in_both<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<(usize, usize)>> {
+    if a.len() * b.len() > MAX_PAIRS {
+        return None;
+    }
+    // The longest they share, from each place of both.
+    let wide = b.len() + 1;
+    let mut shared = vec![0u32; (a.len() + 1) * wide];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            shared[i * wide + j] = match a[i] == b[j] {
+                true => shared[(i + 1) * wide + j + 1] + 1,
+                false => shared[(i + 1) * wide + j].max(shared[i * wide + j + 1]),
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut found = Vec::new();
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            found.push((i, j));
+            i += 1;
+            j += 1;
+        } else if shared[(i + 1) * wide + j] >= shared[i * wide + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    Some(found)
+}
+
 /// A change of a comparison, as `document.compare` says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -321,6 +390,11 @@ pub struct Compared {
     pub kind: Kind,
     /// A title's level; how many items it is under, for anything else.
     pub level: usize,
+    /// It says the same as before, at another place.
+    pub moved: bool,
+    /// Whether an item is done, for one that says; and what it said before, when that changed.
+    pub done: Option<bool>,
+    pub was_done: Option<bool>,
     pub body: Body,
 }
 
@@ -340,11 +414,13 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
     let passages = merge::passages(text);
     let mut gone: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
     let mut here: BTreeMap<usize, &Change> = BTreeMap::new();
+    let mut moved: BTreeSet<usize> = BTreeSet::new();
     for change in changes {
         match (&change.before, &change.after) {
             (Some(before), None) => gone.entry(change.at).or_default().push(before),
-            // Moved, it says the same: it is drawn as it is.
-            (Some(before), Some(after)) if before == after => {}
+            (Some(before), Some(after)) if before == after => {
+                moved.insert(change.at);
+            }
             _ => {
                 here.insert(change.at, change);
             }
@@ -353,10 +429,16 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
     let mut made: Vec<Compared> = Vec::new();
     // The items a passage is under, by their indentation, each with its number.
     let mut items: Vec<(usize, usize)> = Vec::new();
+    // The columns of the table a row is in.
+    let mut columns: Vec<Column> = Vec::new();
     let mut at = 0;
     loop {
         for before in gone.remove(&at).unwrap_or_default() {
-            made.push(taken_out(before, made.last(), items.len()));
+            let out = taken_out(before, made.last(), items.len(), &columns);
+            if out.kind == Kind::Head {
+                columns.clear();
+            }
+            made.push(out);
         }
         let Some(passage) = passages.get(at) else {
             break;
@@ -373,36 +455,88 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
         let after = change
             .and_then(|change| change.after.as_deref())
             .unwrap_or(&passage.text);
+        let own = Own::of(kind, after);
+        let mut was_done = None;
         let body = match kind {
-            Kind::Head | Kind::Row => Body::Cells(match change {
-                Some(_) => cells_compared(before.unwrap_or_default(), after),
-                None => cells(after)
-                    .into_iter()
-                    .map(|cell| vec![(Mark::Kept, cell)])
-                    .collect(),
-            }),
-            _ => match change {
-                Some(_) => Body::Words(
-                    mark,
-                    words(&plain(before.unwrap_or_default()), &plain(after)),
-                ),
-                None => {
-                    let text = passage.text.trim_start();
-                    let own = match kind {
-                        // Without its mark, which is drawn beside it.
-                        Kind::Item => text
-                            .split_once(char::is_whitespace)
-                            .map_or("", |(_, own)| own),
-                        _ => text,
-                    };
-                    Body::Same(mark, own.trim_start().to_owned())
+            Kind::Head | Kind::Row => {
+                if kind == Kind::Head {
+                    columns = aligned(before.unwrap_or(after), after);
                 }
+                Body::Cells(match change {
+                    Some(_) => cells_compared(before, after, &columns),
+                    None => {
+                        let now: Vec<Column> = columns.iter().map(|(_, to)| (*to, *to)).collect();
+                        cells_compared(Some(after), after, &now)
+                    }
+                })
+            }
+            _ => match (change, before) {
+                (Some(_), Some(before)) => {
+                    let was = Own::of(kind, before);
+                    was_done = was.done.filter(|_| was.done != own.done);
+                    let mut runs = words(&plain(was.words), &plain(own.words));
+                    if !marks(&runs) {
+                        // What changed is in no word (a link's address): the Markdown as written.
+                        runs = words(was.words, own.words);
+                    }
+                    if !marks(&runs) && was.done == own.done {
+                        runs = words(before.trim(), after.trim());
+                    }
+                    Body::Words(mark, runs)
+                }
+                (Some(_), None) => Body::Words(mark, words("", &plain(own.words))),
+                (None, _) => Body::Same(mark, own.words.to_owned()),
             },
         };
-        made.push(Compared { kind, level, body });
+        made.push(Compared {
+            kind,
+            level,
+            moved: moved.contains(&at),
+            done: own.done,
+            was_done,
+            body,
+        });
         at += change.map_or(1, |change| change.passages.max(1));
     }
     made
+}
+
+fn marks(runs: &[Run]) -> bool {
+    runs.iter().any(|(mark, _)| *mark != Mark::Kept)
+}
+
+/// What a passage says after its mark and its box, which are drawn beside it.
+struct Own<'a> {
+    done: Option<bool>,
+    words: &'a str,
+}
+
+impl Own<'_> {
+    fn of(kind: Kind, text: &str) -> Own<'_> {
+        let text = text.trim_start();
+        if kind != Kind::Item {
+            return Own {
+                done: None,
+                words: text,
+            };
+        }
+        let own = text
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, own)| own.trim_start());
+        let done = match own.as_bytes() {
+            [b'[', b' ', b']', b' ' | b'\n', ..] => Some(false),
+            [b'[', b'x' | b'X', b']', b' ' | b'\n', ..] => Some(true),
+            _ => None,
+        };
+        Own {
+            done,
+            words: if done.is_some() {
+                own[3..].trim_start()
+            } else {
+                own
+            },
+        }
+    }
 }
 
 /// Where a passage stands among the items before it, and its number when it is one of an ordered
@@ -434,7 +568,7 @@ fn place(items: &mut Vec<(usize, usize)>, passage: &merge::Said) -> Option<Strin
 }
 
 /// A passage of the former text that the new one no longer has.
-fn taken_out(before: &str, last: Option<&Compared>, under: usize) -> Compared {
+fn taken_out(before: &str, last: Option<&Compared>, under: usize, columns: &[Column]) -> Compared {
     let own = merge::passages(before).into_iter().next();
     let (kind, depth) = own.map_or((Kind::Other, 0), |own| (own.kind, own.depth));
     let in_table = last.is_some_and(|last| matches!(last.kind, Kind::Head | Kind::Row));
@@ -444,7 +578,16 @@ fn taken_out(before: &str, last: Option<&Compared>, under: usize) -> Compared {
         return Compared {
             kind: if kind == Kind::Head { kind } else { Kind::Row },
             level: 0,
-            body: Body::Cells(cells(before).into_iter().map(out).collect()),
+            moved: false,
+            done: None,
+            was_done: None,
+            body: Body::Cells(match kind == Kind::Head || columns.is_empty() {
+                true => cells(before)
+                    .iter()
+                    .map(|cell| out(plain_cell(cell)))
+                    .collect(),
+                false => cells_compared(Some(before), "", columns),
+            }),
         };
     }
     let digits: String = before
@@ -452,8 +595,12 @@ fn taken_out(before: &str, last: Option<&Compared>, under: usize) -> Compared {
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
+    let own = Own::of(kind, before);
     Compared {
         kind,
+        moved: false,
+        done: own.done,
+        was_done: None,
         level: match kind {
             Kind::Heading => depth,
             Kind::Item => under.saturating_sub(1),
@@ -461,14 +608,17 @@ fn taken_out(before: &str, last: Option<&Compared>, under: usize) -> Compared {
         },
         body: Body::Words(
             (kind == Kind::Item && !digits.is_empty()).then(|| format!("{digits}.")),
-            out(plain(before)),
+            out(plain(own.words)),
         ),
     }
 }
 
-/// The cells of a table's row, their words alone; of its head, not the line under it.
+/// The cells of a table's row, as they are written; of its head, not the line under it.
 fn cells(row: &str) -> Vec<String> {
     let line = row.trim_start().lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return Vec::new();
+    }
     let line = line.strip_prefix('|').unwrap_or(line);
     let line = match line.strip_suffix('|') {
         Some(rest) if !rest.ends_with('\\') => rest,
@@ -483,30 +633,69 @@ fn cells(row: &str) -> Vec<String> {
         }
         escaped = c == '\\' && !escaped;
     }
-    found.iter().map(|cell| plain(cell)).collect()
+    found.iter().map(|cell| cell.trim().to_owned()).collect()
 }
 
-fn cells_compared(before: &str, after: &str) -> Vec<Vec<Run>> {
-    let was = match before.is_empty() {
-        true => Vec::new(),
-        false => cells(before),
+/// A column of a compared table: its place in the former one and in the new one.
+type Column = (Option<usize>, Option<usize>);
+
+/// The columns of both tables by the names in their heads: one that was renamed is still it.
+fn aligned(before: &str, after: &str) -> Vec<Column> {
+    let named = |head: &str| -> Vec<String> { cells(head).iter().map(|c| plain_cell(c)).collect() };
+    let (a, b) = (named(before), named(after));
+    let kept = kept_in_both(&a, &b).unwrap_or_default();
+    let (mut i, mut j) = (0, 0);
+    let mut found = Vec::new();
+    for (k, l) in kept.into_iter().chain([(a.len(), b.len())]) {
+        if k - i == l - j {
+            found.extend((i..k).zip(j..l).map(|(i, j)| (Some(i), Some(j))));
+        } else {
+            found.extend((i..k).map(|i| (Some(i), None)));
+            found.extend((j..l).map(|j| (None, Some(j))));
+        }
+        if k < a.len() {
+            found.push((Some(k), Some(l)));
+        }
+        (i, j) = (k + 1, l + 1);
+    }
+    found
+}
+
+/// The cells of a row in the columns of its table, or in its own order when it has none; `before`:
+/// none for a row that is new.
+fn cells_compared(before: Option<&str>, after: &str, columns: &[Column]) -> Vec<Vec<Run>> {
+    let (was, now) = (before.map(cells).unwrap_or_default(), cells(after));
+    let own: Vec<Column>;
+    let columns = match columns.is_empty() {
+        true => {
+            own = (0..was.len().max(now.len()))
+                .map(|k| (Some(k), Some(k)))
+                .collect();
+            &own
+        }
+        false => columns,
     };
-    cells(after)
-        .into_iter()
-        .enumerate()
-        .map(|(k, now)| {
+    let cell = |of: &[String], at: Option<usize>| -> String {
+        at.and_then(|at| of.get(at)).cloned().unwrap_or_default()
+    };
+    columns
+        .iter()
+        .map(|(from, to)| {
+            let (was, now) = (cell(&was, *from), cell(&now, *to));
+            let (mut before, mut after) = (plain_cell(&was), plain_cell(&now));
             let mut runs = Vec::new();
-            match was.get(k) {
-                Some(was) if *was == now => put(&mut runs, Mark::Kept, &now),
-                was => {
-                    let was = was.map_or("", String::as_str);
-                    put(&mut runs, Mark::Removed, was);
-                    if !was.is_empty() {
-                        put(&mut runs, Mark::Kept, " ");
-                    }
-                    put(&mut runs, Mark::Added, &now);
-                }
+            if was == now {
+                put(&mut runs, Mark::Kept, &after);
+                return runs;
             }
+            if before == after {
+                (before, after) = (was, now);
+            }
+            put(&mut runs, Mark::Removed, &before);
+            if !before.is_empty() && !after.is_empty() {
+                put(&mut runs, Mark::Kept, " ");
+            }
+            put(&mut runs, Mark::Added, &after);
             runs
         })
         .collect()
@@ -673,5 +862,104 @@ mod tests {
             gone[1].body,
             Body::Words(None, vec![(Mark::Removed, "B.".into())])
         );
+    }
+
+    /// Each passage of `after` against `before`, as it is drawn.
+    fn against(before: &str, after: &str) -> Vec<String> {
+        let changes: Vec<Change> = merge::placed(&merge::normal(before), &merge::normal(after))
+            .into_iter()
+            .map(|placed| {
+                let said = placed.to_json();
+                let text = |key: &str| said[key].as_str().map(str::to_owned);
+                Change {
+                    at: placed.at,
+                    passages: placed.passages,
+                    before: text("before"),
+                    after: text("after"),
+                }
+            })
+            .collect();
+        compared(after, &changes)
+            .iter()
+            .map(|passage| {
+                let body = match &passage.body {
+                    Body::Same(_, text) => text.clone(),
+                    Body::Words(_, runs) => said(runs),
+                    Body::Cells(cells) => {
+                        let cells: Vec<String> = cells.iter().map(|cell| said(cell)).collect();
+                        cells.join(" / ")
+                    }
+                };
+                let done = |done: Option<bool>| match done {
+                    Some(true) => "x ",
+                    Some(false) => "o ",
+                    None => "",
+                };
+                let was = done(passage.was_done);
+                let was = if was.is_empty() { "" } else { was.trim_end() };
+                let moved = if passage.moved { "moved " } else { "" };
+                format!("{moved}{was}{}{body}", done(passage.done))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_changed_in_no_word_is_shown() {
+        assert_eq!(
+            against("- [ ] One\n- [x] Two\n", "- [x] One\n- [x] Two\n"),
+            ["ox One", "x Two"]
+        );
+        assert_eq!(
+            against(
+                "See [the plan](https://a.test/1).\n",
+                "See [the plan](https://a.test/2).\n"
+            ),
+            ["See [the [-plan](https://a.test/1).] [+plan](https://a.test/2).]"]
+        );
+        assert_eq!(
+            against("One.\n\n## Next\n", "One.\n\n### Next\n")[1],
+            "[-##] [+###] Next"
+        );
+    }
+
+    #[test]
+    fn a_passage_moved_says_so() {
+        let drawn = against(
+            "The first of them says this.\n\nThe second says that.\n\nThe third is last.\n",
+            "The second says that.\n\nThe third is last.\n\nThe first of them says this.\n",
+        );
+        assert_eq!(
+            drawn,
+            [
+                "The second says that.",
+                "The third is last.",
+                "moved The first of them says this."
+            ]
+        );
+    }
+
+    #[test]
+    fn the_columns_of_a_table_are_compared_by_their_names() {
+        let before = "| Project | Merged | Opened |\n|---|---|---|\n| app | 8 | 3 |\n";
+        assert_eq!(
+            against(before, "| Project | Opened |\n|---|---|\n| app | 3 |\n"),
+            ["Project / [-Merged] / Opened", "app / [-8] / 3"]
+        );
+        assert_eq!(
+            against(
+                before,
+                "| Project | Owner | Merged | Opened |\n|---|---|---|---|\n| app | - | 8 | 3 |\n"
+            ),
+            ["Project / [+Owner] / Merged / Opened", "app / [+-] / 8 / 3"]
+        );
+    }
+
+    #[test]
+    fn each_place_two_texts_differ_is_a_run_of_its_own() {
+        let old = blocks("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n");
+        let new = blocks("One, more.\n\nTwo.\n\nThree.\n\nNew.\n\nFour.\n\nFive, more.\n");
+        assert_eq!(runs(&old, &new), [(0..1, 0..1), (3..3, 3..4), (4..5, 5..6)]);
+        assert!(runs(&old, &old).is_empty());
+        assert_eq!(runs(&[], &old), [(0..0, 0..5)]);
     }
 }

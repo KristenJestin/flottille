@@ -28,6 +28,7 @@ pub mod diagram;
 pub mod dialogs;
 pub mod dock_layout;
 pub mod document_page;
+pub(crate) mod document_side;
 pub mod documents;
 pub mod done;
 pub mod drawn_blocks;

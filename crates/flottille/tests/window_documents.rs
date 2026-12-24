@@ -381,6 +381,18 @@ fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
         "{said:?}"
     );
 
+    // The first has none before it: it is shown as it was, nothing marked in it.
+    click(&shell, cx, version_id(1));
+    until(&shell, cx, "the first version", |cx| {
+        lines(&shell, cx)[1] == "14 to 18 December: two incidents closed."
+    });
+    settle(&shell, cx);
+    assert!(present(cx, page::BAR) && !present(cx, page::FROM));
+    click(&shell, cx, version_id(2));
+    until(&shell, cx, "the comparison again", |cx| {
+        present(cx, page::FROM)
+    });
+
     // Any two of them: from the first to the last.
     click(&shell, cx, page::TO);
     click(&shell, cx, format!("{}-3", page::TO));
@@ -633,4 +645,129 @@ fn a_version_handed_while_it_is_read_keeps_the_place(cx: &mut TestAppContext) {
         label(cx, page::SIDE_TOGGLE).as_deref(),
         Some("Hide the outline and versions, Version 2")
     );
+}
+
+#[gpui_kit::test]
+fn a_comparison_asked_of_one_document_is_never_drawn_on_another(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let first = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    change(&mcp, &first, &WEEK.replace("two", "three"), "Three.");
+    let plan = "# A faster search\n\nIn steps.\n";
+    let second = handed(&user, &mcp, "A faster search", "plan", plan);
+    change(&mcp, &second, &plan.replace("steps", "two steps"), "Two.");
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &second, 2);
+    opened(&shell, cx, &first, 2);
+
+    // The other is opened before the answer.
+    let page = session_page(&shell, cx);
+    cx.update(|window, cx| window.click(version_id(2), cx));
+    page.update(cx, |page, cx| {
+        page.open_document(&second, documents::Showing::Text, cx)
+    });
+
+    until(&shell, cx, "the other's text", |cx| {
+        lines(&shell, cx).first().map(String::as_str) == Some("# A faster search")
+    });
+    for _ in 0..20 {
+        settle(&shell, cx);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(!present(cx, page::BAR), "nothing is compared");
+        assert_eq!(lines(&shell, cx), ["# A faster search", "In two steps."]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_comparison_shows_what_changed_in_no_word(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let before = "# Steps\n\nThe reason for it, first said here.\n\nSee the plan of the year.\n\n\
+        What is left to do now.\n\n- [ ] Write it\n- [ ] Read it\n\n\
+        | Project | Merged | Opened |\n|---|---|---|\n| app | 8 | 3 |\n";
+    let after = "# Steps\n\nSee the plan of the year.\n\nWhat is left to do now.\n\n\
+        The reason for it, first said here.\n\n- [x] Write it\n- [ ] Read it\n\n\
+        | Project | Opened |\n|---|---|\n| app | 3 |\n";
+    let id = handed(&user, &mcp, "Steps", "plan", before);
+    change(&mcp, &id, after, "One step done.");
+    let (shell, cx) = window(&user, 1440., cx);
+    on_its_page(&shell, cx, &id, 2);
+    click(&shell, cx, card_part(&id, 2, "changes"));
+    until(&shell, cx, "what changed", |cx| present(cx, page::BAR));
+    settle(&shell, cx);
+
+    assert_eq!(
+        lines(&shell, cx),
+        [
+            "# Steps",
+            "See the plan of the year.",
+            "What is left to do now.",
+            "Moved: The reason for it, first said here.",
+            "[ ] [x] Write it",
+            "[ ] Read it",
+            "Project | [-Merged] | Opened",
+            "app | [-8] | 3",
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_version_that_changes_above_and_below_keeps_the_line_being_read(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let mut long = String::from("# A long plan\n");
+    for line in 0..200 {
+        long.push_str(&format!("\nLine {line} of it, and what it says.\n"));
+    }
+    let id = handed(&user, &mcp, "A long plan", "plan", &long);
+    let (shell, cx) = window(&user, 1440., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    let page = session_page(&shell, cx);
+    let state = page.read_with(cx, |page, cx| {
+        page.documents().read(cx).list_state().unwrap().clone()
+    });
+    let text = found(cx, page::TEXT).unwrap();
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: text.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1500.))),
+        ..Default::default()
+    });
+    settle(&shell, cx);
+    let read = |cx: &mut VisualTestContext| {
+        let top = state.logical_scroll_top();
+        (lines(&shell, cx)[top.item_ix].clone(), top.offset_in_item)
+    };
+    let before = read(cx);
+    assert!(before.0.starts_with("Line ") && before.0 != "Line 0 of it, and what it says.");
+
+    let next = long
+        .replace("\nLine 2 of it,", "\nOne more.\n\nThe second of it,")
+        .replace("Line 150 of it", "The last but fifty of it");
+    change(&mcp, &id, &next, "Two of them.");
+
+    until(&shell, cx, "the new words", |cx| {
+        lines(&shell, cx).contains(&"One more.".to_owned())
+    });
+    settle(&shell, cx);
+    assert_eq!(read(cx), before);
+    assert_eq!(lines(&shell, cx).len(), 202);
+}
+
+#[gpui_kit::test]
+fn a_version_handed_while_the_text_is_on_its_way_is_the_one_shown(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &id, 1);
+
+    cx.update(|window, cx| window.click(card_part(&id, 1, "open"), cx));
+    change(&mcp, &id, &WEEK.replace("two", "three"), "Three.");
+
+    until(&shell, cx, "the last version", |cx| {
+        lines(&shell, cx).get(1).map(String::as_str)
+            == Some("14 to 18 December: three incidents closed.")
+            && present(cx, version_id(2))
+    });
 }

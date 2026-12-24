@@ -187,6 +187,21 @@ pub fn card(
     let lit = fade(id("lit"), open && !handed.newer, PANEL, window, cx);
 
     let since = shows(Showing::Since(handed.version));
+    // Its ink is the line's, which the pointer changes.
+    let cut = tipped_when_cut(
+        div()
+            .id(id("slim-title"))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(13.))
+            .child(title.clone()),
+        title.clone(),
+        window,
+        cx,
+    );
     let slim = hoverable(
         div()
             .id(id("slim"))
@@ -202,21 +217,13 @@ pub fn card(
             .aria_label(format!("What changed in {title} since {number}"))
             .presses(move |_, _, cx| since(cx)),
         {
-            let (title, number) = (title.clone(), number.clone());
+            let number = number.clone();
             move |d, t| {
                 let ink = mix(p.faint, p.text, t);
                 d.bg(p.hover.opacity(t))
                     .text_color(ink)
                     .child(icon(Icon::Text).size(px(15.)).text_color(ink))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title),
-                    )
+                    .child(cut)
                     .child(div().flex_none().mono(12.).child(number))
             }
         },
@@ -445,7 +452,30 @@ impl Render for DocumentList {
                     window,
                     cx,
                 );
-                let line_id = row_line_id(&document.id);
+                let when = tipped_when_cut(
+                    div()
+                        .id(ElementId::Name(
+                            format!("rail-document-{}-when", document.id).into(),
+                        ))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .mono(12.)
+                        .text_color(p.faint)
+                        .child(changing(
+                            row_line_id(&document.id),
+                            line.clone(),
+                            move |line| {
+                                div()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(line)
+                                    .into_any_element()
+                            },
+                        )),
+                    line.clone(),
+                    window,
+                    cx,
+                );
                 let shown = selectable(
                     div()
                         .id(row_id(&document.id))
@@ -469,20 +499,7 @@ impl Render for DocumentList {
                                 .pt(space::XS)
                                 .child(icon(Icon::Text).size(px(14.)).text_color(p.faint)),
                         )
-                        .child(div().flex_1().min_w_0().child(words).child(changing(
-                            line_id,
-                            line,
-                            move |line| {
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .mono(12.)
-                                    .text_color(p.faint)
-                                    .child(line)
-                                    .into_any_element()
-                            },
-                        ))),
+                        .child(div().flex_1().min_w_0().child(words).child(when)),
                     chosen,
                     move |d, hover, chosen| d.bg(mix(p.hover.opacity(hover), p.sel, chosen)),
                 );

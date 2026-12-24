@@ -110,7 +110,9 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - **At its right, its outline and its versions**, in sight when the document is 940 px wide, else
   behind the button that says its version. A title of the outline scrolls the text there.
 - **A version** clicked says what it changed since the one before: the whole text, the words taken
-  out and put in marked in it. The bar above chooses any two versions, restores the last of the two
+  out and put in marked in it, a step's box before and after, a table's columns by their names, a
+  passage that only changed place said "Moved", and the Markdown as it is written where no word
+  changed (a link's address, a title's level). The first is shown as it was. The bar above chooses any two versions, restores the last of the two
   when the document says something else by now, and goes back to the text; so does Escape.
 - **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
   its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
