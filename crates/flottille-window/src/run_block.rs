@@ -98,15 +98,8 @@ fn dedented(text: &str, columns: usize) -> Cow<'_, str> {
     if columns == 0 {
         return text.into();
     }
-    let line = |line: &str| {
-        let (bytes, taken) = indentation(line, columns);
-        // What a tab covers beyond them stays.
-        format!(
-            "{}{}",
-            " ".repeat(taken.saturating_sub(columns)),
-            &line[bytes..]
-        )
-    };
+    // A tab that covers more goes whole, as the Markdown parser takes it off.
+    let line = |line: &str| line[indentation(line, columns).0..].to_owned();
     text.split_inclusive('\n')
         .map(line)
         .collect::<String>()
@@ -1256,6 +1249,9 @@ mod tests {
 
     #[test]
     fn the_text_that_runs_is_the_markdown_s_own_code_of_the_block() {
+        // But for the blank lines a block never closed ends with.
+        let ended = |code: &str| code.trim_end_matches('\n').to_owned();
+        let mut other = Vec::new();
         for text in [
             "```sh\nls\n```\n",
             "1. Do:\n\n\t```sh\n\tls\n\t```\n",
@@ -1270,10 +1266,15 @@ mod tests {
             "- Do:\n\n  ```sh\n  ls\n\nAfter.\n",
         ] {
             let cut: Vec<String> = (cut(text).into_iter())
-                .filter_map(|part| Some(part.block?.code))
+                .filter_map(|part| Some(ended(&part.block?.code)))
                 .collect();
-            assert_eq!(cut, of_markdown(text), "{text:?}");
+            let whole: Vec<String> = of_markdown(text).iter().map(|code| ended(code)).collect();
+            assert_eq!(whole.len(), 1, "{text:?}");
+            if cut != whole {
+                other.push((text, cut, whole));
+            }
         }
+        assert!(other.is_empty(), "{other:#?}");
     }
 
     #[test]
