@@ -4305,7 +4305,7 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
              judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
-             kind = ?7 \
+             kind = ?7, arguments = ?8, shown = ?9 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -4318,6 +4318,8 @@ impl Store {
                 asked.base,
                 asked.digest,
                 asked.kind.as_str(),
+                serde_json::to_string(&asked.arguments)?,
+                serde_json::to_string(&asked.shown)?,
             ],
         )?;
         if changed == 0 {

@@ -1358,6 +1358,68 @@ fn an_edit_of_the_project_that_changes_no_step_asks_nothing_again() {
 }
 
 #[test]
+fn a_setup_edited_between_the_judge_and_the_code_of_a_launch_is_refused() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let (first, first_step) = a_step_that_marks(&server, "first-ran");
+    let (second, second_step) = a_step_that_marks(&server, "second-ran");
+    server.register(&format!("[[setup]]\n{first_step}\n"));
+    pc.wait_for_offer("server", 12);
+    // The server holds the code it read before taking it.
+    let held = server.user.path("held-receive");
+    std::fs::write(&held, "").unwrap();
+    let (_root, mcp) = pc.root("auto");
+
+    let answer = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| {
+            launched(
+                &mcp,
+                json!({"kind": "led", "machine": "server", "title": "Judged",
+                    "brief": "Do the work."}),
+            )
+        });
+        eventually("the code held there", || {
+            server.log().contains("holds the code of launch")
+        });
+        assert!(!server.user.judge_received().is_empty());
+        server.register(&format!("[[setup]]\n{second_step}\n"));
+        std::fs::remove_file(&held).unwrap();
+        launching.join().unwrap()
+    });
+
+    a_while();
+    assert!(!second.exists(), "a step ran that the judge did not read");
+    assert!(!first.exists(), "the step the judge read ran, edited since");
+    assert!(answer.error, "it started: {}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("what its setup runs changed since the launch was judged: launch it again"),
+        "{}",
+        answer.text
+    );
+    eventually("its workspace gone", || workspaces(&server).is_empty());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_secret_of_the_setup_a_launch_brings_is_masked_on_its_card() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    pc.register("[[setup]]\nrun = \"touch ghp_fakefakefakefakefakefakefakefake0001\"\n");
+    eventually("server offering its agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "A secret in a line");
+
+    let card = server.requests()[0].to_string();
+    assert!(card.contains("touch [masked]"), "{card}");
+    assert!(!card.contains("ghp_"), "{card}");
+}
+
+#[test]
 fn the_card_of_a_launch_says_each_reason_once() {
     // The server has no such project: the launch brings its settings, and plays its setup.
     let (_hub, pc, server) = pc_and_server(server_user(None), None);

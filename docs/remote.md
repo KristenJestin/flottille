@@ -1323,7 +1323,8 @@ local child's work; nothing moves your branch.*
   it plays, and the user's answer holds to them as to a creation's (#2414, `docs/tools.md`, "What a
   call names"): one edited while the launch was held, or a service it starts, asks again with the
   card of now, its caller told nothing; an edit of anything else asks nothing again. One edited at
-  the very moment of the Allow, while files of the vault are laid, refuses the launch.
+  the very moment of the Allow, while files of the vault are laid, refuses the launch, and so does
+  one edited between the judge's word in Auto and the code's arrival: the caller launches it again.
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine

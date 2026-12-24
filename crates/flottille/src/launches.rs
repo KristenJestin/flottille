@@ -682,6 +682,8 @@ struct Carded {
     /// The setup it plays, in words, and what the answer holds it to (`actions::plays_held`).
     plays: Vec<String>,
     setup: Vec<String>,
+    /// What masks all the card says, as any card's words and reasons are.
+    masks: Masks,
 }
 
 impl Carded {
@@ -727,7 +729,7 @@ impl Carded {
         }
         let (plays, setup) = crate::actions::plays_held(daemon, after, &steps);
         classed.base |= played.class == crate::gate::Class::Base;
-        for reason in played.reasons.iter().map(|reason| masks.text(reason)) {
+        for reason in played.reasons {
             if !classed.reasons.contains(&reason) {
                 classed.reasons.push(reason);
             }
@@ -736,8 +738,9 @@ impl Carded {
             classed,
             needs,
             missing,
-            plays: plays.iter().map(|said| masks.text(said)).collect(),
+            plays,
             setup,
+            masks,
         })
     }
 
@@ -773,7 +776,7 @@ impl Carded {
                 crate::travelled::asked_to_share(&asked.project, &names.here, &self.missing),
             );
         }
-        says
+        says.iter().map(|said| self.masks.text(said)).collect()
     }
 
     /// Why it is asked, each once.
@@ -804,7 +807,7 @@ impl Carded {
                 crate::travelled::listed(&lacking)
             ));
         }
-        reasons
+        reasons.iter().map(|why| self.masks.text(why)).collect()
     }
 }
 
@@ -968,7 +971,7 @@ async fn judged(
                 let args = json!({"kind": asked.kind, "machine": sender, "title": asked.title,
                     "brief": asked.brief});
                 let mut reasons = says.clone();
-                reasons.extend(classed.reasons.iter().cloned());
+                reasons.extend(carded.reasons(sender));
                 Some(crate::judge::judge_launch(daemon, &judge, &place, &args, &reasons).await)
             }
             None => None,
@@ -1382,6 +1385,16 @@ async fn with_agent(
     if open(daemon, &launch.machine, &launch.launch).is_none() {
         return Err(format!("launch {} was forgotten meanwhile", launch.launch));
     }
+    // Judged before its code came: an edit made meanwhile is refused, as one made while the judge
+    // reads a call of this machine is. Full reads nothing; one held is compared at its answer.
+    if launch.state == "accepted"
+        && launch.asked["mode"] != GateMode::Full.as_str()
+        && !setup_as_read(daemon, &launch)?
+    {
+        return Err(
+            "what its setup runs changed since the launch was judged: launch it again".to_owned(),
+        );
+    }
     let project = ready.project.clone();
     let child = launch.kind == "child";
     // A bot's child is one of its agents, here as on its machine (`docs/bots.md`, "Its agents").
@@ -1443,18 +1456,7 @@ async fn with_agent(
             serde_json::from_value(launch.asked["says"].clone()).unwrap_or_default();
         let judgement: Option<Judgement> =
             serde_json::from_value(launch.asked["judgement"].clone()).unwrap_or_default();
-        let mut shown = json!({"kind": asked.kind, "machine": launch.asked["from"],
-            "title": asked.title, "brief": asked.brief});
-        // What the user is asked to share from the caller's machine, by the entries' names:
-        // what a device makes there from the caller's project (`vault.from_file`) and shares
-        // with this machine before it allows the launch.
-        if launch.asked["missing"]
-            .as_array()
-            .is_some_and(|missing| !missing.is_empty())
-        {
-            shown["needs"] = json!({"from": launch.asked["from"], "to": this_machine(daemon),
-                "project": asked.project, "files": launch.asked["missing"]});
-        }
+        let shown = call_shown(daemon, &launch, &asked);
         let request = Request {
             number: 0,
             agent: agent.id.clone(),
@@ -1560,6 +1562,23 @@ fn go_on(daemon: &Arc<Daemon>, launch: &Launch, agent: &str) {
     }
 }
 
+/// The call of the request of `launch`, as a client shows it.
+fn call_shown(daemon: &Daemon, launch: &Launch, asked: &LaunchAsk) -> Value {
+    let mut shown = json!({"kind": asked.kind, "machine": launch.asked["from"],
+        "title": asked.title, "brief": asked.brief});
+    // What the user is asked to share from the caller's machine, by the entries' names: what a
+    // device makes there from the caller's project (`vault.from_file`) and shares with this
+    // machine before it allows the launch.
+    if launch.asked["missing"]
+        .as_array()
+        .is_some_and(|missing| !missing.is_empty())
+    {
+        shown["needs"] = json!({"from": launch.asked["from"], "to": this_machine(daemon),
+            "project": asked.project, "files": launch.asked["missing"]});
+    }
+    shown
+}
+
 /// The reasons of the request of a launch of the machine `from`: that it is one, then its own.
 fn request_reasons(from: &str, reasons: Vec<String>) -> Vec<String> {
     let first = format!("it starts an agent {from} asked for on this machine");
@@ -1623,13 +1642,22 @@ async fn asked_again(
         ("classed", json!(carded.classed.text)),
         ("judgement", Value::Null),
         ("services", json!(carded.setup)),
+        ("needs", json!(carded.needs)),
+        ("missing", json!(carded.missing)),
     ];
+    let mut now = launch.clone();
+    for (field, value) in &fields {
+        now.asked[*field] = value.clone();
+    }
+    let shown = call_shown(daemon, &now, &asked);
     let mut reasons = request_reasons(&names.from, reasons);
     reasons.push(format!(
         "{}: what its setup runs changed since the user allowed it",
         flottille_protocol::words::ASKED_AGAIN
     ));
     let again = Request {
+        arguments: shown.clone(),
+        shown,
         says,
         reasons,
         base: carded.classed.base,
@@ -1669,11 +1697,15 @@ pub(crate) async fn decided(
 ) {
     let (daemon, request) = (&daemon, &request);
     let mut unfit = None;
-    if allowed && launch.agent.is_some() && matches!(setup_as_read(daemon, &launch), Ok(false)) {
-        match asked_again(daemon, &launch, request).await {
-            Ok(()) => return,
-            Err(why) => unfit = Some(why),
-        }
+    if allowed && launch.agent.is_some() {
+        unfit = match setup_as_read(daemon, &launch) {
+            Ok(true) => None,
+            Ok(false) => match asked_again(daemon, &launch, request).await {
+                Ok(()) => return,
+                Err(why) => Some(why),
+            },
+            Err(why) => Some(why),
+        };
     }
     let Some(agent) = launch.agent.clone() else {
         let why = allowed.then_some("its session there is gone");
@@ -1728,14 +1760,15 @@ pub(crate) async fn decided(
             let mut launch = launch;
             let from = launch.asked["from"].as_str().unwrap_or_default().to_owned();
             let laid = crate::travelled::lay(&daemon, &mut launch, &needs, &from).await;
-            finish(&daemon, launch, &request, agent, laid.map_err(Some), false);
+            let laid = laid.map_err(NotStarted::Unlaid);
+            finish(&daemon, launch, &request, agent, laid, false);
         });
         return;
     }
     let answer = match (allowed, unfit) {
         (true, None) => Ok(()),
-        (true, why) => Err(why),
-        (false, _) => Err(None),
+        (true, Some(why)) => Err(NotStarted::Unfit(why)),
+        (false, _) => Err(NotStarted::Refused),
     };
     finish(daemon, launch, request, agent, answer, false);
 }
@@ -1755,17 +1788,35 @@ fn needs_of(launch: &Launch) -> Vec<crate::travelled::Need> {
     serde_json::from_value(launch.asked["needs"].clone()).unwrap_or_default()
 }
 
+/// Why a held launch the user answered does not start.
+enum NotStarted {
+    /// The user refused it.
+    Refused,
+    /// Allowed, the files it needs could not be laid from the vault.
+    Unlaid(String),
+    /// Allowed, it could not start for another reason.
+    Unfit(String),
+}
+
 /// The end of the user's answer to the held `launch`, its agent `agent`: `Ok` when it is allowed
-/// and what it needed is made, `Err` with why when that failed, or `Err(None)` when the user
-/// refused it. With `told`, its caller may have been told it was approved already.
+/// and what it needed is made. With `told`, its caller may have been told it was approved already.
 fn finish(
     daemon: &Arc<Daemon>,
     mut launch: Launch,
     request: &Request,
     agent: String,
-    answer: Result<(), Option<String>>,
+    answer: Result<(), NotStarted>,
     told: bool,
 ) {
+    // Compared once more, with nothing waited for before its setup is taken: files may have been
+    // laid since it was. Before its settings are, which a launch refused leaves nowhere.
+    let answer = answer.and_then(|()| match setup_as_read(daemon, &launch) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(NotStarted::Unfit(
+            "what its setup runs changed as it was allowed: launch it again".to_owned(),
+        )),
+        Err(why) => Err(NotStarted::Unfit(why)),
+    });
     // Then its project's settings, which its setup follows, laid only on the project the user
     // allowed them for: a launch whose settings cannot be used here, or whose project changed
     // since, is refused, saying why.
@@ -1777,18 +1828,9 @@ fn finish(
             &launch.machine,
             launch.asked["classed"].as_str(),
         )
-        .map_err(Some)
+        .map_err(NotStarted::Unfit)
     });
-    // Compared once more, with nothing waited for before it is taken: files may have been laid
-    // since it was.
-    let answer = answer.and_then(|()| match setup_as_read(daemon, &launch) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Some(
-            "what its setup runs changed as it was allowed: launch it again".to_owned(),
-        )),
-        Err(why) => Err(Some(why)),
-    });
-    if let Err(Some(why)) = &answer {
+    if let Err(NotStarted::Unlaid(why) | NotStarted::Unfit(why)) = &answer {
         eprintln!(
             "flottille daemon: launch {} is refused: {why}",
             launch.launch
@@ -1823,10 +1865,12 @@ fn finish(
     if let Err(why) = answer {
         let missing: Vec<crate::travelled::Need> =
             serde_json::from_value(launch.asked["missing"].clone()).unwrap_or_default();
-        let reason = match (&why, missing.is_empty()) {
-            (Some(why), _) => format!("its launch is refused: {why}"),
-            (None, true) => "the user refused its launch".to_owned(),
-            (None, false) => {
+        let reason = match &why {
+            NotStarted::Unlaid(why) | NotStarted::Unfit(why) => {
+                format!("its launch is refused: {why}")
+            }
+            NotStarted::Refused if missing.is_empty() => "the user refused its launch".to_owned(),
+            NotStarted::Refused => {
                 let paths: Vec<String> = missing.iter().map(|need| need.path.clone()).collect();
                 format!(
                     "the user refused its launch, which needed {} here",
@@ -1838,13 +1882,20 @@ fn finish(
         // it would wait for nothing.
         let here = this_machine(daemon);
         let asked = asked_of(Some(request.number), &here, &launch);
-        let body = match (&why, missing.is_empty()) {
-            (_, false) => refused_for_missing(&asked, &here, &missing, why.as_deref()),
-            (Some(why), true) => format!(
+        let body = match &why {
+            NotStarted::Unlaid(why) if !missing.is_empty() => {
+                refused_for_missing(&asked, &here, &missing, Some(why))
+            }
+            NotStarted::Unlaid(why) | NotStarted::Unfit(why) => format!(
                 "{asked} was approved by the user, but nothing was done: it could not start \
                  there: {why}."
             ),
-            (None, true) => format!("{asked} was refused by the user. Nothing was done."),
+            NotStarted::Refused if !missing.is_empty() => {
+                refused_for_missing(&asked, &here, &missing, None)
+            }
+            NotStarted::Refused => {
+                format!("{asked} was refused by the user. Nothing was done.")
+            }
         };
         match told {
             true => crate::across::tell_stopped(daemon, &launch, &body),
@@ -1997,12 +2048,17 @@ pub(crate) fn interrupted_at_start(daemon: &Arc<Daemon>) {
         }
     };
     for request in unsettled {
-        interrupted(daemon, &request);
+        interrupted(
+            daemon,
+            &request,
+            "Flottille stopped there while it was setting it up",
+        );
     }
 }
 
-/// The launch held by `request`, cut while it was set up (`interrupted_at_start`), if it is one.
-fn interrupted(daemon: &Arc<Daemon>, request: &Request) {
+/// The launch held by `request`, cut while it was set up, by a stop of the daemon
+/// (`interrupted_at_start`) or a failure of the answer's own task, if it is one: `why`.
+pub(crate) fn interrupted(daemon: &Arc<Daemon>, request: &Request, why: &str) {
     let Some(mut launch) = daemon
         .read(|store| store.launches("in", None, LaunchFilter::Request(request.number)))
         .ok()
@@ -2014,7 +2070,6 @@ fn interrupted(daemon: &Arc<Daemon>, request: &Request) {
     else {
         return;
     };
-    let why = "Flottille stopped there while it was setting it up";
     let Some(agent) = launch.agent.clone() else {
         never_started(daemon, &launch, request, Some(why));
         return;
@@ -2049,7 +2104,7 @@ fn interrupted(daemon: &Arc<Daemon>, request: &Request) {
         launch,
         request,
         agent,
-        Err(Some(why.to_owned())),
+        Err(NotStarted::Unfit(why.to_owned())),
         told,
     );
 }
