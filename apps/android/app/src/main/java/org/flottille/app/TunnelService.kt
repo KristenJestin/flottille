@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -205,8 +204,7 @@ class TunnelService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_KEPT)
-            .setSmallIcon(R.drawable.ic_notification)
+        return noticeBuilder(this, CHANNEL_KEPT)
             .setContentTitle(if (kept.size == 1) "Tunnel kept open" else "${kept.size} tunnels kept open")
             .setContentText(kept.values.joinToString(", ") { it.said() })
             .setContentIntent(open)
@@ -220,8 +218,7 @@ class TunnelService : Service() {
     private fun says(tunnel: Tunnel, reason: String) {
         getSystemService(NotificationManager::class.java).notify(
             ENDED_ID + (tunnel.tunnel.hashCode() and 0xFFFF),
-            NotificationCompat.Builder(this, CHANNEL_ENDED)
-                .setSmallIcon(R.drawable.ic_notification)
+            noticeBuilder(this, CHANNEL_ENDED)
                 .setContentTitle("Tunnel to ${tunnel.machine} ended")
                 .setContentText("${tunnel.said()}: $reason")
                 .setAutoCancel(true)

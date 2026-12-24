@@ -6,8 +6,9 @@
 # (X*10000 + Y*100 + Z) * 10000 + slot. The slot orders the builds of one X.Y.Z: an alpha
 # (`X.Y.Z-alpha.<branch>.N`) 0..2999, a beta (`-beta.N`, also the next version's `-next.N`)
 # 3000..5999, a release candidate (`-rc.N`) 6000..8999, the release itself 9999; N is the count
-# of commits `tools/version.sh` gives, held at 2999. Android takes a code up to 2 100 000 000: Y and Z
-# must stay below 100, and X below 21.
+# of commits `tools/version.sh` gives. An alpha's is held at 2999; any other past it is refused: two
+# versions would share a code, and a phone that has the first refuses the second.
+# Android takes a code up to 2 100 000 000: Y and Z must stay below 100, and X below 21.
 set -euo pipefail
 version=${1:?version-code.sh: the version is the argument}
 if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([a-z]+)(\.[0-9A-Za-z._-]+)?)?$ ]]; then
@@ -22,7 +23,13 @@ if [ "$major" -ge 21 ] || [ "$minor" -ge 100 ] || [ "$patch" -ge 100 ]; then
 fi
 count=0
 if [[ $rest =~ \.([0-9]+)$ ]]; then count=$((10#${BASH_REMATCH[1]})); fi
-[ "$count" -le 2999 ] || count=2999
+if [ "$count" -gt 2999 ]; then
+  if [ "$channel" != alpha ]; then
+    echo "version-code.sh: $version is past the 2999 builds of one version that a versionCode tells apart: release $major.$minor.$patch, the count then starts again" >&2
+    exit 1
+  fi
+  count=2999
+fi
 case "$channel" in
   "") slot=9999 ;;
   alpha) slot=$count ;;

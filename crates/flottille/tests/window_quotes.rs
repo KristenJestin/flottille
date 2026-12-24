@@ -5,8 +5,10 @@
 //! after a chip is its answer; the agent receives each quote whole as a block quote with its
 //! answer, then the text; the message sent draws its quotes, and a click on one shows where it was
 //! written, reading earlier pages when it is no longer loaded; a draft keeps its chips. Quote takes
-//! a press from its first frame, and a triple click keeps it for the sentence. On GPUI's test platform in front of a real daemon whose agent
-//! is the fake ACP agent, with a throwaway user. No window opens on a screen.
+//! a press from its first frame, and a triple click keeps it for the sentence. It goes with its
+//! passage when the conversation moves, and fades with it out of view and back (#2440). On GPUI's
+//! test platform in front of a real daemon whose agent is the fake ACP agent, with a throwaway
+//! user. No window opens on a screen.
 
 use crate::common;
 
@@ -1677,4 +1679,361 @@ fn a_double_then_triple_click_selects_the_sentence_and_quote_takes_it_whole(
         [REPLY],
         "the whole sentence"
     );
+}
+
+/// One wheel event over the conversation of `agent`, then the one frame it draws.
+fn wheel(agent: &str, by: f32, cx: &mut VisualTestContext) {
+    let over = cx.update(|window, _| {
+        window
+            .find(format!("conversation-{agent}"))
+            .bounds()
+            .center()
+    });
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: over,
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
+        ..Default::default()
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+}
+
+/// From the corner of the text of row `at` to the bottom of Quote, as the last frame drew Quote.
+/// The text is drawn anew before it is looked for: a list that only scrolled does not say where
+/// its rows are.
+fn apart(at: usize, cx: &mut VisualTestContext) -> (f32, f32) {
+    let quote = cx.update(|window, _| window.find(QUOTE_ID).bounds());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let text = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    (
+        f32::from(quote.center().x - text.left()),
+        f32::from(quote.bottom() - text.top()),
+    )
+}
+
+#[track_caller]
+fn same_place(now: (f32, f32), before: (f32, f32), when: &str) {
+    assert!(
+        (now.0 - before.0).abs() < 1.5 && (now.1 - before.1).abs() < 1.5,
+        "{when}: Quote stands {now:?} from its text, not {before:?}"
+    );
+}
+
+/// Quote is inside the conversation's view: never over the header nor the composer.
+#[track_caller]
+fn inside(page: &Entity<SessionPage>, cx: &mut VisualTestContext) {
+    let view = page.read_with(cx, |page, cx| page.conversation().read(cx).viewport());
+    let quote = cx.update(|window, _| window.find(QUOTE_ID).bounds());
+    assert!(
+        quote.top() >= view.top() - px(1.) && quote.bottom() <= view.bottom() + px(1.),
+        "Quote at {quote:?} is out of the conversation's view {view:?}"
+    );
+}
+
+fn passage(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| {
+        let selected = page.conversation().read(cx).selected_passage(cx);
+        selected.map(|(_, text)| text)
+    })
+}
+
+/// The session of `lead` and a long answer under its first reply, scrolled up to that reply, a
+/// passage of which is selected: the row of the reply.
+fn long_session<'a>(
+    user: &User,
+    lead: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<SessionPage>,
+    usize,
+    &'a mut VisualTestContext,
+) {
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write long"}),
+    )
+    .unwrap();
+    eventually("the long answer", || {
+        prompts(user).len() == 2 && idle(user, lead)
+    });
+    let (shell, page, cx) = open_session(user, lead, cx);
+    for _ in 0..4 {
+        wheel(lead, 20_000., cx);
+        settle(cx);
+    }
+    // Drawn anew: a list that only scrolled does not say where its rows are.
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    assert!(in_sight(&page, at, cx), "the reply is in sight");
+    drag_along(at, cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote shows by the selection");
+    (shell, page, at, cx)
+}
+
+#[gpui_kit::test]
+fn quote_moves_with_its_passage_when_the_conversation_is_scrolled(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, at, cx) = long_session(&user, &lead, cx);
+    let selected = passage(&page, cx).expect("a passage");
+    let place = apart(at, cx);
+    let top = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| f32::from(window.find(QUOTE_ID).bounds().top()))
+    };
+    let before = top(cx);
+
+    // Down a little at a time, then back: each frame of the scroll has it by its passage.
+    for by in [-12., -7., -20., -9., 16., 5.] {
+        wheel(&lead, by, cx);
+        same_place(apart(at, cx), place, "scrolled");
+        inside(&page, cx);
+    }
+    assert!(
+        (before - top(cx) - 27.).abs() < 1.5,
+        "it moved with the scroll, from {before} to {}",
+        top(cx)
+    );
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "it stood all along");
+
+    // The window resized: the text keeps its lines, then is wrapped anew.
+    cx.simulate_resize(size(px(1600.), px(700.)));
+    same_place(apart(at, cx), place, "resized");
+    settle(cx);
+    same_place(apart(at, cx), place, "resized");
+    cx.simulate_resize(size(px(520.), px(700.)));
+    settle(cx);
+    inside(&page, cx);
+    let (_, under) = apart(at, cx);
+    let text = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    assert!(
+        under >= 0. && under <= f32::from(text.size.height),
+        "by a line of its text: {under} of {text:?}"
+    );
+    cx.simulate_resize(size(px(1440.), px(800.)));
+    settle(cx);
+    same_place(apart(at, cx), place, "as wide as before");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+
+    // What it quotes is the passage selected.
+    press_quote(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert_eq!(quotes[0].text, selected.trim_matches('\n'));
+}
+
+#[gpui_kit::test]
+fn quote_follows_when_a_message_arrives_or_a_step_unfolds_above(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write a lot"}),
+    )
+    .unwrap();
+    eventually("the steps", || {
+        prompts(&user).len() == 2 && idle(&user, &lead)
+    });
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let is_built = |block: &Block| matches!(block, Block::Text { text } if text == "Built.");
+    until(&shell, cx, "the steps are read", |cx| {
+        row(&page, cx, is_built).is_some()
+    });
+    settle(cx);
+    let at = row(&page, cx, is_built).unwrap();
+    let steps = page.read_with(cx, |page, cx| {
+        let view = page.conversation().read(cx);
+        let group = view.groups().into_iter().find(|rows| rows.end == at);
+        view.group_id(&group.expect("the steps before it")).unwrap()
+    });
+    let top = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| f32::from(window.find(QUOTE_ID).bounds().top()))
+    };
+    let select_word = |cx: &mut VisualTestContext| {
+        let text = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+        let on = point(text.left() + px(12.), text.top() + px(8.));
+        click_at(on, 1, cx);
+        click_at(on, 2, cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(passage(&page, cx).as_deref(), Some("Built"));
+    };
+    let still_by_it = |place, when, cx: &mut VisualTestContext| {
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            same_place(apart(at, cx), place, when);
+            cx.run_until_parked();
+        }
+    };
+
+    // The conversation follows its end: a message that comes pushes the passage up.
+    select_word(cx);
+    settle(cx);
+    let (place, before) = (apart(at, cx), top(cx));
+    user.call("agent.send", json!({"agent": lead, "message": "hold on"}))
+        .unwrap();
+    let is_new = |block: &Block| matches!(block, Block::Message { text, .. } if text == "hold on");
+    until(&shell, cx, "the message comes", |cx| {
+        same_place(apart(at, cx), place, "a message arrives");
+        row(&page, cx, is_new).is_some()
+    });
+    still_by_it(place, "a message arrives", cx);
+    assert!(top(cx) < before - 10., "the message pushed it up");
+    assert_eq!(
+        passage(&page, cx).as_deref(),
+        Some("Built"),
+        "still selected"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the end of the turn", || idle(&user, &lead));
+
+    // Scrolled up, with a long answer under it, what unfolds above pushes the passage down. The
+    // steps begin to unfold, then the word under them is selected, a press clearing what was.
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "write long"}),
+    )
+    .unwrap();
+    let is_long =
+        |block: &Block| matches!(block, Block::Text { text } if text.contains("Paragraph 149"));
+    until(&shell, cx, "the long answer", |cx| {
+        row(&page, cx, is_long).is_some()
+    });
+    settle(cx);
+    for _ in 0..4 {
+        wheel(&lead, 20_000., cx);
+        settle(cx);
+    }
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    assert!(in_sight(&page, at, cx), "the passage is in sight");
+    cx.update(|window, cx| window.click(steps, cx));
+    select_word(cx);
+    let (place, before) = (apart(at, cx), top(cx));
+    still_by_it(place, "a step unfolds above", cx);
+    assert!(top(cx) > before + 10., "the steps pushed it down");
+}
+
+#[gpui_kit::test]
+fn quote_goes_with_a_passage_out_of_view_and_comes_back_with_it(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, at, cx) = long_session(&user, &lead, cx);
+    let selected = passage(&page, cx).expect("a passage");
+    let place = apart(at, cx);
+
+    // Up to the header and under it: it stays in the view, and fades out with its passage.
+    let mut steps = 0;
+    while seen(QUOTE_ID) == Some(1.0) {
+        inside(&page, cx);
+        wheel(&lead, -6., cx);
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        steps += 1;
+        assert!(steps < 100, "Quote never went");
+    }
+    let fading = seen(QUOTE_ID).expect("Quote fades out");
+    assert!(fading > 0.0 && fading < 1.0, "it fades out: {fading}");
+    inside(&page, cx);
+    settle(cx);
+    assert!(!has(QUOTE_ID, cx), "it went with its passage");
+    assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "at rest"
+    );
+
+    // Far under: the list draws other rows, and the selection is kept.
+    for _ in 0..5 {
+        wheel(&lead, -400., cx);
+        settle(cx);
+    }
+    assert!(!in_sight(&page, at, cx), "the passage is far");
+    assert!(!has(QUOTE_ID, cx));
+    assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+
+    // Back: it fades in again by its passage.
+    for _ in 0..4 {
+        wheel(&lead, 20_000., cx);
+    }
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let fading = seen(QUOTE_ID).expect("Quote comes back");
+    assert!(fading > 0.0 && fading < 1.0, "it fades in: {fading}");
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0));
+    same_place(apart(at, cx), place, "back in view");
+    assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+
+    // A window so short that the passage is behind the composer.
+    let view = page.read_with(cx, |page, cx| page.conversation().read(cx).viewport());
+    let text = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    let short = px(800.) - (view.bottom() - text.top());
+    cx.simulate_resize(size(px(1440.), short));
+    settle(cx);
+    assert!(!has(QUOTE_ID, cx), "never over the composer");
+    cx.simulate_resize(size(px(1440.), px(800.)));
+    settle(cx);
+    same_place(apart(at, cx), place, "the window as tall as before");
+
+    press_quote(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert_eq!(
+        quotes[0].text,
+        selected.trim_matches('\n'),
+        "the passage selected"
+    );
+}
+
+#[gpui_kit::test]
+fn quote_comes_back_after_its_passage_was_out_of_sight_for_more_than_ten_seconds(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, at, cx) = long_session(&user, &lead, cx);
+    let selected = passage(&page, cx).expect("a passage");
+    let place = apart(at, cx);
+    for _ in 0..5 {
+        wheel(&lead, -400., cx);
+        settle(cx);
+    }
+    assert!(!in_sight(&page, at, cx), "the passage is far");
+
+    // The window looks every second whether a text is still selected, and after ten looks puts
+    // the messages back in one scope when none is (`text_scope.rs`).
+    for second in 1..=15 {
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            passage(&page, cx),
+            Some(selected.clone()),
+            "still selected after {second} s"
+        );
+        let held = cx.update(gpui_kit::base::TextSelection::has_selection);
+        assert!(held, "the window still has it after {second} s");
+        assert!(!has(QUOTE_ID, cx), "out of sight");
+    }
+
+    for _ in 0..4 {
+        wheel(&lead, 20_000., cx);
+    }
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote stands there still");
+    same_place(apart(at, cx), place, "back in view");
+    assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+    press_quote(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert_eq!(quotes[0].text, selected.trim_matches('\n'));
 }

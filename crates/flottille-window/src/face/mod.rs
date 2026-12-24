@@ -9,12 +9,15 @@
 //! state by its expression and its moves alone: nothing is drawn beside it nor on it.
 //!
 //! A face lives by acts (`acts.rs`): short scores drawn by chance from its seed, which is its id,
-//! with nothing moving between two of them. It asks for frames only while something moves, and a
-//! timer wakes it for its next event (a blink, an act); one out of sight, or in a window
-//! nobody sees, asks for none. A list of
-//! faces in one view is drawn again whenever one of them moves: a face whose pose did not change
-//! keeps its built drawing, and only paints it. With reduced motion, the expressions are stills,
-//! and a change jumps to the next, as everything in the window does.
+//! with nothing moving between two of them. It is drawn again on the window's clock (`clock.rs`),
+//! which all the faces of the window share: at each tick while something moves, then at the one of
+//! its next event (a blink, an act); one out of sight, or in a window nobody sees, asks for none.
+//! A list of faces in one view is drawn again whenever one of them moves: a face whose pose did
+//! not change keeps its built drawing, and only paints it. With reduced motion, the expressions
+//! are stills, and a change jumps to the next, as everything in the window does.
+//!
+//! The faces of one bot are one life ([`Face::life`]) drawn at each one's size: they do the same
+//! at the same moment, and one that comes into sight joins the others.
 //!
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
 //! outline grown with round joins, a glint fitted to what the lids leave of its eye.
@@ -31,16 +34,21 @@ mod still;
 
 pub use still::Still;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba, Styled,
-    Subscription, Task, TestSupportExt, Window, canvas, div, point, px,
+    AnyElement, AnyWeakEntity, App, AppContext as _, Bounds, ElementId, Entity, EntityId, Global,
+    Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce,
+    Rgba, SharedString, Styled, Subscription, TestSupportExt, Window, WindowId, canvas, div, point,
+    px,
 };
 
 use crate::a11y::Told as _;
+use crate::clock;
 use life::{Drawing, Life, Rgb, Sketch, seed_of};
 use model::EYE_INK;
 
@@ -260,6 +268,7 @@ pub struct Face {
     mouth: bool,
     since: Option<u64>,
     reaction: Option<Reaction>,
+    life: Option<SharedString>,
 }
 
 impl Face {
@@ -273,6 +282,7 @@ impl Face {
             mouth: false,
             since: None,
             reaction: None,
+            life: None,
         }
     }
 
@@ -301,12 +311,20 @@ impl Face {
         self
     }
 
-    /// The face as a view of its own, kept under its id: what it moves (a frame, the timer of a
-    /// blink) redraws it alone. GPUI marks the views around a view it notifies dirty, and draws
-    /// such a view, notified for nothing of its own, again from its last frame with the face
-    /// built in its place (`gpui-fast`'s `splice`): the page around a face that lives is not
+    /// Whose life it is: the faces of the window that say the same (a bot's, in the sidebar and on
+    /// its page) are one life, each drawn at its own size. Its blinks and acts are then drawn from
+    /// this name, not from the face's id. Without it, the face has a life of its own.
+    pub fn life(mut self, life: impl Into<SharedString>) -> Self {
+        self.life = Some(life.into());
+        self
+    }
+
+    /// The face as a view of its own, kept under its id: what it moves (a tick of
+    /// the window's clock) redraws it alone. GPUI marks the views around a view it notifies dirty,
+    /// and draws such a view, notified for nothing of its own, again from its last frame with the
+    /// face built in its place (`gpui-fast`'s `splice`): the page around a face that lives is not
     /// built again while it does. A face drawn as an element instead asks the view it is drawn in
-    /// for each frame, and the whole of that view is built again.
+    /// for each tick, and the whole of that view is built again.
     pub fn view(self, window: &mut Window, cx: &mut App) -> AnyElement {
         self.entity(window, cx).into_any_element()
     }
@@ -353,12 +371,25 @@ impl Render for FaceView {
     }
 }
 
-/// What a face remembers.
-struct FaceState {
+/// The lives the faces of each window share, by whose they are ([`Face::life`]): one goes with the
+/// last face that draws it. The global itself is never written once set: it is asked while a view
+/// is drawn.
+#[derive(Default)]
+struct Lives(RefCell<HashMap<Whose, Weak<RefCell<Lived>>>>);
+
+impl Global for Lives {}
+
+/// The window a life is in, and whose it is.
+type Whose = (WindowId, SharedString);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Lives::default());
+}
+
+/// A life, and what it was told, by one face or by several.
+struct Lived {
     /// Its time 0.
     epoch: Instant,
-    /// What its blinks and life are drawn from: its whole id path.
-    seed: u32,
     life: Life,
     /// Since when its expression is said to be what it is, as said and on its own clock.
     since: (Expression, Option<u64>, f64),
@@ -366,14 +397,33 @@ struct FaceState {
     reacted: Option<u64>,
     /// When it was due to be drawn again: seen long after, it was out of sight meanwhile.
     due: f64,
+    /// The faces that draw it, each with the view it is drawn in.
+    faces: Vec<(AnyWeakEntity, EntityId)>,
+}
+
+/// What a face was built with: it tells its life only what changed, so that of two faces built one
+/// after the other with something new, the one not built yet does not take it back.
+#[derive(Clone, Copy, PartialEq)]
+struct Told {
+    expression: Expression,
+    since: Option<u64>,
+    reaction: Option<Reaction>,
+    head: Head,
+    rgb: Rgb,
+    mouth: bool,
+}
+
+/// What a face remembers.
+struct FaceState {
+    lived: Rc<RefCell<Lived>>,
+    told: Told,
+    size: FaceSize,
     /// The drawing on screen and what it was built from: built again only when that changed.
     drawn: Option<(Sketch, Arc<Drawing>)>,
     /// How many drawings it built, for the tests.
     builds: u32,
     /// Draws it again when its window is seen again: it asks for nothing meanwhile.
     _seen: Subscription,
-    /// The timer that wakes it for its next event, and when it is due.
-    wake: Option<(f64, Task<()>)>,
 }
 
 fn rgb_of(colour: Hsla) -> Rgb {
@@ -400,78 +450,132 @@ impl RenderOnce for Face {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let (expression, head, size, mouth) = (self.expression, self.head, self.size, self.mouth);
-        let (since, reaction) = (self.since, self.reaction);
-        let rgb = rgb_of(self.colour);
+        let size = self.size;
+        let told = Told {
+            expression: self.expression,
+            since: self.since,
+            reaction: self.reaction,
+            head: self.head,
+            rgb: rgb_of(self.colour),
+            mouth: self.mouth,
+        };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
-        let state = window.use_keyed_state(key.clone(), cx, move |window, _| {
-            // The whole path of ids, as the keyed state has it, once: the same local id in two
-            // rows of a list is two faces, which must not blink in step.
-            let seed = window.with_global_id(key, |path, _| seed_of(&path.to_string()));
-            // A first look is simply there, its mouth with it.
-            let mut life = Life::new(seed, expression, head, rgb, size);
-            life.set_mouth(mouth, 0.0, true);
+        let whose = self.life.clone();
+        let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
+            let begin = |seed| {
+                // A first look is simply there, its mouth with it.
+                let mut life = Life::new(seed, told.expression, told.head, told.rgb, size);
+                life.set_mouth(told.mouth, 0.0, true);
+                Rc::new(RefCell::new(Lived {
+                    epoch: now,
+                    life,
+                    since: (told.expression, None, 0.0),
+                    // What came before it was drawn is not played again.
+                    reacted: told.reaction.map(|reaction| reaction.nth),
+                    due: 0.0,
+                    faces: Vec::new(),
+                }))
+            };
+            let lived = match whose {
+                Some(whose) => {
+                    let mut lives = cx.global::<Lives>().0.borrow_mut();
+                    let key = (window.window_handle().window_id(), whose);
+                    match lives.get(&key).and_then(Weak::upgrade) {
+                        Some(lived) => lived,
+                        None => {
+                            lives.retain(|_, lived| lived.strong_count() > 0);
+                            let lived = begin(seed_of(&key.1));
+                            lives.insert(key, Rc::downgrade(&lived));
+                            lived
+                        }
+                    }
+                }
+                // The whole path of ids, as the keyed state has it, once: the same local id in two
+                // rows of a list is two faces, which must not blink in step.
+                None => begin(window.with_global_id(key, |path, _| seed_of(&path.to_string()))),
+            };
+            let view = window.current_view();
+            lived
+                .borrow_mut()
+                .faces
+                .push((cx.weak_entity().into(), view));
             FaceState {
-                epoch: now,
-                seed,
-                life,
-                since: (expression, None, 0.0),
-                // What came before it was drawn is not played again.
-                reacted: reaction.map(|reaction| reaction.nth),
-                due: 0.0,
+                lived,
+                // Nothing yet of when its expression began.
+                told: Told {
+                    since: None,
+                    ..told
+                },
+                size,
                 drawn: None,
                 builds: 0,
-                _seen: {
-                    let view = window.current_view();
-                    window.observe_window_visibility(move |shown, _, cx| {
-                        if shown.is_visible() {
-                            cx.notify(view);
-                        }
-                    })
-                },
-                wake: None,
+                _seen: window.observe_window_visibility(move |shown, _, cx| {
+                    if shown.is_visible() {
+                        cx.notify(view);
+                    }
+                }),
             }
         });
 
-        let (drawing, t, moving, next) = state.update(cx, |face, _| {
-            let t = now.saturating_duration_since(face.epoch).as_secs_f64();
-            if face.life.size() != size {
-                face.life = Life::new(face.seed, expression, head, rgb, size);
-                face.life.set_mouth(mouth, t, true);
-                face.life.wake(t);
+        let itself = state.entity_id();
+        let (drawing, due, pace, others) = state.update(cx, |face, _| {
+            let mut lived = face.lived.borrow_mut();
+            let lived = &mut *lived;
+            let t = now.saturating_duration_since(lived.epoch).as_secs_f64();
+            if face.size != size {
+                face.size = size;
                 face.drawn = None;
             }
+            lived.life.tune(size);
             // What it missed out of sight is not played at once when it is seen again.
-            if t > face.due + AWAY {
-                face.life.wake(t);
-            }
-            if (face.since.0, face.since.1) != (expression, since) {
-                let age = since.map_or(0.0, |since| {
-                    flottille_core::store::now_ms().saturating_sub(since) as f64 / 1000.0
-                });
-                face.since = (expression, since, t - age);
+            if t > lived.due + AWAY {
+                lived.life.wake(t);
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
             // still at once.
-            face.life.settle(t, reduce);
-            face.life.say(expression, face.since.2, t, reduce);
-            if let Some(Reaction { kind, nth }) = reaction
-                && face.reacted.replace(nth) != Some(nth)
-            {
-                face.life.react(kind, t, reduce);
+            lived.life.settle(t, reduce);
+            let before = std::mem::replace(&mut face.told, told);
+            let mut others = Vec::new();
+            if before != told {
+                if (before.expression, before.since) != (told.expression, told.since) {
+                    if (lived.since.0, lived.since.1) != (told.expression, told.since) {
+                        let age = told.since.map_or(0.0, |since| {
+                            flottille_core::store::now_ms().saturating_sub(since) as f64 / 1000.0
+                        });
+                        lived.since = (told.expression, told.since, t - age);
+                    }
+                    lived.life.say(told.expression, lived.since.2, t, reduce);
+                }
+                if let Some(Reaction { kind, nth }) = told.reaction
+                    && before.reaction != told.reaction
+                    && lived.reacted.replace(nth) != Some(nth)
+                {
+                    lived.life.react(kind, t, reduce);
+                }
+                if before.head != told.head {
+                    lived.life.set_head(told.head, t, reduce);
+                }
+                if before.rgb != told.rgb {
+                    lived.life.set_colour(told.rgb, t, reduce);
+                }
+                if before.mouth != told.mouth {
+                    lived.life.set_mouth(told.mouth, t, reduce);
+                }
+                // The others show it at once too, whatever they were built with.
+                lived.faces.retain(|(face, _)| face.is_upgradable());
+                let faces = lived.faces.iter();
+                let faces = faces.filter(|(face, _)| face.entity_id() != itself);
+                others.extend(faces.map(|(_, view)| *view));
             }
-            face.life.set_head(head, t, reduce);
-            face.life.set_colour(rgb, t, reduce);
-            face.life.set_mouth(mouth, t, reduce);
 
             // Every face of a list is drawn again whenever its view is (one face's blink, a
             // row's hover): its outlines are built again only when what they are built from
             // moved.
-            let sketch = face.life.sketch(t, reduce);
+            let sketch = lived.life.sketch(t, reduce);
             let drawing = match &face.drawn {
                 Some((drawn, drawing)) if *drawn == sketch => drawing.clone(),
                 _ => {
-                    let drawing = Arc::new(face.life.build(&sketch));
+                    let drawing = Arc::new(lived.life.build(&sketch));
                     face.builds += 1;
                     face.drawn = Some((sketch, drawing.clone()));
                     drawing
@@ -481,38 +585,48 @@ impl RenderOnce for Face {
             seen::note_face(
                 &self.id,
                 &seen::Notes {
-                    progress: if reduce { 1.0 } else { face.life.progress(t) },
+                    progress: if reduce { 1.0 } else { lived.life.progress(t) },
                     blink: drawing.blink,
                     tilt: drawing.tilt(),
                     mouth: drawing.mouth_alpha,
                     head: if reduce {
                         1.0
                     } else {
-                        face.life.head_progress(t)
+                        lived.life.head_progress(t)
                     },
                     colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
                     builds: face.builds,
-                    shape: Head::ALL.iter().position(|h| *h == head).unwrap_or(0),
+                    shape: Head::ALL.iter().position(|h| *h == told.head).unwrap_or(0),
                     shows: Expression::ALL
                         .iter()
-                        .position(|e| *e == face.life.shows())
+                        .position(|e| *e == lived.life.shows())
                         .unwrap_or(0),
                 },
             );
-            let moving = !reduce && face.life.moving(t);
-            let next = (!moving).then(|| face.life.next_event(t, reduce)).flatten();
-            face.due = if moving {
-                t
-            } else {
-                next.unwrap_or(f64::INFINITY)
+            let moving = !reduce && lived.life.moving(t);
+            let next = match moving {
+                true => Some(t),
+                false => lived.life.next_event(t, reduce),
             };
-            (drawing, t, moving, next)
+            lived.due = next.unwrap_or(f64::INFINITY);
+            let pace = match lived.life.at_ease(t) {
+                true => AT_EASE,
+                false => clock::EACH,
+            };
+            // Whole nanoseconds, rounded up: never drawn just before what it is drawn for.
+            let due = next.map(|at| lived.epoch + Duration::from_nanos((at * 1e9).ceil() as u64));
+            (drawing, due, pace, others)
         });
+
+        if !others.is_empty() {
+            // Once this frame is drawn: a view cannot be asked again while one is.
+            cx.defer(move |cx| others.into_iter().for_each(|view| cx.notify(view)));
+        }
 
         let alpha = f64::from(self.colour.a);
         div()
             .id(self.id)
-            .noted(expression.label())
+            .noted(self.expression.label())
             .flex_none()
             .size(px(size.side()))
             .child(
@@ -521,10 +635,13 @@ impl RenderOnce for Face {
                     move |bounds, window, cx| {
                         let seen =
                             window.is_visible() && window.content_mask().bounds.intersects(&bounds);
-                        if moving && seen {
-                            window.request_animation_frame();
+                        match due.filter(|_| seen) {
+                            Some(due) => {
+                                let view = window.current_view();
+                                clock::draw_at(state.downgrade(), view, due, pace, window, cx);
+                            }
+                            None => clock::forget(state.entity_id(), window, cx),
                         }
-                        wake_for_event(&state, next.filter(|_| seen), t, window, cx);
                     },
                     move |bounds, (), window, _| {
                         paint(bounds, &drawing, alpha, window);
@@ -536,50 +653,12 @@ impl RenderOnce for Face {
     }
 }
 
+/// How often an act of an expression that lasts is drawn: at every other tick, fifteen times a
+/// second.
+const AT_EASE: u64 = clock::EVERY_OTHER;
+
 /// How long after it was due a face is seen again to have been out of sight.
 const AWAY: f64 = 1.0;
-
-/// A face at rest draws no frame: a timer redraws it when its next event (a blink, an act) is
-/// due. A timer that has fired is forgotten, so a face it woke before its event (a rounding early) sets another, and nothing depends on the timer being exact.
-fn wake_for_event(
-    state: &gpui_kit::Entity<FaceState>,
-    next: Option<f64>,
-    t: f64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(at) = next else {
-        state.update(cx, |face, _| face.wake = None);
-        return;
-    };
-    if state
-        .read(cx)
-        .wake
-        .as_ref()
-        .is_some_and(|(due, _)| *due == at)
-    {
-        return;
-    }
-    let view = window.current_view();
-    let face = state.downgrade();
-    // Whole nanoseconds, rounded up: never a timer of nothing that would wake the face at once.
-    let delay = Duration::from_nanos(((at - t) * 1e9).ceil().max(1.0) as u64);
-    let task = window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(delay).await;
-        cx.update(|_, cx| {
-            // This very task: detached, not dropped, which would cancel it as it runs.
-            face.update(cx, |face, _| {
-                if let Some((_, task)) = face.wake.take() {
-                    task.detach();
-                }
-            })
-            .ok();
-            cx.notify(view);
-        })
-        .ok();
-    });
-    state.update(cx, |face, _| face.wake = Some((at, task)));
-}
 
 fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut Window) {
     let alpha = drawing.alpha * opacity;

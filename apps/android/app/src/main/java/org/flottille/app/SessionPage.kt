@@ -114,7 +114,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -151,6 +153,7 @@ import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
 import org.flottille.core.Quote
+import org.flottille.core.Reply
 import org.flottille.core.Request
 
 /** A session of a machine: the one entry point of its page, for the list and for a notification. */
@@ -297,6 +300,7 @@ fun SessionPage(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val uncut = LocalUncut.current
     // A bot's page is its conversation (`docs/bots.md`): its rail a sheet from its header, no mode or tree, and its own ⋯.
     val bot = view.bots.firstOrNull { it.machine == key.machine && it.bot == key.agent }
     val machine = view.machines.firstOrNull { it.name == key.machine }
@@ -306,8 +310,22 @@ fun SessionPage(
     // never as queued, and the bot's face listens meanwhile (#2118).
     val sending = remember(key) { mutableStateListOf<Sending>() }
     var sent by remember(key) { mutableStateOf(0) }
-    val lastUser = page?.entries?.lastOrNull { it.kind == "user" }?.seq ?: 0L
-    LaunchedEffect(lastUser) { sending.removeAll { lastUser > it.after } }
+    // Each message of the user's the conversation shows is one of them, read: the others stay where
+    // they are, in their order (#2439).
+    val said = page?.entries.orEmpty().filter { it.kind == "user" }
+    val read = remember(key) { mutableSetOf<Pair<Long, String>>() }
+    LaunchedEffect(said.lastOrNull()?.seq, said.size, sending.size) {
+        for (entry in said) {
+            val shown = entry.seq to entry.text
+            if (shown in read) continue
+            val same = sending.indexOfFirst { it.shownAs(entry) && entry.seq > it.after }
+            val at = if (same >= 0) same else sending.indexOfFirst { entry.seq > it.after }
+            if (at >= 0) {
+                read += shown
+                sending.removeAt(at)
+            }
+        }
+    }
     val readOnly = view.role == "viewer"
     val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
     // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
@@ -335,6 +353,8 @@ fun SessionPage(
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
     val quotes = remember(key) { mutableStateListOf<Quoting>() }
     var quoted by remember(key) { mutableStateOf(0L) }
+    // The words of the composer are kept (`Drafts`); the pictures, the files and the quotes are not.
+    Holding(Until.Written) { attached.isNotEmpty() || quotes.any { !it.removed } }
     val composing = page != null && !readOnly && !page.child && !page.ended
     LaunchedEffect(key) { if (carried.isNotEmpty()) onCarried() }
 
@@ -480,7 +500,7 @@ fun SessionPage(
         answering += "request:${request.number}"
         scope.launch {
             try {
-                phone.answerRequest(request, allow)
+                uncut.going(Until.Answered) { phone.answerRequest(request, allow) }
                 answered[request.number] = request to allow
             } catch (refused: PhoneException) {
                 if (refused.gone) {
@@ -587,7 +607,12 @@ fun SessionPage(
                             answering += "ask:${ask.asked}"
                             scope.launch {
                                 try {
-                                    phone.answerAsk(ask.machine, ask.agent, ask.asked, replies)
+                                    uncut.going(Until.Answered) { phone.answerAsk(ask.machine, ask.agent, ask.asked, replies) }
+                                    Drafts(context).answered(ask)
+                                    // A bot's card answered is a message to it (#2439).
+                                    if (bot != null && ask.agent == key.agent) {
+                                        sending += Sending(sent++, answersSaid(replies), page?.entries?.maxOfOrNull { it.seq } ?: 0L)
+                                    }
                                 } catch (refused: PhoneException) {
                                     if (refused.gone) {
                                         // Answered already or gone: said on its card, which then folds.
@@ -614,7 +639,7 @@ fun SessionPage(
                 }
             }
 
-            if (bot != null) SendingMessages(sending)
+            if (bot != null) SendingMessages(sending, page?.waits ?: SENDING)
             when {
                 page == null || readOnly || page.child -> Unit
                 page.ended -> Row(
@@ -824,7 +849,7 @@ private fun Header(
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
         // A frame of its face draws the face again and nothing else of the page.
-        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), place = "page", listening = listening)
+        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
@@ -1663,16 +1688,27 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
     }
 }
 
+/** The answers of a card, as the message being sent shows them. */
+private fun answersSaid(replies: List<Reply>): List<Part> =
+    replies.joinToString("\n") { reply ->
+        (reply.choices + reply.text).filter { it.isNotBlank() }.joinToString(", ")
+    }.let { said -> if (said.isEmpty()) emptyList() else listOf(Part(said)) }
+
 /** A message sent to a bot that its conversation does not show yet: [after], the last event shown as it was sent. */
-private data class Sending(val id: Int, val parts: List<Part>, val after: Long)
+private data class Sending(val id: Int, val parts: List<Part>, val after: Long) {
+    /** Whether [entry], of the conversation, says the same: cut at the same quotes, or the same words. */
+    fun shownAs(entry: Entry): Boolean =
+        if (parts.any { it.number != 0 }) parts == entry.parts else entry.parts.isEmpty() && parts.joinToString("") { it.words } == entry.text
+}
 
 /**
  * The messages sent to a bot and not read yet, above its composer: each drawn as the user's
- * message, saying only "Sending…" (a bot is never queued, #2118). Each unfolds in, and folds away
+ * message, saying only [said]: "Sending…" (a bot is never queued, #2118), or that the bot tidies
+ * its memory and reads it right after (#2436), the one fading into the other. Each unfolds in, and folds away
  * once its conversation shows it.
  */
 @Composable
-private fun SendingMessages(sending: List<Sending>) {
+private fun SendingMessages(sending: List<Sending>, said: String) {
     val palette = LocalPalette.current
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(horizontal = Space.Lg)) {
         items(sending, key = { "sending:${it.id}" }) { message ->
@@ -1700,13 +1736,18 @@ private fun SendingMessages(sending: List<Sending>) {
                             message.parts.any { it.number != 0 } -> QuotedText(message.parts)
                             message.parts.isNotEmpty() -> Label(message.parts.single().words)
                         }
-                        Label(SENDING, style = Type.Small, color = palette.faint)
+                        Crossfade(targetState = said, animationSpec = Motion.spec(Motion.HOVER), label = "sending said") {
+                            Label(it, style = Type.Small, color = palette.faint)
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/** Where a message is sent: leaving its page, or turning the phone, stops none on its way. */
+private val sends = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 /** What a message sent to a bot says until the bot read it, as the window's. */
 internal const val SENDING = "Sending…"
@@ -1729,9 +1770,19 @@ private fun Composer(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    var text by remember(key) { mutableStateOf("") }
+    // Kept until it is sent: an update, as anything that ends the app, takes nothing the user wrote.
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    val draft = Drafts.message(key)
+    var text by remember(key) { mutableStateOf(drafts[draft]) }
     var sending by remember(key) { mutableStateOf(false) }
+    val write = { words: String ->
+        text = words
+        if (!sending) drafts[draft] = words
+    }
     val kept = quotes.filter { !it.removed }
+    val uncut = LocalUncut.current
+    Writing(text)
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
     fun attach(picked: Pictured) {
@@ -1753,19 +1804,25 @@ private fun Composer(
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
         val seen = inSight()
-        scope.launch {
+        sends.launch {
             try {
-                if (toBot) {
-                    phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
-                    onSent(parts(text, kept))
-                } else {
-                    phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
+                uncut.going(if (going.isEmpty()) Until.Sent else Until.File) {
+                    // Sent as far as the phone knows, the page left meanwhile too: a refusal alone puts it back.
+                    drafts[draft] = ""
+                    if (toBot) {
+                        phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
+                        onSent(parts(text, kept))
+                    } else {
+                        phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
+                    }
                 }
                 text = ""
                 attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
-                onToast(refused.why)
+                // The page may have been left, and opened again with something else written since.
+                if (drafts[draft].isEmpty()) drafts[draft] = text
+                onToast(if (refused.unanswered) "${refused.why}. It may have been sent: look at the conversation first." else refused.why)
             } finally {
                 sending = false
             }
@@ -1779,7 +1836,7 @@ private fun Composer(
             .padding(start = 10.dp, end = 10.dp, top = Space.Sm, bottom = Space.Sm),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        ComposerStatus(page.working, waiting)
+        ComposerStatus(page.working, waiting, page.tidying)
         // Measured after the field and Send, in what is left: they keep their place on a short screen.
         AttachmentStrip(attached, onRemove = { attached.remove(it) }, Modifier.weight(1f, fill = false))
         Row(
@@ -1790,7 +1847,7 @@ private fun Composer(
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
             IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
-            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes, placeholder) }
+            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
                 if (stop) {
@@ -1809,14 +1866,17 @@ private fun Composer(
     }
 }
 
-/** What the session does, above the composer: it works, and what waits for the user; nothing at rest. */
+/**
+ * What the session does, above the composer: it works, or a bot tidies its memory ([tidying]), and
+ * what waits for the user; nothing at rest.
+ */
 @Composable
-private fun ComposerStatus(working: Boolean, waiting: Int) {
+private fun ComposerStatus(working: Boolean, waiting: Int, tidying: String?) {
     val palette = LocalPalette.current
+    val doing = if (working) "Working" else tidying
     val said = when {
-        !working && waiting == 0 -> null
-        waiting == 0 -> "Working"
-        else -> (if (working) "Working · " else "") + if (waiting == 1) "one question or request waits for you" else "$waiting wait for you"
+        waiting == 0 -> doing
+        else -> (if (doing != null) "$doing · " else "") + if (waiting == 1) "one question or request waits for you" else "$waiting wait for you"
     }
     var shown by remember { mutableStateOf(said.orEmpty()) }
     if (said != null) shown = said

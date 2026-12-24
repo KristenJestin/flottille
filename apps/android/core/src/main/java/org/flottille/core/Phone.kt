@@ -250,6 +250,10 @@ data class Conversation(
     val tasks: List<Task> = emptyList(),
     /** Whether its tasks were read: until then a card's state and count are skeletons. */
     val tasksRead: Boolean = false,
+    /** What the composer says while a bot tidies its memory; none otherwise. */
+    val tidying: String? = null,
+    /** What a message sent to the bot says, in place of `Sending…`, while it waits for that. */
+    val waits: String? = null,
 )
 
 /**

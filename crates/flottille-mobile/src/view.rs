@@ -12,7 +12,8 @@ use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::Quote;
 use flottille_protocol::attached;
 use flottille_protocol::memory_given;
-use flottille_protocol::prompt::{is_replay, sections};
+use flottille_protocol::pictures::by_section;
+use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
@@ -329,6 +330,10 @@ pub struct ConversationView {
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
+    /// What its composer says while a bot tidies its memory, as the window's; none otherwise.
+    pub tidying: Option<String>,
+    /// What a message sent to the bot says, in place of `Sending…`, while it waits for that.
+    pub waits: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -740,6 +745,12 @@ struct Followed {
     /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
     tasks: BTreeMap<u64, Value>,
     tasks_read: bool,
+    /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
+    /// `bot.tidying`).
+    tidying: Option<bool>,
+    /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
+    /// no longer does.
+    tidying_heard: bool,
 }
 
 impl Followed {
@@ -1171,6 +1182,8 @@ impl View {
             bot: self.is_bot(machine, agent),
             tasks: BTreeMap::new(),
             tasks_read: false,
+            tidying: None,
+            tidying_heard: false,
         });
     }
 
@@ -1364,6 +1377,13 @@ impl View {
                 continue;
             }
             let root = text(&entry["agent"]["id"]);
+            if root == agent
+                && let Some(followed) = &mut self.followed
+                && !followed.tidying_heard
+            {
+                let tidying = &entry["agent"]["tidying"];
+                followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
+            }
             let mut before: HashMap<u64, u64> = HashMap::new();
             self.asks.retain(|(at, asked), ask| {
                 let kept = at != machine || ask.agent != root;
@@ -1492,6 +1512,15 @@ impl View {
                         _ => "idle",
                     }
                     .to_owned();
+                }
+            }
+            "bot.tidying" => {
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && data["bot"].as_str() == Some(followed.agent.as_str())
+                {
+                    followed.tidying = (data["tidying"] == true).then(|| data["holds"] == true);
+                    followed.tidying_heard = true;
                 }
             }
             // A moment: one read late, as the phone catches up, is not played.
@@ -2090,6 +2119,9 @@ impl View {
                     bot: followed.bot,
                     tasks: task_views(&followed.machine, &followed.tasks),
                     tasks_read: followed.tasks_read,
+                    tidying: followed.tidying.map(|_| words::TIDIES_MEMORY.to_owned()),
+                    waits: (followed.tidying == Some(true))
+                        .then(|| words::READ_ONCE_TIDIED.to_owned()),
                 }
             }),
             requests: self
@@ -2394,6 +2426,8 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The user's messages that have an entry, by what names each.
+    let mut said = HashSet::new();
     // The calls that told it, which are no work to see.
     let mut tells = HashSet::new();
     // The exchanges between bots, each with the entry that says it.
@@ -2440,7 +2474,7 @@ fn entries<'a>(
             continue;
         }
         if event["name"] == "agent.prompted" {
-            entries.extend(delivered(event, child, children));
+            entries.extend(delivered(event, child, children, &mut said));
             message = None;
             continue;
         }
@@ -2603,10 +2637,16 @@ fn row<'a>(entry: &'a Entry, told: &HashSet<u64>) -> Row<'a> {
 }
 
 /// The entries of one prompt, a delivery each, as the window draws them: the user's words (and a
-/// root's brief, which the user wrote) are the user's message, with the prompt's pictures; any
-/// other delivery is said in one line, its body folded under it. What replays the conversation
-/// after a compaction is not news, and is left out.
-fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
+/// root's brief, which the user wrote) are the user's message, with the pictures it was sent with;
+/// any other delivery is said in one line, its body folded under it. What replays the conversation
+/// after a compaction is not news, and is left out, as is a message of the user's given again
+/// (`said`: those that have an entry).
+fn delivered(
+    event: &Value,
+    child: bool,
+    children: &[ChildView],
+    said: &mut HashSet<String>,
+) -> Vec<Entry> {
     let data = &event["data"];
     let seq = event["seq"].as_u64().unwrap_or_default();
     let found = sections(data["text"].as_str().unwrap_or_default());
@@ -2619,18 +2659,51 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
     // One id per delivery: when they do not line up, nothing is known of which is a replay.
     let aligned = ids.len() == found.len();
     let replays = |at: usize| aligned && is_replay(ids[at]);
-    let mut images: Vec<String> = data["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(text)
-        .collect();
+    let mut pictures = by_section(data);
+    // Pictures with no text at all, as a daemon of before said them.
+    let bare: Vec<String> = match found.is_empty() {
+        true => data["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect(),
+        false => Vec::new(),
+    };
+    // Pictures with no words of their own: a message of theirs.
+    let alone = |images: Vec<String>| Entry {
+        seq,
+        kind: "user".into(),
+        text: String::new(),
+        images,
+        link: String::new(),
+        delivery: String::new(),
+        summary: String::new(),
+        files: Vec::new(),
+        task: 0,
+        work: false,
+        led_to: 0,
+        at: event["at"].as_u64().unwrap_or_default(),
+        given: Vec::new(),
+        parts: Vec::new(),
+    };
     let mut out = Vec::new();
+    if !bare.is_empty() {
+        out.push(alone(bare));
+    }
     for (at, (kind, body)) in found.into_iter().enumerate() {
         // Another bot's message is in its exchange's line (`bot.talked`).
         if replays(at) || kind == "bot" {
             continue;
         }
+        if !child
+            && matches!(kind.as_str(), "" | "user" | "brief")
+            && aligned
+            && !said.insert(same_message(ids[at]).to_owned())
+        {
+            continue;
+        }
+        let images = std::mem::take(&mut pictures[at]);
         let entry = |kind: &str, text: String, delivery: &str, summary: String| Entry {
             seq,
             kind: kind.to_owned(),
@@ -2711,27 +2784,11 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 entry("delivery", body, label, line)
             }
         });
-    }
-    // The pictures went with the user's words: a message of its own when they came alone.
-    if !images.is_empty() {
-        match out.iter_mut().find(|entry| entry.kind == "user") {
-            Some(mine) => mine.images = std::mem::take(&mut images),
-            None => out.push(Entry {
-                seq,
-                kind: "user".into(),
-                text: String::new(),
-                images,
-                link: String::new(),
-                delivery: String::new(),
-                summary: String::new(),
-                files: Vec::new(),
-                task: 0,
-                work: false,
-                led_to: 0,
-                at: event["at"].as_u64().unwrap_or_default(),
-                given: Vec::new(),
-                parts: Vec::new(),
-            }),
+        match out.last_mut() {
+            Some(mine) if mine.kind == "user" => mine.images = images,
+            // What an allowed call answered with, whose line holds no picture.
+            _ if !images.is_empty() => out.push(alone(images)),
+            _ => {}
         }
     }
     out
@@ -4999,6 +5056,48 @@ mod tests {
         view.state().conversation.unwrap()
     }
 
+    #[test]
+    fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        use serde_json::json;
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        let said = |view: &View| {
+            let page = view.state().conversation.unwrap();
+            (page.tidying, page.waits, page.working)
+        };
+        let tidies = Some("Tidying its memory…".to_owned());
+        let waits = Some("Tidying its memory, reads this right after".to_owned());
+        // Opened while it does, on a machine that says it.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": false}}}]}),
+        );
+        assert_eq!(said(&view), (tidies.clone(), None, false));
+        let tell = |view: &mut View, tidying: bool, holds: bool| {
+            view.apply(
+                "server",
+                &json!({"name": "bot.tidying", "at": 30, "data": {"bot": "b1", "agent": "b1",
+                    "tidying": tidying, "holds": holds}}),
+            );
+        };
+        tell(&mut view, true, true);
+        assert_eq!(said(&view), (tidies, waits, false));
+        tell(&mut view, false, false);
+        assert_eq!(said(&view), (None, None, false));
+        // A tree its machine gave before that, read late.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": true}}}]}),
+        );
+        assert_eq!(said(&view), (None, None, false));
+    }
+
     /// What a bot did in one conversation: each kind of row the window hides or keeps.
     fn a_bot_s_day() -> Value {
         use serde_json::json;
@@ -5091,6 +5190,60 @@ mod tests {
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_sent_to_a_bot_shows_once_in_its_own_message() {
+        use serde_json::json;
+        let page = bot_page(json!([
+            prompted(
+                1,
+                json!({
+                    "text": "[flottille:user]\nold [Image 1: a.png]\n\n[flottille:user]\nfirst\n\n\
+                        [flottille:user]\nlook [Image 1: b.png]\n\n[flottille:child-report]\nDone.",
+                    "deliveries": ["brief-b1-1-replay", "user-1", "user-2", "report-1"],
+                    "images": ["b-0.png"],
+                    "delivery_images": [[], [], ["b-0.png"], []],
+                })
+            ),
+            // Stored before the daemon said which: the markers do. Its first message is given back
+            // by the turn that failed, the other came meanwhile.
+            prompted(
+                2,
+                json!({
+                    "text": "[flottille:user]\nlook [Image 1: b.png]\n\n\
+                        [flottille:user]\nand this [Image 1: c.png]",
+                    "deliveries": ["user-2", "user-3"],
+                    "images": ["b-0.png", "c-0.png"],
+                })
+            ),
+            // The turn was cut: what it held is given again.
+            prompted(
+                3,
+                json!({
+                    "text": "[flottille:resume]\nYour last turn was cut. [Image 1: c.png]",
+                    "deliveries": ["resume-b1-0-cut-9"],
+                    "images": ["c-0.png"],
+                })
+            ),
+        ]));
+        let said: Vec<(&str, Vec<&str>)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .map(|entry| {
+                let images = entry.images.iter().map(String::as_str).collect();
+                (entry.text.as_str(), images)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("first", vec![]),
+                ("look [Image 1: b.png]", vec!["b-0.png"]),
+                ("and this [Image 1: c.png]", vec!["c-0.png"]),
             ]
         );
     }

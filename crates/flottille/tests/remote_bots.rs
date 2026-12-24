@@ -965,3 +965,47 @@ fn the_messages_of_a_bot_of_another_machine() {
         "{page}"
     );
 }
+
+/// #2436: what the user writes from another machine is taken at once too, while the bot files its
+/// memory: that turn is cut.
+#[test]
+fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_once() {
+    // Its daemon stopped as the test ends, the turn that hangs is cut at once.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_STOP_COMPACTION_MS", "500");
+    server.fake_script(json!({"turns": [
+        {"when": "Before Flottille compacts your conversation", "do": [{"hang": true}]},
+        {"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
+        {"when": "again", "do": [{"say": "Here again."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);
+    add_app(&server.user);
+    let made = json_of(pc.on(
+        "server",
+        &["bot", "create", "Ada", "--colour", "#4f8cf7", "--json"],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    pc.on("server", &["bot", "send", &id, "FULL"]);
+    let prompted = |words: &str| {
+        server
+            .user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|prompt| prompt.to_string().contains(words))
+    };
+    eventually("its memory-first turn", || {
+        prompted("Before Flottille compacts your conversation")
+    });
+
+    pc.on("server", &["bot", "send", &id, "again"]);
+    eventually("its answer", || {
+        said(
+            &server
+                .user
+                .call("agent.show", json!({"agent": id}))
+                .unwrap(),
+        )
+        .contains("Here again.")
+    });
+    assert_eq!(server.user.received_requests("session/new").len(), 1);
+}

@@ -318,6 +318,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     )
                 },
                 tasksRead = page.tasksRead,
+                tidying = page.tidying,
+                waits = page.waits,
             )
         },
         requests = requests.map {
