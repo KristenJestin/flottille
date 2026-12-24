@@ -798,6 +798,8 @@ jobs:
     environment: android-release
     permissions:
       contents: read
+    outputs:
+      foreign: ${{ steps.sign.outputs.foreign }}
     steps:
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -805,11 +807,15 @@ jobs:
           name: android-unsigned
           path: unsigned
       - name: Sign the APK
+        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The print of the release key's certificate, which every published APK carries: a phone
+          # installs no update signed with another key.
+          CERTIFICATE_SHA256: 2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed
         run: |
           shopt -s nullglob
           apks=(unsigned/flottille-*-unsigned.apk)
@@ -829,15 +835,35 @@ jobs:
             signed=signed/${name%-unsigned.apk}.apk
             "$apksigner" sign --v4-signing-enabled false --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$signed" "$unsigned"
-            "$apksigner" verify "$signed"
+            certificates=$("$apksigner" verify --print-certs "$signed")
+            if ! grep -q "certificate SHA-256 digest: $CERTIFICATE_SHA256$" <<< "$certificates"; then
+              # The release goes on without its APK, which no phone could install; `android-key`
+              # fails the run for it.
+              rm "$signed"
+              echo "foreign=true" >> "$GITHUB_OUTPUT"
+              continue
+            fi
+            echo "::notice::$name is signed with the release key."
           done
-          echo "::notice::signed with the release key."
       - uses: actions/upload-artifact@v4
         with:
           name: android-signed
           path: signed
           if-no-files-found: ignore
           retention-days: 1
+
+  # An APK signed with another key than the installed apps' stops the phone's app alone: the release
+  # is published without it (`android-sign` keeps none), and the run fails here, for it to be seen.
+  android-key:
+    needs: [android-sign]
+    if: ${{ !cancelled() && needs.android-sign.outputs.foreign == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Say that the key is another
+        run: |
+          echo "::error::the APK was signed with another key than the installed apps': no phone could install it, and the release has none (docs/releases.md, \"The version\")."
+          exit 1
 
   # The required check: one job that always ends, success or failure, whatever happened to the
   # partitions (failed, cancelled, never started), so that it never waits on a job skipped.
