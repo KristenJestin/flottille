@@ -1082,34 +1082,38 @@ fn floor(daemon: &Daemon, agent: &str) -> Option<u64> {
             .and_then(|events| events.into_iter().next())
     };
     let compacted = last("agent.compacted").filter(|e| e.data["by"] == "flottille");
-    // The size the new session started at: what its first turn (its brief and the summary)
-    // reported, else what Flottille counted it sent.
-    let started = compacted.as_ref().map(|compacted| {
-        let counted = compacted.data["after"].as_u64().unwrap_or(0);
-        let mut after = compacted.seq;
-        let mut reported = None;
-        loop {
-            let Some(page) = daemon
-                .read(|store| store.agent_events(agent, after, 1_000))
-                .ok()
-                .filter(|page| !page.is_empty())
-            else {
-                return counted;
-            };
-            after = page.last().map_or(after, |e| e.seq);
-            for event in &page {
-                match event.name.as_str() {
-                    "agent.usage" => reported = event.data["used"].as_u64(),
-                    "agent.turn_ended" => return reported.unwrap_or(counted),
-                    _ => {}
-                }
-            }
-        }
-    });
+    let started = compacted
+        .as_ref()
+        .map(|compacted| started_at(daemon, agent, compacted));
     let failed = last("agent.compaction_failed")
         .filter(|failed| compacted.as_ref().is_none_or(|c| failed.seq > c.seq))
         .and_then(|failed| failed.data["used"].as_u64());
     started.into_iter().chain(failed).max()
+}
+
+/// The size the session `compacted` made started at: what its first turn (its brief and the
+/// summary) reported, else what Flottille counted it sent.
+fn started_at(daemon: &Daemon, agent: &str, compacted: &Event) -> u64 {
+    let counted = compacted.data["after"].as_u64().unwrap_or(0);
+    let mut after = compacted.seq;
+    let mut reported = None;
+    loop {
+        let Some(page) = daemon
+            .read(|store| store.agent_events(agent, after, 1_000))
+            .ok()
+            .filter(|page| !page.is_empty())
+        else {
+            return counted;
+        };
+        after = page.last().map_or(after, |e| e.seq);
+        for event in &page {
+            match event.name.as_str() {
+                "agent.usage" => reported = event.data["used"].as_u64(),
+                "agent.turn_ended" => return reported.unwrap_or(counted),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The context the agent used at its last report, and its window when known. A report made

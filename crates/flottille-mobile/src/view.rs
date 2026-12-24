@@ -693,6 +693,9 @@ struct Followed {
     /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
     /// `bot.tidying`).
     tidying: Option<bool>,
+    /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
+    /// no longer does.
+    tidying_heard: bool,
 }
 
 impl Followed {
@@ -1125,6 +1128,7 @@ impl View {
             tasks: BTreeMap::new(),
             tasks_read: false,
             tidying: None,
+            tidying_heard: false,
         });
     }
 
@@ -1320,6 +1324,7 @@ impl View {
             let root = text(&entry["agent"]["id"]);
             if root == agent
                 && let Some(followed) = &mut self.followed
+                && !followed.tidying_heard
             {
                 let tidying = &entry["agent"]["tidying"];
                 followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
@@ -1460,6 +1465,7 @@ impl View {
                     && data["bot"].as_str() == Some(followed.agent.as_str())
                 {
                     followed.tidying = (data["tidying"] == true).then(|| data["holds"] == true);
+                    followed.tidying_heard = true;
                 }
             }
             // A moment: one read late, as the phone catches up, is not played.
@@ -4950,6 +4956,13 @@ mod tests {
         tell(&mut view, true, true);
         assert_eq!(said(&view), (tidies, waits, false));
         tell(&mut view, false, false);
+        assert_eq!(said(&view), (None, None, false));
+        // A tree its machine gave before that, read late.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": true}}}]}),
+        );
         assert_eq!(said(&view), (None, None, false));
     }
 

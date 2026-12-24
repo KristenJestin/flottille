@@ -975,7 +975,7 @@ fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_on
     server.fake_script(json!({"turns": [
         {"when": "Before Flottille compacts your conversation", "do": [{"hang": true}]},
         {"when": "FULL", "do": [{"say": "A long piece of work."},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "again", "do": [{"say": "Here again."}]}
     ]}));
     let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);

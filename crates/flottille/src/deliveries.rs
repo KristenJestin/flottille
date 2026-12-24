@@ -635,7 +635,9 @@ pub fn ring(daemon: &Arc<Daemon>, agent: &str) {
                 _ if found.state != AgentState::Working => {}
                 approval::URGENT => daemon.notes.pin(agent, delivery),
                 // A memory-first turn that did not give way is not cut: it reads this after.
-                approval::REDIRECT if !remembering => agents::cancel(daemon, agent),
+                approval::REDIRECT if !remembering => {
+                    agents::tell(daemon, agent, Order::CutFor(delivery.id.clone()))
+                }
                 _ => {}
             }
         }
