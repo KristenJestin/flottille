@@ -1,10 +1,12 @@
-//! A command of an agent's message, read as the user reads it (`docs/tools.md`, "Tasks and runs").
+//! The commands of a block of an agent's message, read as the user reads them (`docs/tools.md`,
+//! "Tasks and runs").
 //!
 //! The user would paste it into their shell, so what it means there is what it must mean here: it
 //! is split as a POSIX shell splits it (quotes, backslashes, comments, a line continued on the
 //! next, a leading `~/`), and whatever a shell would do more than split (a variable, a pattern, a
-//! pipe, one of its own commands…) is refused with its reason, never passed on as text. An agent's
-//! own line is read by `command.rs`, where a backslash is an ordinary character.
+//! pipe, one of its own commands…) is refused with its reason, never passed on as text. Two things
+//! of a shell are done here, without one: a line, or `&&`, starts the next command, and `cd` says
+//! the folder of those that follow it. An agent's own line is read by `command.rs`, where a backslash is an ordinary character.
 
 /// Words a shell reads as its own syntax where a command starts.
 const RESERVED: [&str; 24] = [
@@ -12,14 +14,18 @@ const RESERVED: [&str; 24] = [
     "while", "until", "for", "in", "function", "select", "time", "coproc", "begin", "end",
 ];
 
-/// Commands that are the shell's own, with no program of their own that does the same.
-const BUILTINS: [&str; 44] = [
-    ".", ":", "alias", "bg", "bind", "break", "builtin", "cd", "command", "complete", "continue",
+/// Commands that are the shell's own, with no program of their own that does the same. `cd` is
+/// read here ([`Step::Folder`]).
+const BUILTINS: [&str; 43] = [
+    ".", ":", "alias", "bg", "bind", "break", "builtin", "command", "complete", "continue",
     "declare", "dirs", "disown", "enable", "eval", "exec", "exit", "export", "fc", "fg", "getopts",
     "hash", "history", "jobs", "let", "local", "logout", "popd", "pushd", "read", "readonly",
     "return", "set", "shift", "shopt", "source", "times", "trap", "type", "typeset", "ulimit",
     "umask", "unset",
 ];
+
+/// Between two commands of one line.
+pub const THEN: &str = " && ";
 
 /// What comes back in every refusal: what the user can still do.
 const TERMINAL: &str = "copy it into a terminal to run it";
@@ -28,14 +34,43 @@ fn shell_syntax(token: &str, what: &str) -> String {
     format!("“{token}” {what}, and Flottille runs a command without a shell: {TERMINAL}.")
 }
 
-/// The words of `line` as a POSIX shell gives them to the program, a leading unquoted `~` being
-/// `home`; or why it is not run, in the user's words.
-pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
+/// What a block does, one after the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// `cd`: what follows runs in this folder, from the one before when it is relative.
+    Folder(String),
+    /// The program, then each argument as it is given.
+    Command(Vec<String>),
+}
+
+impl Step {
+    /// The words of a whole command, `cd` read as the folder it names.
+    fn of(words: Vec<String>) -> Result<Step, String> {
+        if words[0] != "cd" {
+            return Ok(Step::Command(words));
+        }
+        match <[String; 2]>::try_from(words) {
+            // `cd -` and its options are the shell's to know.
+            Ok([_, folder]) if !folder.is_empty() && !folder.starts_with('-') => {
+                Ok(Step::Folder(folder))
+            }
+            _ => Err(format!(
+                "“cd” takes one folder here, written out, and nothing else: {TERMINAL}."
+            )),
+        }
+    }
+}
+
+/// The steps of a block: its commands, a line or `&&` between two of them, their words as a POSIX
+/// shell gives them to the program, a leading unquoted `~` being `home`; or why none is run, in
+/// the user's words.
+pub fn read(line: &str, home: &str) -> Result<Vec<Step>, String> {
     let chars: Vec<char> = line.chars().collect();
+    let mut steps: Vec<Step> = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = Word::default();
-    // A command was read and its line ended: another word would be another command.
-    let mut ended = false;
+    // `&&` was read, and not yet the command it runs.
+    let mut expects = false;
     let mut at = 0;
     while at < chars.len() {
         let c = chars[at];
@@ -48,8 +83,21 @@ pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
         match c {
             ' ' | '\t' | '\n' => {
                 word.end(&mut words)?;
-                ended |= c == '\n' && !words.is_empty();
+                if c == '\n' && !words.is_empty() {
+                    steps.push(Step::of(std::mem::take(&mut words))?);
+                    expects = false;
+                }
                 at += 1;
+                continue;
+            }
+            '&' if next == Some('&') => {
+                word.end(&mut words)?;
+                if words.is_empty() {
+                    return Err(format!("“&&” has no command before it: {TERMINAL}."));
+                }
+                steps.push(Step::of(std::mem::take(&mut words))?);
+                expects = true;
+                at += 2;
                 continue;
             }
             '#' if !word.begun => {
@@ -59,12 +107,6 @@ pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
                 continue;
             }
             _ => {}
-        }
-        if ended {
-            return Err(format!(
-                "It holds several commands, and Flottille runs one at a time, without a shell: \
-                 {TERMINAL}."
-            ));
         }
         match c {
             '\\' => {
@@ -123,7 +165,7 @@ pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
                 ));
             }
             '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
-                let doubled = next == Some(c) && matches!(c, '|' | '&' | '<' | '>');
+                let doubled = next == Some(c) && matches!(c, '|' | '<' | '>');
                 let token = c.to_string().repeat(if doubled { 2 } else { 1 });
                 return Err(shell_syntax(&token, "is shell syntax"));
             }
@@ -144,10 +186,15 @@ pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
         }
     }
     word.end(&mut words)?;
-    if words.is_empty() {
+    if !words.is_empty() {
+        steps.push(Step::of(words)?);
+    } else if expects {
+        return Err(format!("“&&” has no command after it: {TERMINAL}."));
+    }
+    if !steps.iter().any(|step| matches!(step, Step::Command(_))) {
         return Err("There is no command here.".into());
     }
-    Ok(words)
+    Ok(steps)
 }
 
 /// A word being read.
@@ -331,7 +378,8 @@ fn comma_in_word(rest: &[char]) -> bool {
     false
 }
 
-/// `words` as one line that [`read`] gives back as they are: what is kept and shown of the run.
+/// `words` as one line that [`read`] gives back as they are: what is kept and shown of a command.
+/// Those of a run are joined by [`THEN`].
 pub fn written(words: &[String]) -> String {
     let plain = |c: char| {
         c.is_ascii_alphanumeric() || "-_./:,@%+".contains(c) || (!c.is_ascii() && !c.is_control())
@@ -356,8 +404,20 @@ mod tests {
 
     const HOME: &str = "/home/me";
 
-    fn words(line: &str) -> Vec<String> {
+    fn steps(line: &str) -> Vec<Step> {
         read(line, HOME).unwrap_or_else(|why| panic!("{line:?} is refused: {why}"))
+    }
+
+    /// The words of a line of one command.
+    fn words(line: &str) -> Vec<String> {
+        match <[Step; 1]>::try_from(steps(line)) {
+            Ok([Step::Command(words)]) => words,
+            other => panic!("{line:?} is not one command: {other:?}"),
+        }
+    }
+
+    fn command(words: &[&str]) -> Step {
+        Step::Command(words.iter().map(|word| (*word).to_owned()).collect())
     }
 
     /// The words a POSIX shell gives a program for `line`.
@@ -438,6 +498,40 @@ mod tests {
     }
 
     #[test]
+    fn a_line_and_a_double_ampersand_start_the_next_command() {
+        let both = [command(&["make"]), command(&["make", "install"])];
+        for line in [
+            "make\nmake install",
+            "make && make install",
+            "make&&make install",
+            "make &&\n  # then\n\n make install\n",
+            "\nmake # a && b\n\nmake \\\n install",
+        ] {
+            assert_eq!(steps(line), both, "{line:?}");
+        }
+        assert_eq!(steps("echo 'a && b\nc'"), [command(&["echo", "a && b\nc"])]);
+    }
+
+    #[test]
+    fn a_cd_is_the_folder_of_what_follows() {
+        let to = |folder: &str| Step::Folder(folder.into());
+        assert_eq!(
+            steps("cd ~/app && make\ncd 'My Folder'\nls\n"),
+            [
+                to("/home/me/app"),
+                command(&["make"]),
+                to("My Folder"),
+                command(&["ls"]),
+            ]
+        );
+        assert_eq!(steps("cd ~\nls"), [to(HOME), command(&["ls"])]);
+        for line in ["cd", "cd -", "cd -P x", "cd a b", "cd ''", "cd -- x"] {
+            let why = read(&format!("{line}\nls"), HOME).expect_err(line);
+            assert!(why.contains("“cd” takes one folder"), "{line:?}: {why}");
+        }
+    }
+
+    #[test]
     fn a_leading_home_is_the_user_s() {
         assert_eq!(
             words("xdg-open ~/Projects/demo/proto.html"),
@@ -456,12 +550,16 @@ mod tests {
     fn what_a_shell_would_do_more_than_split_is_refused() {
         for (line, said) in [
             ("ls | wc -l", "“|”"),
-            ("cd app && make", "command of the shell itself"),
-            ("make && make install", "“&&”"),
+            ("cd app && make | cat", "“|”"),
+            ("make &&", "no command after it"),
+            ("&& make", "no command before it"),
+            ("make && && ls", "no command before it"),
+            ("make &&& ls", "“&”"),
+            ("make || ls", "“||”"),
             ("sleep 9 &", "“&”"),
             ("ls; ls", "“;”"),
-            ("ls\nls", "several commands"),
-            ("ls # a\nrm -rf src", "several commands"),
+            ("ls\necho $HOME", "“$HOME”"),
+            ("ls\nexport A=1", "command of the shell itself"),
             ("ls > out", "“>”"),
             ("cat <<EOF\nx\nEOF", "“<<”"),
             ("(ls)", "“(”"),
@@ -493,7 +591,7 @@ mod tests {
             ("A=1 make", "sets a variable"),
             ("export A=1", "command of the shell itself"),
             ("source ./env", "command of the shell itself"),
-            ("'cd' /", "command of the shell itself"),
+            ("'cd' /", "no command"),
             ("time ls", "word of the shell's own"),
             ("if true", "word of the shell's own"),
             ("! ls", "word of the shell's own"),

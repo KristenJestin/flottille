@@ -416,14 +416,20 @@ fn stop_in_the_pilot_s_rail_stops_the_run_on_the_other_machine(cx: &mut TestAppC
     );
 }
 
-/// #2140: a command of a message of a session on another machine runs on that machine, through the
-/// same path, and is in the runs of that session.
-#[gpui_kit::test]
-fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server();
-    let (pilot, mcp) = pilot(&pc);
-    let (led, web) = led_running(&server, &mcp, "web");
-    let (shell, cx, page) = listed(&pc, &pilot, &web, cx);
+/// The conversation of the session the pilot leads on `server`, shown in the pilot's page: the led
+/// session, and the page.
+fn conversation_there<'a>(
+    (pc, server): (&Machine, &Machine),
+    cx: &'a mut TestAppContext,
+) -> (
+    String,
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    Entity<SessionPage>,
+) {
+    let (pilot, mcp) = pilot(pc);
+    let (led, web) = led_running(server, &mcp, "web");
+    let (shell, cx, page) = listed(pc, &pilot, &web, cx);
     let row = format!("rail-remote-{led}-row");
     until(&shell, cx, "the led session's row", |cx| drawn(cx, &row));
     cx.update(|window, cx| window.click(row.clone(), cx));
@@ -432,6 +438,53 @@ fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppCon
             page.aside().is_some_and(|launch| launch.agent == led)
         })
     });
+    (led, shell, cx, page)
+}
+
+/// #2445: the folder a `cd` names is one of the machine of the session, and the block runs there.
+#[gpui_kit::test]
+fn a_cd_on_the_first_line_is_where_the_block_runs(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let there = server.user.path("home/only-there");
+    std::fs::create_dir_all(&there).unwrap();
+    let (led, shell, cx, page) = conversation_there((&pc, &server), cx);
+
+    page.update_in(cx, |page, window, cx| {
+        page.ask_run_line("cd ~/only-there\npwd\necho done".into(), window, cx)
+    });
+    until(&shell, cx, "what it would run, read on server", |cx| {
+        drawn(cx, "run-line-place")
+    });
+    settle(cx);
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(
+        place.starts_with("On server, in the folder ~/only-there."),
+        "{place}"
+    );
+    cx.update(|window, cx| window.click("run-line-action", cx));
+
+    let ran = || {
+        runs(&server)
+            .into_iter()
+            .find(|run| run["line"] == "pwd && echo done")
+    };
+    until(&shell, cx, "it ran on server", |_| {
+        ran().is_some_and(|run| run["state"] == "exited")
+    });
+    let run = ran().unwrap();
+    assert_eq!(run["agent"], led.as_str(), "{run}");
+    let there = there.canonicalize().unwrap();
+    assert_eq!(run["folder"], there.to_str().unwrap(), "{run}");
+    assert_eq!(run["exit_code"], 0, "{run}");
+    assert!(runs(&pc).is_empty(), "nothing ran on the machine in front");
+}
+
+/// #2140: a command of a message of a session on another machine runs on that machine, through the
+/// same path, and is in the runs of that session.
+#[gpui_kit::test]
+fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (led, shell, cx, page) = conversation_there((&pc, &server), cx);
 
     page.update_in(cx, |page, window, cx| {
         page.ask_run_line("echo from the message".into(), window, cx)

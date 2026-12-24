@@ -178,6 +178,13 @@ fn ask(shell: &Entity<Shell>, cx: &mut VisualTestContext, at: usize) {
     settle(shell, cx);
 }
 
+/// The commands the dialog lists, as it says them.
+fn listed_commands(cx: &mut VisualTestContext) -> Vec<String> {
+    (0..9)
+        .map_while(|nth| label(cx, format!("run-line-command-{nth}")))
+        .collect()
+}
+
 /// The dialog on `line`, as a click on a block holding it would open it.
 fn ask_line(shell: &Entity<Shell>, cx: &mut VisualTestContext, line: &str) {
     let page = page(shell, cx);
@@ -463,4 +470,62 @@ fn a_place_that_changed_before_run_is_read_again_and_nothing_runs(cx: &mut TestA
     click(&shell, cx, "run-line-action");
     until(&shell, cx, "it ran", |_| runs(&user).len() == 1);
     assert_eq!(runs(&user)[0]["workspace"], Value::Null);
+}
+
+/// #2445: a block of several commands, with a `cd` before them and one between two.
+#[gpui_kit::test]
+fn the_dialog_lists_every_command_with_its_folder(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    for folder in ["home/app/api", "home/app/web"] {
+        std::fs::create_dir_all(user.path(folder)).unwrap();
+    }
+    let (shell, cx) = open(&user, &agent, cx);
+    let block = "cd ~/app/api\necho one\necho 'two words' && cd ../web\npwd";
+
+    ask_line(&shell, cx, block);
+
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.contains("in the folder ~/app/api."), "{place}");
+    assert!(
+        place.contains("the first that fails stops the rest"),
+        "{place}"
+    );
+    assert_eq!(
+        listed_commands(cx),
+        ["Command 1", "Command 2", "Command 3, in ~/app/web"]
+    );
+    for (id, word) in [
+        ("run-line-word-0", "echo"),
+        ("run-line-word-1", "one"),
+        ("run-line-1-word-0", "echo"),
+        ("run-line-1-word-1", "two words"),
+        ("run-line-2-word-0", "pwd"),
+    ] {
+        assert_eq!(label(cx, id).as_deref(), Some(word), "{id}");
+    }
+    assert!(runs(&user).is_empty(), "nothing runs before the answer");
+
+    click(&shell, cx, "run-line-action");
+
+    until(&shell, cx, "the three ran", |_| {
+        runs(&user)
+            .first()
+            .is_some_and(|run| run["state"] == "exited")
+    });
+    let ran = runs(&user);
+    assert_eq!(ran.len(), 1, "one run for the block: {ran:?}");
+    assert_eq!(ran[0]["exit_code"], 0, "{ran:?}");
+    let web = user.path("home/app/web").canonicalize().unwrap();
+    assert_eq!(ran[0]["last_line"], web.to_str().unwrap(), "{ran:?}");
+
+    // One command is said as it was, its folder in the sentence alone.
+    ask_line(&shell, cx, "cd ~/app/api\npwd");
+    until(&shell, cx, "one command and its folder", |cx| {
+        label(cx, "run-line-place")
+            .is_some_and(|place| place.contains("in the folder ~/app/api. It runs as you."))
+    });
+    settle(&shell, cx);
+    assert!(listed_commands(cx).is_empty());
+    assert_eq!(label(cx, "run-line-word-0").as_deref(), Some("pwd"));
 }

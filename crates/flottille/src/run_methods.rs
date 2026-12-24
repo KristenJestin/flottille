@@ -59,7 +59,7 @@ struct Name {
     run: String,
 }
 
-/// A line of the conversation of `agent` the user runs.
+/// A block of the conversation of `agent` the user runs.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Line {
@@ -341,16 +341,27 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
     Ok(shown)
 }
 
-/// What a command of a message would run, where, and why it would not: read by the very code that
+/// What a block of a message would run, where, and why it would not: read by the very code that
 /// starts it.
 fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
     let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
-    let folder = read.folder_shown();
+    let commands: Vec<Value> = read
+        .commands
+        .iter()
+        .map(|command| json!({"words": command.words, "folder": read.shown(&command.folder)}))
+        .collect();
+    // A window that knows one command only reads `words`: never the first of several.
+    let words = match &read.commands[..] {
+        [one] => &one.words[..],
+        _ => &[],
+    };
+    let in_place = read.in_place();
     Ok(json!({
-        "words": read.words,
-        "folder": folder,
-        "project": Some(read.place.project).filter(|project| !project.is_empty()),
-        "workspace": read.place.workspace,
+        "words": words,
+        "commands": commands,
+        "folder": read.shown(&read.folder),
+        "project": Some(&read.place.project).filter(|name| in_place && !name.is_empty()),
+        "workspace": read.place.workspace.as_ref().filter(|_| in_place),
         "machine": read.machine,
         "refused": read.refused,
     }))

@@ -3395,24 +3395,32 @@ command running, what it wrote so far. `not-found` when there is no such run.
 #### `run.check`
 
 `{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
-dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
-`words` is the program then each argument as it is given (empty for a line that is not read),
-`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
-for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
-the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
+dialog that asks the user: `{"commands", "words", "folder", "project", "workspace", "machine",
+"refused"}`. `line` is a block: one command, or several with a new line or `&&` between two, and
+the `cd`s that say their folders. `commands` is those it runs, in order, each `{"words", "folder"}`:
+`words` the program then each argument as it is given, `folder` where it runs (`~/…` in the user's
+home, the real folder where a link leads elsewhere); empty for a block that is not read. The `words`
+beside it are those of a block of one command and empty for one of several, so that a client older
+than `commands` (#2445) never runs the first alone. `folder` is the first command's, `project` and
+`workspace` its place (`null` for a bot, and where a `cd` led out of it; `workspace` also in the
+project folder), `machine` this machine's name (`null` when it has none for
+the user's others), and `refused` why none of it runs, in the user's words, `null` when it does. It
 starts nothing. `refused` as an error for an unknown agent.
 
 #### `run.start`
 
-`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a block of the
 conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
-them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
+them, with its `commands` too for a block of several, and as the user confirmed them: when the machine now reads any of them otherwise, nothing starts
 and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
 dialog to check again. It is the user's word, so the gate is not
 asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
 end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
 it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
-a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
+a shell reads them the same, its commands joined by ` && ` with a `cd` where the folder changes. A
+block is one run: the next command starts once the one before exited with 0, and the exit code is the
+last one's that ran (127 for one that could not start). Of several, each is written as `$ <command>`
+above its output. `refused` with the reason `run.check` gives, or when the program cannot
 be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
