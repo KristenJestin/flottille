@@ -4,6 +4,7 @@ import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size as sized
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.ceil
 import org.flottille.app.shadeOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -72,6 +72,15 @@ private class Fill {
 /** How long after it was due a face is drawn again to have been out of sight. */
 private const val AWAY = 1.0
 
+/**
+ * The time between two ticks, in ns: a face is drawn thirty times a second at most, whatever the
+ * screen's rate, and all of them on the same ticks (the window's `clock.rs`).
+ */
+private const val TICK = 33_333_334L
+
+/** How long before its tick a face waits for the screen's frames again: a delay ends a little late. */
+private const val EARLY = 4_000_000L
+
 private val WHITE = doubleArrayOf(255.0, 255.0, 255.0)
 
 /** The 0–255 sRGB of a colour. */
@@ -95,41 +104,91 @@ fun faceShadeOf(colour: String): Color {
     return shadeOf(colour)
 }
 
+/** A life the faces of one id draw, each at its own size: they do the same at the same moment. */
+private class Lived(val life: Life) {
+    /** Its time 0, in the time of the screen's frames: the first frame of its first face. */
+    var epoch: Long = -1
+
+    /** Its time as a face last drew it. */
+    var t: Double = 0.0
+
+    /** When it was due to be drawn again: seen long after, it was out of sight meanwhile. */
+    var due: Double = 0.0
+
+    /** The last reaction it was given: one that came before its first face was composed is not played. */
+    var reacted: Long? = null
+
+    /** How many faces draw it: it goes with the last. */
+    var faces = 0
+}
+
+/** The lives of the faces composed, by their id. Read and written on the main thread alone. */
+private val lives = HashMap<String, Lived>()
+
 /**
- * What a face remembers: its life, its time 0 (its first frame), its time now, the sketch on
+ * What a face remembers: the life it draws, its time now, the sketch on
  * screen and its outlines as paths, in units of the face's view. Only [version] is state, read by
  * the canvas alone: a frame of the face draws its layer again and nothing around it is composed or
  * laid out again. A frame whose sketch did not change builds nothing and draws nothing.
  */
-private class FaceHolder(val life: Life) {
-    var epoch: Long = -1
+private class FaceHolder(val lived: Lived, private val size: FaceSize) {
+    val life = lived.life
+
+    /** When it was last drawn, in the time of the screen's frames. */
+    var drawn: Long = 0
     var t: Double = 0.0
     var still = false
     var frames: ((Drawing) -> Unit)? = null
     var version by mutableIntStateOf(0)
 
-    /** The last reaction it was given: one that came before the face was composed is not played. */
-    var reacted: Long? = null
     private var sketch: Sketch? = null
     private val fills = ArrayList<Fill>()
     private var shown = 0
 
     init {
-        // The first drawing is there for the first frame, before any frame of the face's own.
-        show(life.sketch(0.0, false))
+        // The first drawing is there for the first frame, before any frame of the face's own: what
+        // the others of its life show.
+        life.tune(size)
+        show(life.sketch(lived.t, false))
     }
 
     fun fills(): List<Fill> = fills.subList(0, shown)
 
     fun at(nanos: Long): Double {
-        if (epoch < 0) epoch = nanos
-        return (nanos - epoch) / 1e9
+        if (lived.epoch < 0) lived.epoch = nanos
+        return (nanos - lived.epoch) / 1e9
     }
 
+    /**
+     * Draws the face at the first tick after [from], a time of the screen's frames. [waits]: with a delay
+     * until then, not by asking each frame of the screen (a change does ask them: it ends, and a test's
+     * clock waits for it). [lasting]: an act, an infinite animation, which a test's clock does not wait
+     * for.
+     */
+    suspend fun drawAfter(from: Long, waits: Boolean, lasting: Boolean) {
+        val at = (from / TICK + 1) * TICK
+        if (waits) delay(((at - drawn - EARLY) / 1_000_000).coerceAtLeast(0))
+        val frame = { nanos: Long ->
+            val due = nanos >= at
+            if (due) tick(nanos)
+            due
+        }
+        while (!(if (lasting) withInfiniteAnimationFrameNanos(frame) else withFrameNanos(frame))) Unit
+    }
+
+    /** The time of the screen's frames at [t], one of the face's own. */
+    fun nanosOf(t: Double): Long = lived.epoch + (t * 1e9).toLong()
+
     fun tick(nanos: Long) {
+        drawn = nanos
         t = at(nanos)
+        life.tune(size)
+        // What it missed while no frame came is not played at once.
+        if (!still && t > lived.due + AWAY) life.wake(t)
         life.settle(t, still)
         show(life.sketch(t, still))
+        lived.t = t
+        lived.due = if (!still && life.moving(t)) t else life.nextEvent(t, still) ?: Double.POSITIVE_INFINITY
     }
 
     private fun show(next: Sketch) {
@@ -157,7 +216,7 @@ private class FaceHolder(val life: Life) {
 /** A face still, [side] px a side, as a picture: a notification's, where nothing is composed. */
 fun facePicture(head: Head, colour: Color, expression: Expression, mouth: Boolean, side: Int): ImageBitmap {
     val life = Life(seedOf("picture"), expression, head, rgbOf(colour), FaceSize.Large).apply { setMouth(mouth, 0.0, true) }
-    val holder = FaceHolder(life)
+    val holder = FaceHolder(Lived(life), FaceSize.Large)
     holder.still = true
     holder.tick(0)
     val picture = ImageBitmap(side, side)
@@ -179,9 +238,9 @@ fun facePicture(head: Head, colour: Color, expression: Expression, mouth: Boolea
  * is on screen, with anticipation and overshoot; a new head morphs and a new colour eases in over
  * the theme's cross-fade.
  *
- * It lives by acts drawn by chance from its [id] (Acts.kt), wherever it is, and asks for frames only while
- * it moves; between, a timer wakes it for its next event, cancelled with it when it leaves, and a row
- * scrolled out of its list, or a screen not shown, draws nothing. A frame draws the face's own layer again
+ * It lives by acts drawn by chance from its [id] (Acts.kt), wherever it is, and is drawn only while it
+ * moves, thirty times a second at most; between, a timer wakes it for its next event, cancelled with
+ * it when it leaves, and a row scrolled out of its list, or a screen not shown, draws nothing. A frame draws the face's own layer again
  * and nothing else of the screen. With the system's animations off, an expression is a still and a change
  * jumps; turned off while it lives, it stops.
  *
@@ -190,7 +249,8 @@ fun facePicture(head: Head, colour: Color, expression: Expression, mouth: Boolea
  * comes.
  *
  * [id] is the stable identity of what the face stands for, never a place in a list: its life is
- * seeded by it. [label] says its expression to a screen reader; off where the state is said beside
+ * seeded by it, and the faces of one id are one life, each at its own size; one that comes into sight
+ * joins what the others do. [label] says its expression to a screen reader; off where the state is said beside
  * it already (a bot's row, its page's header). [mouth] gives it a mouth, each expression's own with
  * its own motion; turned on or off, it grows in or out while the eyes make room.
  */
@@ -210,7 +270,22 @@ fun Face(
 ) {
     val rgb = rgbOf(colour)
     // A first look is simply there, its mouth with it.
-    val holder = remember(id, size) { FaceHolder(Life(seedOf(id), expression, head, rgb, size).apply { setMouth(mouth, 0.0, true) }).apply { reacted = reaction?.nth } }
+    val holder = remember(id, size) {
+        val lived = lives.getOrPut(id) {
+            Lived(Life(seedOf(id), expression, head, rgb, size).apply { setMouth(mouth, 0.0, true) }).apply { reacted = reaction?.nth }
+        }
+        FaceHolder(lived, size)
+    }
+    DisposableEffect(holder) {
+        val lived = holder.lived
+        // The last face of it may leave as this one comes.
+        lives[id] = lived
+        lived.faces += 1
+        onDispose {
+            lived.faces -= 1
+            if (lived.faces == 0) lives.remove(id, lived)
+        }
+    }
     holder.frames = LocalFaceFrames.current
     LaunchedEffect(holder, expression, head, colour, mouth, since, reaction) {
         val scale = coroutineContext[MotionDurationScale]
@@ -224,8 +299,8 @@ fun Face(
                 val age = since?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) / 1000.0 } ?: 0.0
                 life.settle(t, still)
                 life.say(expression, t - age, t, still)
-                if (reaction != null && holder.reacted != reaction.nth) {
-                    holder.reacted = reaction.nth
+                if (reaction != null && holder.lived.reacted != reaction.nth) {
+                    holder.lived.reacted = reaction.nth
                     life.react(if (reaction.error) Expression.Error else Expression.Done, t, still)
                 }
                 life.setHead(head, t, still)
@@ -235,17 +310,12 @@ fun Face(
             }
             while (true) {
                 if (!still && life.moving(holder.t)) {
-                    // Its acts are an infinite animation, which a test's clock does not wait for.
-                    if (life.changing(holder.t)) withFrameNanos(holder::tick) else withInfiniteAnimationFrameNanos(holder::tick)
+                    val changing = life.changing(holder.t)
+                    holder.drawAfter(holder.drawn, waits = !changing, lasting = !changing)
                 } else {
                     val next = life.nextEvent(holder.t, still) ?: break
-                    // Whole milliseconds, rounded up: never a wait of nothing.
-                    delay(ceil((next - holder.t) * 1000.0).toLong().coerceAtLeast(1))
-                    withFrameNanos { nanos ->
-                        // What it missed while no frame came is not played at once.
-                        if (!still && holder.at(nanos) > next + AWAY) life.wake(holder.at(nanos))
-                        holder.tick(nanos)
-                    }
+                    // The tick at or after it.
+                    holder.drawAfter(holder.nanosOf(next), waits = true, lasting = false)
                 }
             }
         }
