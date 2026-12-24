@@ -5,7 +5,6 @@
 
 use crate::a11y::Told as _;
 use crate::glyphs;
-use crate::sight::in_sight;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 
@@ -863,17 +862,6 @@ fn framed<V: Render>(
     scope: &str,
     cx: &mut App,
 ) -> Vec<gpui_kit::AnyElement> {
-    framed_as(list, rows, scope, cx, |_, row| row.into_any_element())
-}
-
-/// [`framed`], each row's view drawn by `draws`, given its key.
-fn framed_as<V: Render>(
-    list: &mut Listing<Entity<V>>,
-    rows: &[Entity<V>],
-    scope: &str,
-    cx: &mut App,
-    draws: impl Fn(&str, Entity<V>) -> gpui_kit::AnyElement,
-) -> Vec<gpui_kit::AnyElement> {
     let now = cx.background_executor().now();
     let reduce = cx.reduce_motion();
     list.sync(
@@ -887,7 +875,7 @@ fn framed_as<V: Render>(
             let item = Item::new(
                 ElementId::Name(format!("{scope}-{}", row.key).into()),
                 row.placement,
-                draws(row.key, row.value.clone()),
+                row.value.clone(),
             );
             item.rising().into_any_element()
         })
@@ -1905,10 +1893,7 @@ impl Level {
 
 impl Render for Level {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Its rows out of sight are not built: a project may hold hundreds.
-        let rows = framed_as(&mut self.list, &self.rows, "tree-row", cx, |key, row| {
-            in_sight(ElementId::Name(format!("tree-sight-{key}").into()), row).into_any_element()
-        });
+        let rows = framed(&mut self.list, &self.rows, "tree-row", cx);
         if rows.is_empty() {
             return div().into_any_element();
         }
