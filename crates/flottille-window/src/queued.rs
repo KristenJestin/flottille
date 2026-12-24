@@ -28,6 +28,7 @@ use crate::ask_dock::AskDock;
 use crate::session::{NOT_SENT_LINE, Pending, RETRY, Reply, SENDING};
 use crate::session_link::Queued;
 use crate::shell::Shell;
+use flottille_protocol::words::READ_ONCE_TIDIED;
 
 /// What a waiting message says of itself, in one short line; the whole sentence is its tooltip.
 /// A message waits only while the root's turn runs, so it is always "after this step".
@@ -79,6 +80,8 @@ pub struct QueuedMessages {
     /// The root is a bot, which takes a message at once (#2118): one that waits is still being
     /// sent, with nothing to change on it.
     at_once: bool,
+    /// The bot tidies its memory, and reads what waits right after.
+    tidying: bool,
 }
 
 impl QueuedMessages {
@@ -103,6 +106,7 @@ impl QueuedMessages {
             asked: HashSet::new(),
             pictures: HashMap::new(),
             at_once: false,
+            tidying: false,
         }
     }
 
@@ -140,6 +144,22 @@ impl QueuedMessages {
         if self.at_once != at_once {
             self.at_once = at_once;
             cx.notify();
+        }
+    }
+
+    /// Whether what waits, waits for the bot to have tidied its memory: it says so.
+    pub fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        if self.tidying != tidying {
+            self.tidying = tidying;
+            cx.notify();
+        }
+    }
+
+    /// What a message a bot has not read says of itself.
+    fn said_of_sending(&self) -> &'static str {
+        match self.tidying {
+            true => READ_ONCE_TIDIED,
+            false => SENDING,
         }
     }
 
@@ -415,6 +435,7 @@ impl Render for QueuedMessages {
                 };
                 // One line says where it is: waiting, being sent, or refused and why.
                 let waits_id = ElementId::Name(format!("queued-{key}-waits").into());
+                let being_sent = self.said_of_sending();
                 let line = |glyph: Icon, said: SharedString, ink| {
                     div()
                         .id(waits_id.clone())
@@ -431,8 +452,14 @@ impl Render for QueuedMessages {
                 let (said, line) = match &entry {
                     // A bot's: it is being sent, as any message to a person is (#2118).
                     Entry::Waiting(_) if self.at_once => (
-                        SharedString::from(SENDING),
-                        line(Icon::Clock, SENDING.into(), p.faint)
+                        SharedString::from(being_sent),
+                        line(Icon::Clock, being_sent.into(), p.faint)
+                            .test_support()
+                            .into_any_element(),
+                    ),
+                    Entry::Answers(_) if self.tidying => (
+                        SharedString::from(being_sent),
+                        line(Icon::Clock, being_sent.into(), p.faint)
                             .test_support()
                             .into_any_element(),
                     ),
@@ -473,8 +500,8 @@ impl Render for QueuedMessages {
                         )
                     }
                     Entry::Sending(_) => (
-                        SharedString::from(SENDING),
-                        line(Icon::Clock, SENDING.into(), p.faint)
+                        SharedString::from(being_sent),
+                        line(Icon::Clock, being_sent.into(), p.faint)
                             .test_support()
                             .into_any_element(),
                     ),

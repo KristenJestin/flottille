@@ -16,13 +16,25 @@ use flottille_window::conversation::Block;
 use flottille_window::queued::{WAITS, queued_button, queued_id};
 use flottille_window::session::{Reply, SENDING, SessionPage};
 use flottille_window::session_link::Queued;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
+        // Its new session after its compaction, and its memory-first turn, which lasts until the
+        // test lets it end.
+        {"when": "<checkpoint>", "do": [{"say": "Picking up."},
+            {"usage": {"used": 25_000, "size": 200_000}}]},
+        {"when": "Before Flottille compacts your conversation", "do": [
+            {"hold": "release"}, {"say": "## Goal\nShip the export."}]},
+        {"when": "a day of work", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "All done."}}},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
+        {"when": "a week of work", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "All done."}}},
+            {"usage": {"used": 180_000, "size": 200_000}}]},
         // A step that lasts until it is cut.
         {"when": "long job", "do": [{"hang": true}]},
         {"when": "status", "do": [
@@ -282,5 +294,76 @@ fn the_bot_s_face_listens_as_soon_as_a_message_is_taken(cx: &mut TestAppContext)
             && state(&user, &id) == "idle"
             && label(cx, page_face_id(&id)).as_deref() == Some("Awake")
             && label(cx, row_face_id(&id)).as_deref() == Some("Awake")
+    });
+}
+
+/// What the composer's bar says beside Send.
+fn status(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    let reply: Entity<Reply> = shell
+        .read_with(cx, |shell, _| shell.reply_of(id).cloned())
+        .expect("the page's composer");
+    reply.read_with(cx, |reply, _| reply.status())
+}
+
+#[gpui_kit::test]
+fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+
+    user.call("bot.send", json!({"bot": id, "message": "a day of work"}))
+        .unwrap();
+    until(&shell, cx, "its memory said", |cx| {
+        status(&shell, &id, cx).as_deref() == Some("Tidying its memory…")
+    });
+    settle(&shell, cx);
+    // Said beside Send, with nothing to stop, the bot at rest on its face and its row.
+    assert_eq!(
+        label(cx, "reply-status").as_deref(),
+        Some("Tidying its memory…")
+    );
+    assert!(present(cx, "reply-send") && !present(cx, "reply-stop"));
+    assert_eq!(
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["state"],
+        "at_rest"
+    );
+
+    // It lasts until its new session has started, then folds away.
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "its memory tidied", |cx| {
+        status(&shell, &id, cx).is_none()
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "reply-status"));
+}
+
+#[gpui_kit::test]
+fn a_message_that_waits_for_the_bot_s_memory_says_so_until_it_is_read(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    user.call("bot.send", json!({"bot": id, "message": "a week of work"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    until(&shell, cx, "its memory said", |cx| {
+        status(&shell, &id, cx).as_deref() == Some("Tidying its memory…")
+    });
+
+    write(&shell, &id, "status", cx);
+
+    const SAID: &str = "Tidying its memory, reads this right after";
+    until(&shell, cx, "what it waits for", |cx| {
+        let drawn = cx.update(|window, _| window.find_all_by_label(SAID).len());
+        drawn > 0
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        cx.update(|window, _| window.find_all_by_label(SENDING).len()),
+        0
+    );
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "the message in the conversation", |cx| {
+        the_users_message_shows(&page, cx)
     });
 }
