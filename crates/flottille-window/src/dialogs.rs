@@ -88,7 +88,7 @@ fn said_by<T: 'static>(id: &ElementId, open: bool, of: &Entity<T>, cx: &mut App)
                 .push((id.clone(), owner, view.clone(), gone));
         }
         (false, Some(at)) => {
-            cx.default_global::<Dialogs>().open.remove(at);
+            drop(cx.default_global::<Dialogs>().open.remove(at));
         }
         _ => return,
     }
