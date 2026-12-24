@@ -74,7 +74,7 @@ impl Worn {
         if self.surprise {
             self.surprised(&mut face, given.is_some(), others, role, seed)?;
         }
-        if face.get("head").is_none() {
+        if !face.contains_key("head") {
             return Err(
                 "--eyes, --top, --mark and --temper are a face's: give it one too, with --look \
                  face:<head>:<colour> or --surprise"
