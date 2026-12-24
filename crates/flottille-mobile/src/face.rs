@@ -344,7 +344,7 @@ mod tests {
         let dim = f32::from_bits(word());
         let mut fills = Vec::new();
         if flags & DRAWN != 0 {
-            assert_eq!(f64::from(f32::from_bits(word())), VIEW[2]);
+            assert_eq!(f32::from_bits(word()), VIEW[2] as f32);
             for _ in 0..word() {
                 let argb = word();
                 let outlines = (0..word())

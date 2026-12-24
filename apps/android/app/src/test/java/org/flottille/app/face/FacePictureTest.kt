@@ -60,14 +60,13 @@ class FacePictureTest {
             var compared = 0
             for (py in 1 until side step 2) for (px in 1 until side step 2) {
                 // Where a pixel and what is just round it are all of one colour: no edge is judged.
-                val near = listOf(0f to 0f, -1f to -1f, 1f to -1f, -1f to 1f, 1f to 1f)
-                    .map { (dx, dy) -> colourAt(drawing, (px + 0.5f + dx) * unit, (py + 0.5f + dy) * unit) }
+                val near = (0 until 25).map { colourAt(drawing, (px - 0.5f + (it % 5) * 0.5f) * unit, (py - 0.5f + (it / 5) * 0.5f) * unit) }
                 if (near.distinct().size > 1) continue
                 compared += 1
                 val drawn = picture.getPixel(px, py)
                 val alpha = Color.alpha(drawn) / 255.0
                 val ours = listOf(alpha, Color.red(drawn) / 255.0 * alpha, Color.green(drawn) / 255.0 * alpha, Color.blue(drawn) / 255.0 * alpha)
-                for ((a, b) in ours.zip(near[0])) assertEquals("$look, $expression at $px, $py", b, a, 0.02)
+                for ((a, b) in ours.zip(near[12])) assertEquals("$look, $expression at $px, $py", b, a, 0.02)
             }
             assertTrue("$compared pixels", compared > 1000)
         }
