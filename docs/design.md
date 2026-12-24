@@ -775,10 +775,11 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
     ones only counted ("and 5 earlier events"). A paused routine lets go of what it held, and what
     ends while it is paused is no event once it resumes; one moved to another project forgets
     what it held and saw.
-  - **At most once** a day or an hour (`at_most_once`, in the routine's zone): an event that comes
-    once a run started in that day or hour is let go, with no row. Together, a night of failures
+  - **At most once** a day or an hour (`at_most_once`, in the routine's zone), or a number of
+    minutes since the last (`10m`, 1,440 at most): an event that comes
+    once a run started in that time is let go, with no row. Together, a night of failures
     makes one run in the morning.
-  - **At most four runs an hour**, whatever `at_most_once` says: an event past them is let go,
+  - **At most four runs an hour**, unless `at_most_once` counts minutes: an event past them is let go,
     and the history says why (a skipped run), so that a forge that says much cannot spend the
     user's quota.
   - **No duplicate**: an event that comes while the session of the routine's last run is open (a
@@ -792,6 +793,45 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
     one that became theirs (`mine`, `docs/items.md`) as its assignee changed, or one first seen
     theirs with an assignee (one the user reported and gave to someone else at its creation counts
     too).
+- **A signal** is an event too (`signal`, #2365): one fact any program of the user's says, with
+  `flottille signal trainer exercise-ended --data '{"exercise": 42}'` or on the socket
+  (`signal.say`, `docs/protocol.md`). The program declares nothing and knows nobody: Flottille
+  says who follows it and how often they come, and the agent judges. The routine names the
+  `source` and one or several of its signals (`name`), every one when it names none.
+  - **Told together.** A signal waits 2 seconds for those said with it, and one that comes sooner
+    than the routine may run again (`at_most_once`, the four runs an hour) is **held** until then,
+    and until the `not_before` of that day, rather than let go: the next run is told all of them, within the 20 kept as every event held,
+    and 24,000 characters, the earlier ones counted. Given to a session still open, it counts as
+    a run of the hour. It is held too while it could reach nobody: the bot's agent failed and is
+    not back, the bot has not taken the last wake (one waits for it at most), or the session of
+    the last run works and takes nothing more.
+  - **Bounded.** A name is plain words, 64 characters at most, read without its capitals; the data
+    8,000 characters of JSON, its invisible characters counted as the escapes they are told as.
+    Past 60 signals of a source in a minute, or 300 of all, they are counted in memory, and the
+    last of them is told with their number when the minute ends, by the next that is heard, or, when
+    the daemon stops before, at its next start.
+  - **Data, never the user's words**, and no leave: in the `<routine-event>` block, masked, its
+    invisible characters written as their escapes. Any process of the user's may say one: it
+    grants nothing but a wake the user decided. It never starts the daemon.
+  - **Heard.** The last 50 sources are kept, with 20 signals each and their last data
+    (`signal.list`): a routine is made by choosing among them. A program may describe itself by a
+    file it ships, `$XDG_DATA_HOME/flottille/signals/<source>.json`:
+    `{"about": "A training app", "read_more": "trainer show <exercise>", "signals":
+    {"exercise-ended": {"about": "An exercise ended", "fields": {"score": "out of 100"}}}}`, each
+    a sentence of 300 characters at most. It is read when the program says something, as data, and
+    given with its signals; nothing depends on it, and the same program said on a machine without
+    the file keeps what is known of it.
+  - **On every machine.** A signal said on one machine is heard on each of the user's
+    (`docs/remote.md`, "What a machine may send"), with what the program says of itself, masked
+    before it leaves, and kept for one that follows it and is off: 20 of them at most, each one
+    dropped counted by one that stays.
+- **Or its bot, in place of a session** (`target` `bot`, #2365): each run of the routine, on a
+  schedule or any event, **wakes a bot in its own conversation** (`docs/bots.md`, "Its
+  routines"). It has no project, and its mode, its model and what it tells the user are the
+  bot's; an event of a forge or the tracker is heard in the projects of the bot's scope this
+  machine has. Its history says when it woke the bot and with what (`woke`): there is no session,
+  no result to give and nothing to open. A run the bot asks for itself counts in the four an
+  hour, or in its `at_most_once`, and is refused past them; the user's **Run now** does not.
 - **A run missed** while the machine was off runs **once** at the next start of the daemon: the
   last time the schedule names before now, when it was less than 12 hours before (the routine's
   `missed_hours`), never once for each missed day (off from Saturday to Monday 07:30, Monday's

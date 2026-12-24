@@ -20,7 +20,7 @@ use crate::routines;
 
 pub const TOOL: &str = "routine";
 
-const ACTIONS: &str = "list, show, result, create, edit, pause, resume, run and remove";
+const ACTIONS: &str = "list, show, result, signals, create, edit, pause, resume, run and remove";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +35,8 @@ struct Call {
     /// create: its name; edit: its new name.
     name: Option<String>,
     prompt: Option<String>,
+    /// create, list: `bot`, the caller's own conversation; `session` when left out.
+    target: Option<String>,
     schedule: Option<String>,
     event: Option<Value>,
     zone: Option<String>,
@@ -73,7 +75,29 @@ pub fn writes(args: &Value) -> bool {
 
 /// Whether a call of the tool only reads: what a read-only routine's run may make.
 pub fn reads(args: &Value) -> bool {
-    matches!(args["action"].as_str(), Some("list" | "show" | "result"))
+    matches!(
+        args["action"].as_str(),
+        Some("list" | "show" | "result" | "signals")
+    )
+}
+
+/// Whether the call of the bot `caller` is about no project: the programs heard, the routines that
+/// wake it in its own conversation (`target`), or one of them by its name.
+pub fn of_no_project(daemon: &Daemon, caller: &str, args: &Value) -> bool {
+    args["action"] == "signals"
+        || args["target"] == "bot"
+        || args["routine"].as_str().is_some_and(|key| {
+            daemon
+                .read(|store| store.routine(key))
+                .ok()
+                .flatten()
+                .is_some_and(|routine| wakes(&routine, caller))
+        })
+}
+
+/// Whether the routine wakes the bot `agent` in its own conversation.
+fn wakes(routine: &Routine, agent: &str) -> bool {
+    routine.wakes_bot && routine.bot.as_deref() == Some(agent)
 }
 
 /// How far a mode lets a session go: a routine's, or its author's.
@@ -103,22 +127,49 @@ fn above_its_author(daemon: &Daemon, grant: &Grant, mode: &str) -> Option<String
     })
 }
 
-/// Whether a call leaves a routine running in `ask` or `auto`: a create, an edit or a resume
-/// that does is the user's to decide, in every mode (`gate::routine_runs`).
-pub fn leaves_running(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
-    let Ok(call) = arguments::<Call>(TOOL, args.clone()) else {
-        return false;
-    };
+/// Why a call that leaves a routine running in `ask` or `auto`, or waking its bot, is the user's
+/// to decide, in every mode (`gate::routine_runs`): a create, an edit or a resume. `None` for any
+/// other.
+pub fn leaves_running(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<&'static str> {
+    let call = arguments::<Call>(TOOL, args.clone()).ok()?;
     let mode = match call.action.as_str() {
+        "create" if wakes_caller(&call) => return Some(crate::gate::ROUTINE_WAKES),
         "create" => mode_after(&call, None),
         "edit" | "resume" => match own(daemon, grant, call.routine.as_deref()) {
+            Ok(routine) if routine.wakes_bot => return Some(crate::gate::ROUTINE_WAKES),
             Ok(routine) if call.action == "edit" => mode_after(&call, Some(&routine)),
             Ok(routine) => routine.mode,
-            Err(_) => return false,
+            Err(_) => return None,
         },
-        _ => return false,
+        _ => return None,
     };
-    mode != routine::READ_ONLY
+    (mode != routine::READ_ONLY).then_some(crate::gate::ROUTINE_RUNS)
+}
+
+/// Whether a call names the caller's own conversation.
+fn wakes_caller(call: &Call) -> bool {
+    call.target.as_deref() == Some("bot")
+}
+
+/// The name of the caller, for a call that names its own conversation; refused for one that has
+/// none, or a target there is not.
+fn target_of(daemon: &Daemon, grant: &Grant, call: &Call) -> Result<Option<String>, Outcome> {
+    match call.target.as_deref() {
+        None | Some("session") => Ok(None),
+        Some("bot") => crate::bots::of_record(daemon, &grant.agent)
+            .map(|bot| Some(bot.name))
+            .ok_or_else(|| {
+                Outcome::Refused(
+                    "refused: only a bot is woken in its own conversation: leave target out, each \
+                     run is then a new session of the project"
+                        .into(),
+                )
+            }),
+        Some(other) => Err(Outcome::Invalid(format!(
+            "refused: there is no target {other}: a routine starts a session, or wakes the bot \
+             that makes it (bot)"
+        ))),
+    }
 }
 
 /// The refusal of a write of a routine made by a session a routine's run started, or by its
@@ -151,7 +202,23 @@ fn is_a_run<E>(checks: impl IntoIterator<Item = Result<bool, E>>) -> bool {
     checks.into_iter().any(|check| check.unwrap_or(true))
 }
 
-/// The routine of the caller's project named `key`; another project's is none.
+/// The refusal of a call that gives a routine that wakes a bot what only a run's session has,
+/// before anything is asked.
+fn of_a_session(args: &Value) -> Result<(), Outcome> {
+    let field = ["mode", "rings", "provider", "model", "effort"]
+        .into_iter()
+        .find(|field| !args[*field].is_null());
+    match field {
+        Some(field) => Err(Outcome::Refused(format!(
+            "refused: a routine that wakes you takes no {field}: it is yours, as your mode and \
+             your model are; leave it out"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The routine of the caller's project named `key`, or one that wakes the caller; another
+/// project's, or another bot's, is none.
 fn own(daemon: &Daemon, grant: &Grant, key: Option<&str>) -> Result<Routine, Outcome> {
     let Some(key) = key else {
         return Err(Outcome::Invalid(
@@ -161,7 +228,10 @@ fn own(daemon: &Daemon, grant: &Grant, key: Option<&str>) -> Result<Routine, Out
         ));
     };
     match daemon.read(|store| store.routine(key)) {
-        Ok(Some(routine)) if routine.project == grant.place.project => Ok(routine),
+        Ok(Some(routine)) if wakes(&routine, &grant.agent) => Ok(routine),
+        Ok(Some(routine)) if !routine.wakes_bot && routine.project == grant.place.project => {
+            Ok(routine)
+        }
         Ok(_) => Err(Outcome::Refused(format!(
             "refused: project {} has no routine {key}: list names them",
             grant.place.project
@@ -199,7 +269,7 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
     let call: Call = arguments(TOOL, args.clone())?;
     if !writes(args) {
         return match call.action.as_str() {
-            "list" | "show" | "result" => Ok(Vec::new()),
+            "list" | "show" | "result" | "signals" => Ok(Vec::new()),
             other => Err(unknown(other)),
         };
     }
@@ -211,6 +281,10 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
     let said = match call.action.as_str() {
         "create" => {
             let mode = mode_after(&call, None);
+            let bot = target_of(daemon, grant, &call)?;
+            if bot.is_some() {
+                of_a_session(args)?;
+            }
             if let Some(why) = above_its_author(daemon, grant, &mode) {
                 return Err(Outcome::Refused(why));
             }
@@ -235,6 +309,18 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
                     ));
                 }
             };
+            if let Some(bot) = bot {
+                return Ok(vec![
+                    format!(
+                        "Create the routine {name}, which wakes {bot} in its own conversation, in \
+                         its mode: {trigger}"
+                    ),
+                    format!(
+                        "What it asks: {}",
+                        call.prompt.as_deref().unwrap_or_default()
+                    ),
+                ]);
+            }
             vec![
                 format!(
                     "Create the routine {name} in project {}: {trigger}, {}, rings {}",
@@ -251,8 +337,12 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
                     "refused: routine edit takes no date: date is for result".into(),
                 ));
             }
+            let wakes_bot = routine.as_ref().is_some_and(|r| r.wakes_bot);
+            if wakes_bot {
+                of_a_session(args)?;
+            }
             let mode = mode_after(&call, routine.as_ref());
-            if let Some(why) = above_its_author(daemon, grant, &mode) {
+            if !wakes_bot && let Some(why) = above_its_author(daemon, grant, &mode) {
                 return Err(Outcome::Refused(why));
             }
             let prompt = call
@@ -260,11 +350,18 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
                 .as_deref()
                 .unwrap_or_else(|| routine.as_ref().map_or("", |r| r.prompt.as_str()));
             // What it runs as once edited, whole, whatever the edit changes.
-            let mut said = vec![format!(
-                "Edit the routine {}: its runs are new sessions in {}, asked: {prompt}",
-                named(&routine),
-                mode_said(&mode)
-            )];
+            let mut said = vec![match wakes_bot {
+                true => format!(
+                    "Edit the routine {}: it wakes this bot in its own conversation, asked: \
+                     {prompt}",
+                    named(&routine)
+                ),
+                false => format!(
+                    "Edit the routine {}: its runs are new sessions in {}, asked: {prompt}",
+                    named(&routine),
+                    mode_said(&mode)
+                ),
+            }];
             for field in FIELDS
                 .into_iter()
                 .filter(|f| !matches!(*f, "prompt" | "mode"))
@@ -285,18 +382,18 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
         "resume" => {
             let r = routine.as_ref().expect("an action on a routine");
             vec![format!(
-                "Resume the routine {}: its runs start again, each a new session in {}, asked: {}",
+                "Resume the routine {}: its runs start again, each {}, asked: {}",
                 r.name,
-                mode_said(&r.mode),
+                run_said(r),
                 r.prompt
             )]
         }
         "run" => {
             let r = routine.as_ref().expect("an action on a routine");
             vec![format!(
-                "Run the routine {} now: a new session in {}, asked: {}",
+                "Run the routine {} now: {}, asked: {}",
                 r.name,
-                mode_said(&r.mode),
+                run_said(r),
                 r.prompt
             )]
         }
@@ -306,6 +403,14 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
         )],
     };
     Ok(said)
+}
+
+/// What a run of the routine is, in words.
+fn run_said(routine: &Routine) -> String {
+    match routine.wakes_bot {
+        true => "a wake of this bot in its own conversation".to_owned(),
+        false => format!("a new session in {}", mode_said(&routine.mode)),
+    }
 }
 
 fn unknown(action: &str) -> Outcome {
@@ -338,12 +443,25 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         }
         params
     };
+    let bot = match target_of(daemon, grant, &call) {
+        Ok(bot) => bot,
+        Err(refused) => return refused,
+    };
     match call.action.as_str() {
+        "signals" => answered(crate::signals::list(daemon)),
         "list" => answered(routines::call(
             daemon,
             "routine.list",
-            json!({"project": project}),
+            match bot {
+                Some(_) => json!({"bot": grant.agent}),
+                None => json!({"project": project}),
+            },
         )),
+        "create" if bot.is_some() => {
+            let mut params = given();
+            params["bot"] = json!(grant.agent);
+            answered(routines::add(daemon, params, Some(&grant.agent)))
+        }
         "create" => {
             if let Some(why) = above_its_author(daemon, grant, &mode_after(&call, None)) {
                 return Outcome::Refused(why);
@@ -363,20 +481,49 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 "result" => result(daemon, &routine, call.date.as_deref()),
                 "edit" => {
                     let mode = mode_after(&call, Some(&routine));
-                    if let Some(why) = above_its_author(daemon, grant, &mode) {
+                    if !routine.wakes_bot
+                        && let Some(why) = above_its_author(daemon, grant, &mode)
+                    {
                         return Outcome::Refused(why);
                     }
                     let mut params = given();
                     params["routine"] = json!(routine.id);
+                    crate::routines::events::said_whole(&mut params, routine.event.as_ref());
                     answered(routines::edit(daemon, params, Some(&grant.agent)))
                 }
-                "pause" | "resume" | "run" | "remove" => {
+                "run" => {
+                    // What it starts itself counts in what the routine may, so that it is no loop.
+                    if routine.wakes_bot
+                        && let Some(until) = routines::events::free_at(daemon, &routine)
+                    {
+                        return Outcome::Refused(format!(
+                            "refused: {} woke you as often as it may: again at {}",
+                            routine.name,
+                            hour_of(&routine, until)
+                        ));
+                    }
+                    answered(routines::run_now(daemon, &routine, false))
+                }
+                "pause" | "resume" | "remove" => {
                     answered(routines::call(daemon, &format!("routine.{action}"), named))
                 }
                 other => unknown(other),
             }
         }
     }
+}
+
+/// The hour of `at`, in the routine's zone.
+fn hour_of(routine: &Routine, at: u64) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(|at| Timestamp::from_millisecond(at).ok())
+        .map(|at| {
+            at.to_zoned(routines::zone_of(routine))
+                .strftime("%H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 /// The day a run started, in the routine's zone.

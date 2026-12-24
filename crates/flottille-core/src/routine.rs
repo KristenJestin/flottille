@@ -36,6 +36,12 @@ pub const GOES_ON: &str = "goes_on";
 pub const SKIPPED: &str = "skipped";
 /// Its session ended or failed without its result, or could not start.
 pub const FAILED: &str = "failed";
+/// It woke its bot in the bot's own conversation: it has no session.
+pub const WOKE: &str = "woke";
+
+/// How the row of an event given to the session still open of the last run says it: the session
+/// follows.
+pub const DELIVERED: &str = "delivered to its session still open, ";
 
 /// When a routine runs: days of the week and a time of day, never a cron line. One reading for
 /// the daemon that runs it and the window that says its next run.
@@ -146,6 +152,7 @@ pub struct Routine {
     pub id: String,
     /// The user's, unique.
     pub name: String,
+    /// Empty for one that wakes its bot (`wakes_bot`).
     pub project: String,
     /// The user's own words: the first message of each run's session.
     pub prompt: String,
@@ -183,6 +190,9 @@ pub struct Routine {
     /// The bot that owns it, the one that made it with the tool `routine`, which each run's
     /// result wakes (`docs/bots.md`, "Its routines"); `None` for the user's own.
     pub bot: Option<String>,
+    /// Each run wakes `bot` in its own conversation rather than start a session: it has no project,
+    /// and its mode, its model and what it tells the user are the bot's.
+    pub wakes_bot: bool,
 }
 
 impl Routine {
@@ -190,8 +200,9 @@ impl Routine {
         json!({
             "id": self.id,
             "name": self.name,
-            "project": self.project,
+            "project": (!self.wakes_bot).then_some(&self.project),
             "prompt": self.prompt,
+            "target": if self.wakes_bot { "bot" } else { "session" },
             "agent": {"provider": self.provider, "model": self.model, "effort": self.effort},
             "schedule": match self.event {
                 Some(_) => Value::Null,

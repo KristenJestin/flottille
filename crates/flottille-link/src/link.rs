@@ -203,6 +203,15 @@ pub enum MachineMessage {
     /// the receiver renames the copy the sender shared with it, if it holds one, as the user would
     /// there. Kept by the sender until it is answered. Answered `{}`, or refused.
     VaultRenamed(VaultRenamed),
+    /// What the sender's routines follow of the user's programs (`docs/design.md`, "Routines"):
+    /// sent by a runner when a link is made and again when it changes, kept by the receiver beside
+    /// its sessions. A message of its own for the reason of `projects`. Answered `{}`, or refused.
+    Follows(crate::FollowList),
+    /// A signal a program of the user's said on the sender, heard on the receiver as one said
+    /// there: sent live to each machine that says what it follows (`follows`), and kept by the
+    /// sender while one that follows it is off. Answered `{"followed"}`, who it woke there and who
+    /// it waits for, or refused.
+    Signal(Box<crate::Signal>),
 }
 
 /// The names of a vault entry before and after the user renamed it.

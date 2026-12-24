@@ -146,6 +146,8 @@ mod setup;
 mod shared;
 mod show;
 mod sign_in;
+mod signal_command;
+mod signals;
 mod skill_command;
 mod skills;
 mod sounds;
@@ -298,6 +300,24 @@ enum Command {
     Routine {
         #[command(subcommand)]
         action: Box<routine_command::RoutineAction>,
+    },
+    /// Say one fact from a program, `flottille signal trainer exercise-ended`: it wakes the bots
+    /// and the routines that follow it, and never starts Flottille
+    Signal {
+        /// The program that says it, in plain words
+        #[arg(required_unless_present = "list")]
+        source: Option<String>,
+        /// What happened, in plain words
+        #[arg(required_unless_present = "list")]
+        name: Option<String>,
+        /// What it says of it, in JSON
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+        /// The programs heard, each with its signals and their last data
+        #[arg(long, conflicts_with_all = ["source", "name", "data"])]
+        list: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// The memory of the work: what Flottille recorded of each project, and its switches
     Memory {
@@ -942,6 +962,14 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Service { action } => service_command::run(&paths, action)?,
         Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
+        Command::Signal {
+            source: Some(source),
+            name: Some(name),
+            data,
+            json,
+            ..
+        } => signal_command::say(&paths, &source, &name, data.as_deref(), json)?,
+        Command::Signal { json, .. } => signal_command::list(&paths, json)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
         Command::Approvals {
             number: Some(number),

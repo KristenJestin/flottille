@@ -326,6 +326,9 @@ pub const METHODS: &[(&str, Class)] = &[
     ("routine.resume", Drive),
     ("routine.remove", Drive),
     ("routine.open", Drive),
+    // A program of the user's says a fact, which wakes who follows it.
+    ("signal.say", Drive),
+    ("signal.list", Read),
     ("usage.stats", Read),
     ("done.show", Read),
     ("memory.list", Read),

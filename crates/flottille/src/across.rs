@@ -1262,6 +1262,88 @@ pub(crate) fn keep_vault_renamed(
     )
 }
 
+/// The start of the id a signal is kept under.
+const SIGNAL_ID: &str = "signal-";
+/// How many signals wait for one machine at most: one more takes the place of the oldest.
+const MOST_SIGNALS_KEPT: usize = 20;
+
+/// Whether a signal waits for the machine of key `machine`.
+pub(crate) fn signals_wait(daemon: &Daemon, machine: &str) -> bool {
+    daemon
+        .read(|store| store.outgoing_named(Some(machine), SIGNAL_ID))
+        .is_ok_and(|waiting| !waiting.is_empty())
+}
+
+/// Keeps `signal` for the machine of key `machine`, named `name`, which follows it and is off, and
+/// sends it once it is back. Past [`MOST_SIGNALS_KEPT`] an old one gives its place, counted by one
+/// that stays.
+pub(crate) fn keep_signal(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    signal: &flottille_link::Signal,
+) -> Result<(), String> {
+    daemon
+        .write(|store| {
+            let mut signal = signal.clone();
+            let id = format!("{SIGNAL_ID}{}", signal.id);
+            let waiting: Vec<(String, Option<flottille_link::Signal>)> = store
+                .outgoing_named(Some(machine), SIGNAL_ID)?
+                .into_iter()
+                .map(|old| match serde_json::from_value(old.message) {
+                    Ok(MachineMessage::Signal(said)) => (old.id, Some(*said)),
+                    _ => (old.id, None),
+                })
+                .collect();
+            let mut forgotten = Vec::new();
+            if waiting.len() >= MOST_SIGNALS_KEPT {
+                // The oldest whose kind comes again after it: the next of its kind counts it. Of
+                // as many kinds as may wait, the oldest, which the new one counts.
+                let kind = |said: &flottille_link::Signal| (said.source.clone(), said.name.clone());
+                let next_of = |at: usize| {
+                    let oldest = kind(waiting[at].1.as_ref()?);
+                    let later = waiting[at + 1..]
+                        .iter()
+                        .find(|(_, said)| said.as_ref().is_some_and(|said| kind(said) == oldest));
+                    match later {
+                        Some((id, Some(said))) => Some((at, Some((id.clone(), said.clone())))),
+                        _ => (kind(&signal) == oldest).then_some((at, None)),
+                    }
+                };
+                let (dropped, counts) = (0..waiting.len()).find_map(next_of).unwrap_or((0, None));
+                let (dropped, said) = &waiting[dropped];
+                let count = said.as_ref().map_or(1, |said| said.earlier + 1);
+                match counts {
+                    Some((id, mut next)) => {
+                        next.earlier += count;
+                        let next = MachineMessage::Signal(Box::new(next));
+                        store.sent_back_outgoing(
+                            &id,
+                            &serde_json::to_value(next).unwrap_or_default(),
+                        )?;
+                    }
+                    None => signal.earlier += count,
+                }
+                forgotten.push(dropped.clone());
+            } else if store.outgoing(Some(machine))?.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            let message = MachineMessage::Signal(Box::new(signal));
+            store
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, "", name, id, &message, false),
+                )
+                .map(|()| (Ok(()), None))
+        })
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
+    send_kept(daemon, machine);
+    Ok(())
+}
+
 /// How many messages a test plays waiting for another machine, once: in a test build, when the
 /// file `FLOTTILLE_TEST_KEPT_FULL_FILE` names exists, which it removes, the number it holds, or
 /// `MOST_KEPT` when it is empty.
@@ -1588,7 +1670,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
-                    if told_stand_ins(&outgoing) {
+                    if told_stand_ins(&outgoing) || outgoing.id.starts_with(SIGNAL_ID) {
                         continue;
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason);
@@ -1867,8 +1949,12 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
     // A mode is sent again whenever its machine links, and the user was told it waits.
-    let said =
-        |outgoing: &&Outgoing| !told_stand_ins(outgoing) && !outgoing.id.starts_with(MODE_ID);
+    // A signal is no message of the user's: one too old says nothing to them.
+    let said = |outgoing: &&Outgoing| {
+        !told_stand_ins(outgoing)
+            && !outgoing.id.starts_with(MODE_ID)
+            && !outgoing.id.starts_with(SIGNAL_ID)
+    };
     for outgoing in old.iter().filter(said) {
         eprintln!(
             "flottille daemon: a message kept 30 days for {} is dropped",
