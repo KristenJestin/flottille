@@ -29,6 +29,8 @@ const STOP_WAIT: Duration = Duration::from_secs(30);
 pub struct DaemonError {
     pub code: String,
     pub message: String,
+    /// What the error carries beside its sentence.
+    pub data: Option<Value>,
 }
 
 impl std::fmt::Display for DaemonError {
@@ -322,6 +324,7 @@ fn answered(answer: Answer) -> Result<Value> {
         DaemonError {
             code: error.code,
             message: error.message,
+            data: error.data,
         }
         .into()
     })

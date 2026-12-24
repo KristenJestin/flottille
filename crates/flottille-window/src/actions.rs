@@ -149,6 +149,20 @@ pub struct RunAnswer {
     pub restarted: Option<String>,
     /// What the daemon says of the restart: the command of an agent that ended is the user's now.
     pub notice: Option<String>,
+    /// A restart refused since its task changed: what names the task as the refusal says it,
+    /// which the user's next Restart of the same run quotes.
+    pub read: Option<String>,
+}
+
+impl RunAnswer {
+    /// Why it was refused, with what the user can do of a task that changed.
+    pub fn refusal(&self) -> Option<String> {
+        let why = self.refused.as_ref()?;
+        Some(match self.read {
+            Some(_) => format!("{why}. Restart it again to run it as it is now."),
+            None => why.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -649,6 +663,8 @@ pub enum Command {
         project: String,
         run: String,
         act: RunAct,
+        /// What the user read of a task that changed (`RunAnswer::read`).
+        read: Option<String>,
     },
     /// The services of the machine (`service.list`).
     Services,
@@ -884,6 +900,8 @@ pub enum Command {
         session: String,
         run: String,
         act: RunAct,
+        /// What the user read of a task that changed (`RunAnswer::read`).
+        read: Option<String>,
     },
     /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
     /// dialog's question `ask`.
@@ -3191,12 +3209,35 @@ fn ask_with_files(
 }
 
 /// What the user does to a command, and what the daemon answered.
-fn ask_run(connect: &Connect, act: RunAct, run: &str, bound: Duration) -> RunAnswer {
-    run_answer(
-        act,
-        run,
-        ask_alone(connect, act.method(), json!({"run": run}), bound),
-    )
+fn ask_run(
+    connect: &Connect,
+    act: RunAct,
+    run: &str,
+    read: Option<String>,
+    bound: Duration,
+) -> RunAnswer {
+    let mut params = json!({"run": run});
+    // A daemon that never said a task changed does not know it.
+    if let Some(read) = read {
+        params["read"] = read.into();
+    }
+    let asked =
+        connected(connect).and_then(|mut conn| conn.ask_within_coded(act.method(), params, bound));
+    let mut changed = None;
+    let answered = asked.map(|answer| {
+        answer.map_err(|refused| {
+            if refused.code == "changed" {
+                changed = refused
+                    .data
+                    .and_then(|data| data["read"].as_str().map(str::to_owned));
+            }
+            refused.message
+        })
+    });
+    RunAnswer {
+        read: changed,
+        ..run_answer(act, run, answered)
+    }
 }
 
 fn run_answer(
@@ -3227,6 +3268,7 @@ fn run_answer(
         refused,
         restarted,
         notice,
+        read: None,
     }
 }
 
@@ -4608,9 +4650,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 output,
             }
         }
-        Command::ProjectRun { project, run, act } => Outcome::ProjectRunAnswered {
+        Command::ProjectRun {
             project,
-            answer: ask_run(connect, act, &run, bounds.quick),
+            run,
+            act,
+            read,
+        } => Outcome::ProjectRunAnswered {
+            project,
+            answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::Services => {
             let listed = ask_alone(connect, "service.list", json!({}), bounds.quick);
@@ -5059,9 +5106,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::Interrupted { session, refused }
         }
-        Command::Run { session, run, act } => Outcome::RunAnswered {
+        Command::Run {
             session,
-            answer: ask_run(connect, act, &run, bounds.quick),
+            run,
+            act,
+            read,
+        } => Outcome::RunAnswered {
+            session,
+            answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::CheckLine {
             session,

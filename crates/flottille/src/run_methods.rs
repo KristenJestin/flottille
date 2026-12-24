@@ -59,6 +59,14 @@ struct Name {
     run: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restart {
+    run: String,
+    /// The `read` of the refusal that said what the task runs now: the user read it.
+    read: Option<String>,
+}
+
 /// A line of the conversation of `agent` the user runs.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,8 +111,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             stop(&daemon, &run).await
         }
         "run.restart" => {
-            let Name { run } = serde_json::from_value(params)?;
-            restart(&daemon, &run).await
+            let Restart { run, read } = serde_json::from_value(params)?;
+            restart(&daemon, &run, read.as_deref()).await
         }
         "run.dismiss" => {
             let Name { run } = serde_json::from_value(params)?;
@@ -367,12 +375,23 @@ async fn stop(daemon: &Arc<Daemon>, id: &str) -> Answer {
     Ok(json!({"run": run_json(daemon, &view.run)}))
 }
 
-/// Stops the run if it runs and starts its line again in its place; answers with the new run.
-async fn restart(daemon: &Arc<Daemon>, id: &str) -> Answer {
+/// Stops the run if it runs and starts its line again in its place; answers with the new run. A
+/// task that changed since the run was allowed is said first, and runs once `read` quotes it.
+async fn restart(daemon: &Arc<Daemon>, id: &str, read: Option<&str>) -> Answer {
     let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
-    let (run, notice) = runs::restart_by_user(daemon, &view.run)
+    let (run, notice) = runs::restart_by_user(daemon, &view.run, read)
         .await
-        .map_err(Failure::refused)?;
+        .map_err(|not| match not {
+            runs::NotRestarted::Changed { what, says, read } => Failure::new(
+                "changed",
+                format!(
+                    "{what} changed since run {id} was allowed, so it was not restarted. {}",
+                    says.join(". ")
+                ),
+            )
+            .with_data(json!({"says": says, "read": read})),
+            runs::NotRestarted::Refused(why) => Failure::refused(why),
+        })?;
     Ok(json!({"run": run_json(daemon, &run), "notice": notice}))
 }
 

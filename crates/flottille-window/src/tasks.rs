@@ -2120,6 +2120,8 @@ pub struct ProjectTasks {
     _drawer: Subscription,
     /// The run, or the setup step, whose output is open.
     watching: Option<Watch>,
+    /// The run whose restart was refused since its task changed, and what the next one quotes.
+    restart_read: Option<(String, String)>,
     /// Reads the runs again each second while one runs or its output is open.
     ticker: Option<Task<()>>,
     _commands: Subscription,
@@ -2145,6 +2147,7 @@ impl ProjectTasks {
             drawer,
             _drawer,
             watching: None,
+            restart_read: None,
             ticker: None,
             _commands: observed,
         }
@@ -2388,10 +2391,15 @@ impl ProjectTasks {
     }
 
     fn answer_run(&mut self, run: &str, act: RunAct, cx: &mut Context<Self>) {
+        let read = match act {
+            RunAct::Restart => self.restart_read.take(),
+            _ => None,
+        };
         let command = Command::ProjectRun {
             project: self.project.clone(),
             run: run.to_owned(),
             act,
+            read: read.filter(|(of, _)| of == run).map(|(_, read)| read),
         };
         perform_later(&self.shell, command, cx);
     }
@@ -2399,13 +2407,18 @@ impl ProjectTasks {
     /// What the daemon answered to a stop, a restart or a dismissal: a refusal is a toast, and the
     /// panel shows the new run of a restart.
     pub fn run_answered(&mut self, answer: RunAnswer, cx: &mut Context<Self>) {
+        let refused = answer.refusal();
         let RunAnswer {
             act,
             run,
-            refused,
             restarted,
             notice,
+            read,
+            ..
         } = answer;
+        if let Some(read) = read {
+            self.restart_read = Some((run.clone(), read));
+        }
         if let Some(why) = refused {
             let title = match act {
                 RunAct::Restart => "The run was not restarted",

@@ -536,3 +536,35 @@ fn a_task_s_restart_written_by_an_agent_is_held_for_the_user() {
         "nothing written before the user allows it"
     );
 }
+
+#[test]
+fn a_task_edited_since_is_not_run_by_the_restart_of_another() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(mcp.call("run", json!({"task": "api:dev"}))));
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api:dev", "line": "tools/api edited"}),
+    )
+    .unwrap();
+
+    let answer = done(mcp.call("run", json!({"task": "db-own"})));
+
+    assert!(!answer.contains("Restarted"), "{answer}");
+    let said = format!("api:dev (run {first}) was not restarted: what the task api:dev runs");
+    assert!(answer.contains(&said), "{answer}");
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], first);
+    // Its agent is told which task changed, and how to run it as it is now.
+    let told = prompted(
+        &user,
+        &[
+            "[flottille:command-ended]",
+            "was not restarted, though db-own asks it",
+        ],
+    );
+    assert!(told.contains("what the task api:dev runs"), "{told}");
+    assert!(told.contains(r#"run {"task": "api:dev"}"#), "{told}");
+}

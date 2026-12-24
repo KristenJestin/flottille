@@ -1413,6 +1413,56 @@ fn a_refused_restart_is_said_once_by_a_toast(cx: &mut TestAppContext) {
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 }
 
+#[gpui_kit::test]
+fn a_restart_of_a_task_that_changed_says_its_new_line_and_runs_it_once_asked_again(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (lead, mcp, _) = lead(&user);
+    let (run, shell, page, cx) = panel_of_server(&user, &lead, &mcp, cx);
+    let panel = page.read_with(cx, |page, _| page.command_panel().clone());
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace(
+            "[commands.server]\nline = \"./server.sh\"\n",
+            "[commands.server]\nline = \"./server.sh again\"\n",
+        ),
+    )
+    .unwrap();
+
+    cx.update(|window, cx| window.click("run-drawer-restart", cx));
+
+    until(&shell, cx, "a toast says the new line", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.toasts().read(cx).toasts().any(|toast| {
+                toast.second_line().is_some_and(|detail| {
+                    detail.contains("`./server.sh again`")
+                        && detail.contains("Restart it again to run it as it is now")
+                })
+            })
+        })
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.run().map(str::to_owned)),
+        Some(run.clone())
+    );
+    settle(cx);
+
+    cx.update(|window, cx| window.click("run-drawer-restart", cx));
+
+    until(&shell, cx, "the panel follows the new run", |cx| {
+        panel.read_with(cx, |panel, _| {
+            panel
+                .shown()
+                .is_some_and(|s| s.row.run != run && s.row.line == "./server.sh again")
+        })
+    });
+    let new = panel.read_with(cx, |panel, _| panel.run().unwrap().to_owned());
+    ok(mcp.call("run_status", json!({"run": new, "action": "stop"})));
+}
+
 /// The titles of the toasts shown.
 fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
@@ -1437,6 +1487,7 @@ fn the_refusal_of_another_run_keeps_a_restart_pending(cx: &mut TestAppContext) {
         refused: Some("no".into()),
         restarted: None,
         notice: None,
+        read: None,
     };
 
     page.update(cx, |page, cx| {

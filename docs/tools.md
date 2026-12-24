@@ -3744,3 +3744,9 @@ that it changed since the user first allowed it. A request of a version that kep
 again too. In Auto it is compared once more after the judge: changed meanwhile, the call is refused,
 and the agent calls again. Nothing is allowed for always: the next call of the task asks again, with
 the line it has then. A task on another machine is held to there, by the same code.
+
+What starts later, with nobody asked, is held to the same way. `workspace prepare` says the services
+the steps it plays again start first, and the gate judges them, as for a creation (#2391); a step
+that plays starts only the services that were read, and fails naming one that changed. A run started
+again (`run.restart`, a task's `then.restart`, `restart_after_stop`) runs only what it was allowed
+to: what changed is said to the user first, and is not run when nobody clicked (#2392).

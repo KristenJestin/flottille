@@ -861,11 +861,11 @@ pub async fn run(
     }
     // The task taken above is the one that runs. What it needs is read from its file now, and may
     // have changed while it waited and was checked.
-    let changed = |task: &NamedTask| {
-        let (_, now) = crate::services::task_said(daemon, place, task);
-        !crate::services::same(read, &now)
-    };
-    if !read.is_empty() && named.as_ref().is_none_or(changed) {
+    let now = named
+        .as_ref()
+        .map(|task| crate::services::task_said(daemon, place, task).1);
+    let changed = |now: &Vec<String>| !crate::services::same(read, now);
+    if !read.is_empty() && now.as_ref().is_none_or(changed) {
         return Outcome::Refused(format!(
             "refused: {} changed since it was allowed, so nothing ran: call again",
             crate::actions::names("run", &call)
@@ -1119,6 +1119,9 @@ pub async fn run(
         return Outcome::Failed(why);
     }
     keep_params(daemon, &id, &params);
+    if let Some(now) = &now {
+        keep_allowed(daemon, &id, &crate::services::allowed(now, &[]));
+    }
     crate::mcp::started_run(&id);
     if serve {
         detach(daemon, &id);
@@ -1196,6 +1199,8 @@ pub async fn run_for_user(
     {
         return Ok(going.run.id.clone());
     }
+    // As they are when they start: the wait below may be long.
+    let services = crate::services::needs_pin(daemon, &task.needs);
     crate::services::start_needed(daemon, &task.needs, None)
         .await
         .map_err(|why| format!("task {name} cannot run: {why}"))?;
@@ -1207,6 +1212,23 @@ pub async fn run_for_user(
         Ok::<_, String>((repository.to_owned(), folder, place.read_secrets()?))
     });
     let (repository, folder, secret_values) = read.await??;
+    let named = NamedTask {
+        name: name.to_owned(),
+        words: words.clone(),
+        folder: folder.clone(),
+        service: Service {
+            folder: None,
+            line: flottille_core::params::shown(&task.line, &args),
+            needs: task.needs.to_vec(),
+            ready: task.ready.clone(),
+            url: task.url.clone(),
+            ask_before_running: false,
+        },
+        restarts: task.restarts().to_vec(),
+    };
+    let (_, mut now) = crate::services::task_said(daemon, &place, &named);
+    now.truncate(1);
+    now.extend(crate::services::held(&services, None));
     let env = environment(daemon, &place, &repository)?;
     let Readied {
         url,
@@ -1276,6 +1298,7 @@ pub async fn run_for_user(
         false,
     )?;
     keep_params(daemon, &id, params);
+    keep_allowed(daemon, &id, &now);
     Ok(id)
 }
 
@@ -1579,6 +1602,18 @@ fn keep_params(daemon: &Daemon, id: &str, params: &Map<String, Value>) {
     });
     if let Err(error) = kept {
         eprintln!("flottille daemon: keeping the values of run {id}: {error}");
+    }
+}
+
+/// What a run of a task was allowed to run (`services::allowed`), which a restart compares.
+fn keep_allowed(daemon: &Daemon, id: &str, allowed: &[String]) {
+    let kept = daemon.write(|store| {
+        store
+            .set_run_allowed(id, &json!(allowed).to_string())
+            .map(|()| ((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: keeping what run {id} was allowed to run: {error}");
     }
 }
 
@@ -3036,12 +3071,80 @@ impl Drop for Restarting<'_> {
 /// same task if it is one. The run stops first if it runs, and its agent is told once, with the
 /// new run's id; it is told too when the restart fails after the stop. A command of an agent that
 /// ended becomes the user's, which the notice says. It is the user's act on the user's socket, so
-/// the gate is not asked, and it never carries a push approval: it starts unlifted.
+/// the gate is not asked, and it never carries a push approval: it starts unlifted. A task that
+/// changed since is said first: it runs as it is now once `read` quotes that answer.
 pub async fn restart_by_user(
     daemon: &Arc<Daemon>,
     old: &Run,
-) -> Result<(Run, Option<String>), String> {
-    restart(daemon, old, Again::User).await
+    read: Option<&str>,
+) -> Result<(Run, Option<String>), NotRestarted> {
+    restart(daemon, old, Again::User { read }).await
+}
+
+/// Why a run is not started again: it goes on as it was, when it still ran.
+#[derive(Debug)]
+pub enum NotRestarted {
+    /// What its task runs is no longer what the run was allowed to.
+    Changed {
+        /// What changed, in words.
+        what: String,
+        /// What the task runs now, as a card says it.
+        says: Vec<String>,
+        /// What names exactly that: the user's second call quotes it.
+        read: String,
+    },
+    Refused(String),
+}
+
+impl From<String> for NotRestarted {
+    fn from(why: String) -> Self {
+        NotRestarted::Refused(why)
+    }
+}
+
+impl std::fmt::Display for NotRestarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotRestarted::Changed { what, .. } => write!(f, "{what} changed since it was allowed"),
+            NotRestarted::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What a new run of the task of `old` is allowed to run: what `old` was, or, for the user, what the
+/// task is now once they read it. `values` are the secrets of the place, masked in what is said.
+fn allowed_again(
+    daemon: &Daemon,
+    place: &Place,
+    old: &Run,
+    task: &NamedTask,
+    asked: Again<'_>,
+    values: &[String],
+) -> Result<Vec<String>, NotRestarted> {
+    let before = daemon
+        .read(|store| store.run_allowed(&old.id))
+        .map_err(|error| error.to_string())?;
+    let before = gate::pinned(before.as_deref());
+    let (said, now) = crate::services::task_said(daemon, place, task);
+    let same = match before.is_empty() {
+        false => crate::services::same(&before, &now),
+        // A run of a version that kept nothing: the line it ran is all that is known of it.
+        true => {
+            !old.line.contains(secrets::MASK) && old.line == line_masked(&task.service.line, values)
+        }
+    };
+    let allowed = crate::services::allowed(&now, &before);
+    let read = crate::files::sha256(json!(allowed).to_string().as_bytes());
+    if same || matches!(asked, Again::User { read: Some(quoted) } if quoted == read) {
+        return Ok(allowed);
+    }
+    let says =
+        std::iter::once(said).chain(crate::services::needs_said(daemon, &task.service.needs));
+    Err(NotRestarted::Changed {
+        what: crate::actions::names("run", &json!({"task": task.name})),
+        says: says.map(|said| line_masked(&said, values)).collect(),
+        read,
+    })
 }
 
 /// How the agent of a run is told whose command it is.
@@ -3055,8 +3158,8 @@ fn whose(run: &Run) -> &'static str {
 /// Who starts a run again.
 #[derive(Clone, Copy)]
 enum Again<'a> {
-    /// The user (`run.restart`).
-    User,
+    /// The user (`run.restart`), with what they `read` of a task that changed.
+    User { read: Option<&'a str> },
     /// The task whose run succeeded (`then.restart`), which the agent is told in place of the
     /// user.
     Task(&'a str),
@@ -3067,12 +3170,12 @@ enum Again<'a> {
 }
 
 /// Restarts the run as `restart_by_user` does, for `asked`. Its line is not judged again: it,
-/// and its values, were judged when it first ran.
+/// and its values, were judged when it first ran, and a task that changed since does not run.
 async fn restart(
     daemon: &Arc<Daemon>,
     old: &Run,
     asked: Again<'_>,
-) -> Result<(Run, Option<String>), String> {
+) -> Result<(Run, Option<String>), NotRestarted> {
     let restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
     // A bot's run may be of no project.
@@ -3100,11 +3203,13 @@ async fn restart(
         },
         // Nobody asked for it at the daemon's start: an ended agent's place that is gone never
         // becomes the project's main folder.
-        Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => return Err(why),
+        Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => {
+            return Err(why.into());
+        }
         // A task the user ran from a session's rail runs again in its workspace.
         _ => match &project {
             Some(project) => user_place(daemon, project, old.workspace.as_deref())?,
-            None => return Err("the bot that ran it is gone".into()),
+            None => return Err("the bot that ran it is gone".to_owned().into()),
         },
     };
     // The folder it ran in, then the place's: each may be on a disk of its own.
@@ -3114,7 +3219,7 @@ async fn restart(
     let looked = crate::git::held::read_in(&old.folder, crate::git::Class::Read, looked);
     let (is_there, ran_in) = looked.await?;
     if matches!(asked, Again::Start) && !is_there {
-        return Err(format!("its folder {} is gone", old.folder.display()));
+        return Err(format!("its folder {} is gone", old.folder.display()).into());
     }
     let notice = old.agent.as_ref().filter(|_| alive.is_none()).map(|agent| {
         format!("agent {agent} has ended: the command now runs as yours, with no agent to tell")
@@ -3131,6 +3236,7 @@ async fn restart(
         .map_err(|error| error.to_string())?
         .and_then(|params| serde_json::from_str(&params).ok())
         .unwrap_or_default();
+    let mut task = None;
     let (name, line, words, repository, ready, down, url, needs, serve) = match &old.name {
         Some(name) => {
             let args = RunArguments {
@@ -3143,17 +3249,24 @@ async fn restart(
                 params: Some(params.clone()),
             };
             match request_aside(daemon, &place, args).await {
-                Ok(r) => (
-                    r.name,
-                    flottille_core::params::shown(&r.line, &r.args),
-                    [r.words, r.args].concat(),
-                    r.repository,
-                    r.ready,
-                    r.down,
-                    r.url,
-                    r.needs,
-                    r.serve,
-                ),
+                Ok(r) => {
+                    // Where it runs again is where it ran.
+                    task = r.named().map(|mut task| {
+                        task.folder.path.clone_from(&old.folder);
+                        task
+                    });
+                    (
+                        r.name,
+                        flottille_core::params::shown(&r.line, &r.args),
+                        [r.words, r.args].concat(),
+                        r.repository,
+                        r.ready,
+                        r.down,
+                        r.url,
+                        r.needs,
+                        r.serve,
+                    )
+                }
                 Err(
                     Outcome::Refused(why)
                     | Outcome::Invalid(why)
@@ -3161,7 +3274,7 @@ async fn restart(
                     | Outcome::Unknown(why)
                     | Outcome::Held(why),
                 ) => {
-                    return Err(why);
+                    return Err(why.into());
                 }
                 Err(Outcome::Done(_)) => unreachable!("a request is refused or it fits"),
             }
@@ -3172,7 +3285,8 @@ async fn restart(
                 return Err(format!(
                     "run {} holds a secret its line masks: run it again from its owner",
                     old.id
-                ));
+                )
+                .into());
             }
             let words = match old.by_user {
                 true => user_words(&place, &old.line)?,
@@ -3191,6 +3305,7 @@ async fn restart(
             )
         }
     };
+    let secret_values = place.secrets().await?;
     // A server's needs start as a run of it starts them: one at a time for its owner.
     let serving = match (serve, name.as_deref()) {
         (true, Some(task)) => Some(daemon.mcp.runs.serving(
@@ -3204,8 +3319,12 @@ async fn restart(
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
+    let allowed = match &task {
+        Some(task) => allowed_again(daemon, &place, old, task, asked, &secret_values)?,
+        None => Vec::new(),
+    };
     // Run again is a run: what the task needs is started first.
-    crate::services::start_needed(daemon, &needs, None)
+    crate::services::start_held(daemon, &needs, &allowed)
         .await
         .map_err(|why| {
             format!(
@@ -3218,7 +3337,6 @@ async fn restart(
         true => own_environment(&place, &repository)?,
         false => environment(daemon, &place, &repository)?,
     };
-    let secret_values = place.secrets().await?;
     let Readied {
         url,
         url_error,
@@ -3245,7 +3363,7 @@ async fn restart(
         going.restarted.store(true, Ordering::SeqCst);
         let by = match asked {
             Again::Task(_) => StoppedBy::Restart,
-            Again::User | Again::Start => StoppedBy::User,
+            Again::User { .. } | Again::Start => StoppedBy::User,
         };
         stop_going(daemon, &old.id, by).await;
     }
@@ -3289,7 +3407,7 @@ async fn restart(
             Again::Start => daemon
                 .read(|store| store.run_notify(&old.id))
                 .unwrap_or(false),
-            Again::User | Again::Task(_) => going
+            Again::User { .. } | Again::Task(_) => going
                 .as_ref()
                 .is_some_and(|going| going.notify.load(Ordering::SeqCst)),
         },
@@ -3320,7 +3438,7 @@ async fn restart(
         if stopped && let Some(agent) = &owner {
             let who = match asked {
                 Again::Task(task) => format!("was stopped to be restarted, as {task} asks"),
-                Again::User | Again::Start => {
+                Again::User { .. } | Again::Start => {
                     "was stopped by the user, who restarted it".to_owned()
                 }
             };
@@ -3346,15 +3464,19 @@ async fn restart(
                 old.id
             ),
             false => why,
-        });
+        }
+        .into());
     }
     keep_params(daemon, &id, &params);
+    if task.is_some() {
+        keep_allowed(daemon, &id, &allowed);
+    }
     if let Some(agent) = &owner
         && !matches!(asked, Again::Start)
     {
         let who = match asked {
             Again::Task(task) => format!("as {task} asks"),
-            Again::User | Again::Start => "by the user".to_owned(),
+            Again::User { .. } | Again::Start => "by the user".to_owned(),
         };
         let still = match old.by_user {
             true => "",
@@ -3381,14 +3503,45 @@ async fn restart(
     }
     view(daemon, &id)
         .map(|view| (view.run, notice))
-        .ok_or_else(|| "the run ended at once".to_owned())
+        .ok_or_else(|| "the run ended at once".to_owned().into())
+}
+
+/// The agent of a run that `by` asked to restart, and whose task changed since it was allowed, is
+/// told so: nobody read what it runs now, so the run goes on as it was started.
+fn tell_not_restarted(daemon: &Arc<Daemon>, run: &Run, by: &str, what: &str) {
+    let owner = run
+        .agent
+        .as_ref()
+        .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten())
+        .filter(|agent| !matches!(agent.state, AgentState::Ended | AgentState::Failed));
+    let Some(owner) = owner else { return };
+    let body = format!(
+        "{} `{}` (run {}) was not restarted, though {by} asks it: {what} changed since it was \
+         allowed. It goes on as it was started. To run it as it is now, stop it (run_status \
+         {{\"run\": \"{}\", \"action\": \"stop\"}}), then start it again: run {}.",
+        whose(run),
+        run.line,
+        run.id,
+        run.id,
+        run_again(daemon, run)
+    );
+    let body = there(daemon, run, body);
+    deliveries::deliver(
+        daemon,
+        &owner.id,
+        "command-ended",
+        Some(format!("command-not-restarted-{}-{}", run.id, now_ms())),
+        &body,
+        approval::URGENT,
+    );
 }
 
 /// Once a run of the task `by` exited with 0, restarts every run of each served task its
 /// `then.restart` names that runs in the same place, `workspace` (`None`: `main`), but `own`, the
 /// run that asks: a server that reads what `by` changed only when it starts (`docs/projects.md`,
 /// "Tasks"). Each is restarted as the user's `run.restart` does, its owner, its values and its
-/// `notify` kept. What it did, a sentence for each task named; none for a task with no `then`.
+/// `notify` kept; one whose task changed since it was allowed goes on, its agent told. What it did, a
+/// sentence for each task named; none for a task with no `then`.
 pub(crate) async fn restart_served(
     daemon: &Arc<Daemon>,
     project: &str,
@@ -3430,6 +3583,14 @@ pub(crate) async fn restart_served(
         for run in here {
             said.push(match restart(daemon, &run, Again::Task(by)).await {
                 Ok((new, _)) => format!("Restarted {name} (run {}), as {by} asks", new.id),
+                Err(NotRestarted::Changed { what, .. }) => {
+                    tell_not_restarted(daemon, &run, by, &what);
+                    format!(
+                        "{name} (run {}) was not restarted: {what} changed since it was allowed. \
+                         It goes on as it was started",
+                        run.id
+                    )
+                }
                 Err(why) => format!("{name} (run {}) could not be restarted: {why}", run.id),
             });
         }
@@ -4641,7 +4802,14 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
                     Some(task) if task.restart_after_stop => Some(
                         restart(&daemon, &run, Again::Start)
                             .await
-                            .map(|(new, _)| new.id),
+                            .map(|(new, _)| new.id)
+                            .map_err(|not| match not {
+                                NotRestarted::Changed { .. } => format!(
+                                    "{not}. To run it as it is now: run {}",
+                                    run_again(&daemon, &run)
+                                ),
+                                NotRestarted::Refused(why) => why,
+                            }),
                     ),
                     Some(_) => None,
                     None => Some(Err(format!("the project has no task {name} any more"))),

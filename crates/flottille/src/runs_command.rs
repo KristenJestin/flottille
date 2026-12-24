@@ -21,8 +21,13 @@ pub enum RunsAction {
     /// Stop a running command and everything it started: the agent that ran it is told
     Stop { run: String },
     /// Run a command again, in the same place: it is stopped first if it runs, and its agent is
-    /// told
-    Restart { run: String },
+    /// told. A task that changed since is said, and runs again only with --read
+    Restart {
+        run: String,
+        /// What the refusal of a task that changed gave: runs it as it is now, as you read it
+        #[arg(long)]
+        read: Option<String>,
+    },
 }
 
 pub fn run(paths: &Paths, action: RunsAction) -> Result<()> {
@@ -44,8 +49,25 @@ pub fn run(paths: &Paths, action: RunsAction) -> Result<()> {
                 None => println!("Run {run} is {state}."),
             }
         }
-        RunsAction::Restart { run } => {
-            let restarted = client.request("run.restart", json!({"run": run}))?;
+        RunsAction::Restart { run, read } => {
+            let mut asked = json!({"run": run});
+            if let Some(read) = read {
+                asked["read"] = read.into();
+            }
+            let restarted = client.request("run.restart", asked).map_err(|error| {
+                let changed = error
+                    .downcast_ref::<crate::client::DaemonError>()
+                    .filter(|refused| refused.code == "changed")
+                    .and_then(|refused| {
+                        let read = refused.data.as_ref()?["read"].as_str()?;
+                        Some(format!(
+                            "{}\n`{} runs restart {run} --read {read}` runs it again as it is now.",
+                            refused.message,
+                            crate::program::name()
+                        ))
+                    });
+                changed.map_or(error, Into::into)
+            })?;
             let new = restarted["run"]["run"].as_str().unwrap_or("?");
             match restarted["run"]["agent"].as_str() {
                 Some(_) => println!("Run {run} restarted as {new}; its agent is told."),
