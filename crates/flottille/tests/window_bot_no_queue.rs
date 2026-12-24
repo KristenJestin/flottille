@@ -16,7 +16,7 @@ use flottille_window::conversation::Block;
 use flottille_window::queued::{WAITS, queued_button, queued_id};
 use flottille_window::session::{Reply, SENDING, SessionPage};
 use flottille_window::session_link::Queued;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 

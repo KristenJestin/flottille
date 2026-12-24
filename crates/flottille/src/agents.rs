@@ -3650,6 +3650,26 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_first_message_the_user_overtook_during_a_start_is_not_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+        let mut woke = woken_by("Before Flottille compacts your conversation");
+        // Asked no more: the bot gave way to the user.
+        woke.deliveries = vec!["remember-b1-1".into()];
+
+        let started = started_with(&daemon, &agent, woke).unwrap();
+
+        assert_eq!(started.deliveries.len(), 2, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1], "user-during");
+        assert!(!started.text.contains("Before Flottille compacts"));
+    }
+
+    #[test]
     fn a_message_arriving_during_a_start_keeps_its_deliveries_and_places_after_the_notebook() {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
@@ -3658,7 +3678,7 @@ mod tests {
             .write(|store| Ok(((), store.deliver(&message)?)))
             .unwrap();
 
-        let started = started_with(&daemon, &agent, woken_by("Hello."));
+        let started = started_with(&daemon, &agent, woken_by("Hello.")).unwrap();
 
         assert_eq!(started.deliveries.len(), 3, "{:?}", started.deliveries);
         assert!(started.deliveries[0].starts_with("notebook-b1-"));
@@ -3700,7 +3720,7 @@ mod tests {
             })
             .unwrap();
 
-        let started = started_with(&daemon, &agent, woken_by("Hello."));
+        let started = started_with(&daemon, &agent, woken_by("Hello.")).unwrap();
 
         let notebooks: Vec<&String> = started
             .deliveries
@@ -3736,7 +3756,7 @@ mod tests {
             .map(|at| format!("{at}.png"))
             .collect();
 
-        let started = started_with(&daemon, &agent, woke);
+        let started = started_with(&daemon, &agent, woke).unwrap();
 
         // Already full, the prompt leaves it for the next one.
         assert!(!started.deliveries.contains(&"user-during".to_owned()));
