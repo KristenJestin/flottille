@@ -5512,6 +5512,107 @@ mod tests {
         assert_eq!(c.blocks().len(), before + 1);
     }
 
+    /// The user's messages of a bot's conversation that was given `prompts`: the words and the
+    /// pictures of each.
+    fn said_to_a_bot(prompts: &[Value]) -> Vec<(String, Vec<String>)> {
+        let mut c = Conversation::new("Ada".into(), None);
+        c.set_bot();
+        for (at, data) in prompts.iter().enumerate() {
+            c.apply(&event(at as u64 + 1, "agent.prompted", data.clone()));
+        }
+        c.blocks()
+            .iter()
+            .filter_map(|block| match block {
+                Block::Message {
+                    from, text, images, ..
+                } if from == USER => Some((text.clone(), images.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn message(text: &str, images: &[&str]) -> (String, Vec<String>) {
+        let images = images.iter().map(|name| (*name).to_owned()).collect();
+        (text.to_owned(), images)
+    }
+
+    #[test]
+    fn a_picture_sent_to_a_bot_shows_once_after_it_compacts() {
+        // Its new session is given its messages again, then the user's new one, which a bot reads
+        // before what else waits for it.
+        let said = said_to_a_bot(&[json!({
+            "text": "[flottille:resume]\n<checkpoint>\nS\n</checkpoint>\n\n\
+                [flottille:user]\nlook [Image 1: shot.png]\n\n\
+                [flottille:child-report]\nYour session \"Export\" (agent s1) reported:\n\nDone.",
+            "deliveries": ["resume-b1-1-replay", "user-1", "report-1"],
+            "images": ["7-0.png"],
+            "delivery_images": [[], ["7-0.png"], []],
+        })]);
+        assert_eq!(said, [message("look [Image 1: shot.png]", &["7-0.png"])]);
+    }
+
+    #[test]
+    fn a_replayed_message_brings_no_picture_to_the_new_one() {
+        let said = said_to_a_bot(&[json!({
+            "text": "[flottille:user]\nold [Image 1: a.png]\n\n\
+                [flottille:user]\nnew [Image 1: b.png]\n\n[flottille:user]\nand this",
+            "deliveries": ["brief-b1-1-replay", "user-2", "user-3"],
+            "images": ["old.png", "new.png"],
+        })]);
+        assert_eq!(
+            said,
+            [
+                message("new [Image 1: b.png]", &["new.png"]),
+                message("and this", &[])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_conversation_stored_before_shows_its_pictures_once() {
+        let said = said_to_a_bot(&[
+            json!({
+                "text": "[flottille:user]\none [Image 1: a.png]\n\n\
+                    [flottille:user]\ntwo [Image 1: b.png] [Image 2: c.png]\n\n\
+                    [flottille:child-report]\nYour session \"Export\" (agent s1) reported:\n\nDone.",
+                "deliveries": ["user-1", "user-2", "report-1"],
+                "images": ["a-0.png", "b-0.png", "b-1.png"],
+            }),
+            // The turn was cut: what it held is given again.
+            json!({
+                "text": "[flottille:resume]\nYour last turn was cut. one [Image 1: a.png]",
+                "deliveries": ["resume-b1-0-cut-9"],
+                "images": ["a-0.png"],
+            }),
+        ]);
+        assert_eq!(
+            said,
+            [
+                message("one [Image 1: a.png]", &["a-0.png"]),
+                message(
+                    "two [Image 1: b.png] [Image 2: c.png]",
+                    &["b-0.png", "b-1.png"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_given_back_by_a_turn_that_failed_shows_once_with_its_picture() {
+        let prompt = |id: &str| {
+            json!({
+                "text": "[flottille:user]\nlook [Image 1: a.png]",
+                "deliveries": [id],
+                "images": ["a-0.png"],
+            })
+        };
+        let once = [message("look [Image 1: a.png]", &["a-0.png"])];
+        assert_eq!(said_to_a_bot(&[prompt("user-1"), prompt("user-1")]), once);
+        // The first message, given again to the session that replaces a lost one.
+        let again = said_to_a_bot(&[prompt("brief-b1-0"), prompt("brief-b1-1")]);
+        assert_eq!(again, once);
+    }
+
     #[test]
     fn a_picture_sent_alone_is_a_message_of_its_thumbnails_and_no_words() {
         let mut c = Conversation::new("lead".into(), None);

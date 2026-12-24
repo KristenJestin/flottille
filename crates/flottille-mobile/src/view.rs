@@ -5063,6 +5063,60 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_sent_to_a_bot_shows_once_in_its_own_message() {
+        use serde_json::json;
+        let page = bot_page(json!([
+            prompted(
+                1,
+                json!({
+                    "text": "[flottille:user]\nold [Image 1: a.png]\n\n[flottille:user]\nfirst\n\n\
+                        [flottille:user]\nlook [Image 1: b.png]\n\n[flottille:child-report]\nDone.",
+                    "deliveries": ["brief-b1-1-replay", "user-1", "user-2", "report-1"],
+                    "images": ["b-0.png"],
+                    "delivery_images": [[], [], ["b-0.png"], []],
+                })
+            ),
+            // Stored before the daemon said which: the markers do. Its first message is given back
+            // by the turn that failed, the other came meanwhile.
+            prompted(
+                2,
+                json!({
+                    "text": "[flottille:user]\nlook [Image 1: b.png]\n\n\
+                        [flottille:user]\nand this [Image 1: c.png]",
+                    "deliveries": ["user-2", "user-3"],
+                    "images": ["b-0.png", "c-0.png"],
+                })
+            ),
+            // The turn was cut: what it held is given again.
+            prompted(
+                3,
+                json!({
+                    "text": "[flottille:resume]\nYour last turn was cut. [Image 1: c.png]",
+                    "deliveries": ["resume-b1-0-cut-9"],
+                    "images": ["c-0.png"],
+                })
+            ),
+        ]));
+        let said: Vec<(&str, Vec<&str>)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .map(|entry| {
+                let images = entry.images.iter().map(String::as_str).collect();
+                (entry.text.as_str(), images)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("first", vec![]),
+                ("look [Image 1: b.png]", vec!["b-0.png"]),
+                ("and this [Image 1: c.png]", vec!["c-0.png"]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_bot_s_work_names_the_message_it_led_to() {
         use serde_json::json;
         let at = |seq: u64, name: &str, data: Value| json!({"name": name, "seq": seq, "at": seq * 1000, "data": data});
