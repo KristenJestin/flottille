@@ -720,8 +720,13 @@ async fn drive(
                 Some(Order::Compact(compacted)) => compacting = Some(compacted),
                 // What was delivered is pumped at the top of the loop, once no turn runs.
                 Some(Order::Ring) => {}
-                Some(Order::Cut(delivery)) => {
-                    if turn.is_some() && playing.contains(&delivery) {
+                Some(order @ (Order::Cut(_) | Order::CutFor(_))) => {
+                    let cut = match &order {
+                        Order::Cut(delivery) => playing.contains(delivery),
+                        Order::CutFor(delivery) => !playing.contains(delivery),
+                        _ => false,
+                    };
+                    if turn.is_some() && cut {
                         cx.send_notification(CancelNotification::new(native_id.clone()))
                             .map_err(acp)?;
                     }

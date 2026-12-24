@@ -98,6 +98,9 @@ pub enum Order {
     Cancel(oneshot::Sender<bool>),
     /// The turn that runs is cancelled when it was given this delivery: never the one after it.
     Cut(String),
+    /// The turn that runs is cancelled for this delivery, unless it was given it: a turn that
+    /// started meanwhile with it goes on.
+    CutFor(String),
     Stop,
     /// Its session is let go and a new one replaces it, for this reason. The parent was told.
     Replace(String),
@@ -1997,7 +2000,7 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
                         let _ = answer.send(false);
                         continue;
                     }
-                    Some(Order::Ring | Order::Cut(_)) => continue,
+                    Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => continue,
                     Some(Order::Replace(reason)) => {
                         if !fresh(&daemon, &id, &reason, true, false, &mut orders).await {
                             return;
@@ -2555,7 +2558,7 @@ async fn summarised(
                 Some(Order::Ring) if waits && !crate::compaction::running(daemon, id) => {
                     return Some(None);
                 }
-                Some(Order::Compact(_) | Order::Ring | Order::Replace(_) | Order::Cut(_)) => {}
+                Some(Order::Compact(_) | Order::Ring | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
             },
         }
     }

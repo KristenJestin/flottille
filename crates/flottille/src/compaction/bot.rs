@@ -10,8 +10,8 @@
 //! compacts the margin before its cache expires, and when the daemon stops (`at_stop`).
 //!
 //! The user comes first (#2436): the memory-first turn waits until they have been quiet
-//! ([`QUIET`]), and what they write during it cuts it (`gives_way`), unless the context is nearly
-//! full. Clients are told that the bot tidies its memory, and whether a message waits for it
+//! ([`QUIET`]), and what they write during it cuts it (`gives_way`), unless the context is past
+//! the most it may be (`most`). Clients are told that the bot tidies its memory, and whether a message waits for it
 //! (`tidying`, `bot.tidying`).
 
 use std::future::Future;
@@ -69,14 +69,20 @@ const WORTH_SHARE: u64 = 3;
 /// it compacts at rest: they read its answer, and may write again.
 const QUIET: Duration = Duration::from_secs(3 * 60);
 
-/// The share of its model's window, in percent, past which a bot compacts at the end of its turn
-/// without waiting, and past which its memory-first turn is not cut: another turn may not fit.
-const NEARLY_FULL_PERCENT: u64 = 85;
+/// How many times [`QUIET`] the user's cuts make a bot wait, at most: 12 minutes.
+const PATIENCE_MOST: u64 = 4;
+
+/// Past this share of its ceiling or this one of its model's window, in percent, whichever comes
+/// first, a bot compacts at the end of its turn without waiting, and its memory-first turn is not
+/// cut: the ceiling bounds what each call costs on a large window, and on a small one the turn needs
+/// room of its own.
+const MOST_OF_CEILING_PERCENT: u64 = 150;
+const MOST_OF_WINDOW_PERCENT: u64 = 75;
 /// The window taken for one not known, in tokens.
 const WINDOW: u64 = 200_000;
 
-/// How many of its memory-first turns the user cut, and of its last prompts, are looked at to say
-/// what the bot filed in them.
+/// How many of its memory-first turns the user cut are counted, and how many of its last prompts are
+/// looked at for what it filed.
 const CUTS: usize = 20;
 const PROMPTS: usize = 200;
 /// How much of what it filed is quoted to it, in characters, by call.
@@ -159,20 +165,47 @@ fn say_tidying(daemon: &Daemon, agent: &str, now: Option<bool>) {
     }
 }
 
-/// Whether `used` tokens nearly fill a window of `size`.
-fn fills(used: u64, size: Option<u64>) -> bool {
-    used * 100 >= size.unwrap_or(WINDOW) * NEARLY_FULL_PERCENT
+/// The context past which the bot compacts without waiting, on a window of `size`.
+fn most(daemon: &Daemon, agent: &str, size: Option<u64>) -> u64 {
+    let of_window = size.unwrap_or(WINDOW) * MOST_OF_WINDOW_PERCENT / 100;
+    crate::bots::of_record(daemon, agent).map_or(of_window, |bot| {
+        of_window.min(bot.ceiling * MOST_OF_CEILING_PERCENT / 100)
+    })
 }
 
-/// Whether the bot's context nearly fills its model's window.
-fn nearly_full(daemon: &Daemon, agent: &str) -> bool {
-    super::usage(daemon, agent).is_some_and(|(used, size)| fills(used, size))
+/// Whether the bot's context is past the most it may be (`most`).
+fn too_large(daemon: &Daemon, agent: &str) -> bool {
+    super::usage(daemon, agent).is_some_and(|(used, size)| used >= most(daemon, agent, size))
 }
 
-/// The bot reported its context during its compaction: once it nearly fills its window, its
+/// Whether the bot compacts now, whatever waits for it: compaction automatic, its context past the
+/// most it may be, and grown by a tenth of that since its session started, so that a session that
+/// starts near it is not compacted at each turn. One that failed is tried again at the next turn's
+/// end.
+fn must(daemon: &Daemon, agent: &str) -> bool {
+    if !Settings::load(&daemon.paths).is_ok_and(|settings| settings.automatic) {
+        return false;
+    }
+    let Some((used, size)) = super::usage(daemon, agent) else {
+        return false;
+    };
+    let most = most(daemon, agent, size);
+    let compacted = daemon
+        .read(|store| store.last_agent_events(agent, "agent.compacted", 1))
+        .unwrap_or_default();
+    let started = compacted
+        .first()
+        .map(|compacted| super::started_at(daemon, agent, compacted));
+    used >= most && started.is_none_or(|started| used >= started + most / 10)
+}
+
+/// The bot reported its context during its compaction: once past the most it may be, its
 /// memory-first turn is no longer cut.
 pub(super) fn grew(daemon: &Daemon, agent: &str, used: u64, size: Option<u64>) {
-    if remembering(daemon, agent) && tidying(daemon, agent) == Some(false) && fills(used, size) {
+    if remembering(daemon, agent)
+        && tidying(daemon, agent) == Some(false)
+        && used >= most(daemon, agent, size)
+    {
         say_tidying(daemon, agent, Some(true));
     }
 }
@@ -187,10 +220,11 @@ fn cuts(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
 }
 
 /// How many times [`QUIET`] a bot due for its compaction waits: twice as long after each
-/// memory-first turn the user cut, so that one cut again and again does not lose one at each rest.
+/// memory-first turn the user cut, up to [`PATIENCE_MOST`], so that one cut again and again does not
+/// lose one at each rest.
 fn patience(daemon: &Daemon, agent: &str) -> u64 {
     let cuts = daemon.read(|store| cuts(store, agent)).unwrap_or_default();
-    1 << cuts.len()
+    (1 << cuts.len()).min(PATIENCE_MOST)
 }
 
 /// Whether the user is quiet at `now`: they wrote nothing to the bot, and it told and asked them
@@ -234,7 +268,7 @@ pub fn gives_way(daemon: &Arc<Daemon>, agent: &str, queued: &[Delivery]) -> bool
         json!({"agent": agent, "source": "bot", "cut": "the user wrote"}),
         &[],
     );
-    // Kept for the next one, which says what this one filed (`filed`).
+    // Kept: the next one waits longer (`patience`).
     agents::record(
         daemon,
         agent,
@@ -299,7 +333,7 @@ pub fn not_quiet(daemon: &Daemon, agent: &str) {
 }
 
 /// The bot's turn ended: the end of its memory-first turn, or, at rest past the threshold, the
-/// start of one: at once when its context is nearly full, whatever waits for it, else when nothing
+/// start of one: at once when its context is past the most it may be, whatever waits for it, else when nothing
 /// does and the user is quiet (`at_rest` looks again later). A bot is never compacted by hand:
 /// `agent.compact` drives sessions, not bots.
 pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
@@ -317,9 +351,14 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
     }
     // Its new session's first turn, the last of its compaction.
     say_tidying(daemon, agent, None);
-    let starts = due(daemon, agent)
-        && (nearly_full(daemon, agent)
-            || (nothing_waits(daemon, agent)
+    // A turn that failed (a login refused, a limit) says that another would now.
+    let failed = daemon
+        .read(|store| store.last_agent_events(agent, "agent.turn_ended", 1))
+        .is_ok_and(|last| last.iter().any(|end| end.data["stop_reason"] == "failed"));
+    let starts = !failed
+        && (must(daemon, agent)
+            || (due(daemon, agent)
+                && nothing_waits(daemon, agent)
                 && is_quiet_time(daemon, agent, now_ms(), patience(daemon, agent))));
     if starts {
         start(daemon, agent);
@@ -373,15 +412,21 @@ pub(super) fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64, settings: &
         .state_reason
         .as_deref()
         .is_some_and(crate::turn_failures::is_login);
-    if signed_out || !resting(daemon, agent) || !is_quiet_time(daemon, &agent.id, now, 1) {
+    if signed_out {
         return;
     }
+    // Read at each sweep: whether it is worth it first, its deliveries only then.
     let goes_cold = super::cache_expires(daemon, agent)
-        .is_some_and(|expires| super::inside_margin(settings, expires, now));
-    let is_due = || {
-        due(daemon, &agent.id) && is_quiet_time(daemon, &agent.id, now, patience(daemon, &agent.id))
+        .is_some_and(|expires| super::inside_margin(settings, expires, now))
+        && worth_it(daemon, &agent.id, settings);
+    if !goes_cold && !due(daemon, &agent.id) {
+        return;
+    }
+    let times = match goes_cold {
+        true => 1,
+        false => patience(daemon, &agent.id),
     };
-    if (goes_cold && worth_it(daemon, &agent.id, settings)) || is_due() {
+    if resting(daemon, agent) && is_quiet_time(daemon, &agent.id, now, times) {
         start(daemon, &agent.id);
     }
 }
@@ -401,7 +446,7 @@ fn start(daemon: &Arc<Daemon>, agent: &str) -> bool {
     // lock it would wait for itself (#2102).
     drop(phases);
     // At the daemon's stop, what is written waits for its next start.
-    let holds = daemon.is_stopping() || nearly_full(daemon, agent);
+    let holds = daemon.is_stopping() || too_large(daemon, agent);
     say_tidying(daemon, agent, Some(holds));
     remember(daemon, agent);
     true
@@ -668,7 +713,7 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
     };
     let begun = match filed(daemon, agent) {
         Some(filed) => format!(
-            "You began this already, and a message of the user's cut it. What you filed then is \
+            "You began this already, and it was cut before its end. What you filed then is \
              kept: do not file it again, file only what is missing and what is new since.\n\n\
              <filed>\n{}\n</filed>\n\n",
             escaped(&filed)
@@ -697,22 +742,29 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
     )
 }
 
-/// What the bot filed in the memory-first turns the user cut since its last compaction, a line by
-/// call; `None` when none was cut.
+/// What the bot filed in the memory-first turns it had since its last compaction, a line by call:
+/// each was cut (by the user, a stop of the daemon, the time it has) or wrote no checkpoint, and
+/// what it filed stays. `None` when there was none.
 fn filed(daemon: &Daemon, agent: &str) -> Option<String> {
     let calls = daemon.read(|store| {
-        let cuts = cuts(store, agent)?;
-        if cuts.is_empty() {
+        let compacted = store.last_agent_events(agent, "agent.compacted", 1)?;
+        let since = compacted.first().map_or(0, |event| event.seq);
+        let own = format!("{KIND}-{agent}-");
+        let mut turns = store.last_agent_events(agent, "agent.prompted", PROMPTS)?;
+        turns.retain(|prompted| {
+            prompted.seq > since
+                && prompted.data["deliveries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|id| id.starts_with(&own))
+        });
+        if turns.is_empty() {
             return Ok(None);
         }
         let mut calls = Vec::new();
-        for prompted in store.last_agent_events(agent, "agent.prompted", PROMPTS)? {
-            let was_cut = prompted.data["deliveries"]
-                .as_array()
-                .is_some_and(|ids| cuts.iter().any(|cut| ids.contains(&cut.data["delivery"])));
-            if !was_cut {
-                continue;
-            }
+        for prompted in turns {
             let mut after = prompted.seq;
             'turn: loop {
                 let page = store.agent_events(agent, after, 1_000)?;

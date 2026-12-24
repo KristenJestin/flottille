@@ -36,7 +36,8 @@ const SECTIONS: [&str; 9] = [
 const SECRET: &str = "s3cr3t-history-value-7341";
 
 /// The bot's turns. The new session's first prompt (`<checkpoint>`) comes first, before those its
-/// kept messages would match; `FULL` reports a context past 70 % of its window, `HOLD` does too
+/// kept messages would match; `FULL` reports a context past 70 % of its window and under 75 %, `BIG` and `HUGE` one under and over one and a half times
+/// its ceiling in a large window, `HOLD` does too
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
 /// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold,
 /// `WARM` reports a context worth compacting below the threshold (80k, past a third of 140k) and
@@ -55,11 +56,15 @@ fn script(memory: Value) -> Value {
             {"hold": "release"}, {"say": "Done holding."}]},
         {"when": "QUESTION", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which column comes first?"}}},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "MORE", "do": [told(), {"say": "More work."},
             {"usage": {"used": 180_000, "size": 200_000}}]},
+        {"when": "BIG", "do": [told(), {"say": "Wide."},
+            {"usage": {"used": 170_000, "size": 1_000_000}}]},
+        {"when": "HUGE", "do": [told(), {"say": "Wider."},
+            {"usage": {"used": 181_000, "size": 1_000_000}}]},
         {"when": "FULL", "do": [told(), {"say": "A long piece of work."},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "WARM", "do": [told(), {"say": "A fair piece of work."},
             {"usage": {"used": 80_000, "size": 200_000}}]},
         {"when": "SMALL", "do": [told(), {"say": "A small piece of work."},
@@ -1695,27 +1700,18 @@ fn a_memory_turn_that_was_cut_starts_again_at_rest_and_files_nothing_twice() {
 }
 
 #[test]
-fn a_bot_cut_again_and_again_waits_longer_each_time_and_never_past_its_cache() {
+fn a_bot_cut_again_and_again_waits_longer_each_time_up_to_twelve_minutes() {
     let user = patient();
     let id = bot(&user);
     filing(&user, &id, "FULL");
     // The quiet minutes that do not start its next memory-first turn, then the ones that do.
-    for (cut, still_waits) in [(1, 5), (2, 11), (3, 23)] {
+    for (cut, still_waits) in [(1, 5), (2, 11), (3, 11)] {
         send(&user, &id, "again");
         eventually("the turn's end", || turns_ended(&user, &id) == 2 + cut);
         advance(&user, still_waits * MINUTE);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(times_asked(&user), cut, "after {cut} cuts");
         advance(&user, 2 * MINUTE);
-        eventually("its next memory-first turn", || {
-            times_asked(&user) == cut + 1
-        });
-    }
-    for cut in [4, 5] {
-        send(&user, &id, "again");
-        eventually("the turn's end", || turns_ended(&user, &id) == 2 + cut);
-        // 48 minutes, then 96: the margin before its cache expires comes first, at 55.
-        advance(&user, 56 * MINUTE);
         eventually("its next memory-first turn", || {
             times_asked(&user) == cut + 1
         });
@@ -1789,7 +1785,7 @@ fn a_bot_near_its_window_compacts_and_the_message_says_what_it_waits_for() {
     let user = patient();
     let id = bot(&user);
     talked_to(&user, &id);
-    // 180,000 tokens of 200,000: at once, with no quiet time.
+    // 180,000 tokens of 200,000, past 75 %: at once, with no quiet time.
     send(&user, &id, "MORE");
     eventually("its memory-first turn", || asked_to_remember(&user));
     assert_eq!(tidying(&user, &id), json!({"holds": true}));
@@ -1823,7 +1819,7 @@ fn a_bot_written_to_without_pause_compacts_before_its_window_is_full() {
     let user = patient_with(remembers());
     let id = bot(&user);
     talked_to(&user, &id);
-    // 150,000 tokens of 200,000, and the user goes on: it waits.
+    // 145,000 tokens of 200,000, and the user goes on: it waits.
     for turn in ["FULL", "again"] {
         send(&user, &id, turn);
     }
@@ -1890,4 +1886,95 @@ fn a_message_as_the_process_of_a_memory_turn_starts_is_read_alone_with_the_noteb
         "the notebook was lost"
     );
     assert_eq!(sessions_opened(&user), 1);
+}
+
+#[test]
+fn a_bot_on_a_large_window_compacts_at_one_and_a_half_times_its_ceiling() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    // 170,000 tokens of a million, its ceiling 120,000: past it, it waits for the user.
+    worked(&user, &id, "BIG");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user));
+
+    send(&user, &id, "HUGE");
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_memory_turn_that_failed_past_the_most_is_tried_again_at_the_next_turn_s_end() {
+    // It files its notebook, then writes no checkpoint.
+    let user = patient_with(json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}}
+    ]));
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "MORE");
+    eventually("its memory-first turn", || times_asked(&user) == 1);
+    eventually("it failed", || {
+        tidying(&user, &id).is_null() && turns_ended(&user, &id) == 2
+    });
+
+    // Its context did not grow.
+    send(&user, &id, "again");
+    eventually("it is tried again", || times_asked(&user) == 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(
+        second.contains("<filed>") && second.contains("Next: merge #12."),
+        "{second}"
+    );
+}
+
+#[test]
+fn what_a_memory_turn_the_daemon_s_stop_cut_filed_is_listed_to_the_next() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    // The stop waits for it, then cuts it past its cap.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    send(&user, &id, "MORE");
+    eventually("its next memory-first turn", || times_asked(&user) == 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(
+        second.contains("<filed>") && second.contains("Next: merge #12."),
+        "{second}"
+    );
+}
+
+#[test]
+fn two_messages_in_a_row_during_the_memory_turn_are_both_answered() {
+    let user = patient();
+    let mut script = script(json!([{"hold": "release"}, {"say": WRITTEN}]));
+    // Slow enough that a cancel left over would find its turn running.
+    script["turns"].as_array_mut().unwrap().insert(
+        0,
+        json!({"when": "the second", "do": [{"wait": 700}, {"say": "Both answered."}]}),
+    );
+    user.fake_script(script);
+    let id = bot(&user);
+    worked(&user, &id, "FULL");
+    advance(&user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(&user));
+
+    send(&user, &id, "the first");
+    send(&user, &id, "the second");
+
+    eventually("its answer", || said(&user, &id).contains("Both answered."));
+    let all = prompts(&user);
+    for message in ["the first", "the second"] {
+        assert!(all.iter().any(|p| p.contains(message)), "{all:#?}");
+    }
+    eventually("the turn's end", || {
+        shown(&user, &id)
+            .iter()
+            .rfind(|e| e["name"] == "agent.turn_ended")
+            .is_some_and(|e| e["data"]["stop_reason"] == "end_turn")
+    });
 }

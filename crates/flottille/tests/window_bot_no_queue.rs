@@ -31,7 +31,7 @@ fn user() -> User {
             {"hold": "release"}, {"say": "## Goal\nShip the export."}]},
         {"when": "a day of work", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "All done."}}},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "a week of work", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "All done."}}},
             {"usage": {"used": 180_000, "size": 200_000}}]},
