@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Face
 import org.flottille.app.face.StillFace
 import org.flottille.app.ui.FButton
@@ -207,6 +209,8 @@ internal fun FacePage(draft: FaceDraft, id: String, key: String?, role: String, 
     }
 }
 
+private val SUGGESTED = Type.Small.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+
 /** An option of a grid: the bot's own face with it on, ringed when it is the one chosen. */
 @Composable
 private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit) {
@@ -231,9 +235,15 @@ private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit)
         ) {
             StillFace(option.drawn, TILE_FACE)
             if (option.suggested) {
+                // It hangs under the option, wider than it when the text is large.
                 Box(
-                    Modifier.align(Alignment.BottomCenter).offset(y = 9.dp).background(palette.acc, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
-                ) { Label("Suggested", style = Type.Small.copy(fontWeight = FontWeight.SemiBold), color = palette.onAcc) }
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .wrapContentWidth(unbounded = true)
+                        .offset(y = 10.dp)
+                        .background(palette.acc, RoundedCornerShape(8.dp))
+                        .padding(horizontal = Space.Xs, vertical = 1.dp),
+                ) { Label("Suggested", style = SUGGESTED, color = palette.onAcc) }
             }
         }
     }
