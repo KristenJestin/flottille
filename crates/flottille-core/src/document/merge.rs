@@ -2119,7 +2119,7 @@ mod tests {
             base: "Alpha is one.\n\nBeta is two.\n\nGamma is three.\n",
             ours: "Alpha is mine.\n\nBeta is two.\n\nGamma is three.\n",
             theirs: "Beta is two.\n\nGamma is three.\n\nAlpha is one.\n",
-            text: "Alpha is mine.\n\nBeta is two.\n\nGamma is three.\n",
+            text: "Beta is two.\n\nGamma is three.\n\nAlpha is mine.\n",
             choices: &[],
         },
         Case {
@@ -2151,7 +2151,7 @@ mod tests {
             base: "# Plan\n\nOne is here.\n",
             ours: "# Plan\n\nMine.\n\nOne is here.\n",
             theirs: "# Plan\n\nOne is there.\n\nMine.\n",
-            text: "# Plan\n\nMine.\n\nOne is there.\n",
+            text: "# Plan\n\nOne is there.\n\nMine.\n",
             choices: &[],
         },
         Case {
@@ -2159,7 +2159,7 @@ mod tests {
             base: "One is here.\n\nTwo.\n\nThree.\n",
             ours: "One is mine.\n\nTwo.\n\nThree.\n",
             theirs: "Two.\n\nThree.\n\nOne is mine.\n",
-            text: "One is mine.\n\nTwo.\n\nThree.\n",
+            text: "Two.\n\nThree.\n\nOne is mine.\n",
             choices: &[],
         },
         Case {
@@ -2301,7 +2301,7 @@ mod tests {
             base: "# Risks\n\nAlpha is one here.\n",
             ours: "# Risks\n\nAlpha is mine now here.\n",
             theirs: "# Risks\n\n## First\n\nAlpha is mine now here.\n",
-            text: "# Risks\n\nAlpha is mine now here.\n\n## First\n",
+            text: "# Risks\n\n## First\n\nAlpha is mine now here.\n",
             choices: &[],
         },
         Case {
@@ -2328,8 +2328,88 @@ mod tests {
             base: "# A\n\nAlpha is one.\n\nEnd.\n\n# B\n\nTwo.\n",
             ours: "# A\n\nEnd.\n\n# B\n\nTwo.\n\nAlpha is one.\n",
             theirs: "# A\n\nAlpha is one, its.\n\nEnd.\n\n# B\n\nTwo.\n",
-            text: "# A\n\nEnd.\n\n# B\n\nTwo.\n\nAlpha is one.\n",
-            choices: &[("Alpha is one.", "Alpha is one, its.")],
+            text: "# A\n\nEnd.\n\n# B\n\nTwo.\n\nAlpha is one, its.\n",
+            choices: &[],
+        },
+        Case {
+            name: "corrected by the user, put under titles by the agent with the rest",
+            base: "P1\n\nP2\n\nP3\n\nP4\n\nP5\n",
+            ours: "P1\n\nP2 corrected\n\nP3\n\nP4\n\nP5\n",
+            theirs: "# A\n\nP1\n\nP2 corrected\n\n# B\n\nP3\n\nP4\n\nP5\n",
+            text: "# A\n\nP1\n\nP2 corrected\n\n# B\n\nP3\n\nP4\n\nP5\n",
+            choices: &[],
+        },
+        Case {
+            name: "put under titles by the agent, which had not read the correction",
+            base: "P1\n\nP2\n\nP3\n",
+            ours: "P1\n\nP2 corrected\n\nP3\n",
+            theirs: "# A\n\nP1\n\nP2\n\n# B\n\nP3\n",
+            text: "# A\n\nP1\n\nP2 corrected\n\n# B\n\nP3\n",
+            choices: &[],
+        },
+        Case {
+            name: "a sentence the user added, put elsewhere by the agent",
+            base: "P1 is here.\n\nP2 is here.\n\nP3 is here.\n",
+            ours: "P1 is here.\n\nP2 is here.\n\nMax is away on Monday.\n\nP3 is here.\n",
+            theirs: "# A\n\nP1 is here.\n\nMax is away on Monday.\n\n# B\n\nP2 is here.\n\nP3 is here.\n",
+            text: "# A\n\nP1 is here.\n\nMax is away on Monday.\n\n# B\n\nP2 is here.\n\nP3 is here.\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the user adds over short lines, one changed by the agent",
+            base: "- eggs\n- milk\n",
+            ours: "# Shopping\n\n- eggs\n- milk\n",
+            theirs: "# Shopping\n\n- eggs\n- oat milk\n",
+            text: "# Shopping\n\n- eggs\n- oat milk\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the user adds over short lines the agent has under none",
+            base: "- eggs\n- milk\n",
+            ours: "# Shopping\n\n- eggs\n- milk\n",
+            theirs: "- eggs\n- oat milk\n",
+            text: "# Shopping\n\n- eggs\n- oat milk\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the agent adds over short lines, one corrected and one added",
+            base: "- eggs\n- milk\n",
+            ours: "- eggs\n- bread\n- oat milk\n",
+            theirs: "# Shopping\n\n- eggs\n- bread\n- oat milk\n",
+            text: "# Shopping\n\n- eggs\n- bread\n- oat milk\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the user takes out over short lines, one changed by the agent",
+            base: "# Shopping\n\n- eggs\n- milk\n",
+            ours: "- eggs\n- milk\n",
+            theirs: "# Shopping\n\n- eggs\n- oat milk\n",
+            text: "- eggs\n- oat milk\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the agent adds over a table the user corrected",
+            base: "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |\n",
+            ours: "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 4 |\n",
+            theirs: "# Days\n\n| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 4 |\n",
+            text: "# Days\n\n| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 4 |\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the user adds over a table the agent changes",
+            base: "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |\n",
+            ours: "# Days\n\n| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |\n",
+            theirs: "| who | days |\n|---|---|\n| Ada | 5 |\n| Max | 3 |\n",
+            text: "# Days\n\n| who | days |\n|---|---|\n| Ada | 5 |\n| Max | 3 |\n",
+            choices: &[],
+        },
+        Case {
+            name: "a table whose columns the agent renames, a row corrected by the user",
+            base: "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |\n",
+            ours: "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 4 |\n",
+            theirs: "| name | leave |\n|---|---|\n| Ada | 2 |\n| Max | 3 |\n",
+            text: "| name | leave |\n|---|---|\n| Ada | 2 |\n| Max | 4 |\n",
+            choices: &[],
         },
         Case {
             name: "line ends of another system",
@@ -2852,7 +2932,11 @@ mod tests {
             if titles.contains(&i) {
                 continue;
             }
-            for changed in ["None.", "TBD", &format!("{} as {who} says.", own[i])] {
+            let said = match own[i].starts_with('|') {
+                true => own[i].replace("Ada", &format!("Ada of {who}")),
+                false => format!("{} as {who} says.", own[i]),
+            };
+            for changed in ["None.", "TBD", &said] {
                 let mut other = own.clone();
                 other[i] = changed.to_owned();
                 all.push(other);
@@ -2861,6 +2945,24 @@ mod tests {
             let gone = without.remove(i);
             all.push(without.clone());
             without.push(gone);
+            all.push(without);
+        }
+        // A title put anywhere, the same or their own; one taken out alone.
+        for i in 0..own.len() {
+            for title in ["## Days", &format!("## Title of {who}")] {
+                let mut more = own.clone();
+                more.insert(i, title.to_owned());
+                all.push(more);
+            }
+            if own[i].contains("| Max | 3 |") {
+                let mut other = own.clone();
+                other[i] = own[i].replace("| Max | 3 |", "| Max | 4 |");
+                all.push(other);
+            }
+        }
+        for i in &titles {
+            let mut without = own.clone();
+            without.remove(*i);
             all.push(without);
         }
         for (at, start) in titles.iter().enumerate() {
@@ -2890,12 +2992,29 @@ mod tests {
         found
     }
 
+    /// The longest merge the bounds allow: every passage written again by both.
+    #[test]
+    fn two_thousand_passages_written_again_by_both_are_merged_in_time() {
+        let text = |who: &str| -> String {
+            (0..MAX_PASSAGES)
+                .map(|n| format!("Passage {n} of the text{who}.\n\n"))
+                .collect()
+        };
+        let (base, ours, theirs) = (text(""), text(" the user has"), text(" the agent has"));
+        let began = std::time::Instant::now();
+        let merged = merge(&base, &ours, &theirs);
+        let took = began.elapsed();
+        println!("{MAX_PASSAGES} passages written again by both: {took:?}");
+        assert_eq!(merged.choices.len(), MAX_PASSAGES);
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    }
+
     /// Whatever each writes, with the same words or not: each passage of the result is under the
     /// titles it had in the text of one of them, no more often than they wrote it there, and what
     /// each wrote is under the titles it wrote it under, or left to choose.
     #[test]
     fn each_passage_is_under_the_title_it_was_written_under() {
-        let base = [
+        let titled_text = &[
             "# Plan",
             "## Risks",
             "Alpha is one here",
@@ -2905,12 +3024,21 @@ mod tests {
             "Beta is two here",
             "## Time",
             "None.",
-        ];
+        ][..];
+        let days = "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |";
+        let without_title = &["- eggs", "- milk", "Alpha is one here", days, "None."][..];
+        let table_under_a_title = &["# Plan", "- eggs", "- milk", "## Leave", days, "TBD"][..];
+        for base in [titled_text, without_title, table_under_a_title] {
+            under_its_title(base);
+        }
+    }
+
+    fn under_its_title(base: &[&str]) {
         let whole = |text: &[String]| format!("{}\n", text.join("\n\n"));
-        let first = whole(&base.map(str::to_owned));
+        let first = format!("{}\n", base.join("\n\n"));
         let was = titled(&first);
         let mut wrong = Vec::new();
-        let mut users = done_with_the_same_words(&base, "the user");
+        let mut users = done_with_the_same_words(base, "the user");
         // And some of the texts two things make.
         let twice: Vec<Vec<String>> = users
             .iter()
@@ -2922,7 +3050,7 @@ mod tests {
             .collect();
         users.extend(twice);
         for ours in users {
-            let mut agents = done_with_the_same_words(&base, "the agent");
+            let mut agents = done_with_the_same_words(base, "the agent");
             let theirs: Vec<&str> = ours.iter().map(String::as_str).collect();
             agents.extend(done_with_the_same_words(&theirs, "the agent"));
             let ours = whole(&ours);
@@ -2963,32 +3091,66 @@ mod tests {
                 let wrote = |list: &[(String, String)], one: &(String, String)| {
                     count(list, one) > count(&was, one)
                 };
-                // One only moved goes when the other took it out, and one both put under a title of
-                // their own is under one of the two: never a short answer, written anywhere.
-                let taken_out = |list: &[(String, String)], one: &(String, String)| {
-                    let has = |list: &[(String, String)]| list.iter().any(|(_, key)| *key == one.1);
-                    let telling = one.1.split_whitespace().count() >= TELLING;
-                    (has(&was) && !has(list)) || (telling && has(&out))
+                // Words that tell a passage are nowhere once more than one of them wrote them, and
+                // under the agent's title when it has them and the user did not move them.
+                let everywhere = |list: &[(String, String)], key: &String| {
+                    list.iter().filter(|(_, other)| other == key).count()
                 };
-                // One under a title the other took out is under another.
-                let title_out = |text: &str, one: &(String, String)| {
-                    let list = split(text);
-                    let titles: Vec<&str> = list.iter().map(|p| p.key.as_str()).collect();
-                    one.0.split(" > ").any(|title| !titles.contains(&title))
-                        && out.iter().any(|(_, key)| *key == one.1)
+                let under = |list: &[(String, String)], key: &String| {
+                    let one = list.iter().find(|(_, other)| other == key);
+                    one.map(|(title, _)| title.clone())
+                };
+                let telling = |key: &String| {
+                    let words = key.split(|c: char| !c.is_alphanumeric());
+                    words.filter(|word| !word.is_empty()).count() >= TELLING
+                };
+                let twice = out.iter().any(|(_, key)| {
+                    let most = everywhere(&mine, key).max(everywhere(&other, key));
+                    telling(key) && everywhere(&out, key) > most
+                });
+                let strayed = out.iter().any(|(title, key)| {
+                    let one = everywhere(&mine, key) == 1 && everywhere(&other, key) == 1;
+                    let stays = everywhere(&was, key) == 0 || under(&was, key) == under(&mine, key);
+                    telling(key) && one && stays && under(&other, key).as_ref() != Some(title)
+                });
+                // One only moved goes when the other took it out.
+                let taken_out = |list: &[(String, String)], one: &(String, String)| {
+                    everywhere(&was, &one.1) > 0 && everywhere(list, &one.1) == 0
+                };
+                // One under a title that is no longer there is under another.
+                let titles: Vec<String> = split(&both.text).into_iter().map(|p| p.key).collect();
+                let title_out = |one: &(String, String)| {
+                    everywhere(&out, &one.1) > 0
+                        && one
+                            .0
+                            .split(" > ")
+                            .any(|title| !titles.iter().any(|key| key == title))
+                };
+                // Or under a title the other put over it, which its own text has not.
+                let placed = |own: &str, one: &(String, String)| {
+                    let own: Vec<String> = split(own).into_iter().map(|p| p.key).collect();
+                    let retitled = out.iter().any(|(title, key)| {
+                        *key == one.1
+                            && !title.is_empty()
+                            && title
+                                .split(" > ")
+                                .any(|title| !own.iter().any(|key| key == title))
+                    });
+                    retitled || (telling(&one.1) && everywhere(&out, &one.1) > 0) || title_out(one)
                 };
                 let lost = mine
                     .iter()
-                    .filter(|one| !taken_out(&other, one) && !title_out(&theirs, one))
+                    .filter(|one| !taken_out(&other, one) && !placed(&ours, one))
                     .any(|one| wrote(&mine, one) && count(&out, one) < 1)
                     || other
                         .iter()
-                        .filter(|one| !taken_out(&mine, one) && !title_out(&both.text, one))
+                        .filter(|one| !taken_out(&mine, one) && !placed(&theirs, one))
                         .any(|one| wrote(&other, one) && count(&out, one) < 1 && !left(one));
                 let again = both.handed(&theirs) != both;
-                if misplaced || lost || again {
+                if misplaced || lost || again || twice || strayed {
                     wrong.push(format!(
-                        "misplaced {misplaced} lost {lost} again {again}\nuser: {ours:?}\n\
+                        "misplaced {misplaced} lost {lost} again {again} twice {twice} strayed \
+                         {strayed}\nuser: {ours:?}\n\
                          agent: {theirs:?}\n{both:#?}"
                     ));
                 }
