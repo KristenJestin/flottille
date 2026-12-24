@@ -220,7 +220,9 @@ fn opened(file: &Path, calls: impl FnOnce()) -> usize {
     // Each event of a file watched itself is the struct alone, with no name.
     let read = usize::try_from(read).unwrap_or(0);
     events[..read]
-        .chunks_exact(size_of::<libc::inotify_event>())
+        .as_chunks::<{ size_of::<libc::inotify_event>() }>()
+        .0
+        .iter()
         .filter(|event| {
             let mask = u32::from_ne_bytes(event[4..8].try_into().unwrap());
             mask & libc::IN_OPEN != 0
