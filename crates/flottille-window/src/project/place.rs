@@ -314,6 +314,16 @@ impl PlaceBlock {
         self.bounds.get()
     }
 
+    /// Whether one of its dialogs is open.
+    pub(super) fn asks(&self) -> bool {
+        self.confirming || self.linking
+    }
+
+    /// Where that is kept, which the page fills in for a block it does not build.
+    pub(super) fn placed(&self) -> crate::sight::Placed {
+        self.bounds.clone()
+    }
+
     /// Drawn in the accent for a moment, which fades: a link scrolled to it.
     pub fn highlight(&mut self, cx: &mut Context<Self>) {
         self.highlighted = true;

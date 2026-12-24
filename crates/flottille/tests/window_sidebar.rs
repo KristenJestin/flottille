@@ -201,6 +201,56 @@ fn has(id: &'static str, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui_kit::test]
+fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "app");
+    let ids: Vec<String> = (0..9)
+        .map(|n| start(&user, "app", &format!("note {n}")))
+        .collect();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let row = |cx: &mut VisualTestContext, at: usize| {
+        cx.update(|window, _| {
+            window
+                .try_find(session_id(&ids[at]))
+                .map(|row| row.bounds())
+        })
+    };
+    // The newest first, the oldest last.
+    until(&shell, cx, "the sessions", |cx| {
+        row(cx, 8).is_some() && row(cx, 0).is_some()
+    });
+    settle(cx);
+    let first = row(cx, 8).unwrap();
+
+    // A low window: the last rows are more than half of it under its edge.
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    assert_eq!(row(cx, 8), Some(first), "the first where it was");
+    assert_eq!(row(cx, 0), None, "the last is not built");
+
+    // Scrolled to, it is there in the frame that brings it, where it is drawn and clicked.
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: gpui_kit::point(px(100.), px(200.)),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let last = row(cx, 0).expect("the last row is built as it comes");
+    assert!(
+        last.top() > px(0.) && last.bottom() < px(240.),
+        "in sight: {last:?}"
+    );
+    settle(cx);
+    assert_eq!(row(cx, 0), Some(last), "and stays where it came");
+    cx.update(|window, cx| window.click(session_id(&ids[0]), cx));
+    until(&shell, cx, "its page", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+    });
+}
+
+#[gpui_kit::test]
 fn stop_takes_send_s_place_while_the_agent_works_and_the_swap_moves(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
