@@ -1158,17 +1158,21 @@ impl Life {
             let d = (t - act.t0) * act.speed;
             act.score.moves.iter().any(|m| (m[0]..=m[1]).contains(&d))
         });
-        t < self.busy_till
-            || acts
+        acts || self.changing(t)
             || self.blink.running(t)
             || (self.glances() && t - self.gaze.t0 < GLANCE)
+            || self.tired.running(t)
+            || self.trails()
+    }
+
+    /// Whether a change is under way at `t`, which ends: of its expression, or of its look.
+    pub fn changing(&self, t: f64) -> bool {
+        t < self.busy_till
             || self.head.running(t)
             || self.colour.running(t)
             || self.mouth.running(t)
             || self.done.running(t)
-            || self.tired.running(t)
             || self.restyles(t)
-            || self.trails()
     }
 
     /// Whether what is on the head has not settled behind it.
@@ -1194,16 +1198,7 @@ impl Life {
             .playing
             .as_ref()
             .is_some_and(|act| act.act.quick() && (t - act.t0) * act.speed < act.score.len);
-        lasts
-            && !quick
-            && !self.trails()
-            && t >= self.busy_till
-            && !self.blink.running(t)
-            && !self.head.running(t)
-            && !self.colour.running(t)
-            && !self.mouth.running(t)
-            && !self.done.running(t)
-            && !self.restyles(t)
+        lasts && !quick && !self.trails() && !self.blink.running(t) && !self.changing(t)
     }
 
     /// When the next event of a face at rest is due (a blink, an act or the next move of one, a

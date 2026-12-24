@@ -1,5 +1,5 @@
 # The face's numbers and drawings, made by its crate (`crates/flottille-face/src/phone.rs`),
-# read by the phone (`FaceFixtureTest`). Written again by
+# for a program that ports it (`docs/reference/face.md`). Written again by
 # `FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-face phone::`.
 h squircle dome pill circle hexagon tv bean egg eared cloud
 c grey:8b8f98 red:e5534b orange:f0883e yellow:e3b341 green:57ab5a teal:39c5bb blue:4f8cf7 purple:a371f7

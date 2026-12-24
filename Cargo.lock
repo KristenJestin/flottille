@@ -2583,6 +2583,7 @@ name = "flottille-mobile"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flottille-face",
  "flottille-hub",
  "flottille-link",
  "flottille-protocol",

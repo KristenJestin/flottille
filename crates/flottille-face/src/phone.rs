@@ -1,14 +1,12 @@
-//! The phone draws this face too (`apps/android/app/src/main/java/org/flottille/app/face`, #2027).
-//! Both are held to one fixture, [`FIXTURE`]: every number of the model (its constants, its tables
-//! of heads, eyes, expressions, sizes and change lengths, the outlines they give), the acts a seed
-//! gives each expression over two minutes, and scenarios whose drawings the model makes here,
-//! frame by frame, through each expression's entry beat and its acts. This test holds
-//! the model to it; the phone's `FaceFixtureTest` holds the phone to the same file. CI runs both
-//! when either face or the fixture changes (`.github/workflows/ci.yml`,
-//! `.github/scripts/pr-tests.sh`).
+//! The face's fixture, for a program outside this repository that ports the living face
+//! (`docs/reference/face.md`): [`FIXTURE`], attached to every release. Every number of the model (its
+//! constants, its tables of heads, eyes, expressions, sizes and change lengths, the outlines they
+//! give), the acts a seed gives each expression over two minutes, and scenarios whose drawings the
+//! model makes here, frame by frame, through each expression's entry beat and its acts. This test
+//! holds the model to it. The phone ports nothing: it draws from this crate (#2471).
 //!
 //! A change of the model is a change of the fixture: `FLOTTILLE_FACE_FIXTURE=write cargo test -p
-//! flottille-face phone::` writes it again, then the phone follows.
+//! flottille-face phone::` writes it again.
 
 use std::fmt::Write as _;
 
@@ -519,7 +517,7 @@ fn rgb_of_hex(hex: &str) -> [f64; 3] {
 fn made() -> String {
     let mut out = String::from(
         "# The face's numbers and drawings, made by its crate (`crates/flottille-face/src/phone.rs`),\n\
-         # read by the phone (`FaceFixtureTest`). Written again by\n\
+         # for a program that ports it (`docs/reference/face.md`). Written again by\n\
          # `FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-face phone::`.\n",
     );
     // The heads and the palette a bot's look names, the core's, in the window's shades.
@@ -583,7 +581,7 @@ fn parsed(line: &str) -> (String, Vec<f64>) {
 }
 
 #[test]
-fn the_same_seed_gives_the_same_acts_in_the_window_and_on_the_phone() {
+fn a_seed_gives_the_acts_the_fixture_says() {
     let kept = std::fs::read_to_string(path()).unwrap_or_else(|e| panic!("{FIXTURE}: {e}"));
     let lives: Vec<&str> = kept.lines().filter(|line| line.starts_with("l ")).collect();
     let mut made = String::new();
@@ -600,7 +598,7 @@ fn the_same_seed_gives_the_same_acts_in_the_window_and_on_the_phone() {
 }
 
 #[test]
-fn the_window_draws_what_the_phones_fixture_says() {
+fn the_model_draws_what_the_fixture_says() {
     let made = made();
     if std::env::var("FLOTTILLE_FACE_FIXTURE").as_deref() == Ok("write") {
         std::fs::write(path(), &made).unwrap();
@@ -621,7 +619,7 @@ fn the_window_draws_what_the_phones_fixture_says() {
         for (i, (a, b)) in values.iter().zip(&their_values).enumerate() {
             assert!(
                 (a - b).abs() <= 1e-9 * a.abs().max(1.0),
-                "{key}, value {i}: the window says {a}, {FIXTURE} {b}: write it again and have the phone follow"
+                "{key}, value {i}: the window says {a}, {FIXTURE} {b}: write it again (see its header)"
             );
         }
     }
