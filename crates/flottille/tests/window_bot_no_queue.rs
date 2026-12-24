@@ -261,6 +261,13 @@ fn the_bot_s_face_listens_as_soon_as_a_message_is_taken(cx: &mut TestAppContext)
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Awake"));
+    // Who writes is at the window: the bot's answer is read as it arrives, never unread.
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| window.click("reply-field", cx));
+    until(&shell, cx, "the user at its page", |_| {
+        let window = &user.call("notifications.status", json!({})).unwrap()["window"];
+        window["focused"] == true && window["session"] == id.as_str() && window["active"] == true
+    });
 
     write(&shell, &id, "status", cx);
     // Not a word from the daemon yet: the face listens already, busy as in a turn.
