@@ -840,8 +840,9 @@ expression is the first of these that holds:
 A bot whose process is not running because it rests (released, or not started since Flottille was)
 is at rest, and dozes after ten minutes: it is never offline.
 
-**A face says its state by its expression and its moves alone**: the head, the eyes and the mouth
-are all that is drawn, with no sign nor object added to them, at any size, for any client (#2381).
+**A face says its state by its expression and its moves alone**, with no sign nor object added to
+them, at any size, for any client (#2381). What it may wear (below) says who the bot is, never what
+it does.
 What a row, a header or the bell says beside it is theirs.
 
 The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by
@@ -922,6 +923,33 @@ out while the head nods and the lower lids rise into a content squint. Every mou
 points, so each morphs into the next as the eyes do; it moves with the head, a blink pushes it down
 a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
 eyes rise or sink by one unit.
+
+**What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
+(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
+things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
+and six tempers, each with a name in lower case that never changes. Nothing chooses them yet: every
+bot has round eyes, nothing worn and no temper, and that face is drawn as it always was.
+
+- The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
+  those that look at the user.
+- What is on the head trails its moves on a small spring and stands up or droops with the
+  expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
+  head too near its first. Every other tone is made from the head's colour, but for green leaves, the
+  rose of the cheeks, petals, an iris and the dab of paint.
+- A mark is drawn under what is on the head, under the eyes and the mouth.
+- A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
+  and at work only. In every other expression it changes nothing: the state is read first. No choice
+  changes when an act or a blink comes in those.
+- A change eases in: the eyes over 0.4 s, the posture over 0.6 s; what was worn shrinks away in
+  0.14 s, then what is worn grows in 0.36 s.
+- **"Surprise me"** (`Surprise`) keeps what is locked, never gives the same look twice, and never
+  one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
+  what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
+- **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
+  in French; none when nothing is found. No model is asked.
+
+A face that is off lets what is behind it show: with something worn, its layers are laid first and
+dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).
 
 The phone draws the same faces (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
 #2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number

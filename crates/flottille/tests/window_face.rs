@@ -11,7 +11,9 @@ use crate::kit_common;
 use std::time::Duration;
 
 use flottille_window::face::seen::{colour, seen};
-use flottille_window::face::{Expression, Face, FaceSize, Head, Reaction};
+use flottille_window::face::{
+    Expression, Eyes, Face, FaceSize, Head, Mark, Reaction, Style, Temper, Top,
+};
 use flottille_window::state::{AgentState, StateIcon, Status};
 use gpui_design_system::color::hex;
 use gpui_kit::test::TestWindowExt;
@@ -39,6 +41,7 @@ struct Faced {
     head: Head,
     expression: Expression,
     mouth: bool,
+    style: Style,
     since: Option<u64>,
     reaction: Option<Reaction>,
 }
@@ -47,7 +50,8 @@ impl Render for Faced {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let face = Face::new("face", self.head, teal(), self.expression)
             .size(FaceSize::Medium)
-            .mouth(self.mouth);
+            .mouth(self.mouth)
+            .style(self.style);
         let face = face.since(self.since).reaction(self.reaction);
         div().p(px(10.)).child(face)
     }
@@ -68,6 +72,7 @@ fn faced(
         head: Head::Squircle,
         expression,
         mouth: false,
+        style: Style::default(),
         since: None,
         reaction: None,
     });
@@ -205,6 +210,57 @@ fn a_mouth_turned_on_grows_in_then_rests_and_turned_off_leaves(cx: &mut TestAppC
     give_mouth(&view, false, cx);
     advance(cx, Duration::from_millis(600));
     assert_eq!(mouth(), 0.0, "it leaves");
+}
+
+/// How many outlines the face filled.
+fn outlines() -> f32 {
+    seen("face-outlines").expect("the face was drawn")
+}
+
+fn dress(view: &Entity<Faced>, style: Style, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        view.update(cx, |faced, cx| {
+            faced.style = style;
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+const DRESSED: Style = Style {
+    eyes: Eyes::Lashes,
+    top: Top::Wizard,
+    mark: Mark::Glasses,
+    temper: Some(Temper::Proud),
+};
+
+#[gpui_kit::test]
+fn what_a_face_wears_grows_in_then_rests_and_leaves(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Offline, false, cx);
+    advance(cx, Duration::from_millis(100));
+    let plain = outlines();
+
+    dress(&view, DRESSED, cx);
+    assert!(steps_drawn(5, cx) > 0, "frames while it grows");
+    advance(cx, Duration::from_millis(1000));
+    // Four lashes, three parts of a hat, a bridge and two rims with their glasses.
+    assert_eq!(outlines(), plain + 12.0);
+    assert_eq!(steps_drawn(200, cx), 0, "at rest once it is there");
+
+    dress(&view, Style::default(), cx);
+    assert!(steps_drawn(5, cx) > 0, "frames while it leaves");
+    advance(cx, Duration::from_millis(1000));
+    assert_eq!(outlines(), plain, "it left");
+    assert_eq!(steps_drawn(200, cx), 0);
+}
+
+#[gpui_kit::test]
+fn what_a_face_wears_with_reduced_motion_is_there_at_once(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Awake, true, cx);
+    let plain = outlines();
+    dress(&view, DRESSED, cx);
+    assert_eq!(outlines(), plain + 12.0);
+    assert_eq!(steps_drawn(5, cx), 0);
 }
 
 #[gpui_kit::test]

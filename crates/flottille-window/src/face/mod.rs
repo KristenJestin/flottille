@@ -25,11 +25,12 @@
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
 //! outline grown with round joins, a glint fitted to what the lids leave of its eye.
 
+mod dim;
 #[cfg(feature = "test-support")]
 pub mod seen;
 mod still;
 
-pub use flottille_face::{Expression, FaceSize, Head};
+pub use flottille_face::{Expression, Eyes, FaceSize, Head, Mark, Style, Temper, Top};
 pub use still::Still;
 
 use std::cell::RefCell;
@@ -38,12 +39,12 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flottille_face::{Drawing, EYE_INK, Life, P, Rgb, Sketch, VIEW, seed_of};
+use flottille_face::{Drawing, Life, Rgb, Sketch, VIEW, seed_of};
 use gpui_kit::{
     AnyElement, AnyWeakEntity, App, AppContext as _, Bounds, ElementId, Entity, EntityId, Global,
-    Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce,
-    Rgba, SharedString, Styled, Subscription, TestSupportExt, Window, WindowId, canvas, div, point,
-    px,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Render,
+    RenderOnce, Rgba, SharedString, Styled, Subscription, TestSupportExt, Window, WindowId, canvas,
+    div, point, px,
 };
 
 use crate::a11y::Told as _;
@@ -71,7 +72,8 @@ pub struct Reaction {
 /// under `<id>-tilt`, its mouth's opacity under `<id>-mouth` (0 without one), its head's morph and
 /// the colour of its head under `<id>-head`, how many
 /// drawings it built under `<id>-builds`, its head, by its place in [`Head::ALL`], under
-/// `<id>-shape`, and what it shows, by its place in [`Expression::ALL`], under `<id>-shows`.
+/// `<id>-shape`, how many outlines it filled under `<id>-outlines`, and what it shows, by its place
+/// in [`Expression::ALL`], under `<id>-shows`.
 #[derive(Clone, IntoElement, PartialEq)]
 pub struct Face {
     id: ElementId,
@@ -80,6 +82,7 @@ pub struct Face {
     expression: Expression,
     size: FaceSize,
     mouth: bool,
+    style: Style,
     since: Option<u64>,
     reaction: Option<Reaction>,
     life: Option<SharedString>,
@@ -94,6 +97,7 @@ impl Face {
             expression,
             size: FaceSize::Small,
             mouth: false,
+            style: Style::default(),
             since: None,
             reaction: None,
             life: None,
@@ -104,6 +108,13 @@ impl Face {
     /// in, the eyes rising to make room.
     pub fn mouth(mut self, mouth: bool) -> Self {
         self.mouth = mouth;
+        self
+    }
+
+    /// Its eyes, what it wears and its temper; none by default. New ones ease in: the eyes and the
+    /// posture move to theirs, what it wore shrinks away and what it wears grows.
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
         self
     }
 
@@ -225,6 +236,7 @@ struct Told {
     head: Head,
     rgb: Rgb,
     mouth: bool,
+    style: Style,
 }
 
 /// What a face remembers.
@@ -275,14 +287,16 @@ impl RenderOnce for Face {
             head: self.head,
             rgb: rgb_of(self.colour),
             mouth: self.mouth,
+            style: self.style,
         };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let whose = self.life.clone();
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
-                // A first look is simply there, its mouth with it.
+                // A first look is simply there, its mouth and what it wears with it.
                 let mut life = Life::new(seed, told.expression, told.head, told.rgb, size);
                 life.set_mouth(told.mouth, 0.0, true);
+                life.set_style(told.style, 0.0, true);
                 Rc::new(RefCell::new(Lived {
                     epoch: now,
                     life,
@@ -378,6 +392,9 @@ impl RenderOnce for Face {
                 if before.mouth != told.mouth {
                     lived.life.set_mouth(told.mouth, t, reduce);
                 }
+                if before.style != told.style {
+                    lived.life.set_style(told.style, t, reduce);
+                }
                 // The others show it at once too, whatever they were built with.
                 lived.faces.retain(|(face, _)| face.is_upgradable());
                 let faces = lived.faces.iter();
@@ -413,6 +430,7 @@ impl RenderOnce for Face {
                     },
                     colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
                     builds: face.builds,
+                    outlines: drawing.layers().len(),
                     shape: Head::ALL.iter().position(|h| *h == told.head).unwrap_or(0),
                     shows: Expression::ALL
                         .iter()
@@ -493,26 +511,33 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
                 px(((y - top) * unit) as f32),
             )
     };
-    let fill = |outlines: &[&[P]], colour: Hsla, window: &mut Window| {
+    if drawing.dims_whole() {
+        let laid: Vec<_> = drawing.layers().iter().map(dim::Laid::of).collect();
+        for piece in dim::flattened(&laid) {
+            let mut path = Path::new(origin);
+            for quad in piece.quads {
+                let [a, b, c, d] = quad.map(at);
+                // Filled whole: no curved edge.
+                let full = (point(0., 1.), point(0., 1.), point(0., 1.));
+                path.push_triangle((a, b, c), full);
+                path.push_triangle((a, c, d), full);
+            }
+            window.paint_path(path, hsla_of(piece.rgb, piece.alpha * alpha));
+        }
+        return;
+    }
+    for layer in drawing.layers() {
+        // A glint a lid hides.
+        if layer.alpha <= 0.0 {
+            continue;
+        }
         let mut path = PathBuilder::fill();
-        for points in outlines {
+        for points in layer.outlines {
             path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
         }
         if let Ok(path) = path.build() {
-            window.paint_path(path, colour);
+            window.paint_path(path, hsla_of(layer.rgb, layer.alpha * alpha));
         }
-    };
-    let white = [255.0; 3];
-    fill(&drawing.ground(), hsla_of(drawing.rgb, alpha), window);
-    for eye in &drawing.eyes {
-        fill(&[eye], hsla_of(EYE_INK, alpha), window);
-    }
-    for (glint, share, _) in &drawing.glints {
-        fill(&[glint], hsla_of(white, share * alpha), window);
-    }
-    if !drawing.mouth.is_empty() {
-        let (ink, share) = drawing.mouth_ink();
-        fill(&[&drawing.mouth], hsla_of(ink, share * alpha), window);
     }
 }
 
