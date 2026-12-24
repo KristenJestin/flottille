@@ -379,6 +379,16 @@ fn an_at_rest_bots_face_is_the_awake_expression(cx: &mut TestAppContext) {
     );
 }
 
+/// 16 ms of the window, its link quiet: how many frames it drew.
+fn quiet_step(cx: &mut VisualTestContext) -> u64 {
+    cx.update(|window, _| window.reset_layout_stats());
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.update(|window, _| window.layout_stats().frames)
+}
+
 /// The steps of `blinks` where a blink began.
 fn blink_starts(blinks: &[f32]) -> Vec<usize> {
     (1..blinks.len())
@@ -400,8 +410,10 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     for _ in 0..4 {
         settle(&shell, cx);
     }
+    cx.update(|window, _| window.activate_window());
+    settle(&shell, cx);
     // Twenty seconds of two bots at rest, the window's link quiet: their faces blink, each at
-    // its own times, and ask for frames only while one of them moves.
+    // its own times, and are drawn only while one of them moves.
     let before = renders(&shell, cx);
     let names = ids.clone().map(|id| {
         let ElementId::Name(name) = row_face_id(&id) else {
@@ -413,16 +425,13 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     // twenty seconds (a double blink lasts 40 steps, a glance 49) or show after them.
     const AROUND: usize = 64;
     const JUDGED: std::ops::Range<usize> = AROUND..AROUND + 1250;
-    let (mut asked, mut blinks, mut drawn) = (
+    let (mut frames, mut blinks, mut drawn) = (
         Vec::new(),
         [Vec::new(), Vec::new()],
         [Vec::new(), Vec::new()],
     );
     for _ in 0..JUDGED.end + AROUND {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        asked.push(cx.update(|window, cx| window.simulate_next_frame(cx)));
-        cx.run_until_parked();
+        frames.push(quiet_step(cx));
         for ((blink, built), name) in blinks.iter_mut().zip(drawn.iter_mut()).zip(&names) {
             blink.push(seen(format!("{name}-blink")).unwrap_or(0.0));
             built.push(seen(format!("{name}-builds")).unwrap_or(0.0));
@@ -442,25 +451,17 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
             .filter(|&i| built[i] != built[i - 1])
             .collect::<Vec<usize>>()
     });
-    // A frame is asked for by a move: about none draws the same face again.
-    let total: usize = asked[JUDGED]
-        .iter()
-        .map(|asked| usize::from(*asked > 0))
-        .sum();
+    // A frame is of a move: few draw the same face again (where a move starts).
+    let total: u64 = frames[JUDGED].iter().sum();
     let moved: usize = moves.iter().map(Vec::len).sum();
-    assert!(total * 4 <= moved * 5, "{total} frames for {moved} moves");
-    // At rest each moves about a third of the time, by its acts and its blinks: a face that never
-    // stopped would ask for a frame at each step.
-    let total: usize = asked[JUDGED]
-        .iter()
-        .map(|asked| usize::from(*asked > 0))
-        .sum();
-    assert!(total > 0, "the faces live");
     assert!(
-        total < JUDGED.len() * 9 / 10,
-        "{total} frames of {}",
-        JUDGED.len()
+        total * 2 <= moved as u64 * 3,
+        "{total} frames for {moved} moves"
     );
+    // At rest each moves about a third of the time, by its acts and its blinks: a face that never
+    // stopped would be drawn on each of the thirty ticks of a second.
+    assert!(total > 0, "the faces live");
+    assert!(total < 600 * 9 / 10, "{total} frames in twenty seconds");
     assert_eq!(
         renders(&shell, cx),
         before,
@@ -764,6 +765,136 @@ fn renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) 
     })
 }
 
+/// What the face `id` was last drawn at: its blink, its tilt whatever its size (`gain`, how much
+/// its size turns the head), how far its change is, and the expression it shows.
+fn moment(id: ElementId, gain: f32) -> [f32; 4] {
+    let ElementId::Name(name) = id else {
+        unreachable!()
+    };
+    let read = |part: &str| seen(format!("{name}{part}")).expect("the face was drawn");
+    [
+        read("-blink"),
+        read("-tilt") / gain,
+        read(""),
+        read("-shows"),
+    ]
+}
+
+/// The bot's face in its row (36 px) and on its page (40 px).
+fn both_moments(id: &str) -> [[f32; 4]; 2] {
+    // How much each size turns the head (`gain` of `face/model.rs`).
+    [
+        moment(row_face_id(id), 1.058),
+        moment(page_face_id(id), 1.04),
+    ]
+}
+
+/// Whether two moments are one, but for the rounding of a size.
+fn same(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+}
+
+/// A minute of the bot `id`'s two faces, drawn the same at each step; how many steps they moved.
+fn a_minute_together(id: &str, cx: &mut VisualTestContext) -> usize {
+    let mut last = both_moments(id)[0];
+    let mut moved = 0;
+    for step in 0..3750 {
+        quiet_step(cx);
+        let [row, page] = both_moments(id);
+        assert!(same(row, page), "step {step}: {row:?} and {page:?}");
+        moved += usize::from(!same(row, last));
+        last = row;
+    }
+    moved
+}
+
+#[gpui_kit::test]
+fn the_faces_of_one_bot_do_the_same_at_the_same_moment(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "dome", "blue", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its two faces", |cx| {
+        present(cx, row_face_id(&id)) && present(cx, page_face_id(&id))
+    });
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    assert!(a_minute_together(&id, cx) > 100, "they live");
+
+    // Its turn begins: both change together, from the first step of it to its end.
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let busy = Expression::ALL
+        .iter()
+        .position(|e| *e == Expression::Busy)
+        .unwrap() as f32;
+    until(&shell, cx, "busy", |_| {
+        let [row, page] = both_moments(&id);
+        assert!(same(row, page), "{row:?} and {page:?}");
+        row[3] == busy
+    });
+    assert!(a_minute_together(&id, cx) > 600, "they talk to themselves");
+}
+
+#[gpui_kit::test]
+fn a_face_that_comes_into_sight_joins_the_others_of_its_bot(cx: &mut TestAppContext) {
+    let user = user();
+    made(&user, "Grace", "cloud", "teal", true);
+    let id = made(&user, "Ada", "dome", "blue", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    for _ in 0..1250 {
+        quiet_step(cx);
+    }
+    // Its page opens: its face there is in the middle of what the row's does.
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
+    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
+    let [row, page] = both_moments(&id);
+    assert!(
+        same(row, page),
+        "from its first frame: {row:?} and {page:?}"
+    );
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    assert!(a_minute_together(&id, cx) > 100, "they live");
+}
+
+#[gpui_kit::test]
+fn two_bots_in_one_state_do_not_move_together(cx: &mut TestAppContext) {
+    let user = user();
+    let ids = [
+        made(&user, "Ada", "dome", "blue", false),
+        made(&user, "Grace", "dome", "blue", false),
+    ];
+    let (shell, cx) = window(&user, cx);
+    for id in &ids {
+        until(&shell, cx, "its face", |cx| present(cx, row_face_id(id)));
+    }
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    let mut blinks = [Vec::new(), Vec::new()];
+    for _ in 0..3750 {
+        quiet_step(cx);
+        for (blinks, id) in blinks.iter_mut().zip(&ids) {
+            blinks.push(moment(row_face_id(id), 1.058)[0]);
+        }
+    }
+    let starts = blinks.each_ref().map(|blinks| blink_starts(blinks));
+    assert!(
+        starts.iter().all(|starts| starts.len() > 5),
+        "each blinks: {starts:?}"
+    );
+    assert_ne!(starts[0], starts[1], "each at its own times");
+}
+
 #[gpui_kit::test]
 fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     let user = user();
@@ -788,15 +919,12 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     }
     // Ten seconds of faces that talk to themselves, the window's link quiet: frames for them, and
     // neither the shell nor the section around them rendered again. They move nearly all the time
-    // (92 % at 36 px in the prototype), so three of them ask for nearly every frame.
+    // (92 % at 36 px in the prototype), so three of them are drawn on nearly every tick.
     let before = renders(&shell, cx);
-    let mut asked = 0;
+    let mut frames = 0;
     let mut blinks = [0.0f32; 3];
     for _ in 0..625 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
+        frames += quiet_step(cx);
         for (blink, id) in blinks.iter_mut().zip(&ids) {
             let ElementId::Name(name) = row_face_id(id) else {
                 unreachable!()
@@ -808,7 +936,7 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
         blinks.iter().all(|b| *b > 0.5),
         "each face blinked: {blinks:?}"
     );
-    assert!(asked > 0, "the faces live");
+    assert!(frames > 0, "the faces live");
     assert_eq!(
         renders(&shell, cx),
         before,

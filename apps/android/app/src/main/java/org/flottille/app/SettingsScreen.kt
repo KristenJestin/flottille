@@ -1,65 +1,58 @@
 package org.flottille.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import org.flottille.app.ui.ButtonKind
-import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
-import org.flottille.app.ui.Glyph
-import org.flottille.app.ui.IconButton
-import org.flottille.app.ui.Icons
+import org.flottille.app.ui.Group
+import org.flottille.app.ui.GroupRow
 import org.flottille.app.ui.Label
+import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
-import org.flottille.app.ui.Message
-import org.flottille.app.ui.Space
-import org.flottille.app.ui.Tag
-import org.flottille.app.ui.Type
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.PageHead
+import org.flottille.app.ui.RowType
+import org.flottille.app.ui.Sheet
+import org.flottille.app.ui.Space
+import org.flottille.app.ui.Ticked
+import org.flottille.app.ui.Type
+import org.flottille.app.ui.Unfolding
+import org.flottille.app.ui.Value
+import org.flottille.core.Member
 import org.flottille.core.PhoneView
 
 /**
- * This device's name and role, whether Android lets it be told when an agent needs the user, the
- * members, and Remove this device. There is no Add a device: a
- * device is paired on the hub only (`docs/remote.md`, "Pairing"). Removing asks once.
+ * Settings (`docs/remote.md`, "The Android app"), quiet groups of rows with their value at the end: the
+ * app's own update and its channel, what Android lets it say when an agent needs the user and its sound
+ * (a page of its own), the devices of the hub, and Remove this phone, which asks once. There is no Add a
+ * device: a device is paired on the hub only (`docs/remote.md`, "Pairing").
  */
 @Composable
 fun SettingsScreen(
@@ -68,84 +61,86 @@ fun SettingsScreen(
     onRemove: () -> Unit,
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
+    updates: UpdateModel? = null,
+    onUpdate: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     var asking by remember { mutableStateOf(false) }
+    var channel by remember { mutableStateOf(false) }
+    var hearing by rememberSaveable { mutableStateOf(false) }
+    var sound by remember { mutableStateOf(sounds.chosen) }
     // Read again each time the user comes back from the system's settings.
     var kept by remember { mutableStateOf(background.state()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { kept = background.state() }
     Box(Modifier.fillMaxSize().background(palette.bg)) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Space.Lg),
-            verticalArrangement = Arrangement.spacedBy(Space.Lg),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("settings-back"))
-                Label("Settings", style = Type.Title, modifier = Modifier.padding(start = Space.Sm))
-            }
-            Entrance(0) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(palette.card, RoundedCornerShape(12.dp))
-                        .border(1.dp, palette.line, RoundedCornerShape(12.dp))
-                        .padding(Space.Md)
-                        .semantics(mergeDescendants = true) {}
-                        .testTag("this-device"),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Label("This device", style = Type.Heading, color = palette.mute)
-                    Label(view.name)
-                    Label("Role: ${view.role}", style = Type.Label, color = palette.mute)
-                }
-            }
-            Entrance(1) { Notifications(kept, background) }
-            Entrance(2) { NotificationSound(sounds) }
-            Entrance(3) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                    Label("Devices of your hub", style = Type.Heading, color = palette.mute)
-                    view.members.forEach { member ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(palette.card, RoundedCornerShape(12.dp))
-                                .border(1.dp, palette.line, RoundedCornerShape(12.dp))
-                                .padding(Space.Md)
-                                .semantics(mergeDescendants = true) {}
-                                .testTag("member:${member.name}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Space.Md),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Label(member.name)
-                                Label(
-                                    buildString {
-                                        append(member.role)
-                                        if (member.addedBy.isNotEmpty()) append(" · added by ${member.addedBy}")
-                                    },
-                                    style = Type.Small,
-                                    color = palette.mute,
-                                )
-                            }
-                            if (member.you) Tag("this device")
+        Column(Modifier.fillMaxSize().testTag("settings")) {
+            PageHead(onBack, "settings-back") { Label("Settings", style = Type.Title) }
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = Space.Lg, top = Space.Xs, end = Space.Lg, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(Space.Xl),
+            ) {
+                if (updates != null) {
+                    Entrance(0) {
+                        Group(label = "Flottille") {
+                            UpdateRow(updates, onUpdate)
+                            GroupRow(Modifier.testTag("update-channel"), onClick = { channel = true }, end = {
+                                Value(if (updates.betas) "Beta" else "Stable")
+                                Leads()
+                            }) { Label("Channel", style = RowType.Main) }
                         }
                     }
                 }
+                Entrance(1) {
+                    Group(label = "Notifications") {
+                        Notifications(kept, background)
+                        GroupRow(Modifier.testTag("sound-row"), onClick = { hearing = true }, end = {
+                            Value(sound.alone)
+                            Leads()
+                        }) { Label("Sound", style = RowType.Main) }
+                    }
+                }
+                Entrance(2) { Devices(view) }
+                Entrance(3) {
+                    Group {
+                        GroupRow(first = true, onClick = { asking = true }) { Label("Remove this phone", style = RowType.Main, color = palette.fail) }
+                    }
+                }
             }
-            Entrance(4) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                    Label(
-                        "A device is added on your hub's host, with flottille-hub pair. Removing this phone makes your hub forget it.",
-                        style = Type.Label,
-                        color = palette.mute,
-                    )
-                    FButton("Remove this device", { asking = true }, kind = ButtonKind.Danger)
+        }
+        AnimatedVisibility(
+            visible = hearing,
+            enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
+            exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
+        ) {
+            BackHandler { hearing = false }
+            SoundsPage(sound, onBack = { hearing = false }) {
+                sounds.choose(it)
+                sound = it
+            }
+        }
+        if (updates != null) {
+            Sheet(visible = channel, title = "Channel", tag = "update-channels", onClose = { channel = false }) {
+                Group(Modifier.padding(start = Space.Lg, end = Space.Lg, bottom = Space.Sm)) {
+                    // The version that is being installed was found on the channel it is on.
+                    val free = !updates.state.underWay
+                    val choose = { betas: Boolean ->
+                        updates.follow(betas)
+                        channel = false
+                    }
+                    GroupRow(Modifier.testTag("update-stable"), first = true, onClick = { choose(false) }, enabled = free, chosen = !updates.betas, end = { Ticked(!updates.betas) }) {
+                        Label("Stable", style = RowType.Main)
+                        Label("Releases only", style = RowType.Under, color = palette.mute)
+                    }
+                    GroupRow(Modifier.testTag("update-beta"), onClick = { choose(true) }, enabled = free, chosen = updates.betas, end = { Ticked(updates.betas) }) {
+                        Label("Beta", style = RowType.Main)
+                        Label("Betas too, before each release", style = RowType.Under, color = palette.mute)
+                    }
                 }
             }
         }
         Confirm(
             visible = asking,
-            title = "Remove this device?",
+            title = "Remove this phone?",
             body = "${view.name} leaves your hub's list of devices. To join again, pair it on the hub.",
             confirm = "Remove",
             onConfirm = {
@@ -165,29 +160,50 @@ fun SettingsScreen(
 @Composable
 private fun Notifications(kept: BackgroundState, background: Background) {
     val palette = LocalPalette.current
-    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-        Label("Notifications", style = Type.Heading, color = palette.mute)
-        Message(
-            if (kept.notifications && kept.exempted) "This phone stays connected to your hub, and is told when an agent needs you." else null,
-            tag = "background-kept",
-            failed = false,
-        )
-        Message(
-            if (!kept.notifications) "Android does not let Flottille show notifications: you are not told when an agent needs you." else null,
-            tag = "background-notifications",
-        )
-        Shown(!kept.notifications) {
-            FButton("Allow notifications", background::allowNotifications, kind = ButtonKind.Secondary, modifier = Modifier.testTag("background-allow"))
+    GroupRow(first = true, end = {
+        Crossfade(kept.notifications, animationSpec = Motion.spec(Motion.HOVER), label = "notifications") { on ->
+            if (on) Label("On", style = RowType.Main, color = palette.mute) else FButton("Allow", background::allowNotifications, Modifier.testTag("background-allow"))
         }
-        Message(
-            if (!kept.exempted) "Android may put Flottille to sleep, and its notifications with it." else null,
-            tag = "background-sleep",
-        )
-        Shown(!kept.exempted) {
-            FButton("Keep it awake", background::exempt, kind = ButtonKind.Secondary, modifier = Modifier.testTag("background-exempt"))
+    }) {
+        Label("When an agent needs you", style = RowType.Main)
+        Shown(!kept.notifications) {
+            Label("Android does not let Flottille show them.", Modifier.testTag("background-notifications"), RowType.Under, palette.mute)
+        }
+    }
+    Shown(!kept.exempted) {
+        GroupRow(end = { FButton("Keep awake", background::exempt, Modifier.testTag("background-exempt")) }) {
+            Label("Android may put Flottille to sleep", Modifier.testTag("background-sleep"), RowType.Main)
         }
     }
 }
+
+/** The devices of the hub, this phone first, each with its role. */
+@Composable
+private fun Devices(view: PhoneView) {
+    val palette = LocalPalette.current
+    val listed = view.members.sortedByDescending { it.you }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        Group(label = "Your hub") {
+            // A hub that has not said its list yet: the phone knows itself.
+            (if (listed.any { it.you }) listed else listOf(Member(view.name, view.role, "", "", you = true, addedBy = "")) + listed)
+                .forEachIndexed { at, member ->
+                    GroupRow(
+                        Modifier.semantics(mergeDescendants = true) {}.testTag("member:${member.name}"),
+                        first = at == 0,
+                        end = { Value(member.role.replaceFirstChar { it.uppercase() }) },
+                    ) {
+                        Label(member.name, style = RowType.Main)
+                        val under = if (member.you) "This phone" else if (member.addedBy.isEmpty()) null else "Added by ${member.addedBy}"
+                        if (under != null) Label(under, style = RowType.Under, color = palette.mute)
+                    }
+                }
+        }
+        Label("Add a device on your hub's host, with flottille-hub pair.", Modifier.padding(horizontal = Space.Lg), RowType.Under, palette.mute)
+    }
+}
+
+/** A sound's name where its group is said already, or does not matter: `Mention`, of `Zen mention`. */
+private val NotifySound.alone: String get() = label.removePrefix("$group ").replaceFirstChar { it.uppercase() }
 
 /**
  * The sound of what the agents tell, on this phone alone: the one tapped is kept and heard once.
@@ -195,67 +211,46 @@ private fun Notifications(kept: BackgroundState, background: Background) {
  * holds the sound chosen is unfolded as the page opens.
  */
 @Composable
-private fun NotificationSound(sounds: NotifySounds) {
-    var chosen by remember { mutableStateOf(sounds.chosen) }
+private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (NotifySound) -> Unit) {
     var open by remember { mutableStateOf(setOfNotNull(chosen.group)) }
-    val choose = { sound: NotifySound ->
-        sounds.choose(sound)
-        chosen = sound
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-        Label("Notification sound", style = Type.Heading, color = LocalPalette.current.mute)
-        SoundChoices(listOf(NotifySound.Phone) + NotifySound.families + NotifySound.None, chosen, choose)
-        // No gap between the groups: the space of a folded one goes with it.
-        Column {
-            NotifySound.singles.groupBy { it.group!! }.forEach { (group, singles) ->
-                SoundGroup(group, singles.size, group in open) { open = if (group in open) open - group else open + group }
-                Shown(group in open) { SoundChoices(singles, chosen, choose, Modifier.padding(bottom = Space.Sm)) }
+    Column(Modifier.fillMaxSize().background(LocalPalette.current.bg)) {
+        PageHead(onBack, "sounds-back") { Label("Sound", style = Type.Title) }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = Space.Lg, end = Space.Lg, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(Space.Xl),
+        ) {
+            Group {
+                (listOf(NotifySound.Phone) + NotifySound.families + NotifySound.None).forEachIndexed { at, sound ->
+                    SoundRow(sound, sound == chosen, onChoose, first = at == 0)
+                }
+            }
+            Group(label = "One by one") {
+                NotifySound.singles.groupBy { it.group!! }.entries.forEachIndexed { at, (group, singles) ->
+                    val unfolded = group in open
+                    GroupRow(
+                        Modifier.testTag("sounds:$group"),
+                        first = at == 0,
+                        onClick = { open = if (unfolded) open - group else open + group },
+                        unfolded = unfolded,
+                        end = {
+                            Value(if (chosen.group == group) chosen.alone else "${singles.size}")
+                            Leads(unfolded)
+                        },
+                    ) { Label(group, style = RowType.Main) }
+                    Shown(unfolded) { Column { singles.forEach { SoundRow(it, it == chosen, onChoose, inset = Space.Lg) } } }
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SoundChoices(sounds: List<NotifySound>, chosen: NotifySound, onChoose: (NotifySound) -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-        sounds.forEach { sound ->
-            Choice(sound.label, chosen = sound == chosen, onChoose = { onChoose(sound) }, modifier = Modifier.testTag("sound:${sound.id}"))
-        }
-    }
-}
-
-/** A group of sounds: its name, how many it holds, and a chevron that turns as they unfold. */
-@Composable
-private fun SoundGroup(name: String, count: Int, open: Boolean, onToggle: () -> Unit) {
-    val palette = LocalPalette.current
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val fill by animateColorAsState(if (pressed) palette.sel else palette.sel.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "group fill")
-    val turn by animateFloatAsState(if (open) 90f else 0f, Motion.spec(Motion.PANEL), label = "group chevron")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(fill, RoundedCornerShape(10.dp))
-            .testTag("sounds:$name")
-            .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-            .padding(horizontal = Space.Sm, vertical = Space.Md),
-        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Glyph(Icons.Chevron, palette.faint, Modifier.rotate(turn), size = 13.dp)
-        Label(name)
-        Label("$count", style = Type.Label, color = palette.faint)
+private fun SoundRow(sound: NotifySound, on: Boolean, onChoose: (NotifySound) -> Unit, first: Boolean = false, inset: Dp = 0.dp) {
+    GroupRow(Modifier.testTag("sound:${sound.id}"), first, { onChoose(sound) }, chosen = on, inset = inset, end = { Ticked(on) }) {
+        Label(sound.alone, style = RowType.Main)
     }
 }
 
 /** A control that comes and goes with what it is for: it unfolds and fades in, folds and fades out. */
 @Composable
-private fun Shown(visible: Boolean, content: @Composable () -> Unit) {
-    AnimatedVisibility(
-        visible,
-        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-    ) { content() }
-}
+internal fun Shown(visible: Boolean, content: @Composable () -> Unit) = Unfolding(Unit.takeIf { visible }) { content() }

@@ -314,6 +314,17 @@ const STARTS: f64 = FUME_TREMBLE_TO + FUME_POP_RISE + FUME_POP_FALL;
 /// How long a glance moves: the head arrives after the eyes.
 const GLANCE: f64 = HEAD_FOLLOW_DELAY + HEAD_FOLLOW;
 
+/// What a size changes of a life: the outlines of its eyes and its mouth, tuned for it. What the
+/// face does, and when, is the same at every size.
+#[derive(Clone, Debug)]
+struct Tuned {
+    size: FaceSize,
+    detail: Detail,
+    from: (EyeShape, Mouth),
+    to: (EyeShape, Mouth),
+    mouth_now: Mouth,
+}
+
 /// What a face is, over time.
 #[derive(Clone, Debug)]
 pub(crate) struct Life {
@@ -326,6 +337,8 @@ pub(crate) struct Life {
     to: Target,
     /// The mouth as it was last drawn, which a change starts from.
     mouth_now: Mouth,
+    /// The other sizes it is drawn at ([`Life::tune`]).
+    others: Vec<Tuned>,
     t0: f64,
     len: f64,
     /// Until when the last change moves.
@@ -470,6 +483,7 @@ impl Life {
             from: first,
             to: first,
             mouth_now: first.mouth,
+            others: Vec::new(),
             t0: -100.0,
             len: 0.001,
             busy_till: 0.0,
@@ -542,8 +556,37 @@ impl Life {
         };
     }
 
-    pub(crate) fn size(&self) -> FaceSize {
-        self.size
+    /// Draws it at `size` from here on: one life is drawn at each size its faces have, one after
+    /// the other at the same time.
+    pub(crate) fn tune(&mut self, size: FaceSize) {
+        if size == self.size {
+            return;
+        }
+        let next = match self.others.iter().position(|other| other.size == size) {
+            Some(at) => self.others.swap_remove(at),
+            None => {
+                let detail = detail(size);
+                let [from, to] = [self.prev, self.state].map(|e| target(e, &detail));
+                Tuned {
+                    size,
+                    detail,
+                    from: (from.eye, from.mouth),
+                    to: (to.eye, to.mouth),
+                    mouth_now: to.mouth,
+                }
+            }
+        };
+        self.others.push(Tuned {
+            size: self.size,
+            detail: self.detail,
+            from: (self.from.eye, self.from.mouth),
+            to: (self.to.eye, self.to.mouth),
+            mouth_now: self.mouth_now,
+        });
+        (self.size, self.detail) = (next.size, next.detail);
+        (self.from.eye, self.from.mouth) = next.from;
+        (self.to.eye, self.to.mouth) = next.to;
+        self.mouth_now = next.mouth_now;
     }
 
     /// What it shows now: the state said, or the reaction that plays over it.
@@ -612,10 +655,18 @@ impl Life {
                 eye: now.eye,
                 mouth: self.mouth_now,
             };
+            for other in &mut self.others {
+                let eye = mix_points(&other.from.0, &other.to.0, now.ko);
+                other.from = (eye, other.mouth_now);
+            }
         }
         self.prev = self.state;
         self.state = state;
         self.to = target(state, &self.detail);
+        for other in &mut self.others {
+            let to = target(state, &other.detail);
+            other.to = (to.eye, to.mouth);
+        }
         self.t0 = if jump { -100.0 } else { t };
         self.len = change_length(self.prev, state);
         self.begin(t, false);
@@ -697,6 +748,28 @@ impl Life {
             || self.mouth.running(t)
             || self.done.running(t)
             || self.tired.running(t)
+    }
+
+    /// Whether what moves at `t` is only an act of an expression that lasts, at rest or stuck: a
+    /// slow one (a look aside, a breath), of which fewer frames are drawn. A blink, a change, what
+    /// a bot at work does and the start of an unread message are quick, and so is asking's glance.
+    pub(crate) fn at_ease(&self, t: f64) -> bool {
+        let lasts = match self.state {
+            Expression::Awake
+            | Expression::Asleep
+            | Expression::Waiting
+            | Expression::Blocked
+            | Expression::Error => true,
+            Expression::Unread => self.is_tired(t),
+            _ => false,
+        };
+        lasts
+            && t >= self.busy_till
+            && !self.blink.running(t)
+            && !self.head.running(t)
+            && !self.colour.running(t)
+            && !self.mouth.running(t)
+            && !self.done.running(t)
     }
 
     /// When the next event of a face at rest is due (a blink, an act or the next move of one, a
@@ -1534,6 +1607,77 @@ mod tests {
         assert_eq!(glints(FaceSize::Row), 2, "and at 36 px");
         assert_eq!(glints(FaceSize::Medium), 4, "two in each eye from 40 px");
         assert_eq!(glints(FaceSize::Large), 4);
+    }
+
+    #[test]
+    fn what_lasts_is_at_ease_and_what_is_quick_is_not() {
+        // How much of what moves, over two minutes, is at ease.
+        let eased = |state, since: f64| {
+            let mut life = Life::new(5, Expression::Offline, Head::Dome, TEAL, FaceSize::Row);
+            life.say(state, since, 0.0, false);
+            let (mut moving, mut eased) = (0, 0);
+            for k in 0..3600 {
+                let t = f64::from(k) / 30.0;
+                life.sketch(t, false);
+                if life.moving(t) {
+                    moving += 1;
+                    eased += i32::from(life.at_ease(t));
+                }
+            }
+            f64::from(eased) / f64::from(moving.max(1))
+        };
+        for state in [
+            Expression::Awake,
+            Expression::Asleep,
+            Expression::Waiting,
+            Expression::Blocked,
+            Expression::Error,
+        ] {
+            assert!(eased(state, 0.0) > 0.5, "{state:?}: {}", eased(state, 0.0));
+        }
+        let tired = eased(Expression::Unread, -TIRED_AFTER);
+        assert!(tired > 0.5, "unread, tired: {tired}");
+        for state in [Expression::Busy, Expression::Asking, Expression::Loading] {
+            assert_eq!(eased(state, 0.0), 0.0, "{state:?}");
+        }
+        assert_eq!(eased(Expression::Unread, 0.0), 0.0, "unread, just come");
+    }
+
+    #[test]
+    fn a_life_drawn_at_two_sizes_is_at_each_what_it_would_be_alone() {
+        let new = |size| Life::new(7, Expression::Awake, Head::Dome, TEAL, size);
+        let sizes = [FaceSize::Row, FaceSize::Medium];
+        let mut shared = new(sizes[0]);
+        let mut alone = sizes.map(new);
+        for k in 0..2400 {
+            let t = f64::from(k) / 30.0;
+            // Changes, one of them before the last is over.
+            let said = match k {
+                0..300 => Expression::Awake,
+                300..306 => Expression::Busy,
+                306..900 => Expression::Asking,
+                900..1500 => Expression::Error,
+                _ => Expression::Waiting,
+            };
+            shared.say(said, 0.0, t, false);
+            if k == 1800 {
+                shared.react(Expression::Done, t, false);
+            }
+            shared.settle(t, false);
+            for (size, alone) in sizes.into_iter().zip(&mut alone) {
+                alone.say(said, 0.0, t, false);
+                if k == 1800 {
+                    alone.react(Expression::Done, t, false);
+                }
+                alone.settle(t, false);
+                shared.tune(size);
+                assert_eq!(
+                    shared.sketch(t, false),
+                    alone.sketch(t, false),
+                    "{size:?} at {t}"
+                );
+            }
+        }
     }
 
     #[test]

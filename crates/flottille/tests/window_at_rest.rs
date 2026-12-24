@@ -4321,19 +4321,11 @@ fn the_page_comes(shell: &Entity<Shell>, page: bool, cx: &mut VisualTestContext)
 }
 
 /// Ten seconds of a window at rest but for the bot's faces `faces` (their element ids), which
-/// live (#2047, #2381): a frame is asked only while one of them moves (a blink, an act), so that
-/// about each one draws a face again; awake, each moves about a third of the time, so there are
-/// steps with none; and the shell is not rendered for them: each face redraws itself
-/// alone. With `page`, the page is not rendered either; without, it is rendered for a frame at
-/// most: a conversation with messages renders again on any frame drawn, whatever moved
-/// (`gpui-base`'s text selection writes its scope's global as it lays out and paints, and the
-/// conversation's text reads it).
-fn only_the_faces_frames(
-    shell: &Entity<Shell>,
-    faces: &[String],
-    page: bool,
-    cx: &mut VisualTestContext,
-) {
+/// live (#2047, #2381): a frame is drawn only while one of them moves (a blink, an act), on the
+/// window's clock (#2426), so that about each one draws a face again; awake, each moves about a third of the time, so there are
+/// steps with none; and neither the shell nor the page is rendered for them, its messages
+/// included (`text_scope.rs`): each face redraws itself alone.
+fn only_the_faces_frames(shell: &Entity<Shell>, faces: &[String], cx: &mut VisualTestContext) {
     use flottille_window::face::seen::seen;
     let built = || -> f32 {
         faces
@@ -4343,18 +4335,20 @@ fn only_the_faces_frames(
     };
     let (before, first) = (shell_and_page_renders(shell, cx), built());
     let mut rendered = Vec::new();
-    let mut total = 0;
+    cx.update(|window, _| window.reset_layout_stats());
     for i in 0..625 {
-        total += step(shell, Duration::from_millis(16), cx);
+        step(shell, Duration::from_millis(16), cx);
         let now = shell_and_page_renders(shell, cx);
         if now != rendered.last().map_or(before, |&(_, r)| r) {
             rendered.push((i, now));
         }
     }
+    let total = cx.update(|window, _| window.layout_stats().frames) as usize;
     let moved = (built() - first) as usize;
     assert!(moved > 10, "the faces live: {moved}");
+    // Thirty ticks a second at most.
     assert!(
-        total * 4 <= moved * 5 && total < 625 * 9 / 10,
+        total * 2 <= moved * 3 && total < 300 * 9 / 10,
         "{total} frames for {moved} moves of the faces"
     );
     let after = shell_and_page_renders(shell, cx);
@@ -4362,11 +4356,7 @@ fn only_the_faces_frames(
         after.0, before.0,
         "the shell is not rendered again for a face: rendered at {rendered:?}"
     );
-    if page {
-        assert_eq!(after.1, before.1, "nor the page: rendered at {rendered:?}");
-    } else {
-        assert!(after.1 - before.1 <= total, "the page, for a frame at most");
-    }
+    assert_eq!(after.1, before.1, "nor the page: rendered at {rendered:?}");
 }
 
 #[gpui_kit::test]
@@ -4433,10 +4423,12 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
         user.call("bot.list", json!({})).unwrap()["bots"][0]["expression"] == "awake"
     });
     the_page_comes(&shell, false, cx);
+    cx.update(|window, _| window.activate_window());
+    the_page_comes(&shell, false, cx);
 
     // Its face in the sidebar's Bots, none on the session's row; the session's page shows its
     // conversation.
-    only_the_faces_frames(&shell, &[format!("bot-row-face-{bot}")], false, cx);
+    only_the_faces_frames(&shell, &[format!("bot-row-face-{bot}")], cx);
 }
 
 #[gpui_kit::test]
@@ -4452,6 +4444,8 @@ fn a_face_bots_page_at_rest_renders_neither_shell_nor_page_across_its_blinks(
         cx.update(|window, _| window.try_find(face.clone()).is_some())
     });
     the_page_comes(&shell, true, cx);
+    cx.update(|window, _| window.activate_window());
+    the_page_comes(&shell, true, cx);
 
     // Its face in the sidebar's row and on its page's header, both awake.
     only_the_faces_frames(
@@ -4460,7 +4454,6 @@ fn a_face_bots_page_at_rest_renders_neither_shell_nor_page_across_its_blinks(
             format!("bot-row-face-{bot}"),
             format!("bot-page-face-{bot}"),
         ],
-        true,
         cx,
     );
 }
@@ -4506,18 +4499,19 @@ fn a_face_bots_page_is_drawn_again_only_for_its_faces_moves(cx: &mut TestAppCont
         })
     };
     let before = renders(cx);
-    let mut asked = 0;
+    cx.update(|window, _| window.reset_layout_stats());
     for _ in 0..625 {
-        asked += step(&shell, Duration::from_millis(16), cx);
+        step(&shell, Duration::from_millis(16), cx);
     }
+    let drawn = cx.update(|window, _| window.layout_stats().frames) as usize;
     let after = renders(cx);
-    // What share of the frames a still face asks is its own scenarios' (`window_face`): here,
-    // what those frames redraw.
-    assert!(asked > 0, "the face moves now and then");
+    // What share of the ticks a still face is drawn on is its own scenarios' (`window_face`):
+    // here, what those frames redraw.
+    assert!(drawn > 0, "the face moves now and then");
     assert_eq!(after.0, before.0, "the shell is not rendered again");
     assert!(
-        after.1 - before.1 <= asked + 1,
-        "the page only for the face's frames: {} renders for {asked} frames",
+        after.1 - before.1 <= drawn + 1,
+        "the page only for the face's frames: {} renders for {drawn} frames",
         after.1 - before.1
     );
 }
