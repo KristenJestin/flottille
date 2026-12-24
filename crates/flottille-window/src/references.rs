@@ -8,7 +8,7 @@ use gpui_kit::base::markdown_ast as mdast;
 use gpui_kit::base::{InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext};
 use gpui_kit::{
     App, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::a11y::Told as _;
@@ -71,6 +71,9 @@ impl gpui_kit::base::MarkdownPlugin for References {
             div()
                 .id(SharedString::from(format!("reference-{}", reference.at)))
                 .mono(size)
+                // On the line of the words around it: its own box stands lower.
+                .relative()
+                .top(px(size * -0.2))
                 .border_b_1()
                 .cursor_pointer()
                 .aria_label(format!("Open {}", reference.words))
