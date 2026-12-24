@@ -239,13 +239,30 @@ struct Told {
     style: Style,
 }
 
+/// A face as it is painted.
+struct Drawn {
+    drawing: Drawing,
+    /// Its layers cut into pieces, when it is dimmed as a whole: that costs, and is done once.
+    pieces: Option<Vec<dim::Piece>>,
+}
+
+impl Drawn {
+    fn of(drawing: Drawing) -> Self {
+        let pieces = drawing.dims_whole().then(|| {
+            let laid: Vec<_> = drawing.layers().iter().map(dim::Laid::of).collect();
+            dim::flattened(&laid)
+        });
+        Self { drawing, pieces }
+    }
+}
+
 /// What a face remembers.
 struct FaceState {
     lived: Rc<RefCell<Lived>>,
     told: Told,
     size: FaceSize,
-    /// The drawing on screen and what it was built from: built again only when that changed.
-    drawn: Option<(Sketch, Arc<Drawing>)>,
+    /// What is on screen and what it was built from: built again only when that changed.
+    drawn: Option<(Sketch, Arc<Drawn>)>,
     /// How many drawings it built, for the tests.
     builds: u32,
     /// Draws it again when its window is seen again: it asks for nothing meanwhile.
@@ -356,7 +373,7 @@ impl RenderOnce for Face {
         });
 
         let itself = state.entity_id();
-        let (drawing, due, pace, others) = state.update(cx, |face, _| {
+        let (drawn, due, pace, others) = state.update(cx, |face, _| {
             let mut lived = face.lived.borrow_mut();
             let lived = &mut *lived;
             let t = now.saturating_duration_since(lived.epoch).as_secs_f64();
@@ -413,15 +430,17 @@ impl RenderOnce for Face {
             // row's hover): its outlines are built again only when what they are built from
             // moved.
             let sketch = lived.life.sketch(t, reduce);
-            let drawing = match &face.drawn {
-                Some((drawn, drawing)) if *drawn == sketch => drawing.clone(),
+            let drawn = match &face.drawn {
+                Some((from, drawn)) if *from == sketch => drawn.clone(),
                 _ => {
-                    let drawing = Arc::new(lived.life.build(&sketch));
+                    let drawn = Arc::new(Drawn::of(lived.life.build(&sketch)));
                     face.builds += 1;
-                    face.drawn = Some((sketch, drawing.clone()));
-                    drawing
+                    face.drawn = Some((sketch, drawn.clone()));
+                    drawn
                 }
             };
+            #[cfg(feature = "test-support")]
+            let drawing = &drawn.drawing;
             #[cfg(feature = "test-support")]
             seen::note_face(
                 &self.id,
@@ -457,7 +476,7 @@ impl RenderOnce for Face {
             };
             // Whole nanoseconds, rounded up: never drawn just before what it is drawn for.
             let due = next.map(|at| lived.epoch + Duration::from_nanos((at * 1e9).ceil() as u64));
-            (drawing, due, pace, others)
+            (drawn, due, pace, others)
         });
 
         if !others.is_empty() {
@@ -486,7 +505,7 @@ impl RenderOnce for Face {
                         }
                     },
                     move |bounds, (), window, _| {
-                        paint(bounds, &drawing, alpha, window);
+                        paint(bounds, &drawn, alpha, window);
                     },
                 )
                 .size_full(),
@@ -501,7 +520,8 @@ const AT_EASE: u64 = clock::EVERY_OTHER;
 /// How long after it was due a face is seen again to have been out of sight.
 const AWAY: f64 = 1.0;
 
-fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut Window) {
+fn paint(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64, window: &mut Window) {
+    let Drawn { drawing, pieces } = drawn;
     let alpha = drawing.alpha * opacity;
     if alpha <= 0.0 {
         return;
@@ -518,11 +538,10 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
                 px(((y - top) * unit) as f32),
             )
     };
-    if drawing.dims_whole() {
-        let laid: Vec<_> = drawing.layers().iter().map(dim::Laid::of).collect();
-        for piece in dim::flattened(&laid) {
+    if let Some(pieces) = pieces {
+        for piece in pieces {
             let mut path = Path::new(origin);
-            for quad in piece.quads {
+            for quad in &piece.quads {
                 let [a, b, c, d] = quad.map(at);
                 // Filled whole: no curved edge.
                 let full = (point(0., 1.), point(0., 1.), point(0., 1.));

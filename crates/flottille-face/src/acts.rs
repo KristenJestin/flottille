@@ -259,6 +259,22 @@ impl Act {
         )
     }
 
+    /// Of a temper's acts at rest, those that beat, hop or start: they need every frame, where the
+    /// others are slow.
+    pub(crate) fn quick(self) -> bool {
+        matches!(
+            self,
+            Self::Beat
+                | Self::Bounce
+                | Self::LookAll
+                | Self::ComesBack
+                | Self::PeekUp
+                | Self::Fidget
+                | Self::Puffs
+                | Self::SaysNo
+        )
+    }
+
     /// Whether it is written on the spot, by no table.
     #[cfg(test)]
     pub(crate) fn is_written(self) -> bool {
@@ -339,7 +355,6 @@ struct Round {
 /// An act being played.
 #[derive(Clone, Debug)]
 pub(crate) struct Playing {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub act: Act,
     /// Which of its ways, from 0.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -352,6 +367,9 @@ pub(crate) struct Playing {
     pub follow: f64,
     pub lag: f64,
     pub late: Key,
+    /// How its moves begin and end: the temper's it was drawn with, to its end.
+    pub into: fn(f64) -> f64,
+    pub out: fn(f64) -> f64,
 }
 
 /// What a face remembers of its acts: the last eight since its expression changed, how each was
@@ -423,6 +441,8 @@ impl Acts {
             follow,
             lag,
             late,
+            into: smooth,
+            out: smooth,
         };
         (playing, pause)
     }

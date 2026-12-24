@@ -389,8 +389,6 @@ pub struct Says {
     pub conversation: Entity<ConversationView>,
     /// A session that starts shows over the conversation.
     pub starting: Option<Entity<SessionStarting>>,
-    /// Where Quote is offered.
-    pub quote_at: Option<gpui_kit::Point<Pixels>>,
     /// Why what is shown is behind, when it is.
     pub behind: Option<SharedString>,
     /// What of it could not be read.
@@ -511,7 +509,6 @@ impl Render for Talk {
                 .relative()
                 .child(self.says.conversation.clone()),
             self.says.starting.clone(),
-            self.says.quote_at,
         );
         let lines = div()
             .w_full()

@@ -453,3 +453,111 @@ fn an_offline_face_that_wears_something_is_dimmed_as_a_whole() {
     let ears = &dressed.back[0].rgb;
     assert!((ears[0] - ears[1]).abs() < 30.0, "{ears:?}");
 }
+
+#[test]
+fn what_is_worn_is_whole_in_the_faces_box_on_every_head_and_in_every_state() {
+    let [left, top, side] = super::VIEW;
+    for &worn in Top::ALL {
+        for head in Head::ALL {
+            for expression in Expression::ALL {
+                // A temper has a posture of its own at rest and at work.
+                let postures = matches!(expression, Expression::Awake | Expression::Busy);
+                let tempers = Temper::ALL.iter().filter(|_| postures).copied().map(Some);
+                for temper in tempers.chain([None]) {
+                    // Without a mouth the eyes sit lower, and a hat with them.
+                    for (size, mouth) in [
+                        (FaceSize::Tiny, false),
+                        (FaceSize::Tiny, true),
+                        (FaceSize::Row, true),
+                        (FaceSize::Large, false),
+                    ] {
+                        let mut life = Life::new(1, expression, head, TEAL, size);
+                        life.set_mouth(mouth, 0.0, true);
+                        let style = Style {
+                            top: worn,
+                            mark: Mark::Whiskers,
+                            temper,
+                            ..Style::default()
+                        };
+                        life.set_style(style, 0.0, true);
+                        let d = life.draw(0.0, true);
+                        for layer in d.layers() {
+                            for p in layer.outlines.concat() {
+                                let [x, y] = d.place(p);
+                                assert!(
+                                    (left..=left + side).contains(&x)
+                                        && (top..=top + side).contains(&y),
+                                    "{worn:?} on a {head:?}, {expression:?}, {temper:?}, \
+                                     {size:?}: its {} at {x:.2}, {y:.2}",
+                                    layer.part
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tempers_quick_act_and_what_trails_are_drawn_at_each_tick() {
+    let mut slow = 0;
+    for &temper in Temper::ALL {
+        for top in [Top::None, Top::Rabbit] {
+            let mut life = Life::new(4, Expression::Awake, Head::Dome, TEAL, FaceSize::Row);
+            let style = Style {
+                top,
+                temper: Some(temper),
+                ..Style::default()
+            };
+            life.set_style(style, 0.0, true);
+            let mut quick = 0;
+            for frame in 0..4000 {
+                let t = f64::from(frame) / 30.0;
+                life.sketch(t, false);
+                if !life.moving(t) {
+                    continue;
+                }
+                let (act, _, _) = life.act().unwrap_or((super::acts::Act::Aside, 0, 0.0));
+                if life.at_ease(t) {
+                    slow += 1;
+                    assert!(!life.trails(), "{temper:?} at {t}");
+                }
+                quick += usize::from(act.quick() && !life.at_ease(t));
+            }
+            // Calm and proud have none.
+            if !matches!(temper, Temper::Calm | Temper::Proud) {
+                assert!(quick > 50, "{temper:?}: {quick}");
+            }
+        }
+    }
+    assert!(slow > 500, "the slow ones still are: {slow}");
+}
+
+#[test]
+fn a_temper_changed_during_an_act_never_makes_the_head_jump() {
+    for (i, &from) in Temper::ALL.iter().enumerate() {
+        for &to in Temper::ALL {
+            for step in 0..60 {
+                let mut life =
+                    Life::new(i as u32, Expression::Awake, Head::Dome, TEAL, FaceSize::Row);
+                let temper = |temper| Style {
+                    temper: Some(temper),
+                    ..Style::default()
+                };
+                life.set_style(temper(from), 0.0, true);
+                let at = 1.0 + f64::from(step) * 0.2;
+                let mut t = 0.0;
+                while t < at {
+                    life.draw(t, false);
+                    t += 0.1;
+                }
+                let before = life.draw(at, false);
+                life.set_style(temper(to), at, false);
+                let after = life.draw(at, false);
+                assert_eq!(before.moved(), after.moved(), "{from:?} to {to:?} at {at}");
+            }
+        }
+    }
+}

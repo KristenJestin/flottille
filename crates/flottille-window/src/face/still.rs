@@ -322,13 +322,13 @@ mod tests {
         }
         assert!(!svg.contains("<g "));
         // The toque over the head, and the head under it.
-        let toque = [16.0, -1.0];
+        let toque = [16.0, 2.0];
         let [r, g, b, a] = colour_at(&awake, toque);
         assert!(r > 215 && g > 220 && b > 230 && a == 255);
         // Off, each point is as dim, wherever its layers cover one another.
         let off = still(Expression::Offline);
         assert_eq!(off.svg().matches("<g opacity=\"0.5000\">").count(), 1);
-        for p in [[16.0, 1.0], [16.0, 5.5], [4.5, 18.0], [16.0, 20.5]] {
+        for p in [[16.0, 4.0], [16.0, 8.0], [5.5, 19.0], [16.0, 22.0]] {
             let [.., a] = colour_at(&off, p);
             assert!((126..=129).contains(&a), "{p:?}: {a}");
         }

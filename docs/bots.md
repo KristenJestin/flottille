@@ -92,7 +92,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
   the bot read it (`Tidying its memory, reads this right after` while it waits for that, "Its
   compaction"), and the bot's face listens (the expression of a turn), on its
-  row as on its page, from the moment it is sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
+  row as on its page, from the moment it is sent. **An answer to one of its questions is the same
+  thing** (#2439): taken at once, the step cut, with nothing to change under it. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
@@ -961,13 +962,18 @@ eyes rise or sink by one unit.
 (`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
 things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
 and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
-look"). A face that says none of them has round eyes and nothing worn, and is drawn as it always was.
+look"). A look that is chosen always has a temper, `calm` when nothing else is; `none` is a value of
+the other two families only. A face that says none of them has round eyes, nothing worn and no
+temper, and is drawn as it always was.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
   those that look at the user.
 - What is on the head trails its moves on a small spring and stands up or droops with the
   expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
-  head too near its first. Every other tone is made from the head's colour, but for green leaves, the
+  head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
+  in every expression and on every head: lower, then smaller when that is not enough (`fit` in
+  `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
+  the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
   rose of the cheeks, petals, an iris and the dab of paint.
 - A mark is drawn under what is on the head, under the eyes and the mouth.
 - A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
@@ -979,7 +985,8 @@ look"). A face that says none of them has round eyes and nothing worn, and is dr
   one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
   what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
 - **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
-  in French; none when nothing is found. No model is asked.
+  in French, a word whole or a plural, those that say something else as often left out; none when
+  nothing is found. No model is asked.
 
 A face that is off lets what is behind it show: with something worn, its layers are laid first and
 dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).
