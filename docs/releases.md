@@ -167,7 +167,9 @@ app"): CI gives each build's version (`tools/version.sh`, whatever the channel: 
 alpha) to Gradle as the APK's `versionName` (`-Pflottille.version`), and its `versionCode` derives
 from it, always rising (`apps/android/version-code.sh`: `(X*10000 + Y*100 + Z) * 10000 + slot`, the
 slot ordering an alpha, a beta, a release candidate and the release of one `X.Y.Z`; a minor or a patch
-of 100 or more, or a major of 21, is refused and fails the build). The APK is built by CI, never by
+of 100 or more, or a major of 21, is refused and fails the build; so is a beta, a candidate or a next
+version past the 2999th of one `X.Y.Z`: two would share a code, and a phone that has the first would
+refuse the second). The APK is built by CI, never by
 hand and never with the SDK of a computer: the `android` job installs what the project names, builds
 it on every pull request that touches the app (and every push), reads the version back out of it,
 and keeps it as the artefact `android-apk` (14 days), so a test on a phone installs the CI's build.
@@ -181,10 +183,20 @@ run, nor on a run started by hand on any other ref (a stable line's tag included
 no APK yet), in the environment `android-release`. It runs no third-party action and no script of the repository:
 it downloads the unsigned APK of the build job (`android-unsigned`), signs it with the runner's own
 `apksigner` in one step, the only one that holds the secrets (`--ks-pass env:…`, `--key-pass env:…`),
-and uploads `android-signed`. `publish` attaches that artefact to the GitHub release of its version,
+and uploads `android-signed`. It compares the print of the certificate with the release key's, which
+every published APK carries: no phone could install an update of another key, so such an APK is not
+kept, the release goes out without it (the desktop's and the hub's files are whole), and the job
+`android-key` fails the run to say it. **The day the key changes**, on purpose, the signing gives the history too, or no installed app takes the
+update: `apksigner rotate --out lineage --old-signer … --new-signer …` once, with both keys, then each
+signing names the old key, `--next-signer` the new one, `--lineage` that file and
+`--rotation-min-sdk-version 31` (the app's oldest Android), and every one after it does so for ever.
+The print in `ci.yml` becomes the new key's, and the same step checks that the history holds the first
+one (`apksigner lineage --in <apk> --print-certs`): `android_apk` fails a new print without both.
+`publish` attaches that artefact to the GitHub release of its version,
 with the other artefacts, and only that one, and only in the runs that signed (a push, the release
 build of `main`): never an APK of a pull request's run, whatever its file is called. A phone that holds a debug-signed build uninstalls it
-before the release's.
+before the release's. **The app updates itself from these releases** (`docs/remote.md`, "The app's
+update"): the tag, the name of the APK and the key never change, since the apps installed look for them.
 
 **What the maintainer sets once** (repository settings, never in the repository; until then the
 job signs nothing and says so in a notice, and the release carries no APK):

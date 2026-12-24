@@ -5,13 +5,14 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
 
 ## The stack
 
-- **gpui-kit** (crates.io, 0.7.x, by Longbridge): components (lists, tables, inputs, icons
-  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine. It pins a GPUI snapshot (`gpui-pre`).
-- **GPUI Fast** (`gpui-fast`, 0.1.x, by Longbridge): a fork of GPUI in retained mode, which
-  redraws only the views that changed. The kit (below) always builds gpui-kit's `gpui-fast`
-  feature (no `[patch]` needed): the window has no plain-GPUI build. Keep `gpui-fast` at 0.1.10
-  in `Cargo.lock` (0.1.11 breaks `gpui-base` 0.8). `GPUI_VIEW_RETENTION=0` turns retention off
-  to compare or to rule out a stale display.
+- **gpui-kit** (crates.io, `=1.1.0`, by Longbridge): components (lists, tables, inputs, icons
+  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine.
+- **GPUI Fast** (`gpui-fast`, 0.1.24 in `Cargo.lock`, by Longbridge): a fork of GPUI in retained
+  mode, which redraws only the views that changed. The kit (below) always builds gpui-kit's
+  `gpui-fast` feature (no `[patch]` needed): the window has no plain-GPUI build. gpui-kit,
+  `gpui-base` and `gpui-fast` move together, the kit first, then here: a version of `gpui-fast`
+  alone may break `gpui-base`, and gpui-kit says which one it is made for. They need Rust 1.100.
+  `GPUI_VIEW_RETENTION=0` turns retention off to compare or to rule out a stale display.
 - **The kit** ([`gpui-design-system`](https://github.com/KristenJestin/gpui-design-system)): the
   components, tokens and motion of the window, shared with other GPUI applications. It is a git
   dependency of `flottille-window` (and of `flottille`'s window tests) pinned to one of its tags,
@@ -77,6 +78,11 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What is out of sight in a long column is not built**: wrap each row in `in_sight`
+  (`sight.rs`), as the sidebar's sessions and a project's workspaces are. A frame costs what the
+  window holds, not what shows of it: GPUI Fast goes over every record kept (views, hit boxes, tab
+  stops, reads) each time anything moves (#2426). A row built again remembers nothing: what it had
+  must not enter as new (`InSight::returns`). A conversation is a list and already does so.
 - **A text's selection scope is written only while a text is being selected** (`text_scope.rs`):
   `.text_selection_scope(..)` writes a global each time it is drawn, which every selectable text
   reads, so one text drawn in a scope has all of them built again on every frame.

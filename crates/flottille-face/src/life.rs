@@ -1178,9 +1178,13 @@ impl Life {
 
     /// Whether what moves at `t` is only an act of an expression that lasts, at rest or stuck: a
     /// slow one (a look aside, a breath), of which fewer frames are drawn. A blink, a change, what
-    /// a bot at work does, the start of an unread message, a temper's quick acts and what trails the
-    /// head are quick, and so is asking's glance.
+    /// a bot at work does and the start of an unread message are quick, and so are asking's glance,
+    /// a temper's quick acts and what trails the head.
     pub fn at_ease(&self, t: f64) -> bool {
+        let quick = self
+            .playing
+            .as_ref()
+            .is_some_and(|act| act.act.quick() && (t - act.t0) * act.speed < act.score.len);
         let lasts = match self.state {
             Expression::Awake
             | Expression::Asleep
@@ -1190,13 +1194,9 @@ impl Life {
             Expression::Unread => self.is_tired(t),
             _ => false,
         };
-        let quick = self
-            .playing
-            .as_ref()
-            .is_some_and(|act| act.act.quick() && (t - act.t0) * act.speed < act.score.len);
-        lasts
-            && !quick
+        !quick
             && !self.trails()
+            && lasts
             && t >= self.busy_till
             && !self.blink.running(t)
             && !self.head.running(t)

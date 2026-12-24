@@ -1035,7 +1035,7 @@ configuration folder.
 - `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
   the daemon's and the window's timings files (of their last `since` milliseconds when given):
   `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
-  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "store_ms", "store_accesses", "slow_frames", "frames", "event_waits", "carried"}` (`carried`: `{"count",
   "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
   `flottille timings` prints them.
 
