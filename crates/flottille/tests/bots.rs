@@ -912,24 +912,6 @@ fn bot_set_refuses_an_effort_its_model_does_not_offer() {
     assert_eq!(shown["bot"]["models"]["bot_effort"], "low", "{shown:#}");
 }
 
-/// What the command line answers, which it must do well.
-fn ran(user: &User, args: &[&str]) -> Value {
-    let output = user.run(args);
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
-/// Why the command line refuses `args`.
-fn refused(user: &User, args: &[&str]) -> String {
-    let output = user.run(args);
-    assert!(!output.status.success(), "{args:?} is refused");
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
 /// A face in teal of `head`, with what it wears.
 fn face(head: &str, eyes: &str, top: &str, mark: &str, temper: &str) -> Value {
     json!({"face": {"head": head, "colour": "teal", "eyes": eyes, "top": top, "mark": mark,
