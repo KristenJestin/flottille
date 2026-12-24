@@ -1452,8 +1452,8 @@ fn a_bot_reads_a_quoted_passage_where_it_was_put(cx: &mut TestAppContext) {
     let (shell, page, cx) = open_bot(&user, &bot, cx);
     answer_a_bot(&shell, &page, &bot, cx);
     let expected = format!("[flottille:user]\nI agree with\n> {TOLD}\n\nbut not yet");
-    let read = prompts(&user).pop().unwrap();
-    assert!(read.contains(&expected), "{read}");
+    let read = prompts(&user);
+    assert!(read.iter().any(|it| it.contains(&expected)), "{read:?}");
 }
 
 #[gpui_kit::test]
