@@ -831,58 +831,79 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 A bot whose look is a face has round eyes on its head, in its colour, and a mouth when its look
 says so (`"mouth": true`; none by default, and then the face is drawn as without the option); the
 face is the window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
-expression follows the bot's state:
+expression is the first of these that holds:
 
 | The bot | Its face |
 |---|---|
-| at rest | awake |
-| working: in its turn, or at rest while a session it launched works (its own agent or a sub-agent of it) | busy |
-| its turn streams a thought (`agent.thought`), until it acts again | thinking |
+| its machine is off, and nothing else | offline |
+| its process starts, or its context is compacted | loading |
 | something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
-| offline | offline |
-| its state not read yet | loading |
+| its turn failed, its process died by itself (until it is back), or its account is signed out, until it works again | error |
+| its usage limit is reached, until the reset its provider gives, else the one its last turn said, else until it works again | blocked |
+| its own turn, whatever it does in it | busy |
+| a message of it the user has not seen: the notification centre's unread `told`, seen on any machine | unread |
+| at rest, a session or an agent it launched works, on this machine or another as that machine's lists say it | waiting |
+| at rest | awake; asleep after ten minutes with nothing that changes |
 
-Working is the busy face, whatever makes it working: the bot's own turn, or a session it launched
-that works while the bot rests, on its machine or on another as that machine's lists say it, as
-its row and its header say Working (#2042). It thinks only while its turn streams a thought (as
-its process says it, before what records it holds a short piece back), and is busy again once it
-acts (a message, a tool call, a plan); a change between the two is said once it held about a
-second, the last one winning, so that a turn that thinks and acts many times a second says its
-face about once a second.
+A bot whose process is not running because it rests (released, or not started since Flottille was)
+is at rest, and dozes after ten minutes: it is never offline.
 
-The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by the mapping
-`flottille_core::bot::face_expression`): the window, its bell, the phone and `flottille bot face`
+**A face says its state by its expression and its moves alone**: the head, the eyes and the mouth
+are all that is drawn, with no sign nor object added to them, at any size, for any client (#2381).
+What a row, a header or the bell says beside it is theirs.
+
+The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by
+`flottille_core::bot::FaceMoment`): the window, its bell, the phone and `flottille bot face`
 show it and compute none. Another machine shows the one the bot's machine says, sent over the
 link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
 its bots are listed with no face, and a window gives theirs by their state and what its bell
-counts of them, as it did. Faces kept from a machine are forgotten each time it links again, so
-that one gone back to an older version shows no face of before; and when a machine goes off, the
-faces of the bots that lead sessions there are said again. A change of the face alone
-is said to the other machines by that message alone, and a window changes that face alone, with
-no read of the rest; a read begun before it does not undo it. Which sessions work is read only for
-a bot at rest that waits for nothing, once for all the bots.
+counts of them, as it did. A machine of 0.7.3 or before, which has no face for a bot that waits
+nor for a message not seen, is told busy and awake, and so is a phone or a window of then served over a
+link. Faces kept from a machine are forgotten each
+time it links again, so that one gone back to an older version shows no face of before; and when a
+machine goes off, the faces of the bots that lead sessions there are said again. A change of the
+face alone is said to the other machines by that message alone, and a window changes that face
+alone, with no read of the rest; a read begun before it does not undo it. Which sessions work is
+read only for a bot at rest, once for all the bots. `unread_since` says when the newest message not
+seen came: its face is tired ten minutes after, whenever a window opened.
 
-A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
-the resting look, blinking calmly and glancing now and then, its head following (an expression of
-Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by no state of a bot
-(none says its process was released), and offline keeps its dimmed face; a still face asleep, where
-it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
+**Reactions.** Over any face but asking (and off), a moment plays once, for a few seconds:
 
-Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
-shown: in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a
-session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
-following, and changes, each face at its own times (its blinks and glances are seeded by its
-id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
-that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
-drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
-draws the view around a face again from its last frame only where nothing in it is deferred and it
-is in no layer, and a page with a composer is such a view only while its `/` list is closed (the
-list is drawn over the page, deferred, only while it is open or folds away), so a face alive there
-would build the whole page on every frame the list is open. Still, a blink or a glance of a face
-redraws that face alone: neither the page nor the shell around it. With reduced motion an expression is a still and a change jumps. New bot and its
-settings choose the head in a picker, the colour in the palette's swatches or the custom one after them and the mouth with a
-switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
-dialog is drawn in a layer, around which GPUI never draws from the last frame.
+- **done**: its turn ended well after a minute of work or more, a pull request it or a session it
+  leads follows is merged, or its red checks are green again, a task of it is done;
+- **error**: the checks of such a pull request failed, a merge it or a session it leads asked was
+  refused or failed (a conflict), a session it launched failed, a command it left in the background
+  and waits for failed (never one inside a call: a search that finds nothing exits with 1 too).
+
+The daemon says it in an event of its own (`bot.reaction`), and the bot is asked nothing. Two are
+thirty seconds apart: of those that come sooner, the last is said once they are over. It is no
+state: no answer repeats it, and a client that was not there does not play it (a window plays none
+older than five seconds). It is said on every machine; what happens on another machine than the
+bot's (its session there fails, a pull request followed there is merged) is told to the bot's
+machine, which says it as it says its own.
+
+**How each lives** is the prototype's, number for number (`docs/research/face.html`, which says of
+each what it means and draws it): a resting look, blinks, and *acts*, short scores that start and
+end at nothing. At rest it looks aside, hums, takes a breath, now and then yawns; asleep, one slow
+breath at a time; busy, it talks to itself, phrase after phrase; waiting, it watches something go
+by; unread, it cannot keep still, in a crescendo that ends on a sigh and starts again, until it is
+tired; error and done each have three starts. An act is drawn by weight, never the last one again
+nor two in turn, a rare one about one time in twelve, each time another way and with other numbers.
+All of it comes from one generator, whose seed is the face's id: two bots in one state do not move
+together, and the same seed gives the same acts in every port.
+
+Between two acts and two blinks a face draws no frame, off it draws none at all, and one out of
+sight (scrolled past, under an edge) asks for none, nor does one in a window nobody sees, as far as
+the desktop says it (minimised, on another workspace or behind another window: Wayland's `suspended`
+state, X11's visibility). Busy and unread move most of the time: that is the drawing. Each face is a view of its own,
+so that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's
+built drawing when its pose did not change. A page with a composer is such a view only while its `/`
+list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
+With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
+in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a session's
+row it leads (14 px, the slot's own size). New bot and its settings choose the head in a picker,
+the colour in the palette's swatches or the custom one after them and the mouth with a switch
+beside the head (it unfolds with a face), the face chosen shown beside them.
 
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
 (`#rrggbb`) is drawn by one rule, the face model's `free_shade`, which the phone's follows: its
@@ -892,38 +913,29 @@ lighter, the white glints would. As the palette's, the shade is one for every th
 free colour takes the same shade, light enough for its dark glyph. The look keeps the colour as
 picked.
 
-With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
-small "o" breathing with the head (still, it opens with the slow breath); thinking, a short slanted line pushed to the side, following
-the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
-a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
-line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners
-lifted a hair, after a short breath out while the head nods and the lower lids rise into a content
-squint (one constant, `model::DONE`, picks among four candidates); error, a drooping wavy line
-trembling with the shake; blocked, a tight zigzag that jitters with the fume and shortens at its
-puff; awake (Flottille's), a short calm line, nearly still, following the head. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
-with the head, a blink pushes it down a little, and it never leaves the head. Turned on or off it
-grows in or out over 0.4 s while the eyes rise or sink by one unit. A still face's mouth moves
-only while the face does: the drift of error's and blocked's lines stops with the entry beat.
+With a mouth, each expression has its own, which its acts move (a syllable opens it, a breath
+rounds it): at rest, a short line with its corners just lifted; asleep, a small "o"; busy, a flat
+line that talks; waiting, a short line following the gaze; unread, a short slanted one; asking, a
+round "o" that pops at the alert; error, a drooping wavy line; blocked, a tight zigzag; loading, a
+small "o"; offline, a thin dim line; done, a soft line with its corners lifted, after a short breath
+out while the head nods and the lower lids rise into a content squint. Every mouth is one band of 24
+points, so each morphs into the next as the eyes do; it moves with the head, a blink pushes it down
+a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
+eyes rise or sink by one unit.
 
-The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
-the window's heads, palette, eyes, expressions, timing and life, ported number for number, drawn
-with Compose on a canvas in a layer of its own. Both faces are held to one fixture the window
-makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, and 700 frames of
-scenarios through each expression's entry beat and idle life), the window by `face::phone`, the
-phone by `FaceFixtureTest`; CI runs both when either face changes. Another program shows the face
-too, by its look and expression as data, a still the window's code draws (`flottille bot face`),
-or a port of its own held to the fixture of its version, which each release carries
-(`docs/reference/face.md`). It is still in the Bots
-section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
-bot's state as in the window (the expression the daemon says), and a screen reader hears the state
-once, in its row's description.
-What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
-A face keeps its drawing and its paths while what they are built from does not change, so a still
-face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
-its outlines each time: about 65 µs on a desktop JVM (several times that on a phone) and a few
-thousand short-lived points, for the one face on the screen that lives; its paths are rewound, not
-made again. With the system's animations off it is a still, and it stops when they are turned off
-while it lives.
+The phone draws the same faces (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
+#2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number
+for number, drawn with Compose on a canvas in a layer of its own. Both are held to one fixture the
+window makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, the acts
+three seeds give each expression, and the frames of scenarios through each entry beat and life), the
+window by `face::phone`, the phone by `FaceFixtureTest`; CI runs both when either face changes.
+Another program shows the face too, by its look and expression as data, a still the window's code
+draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
+release carries (`docs/reference/face.md`). The phone's is in the Bots section's rows (22 dp), on the
+bot's page (its header, 30 dp) and, still, in its notifications; a screen reader hears the state
+once, in its row's description. A frame of a face draws its own layer again and recomposes nothing
+around it, and it keeps its drawing and its paths while what they are built from does not change.
+With the system's animations off it is a still, and it stops when they are turned off while it lives.
 
 ## Machines are one
 

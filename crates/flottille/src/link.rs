@@ -372,6 +372,53 @@ fn behind(theirs: &str, ours: &str) -> Option<bool> {
     (theirs != ours).then(|| theirs < ours)
 }
 
+/// Whether a machine of build `theirs` has every face of this version: from 0.7.4, its first
+/// betas included, or one built from the sources, which says their number.
+fn knows_every_face(theirs: &str) -> bool {
+    semver::Version::parse(number(theirs)).is_ok_and(|theirs| {
+        let theirs = (theirs.major, theirs.minor, theirs.patch);
+        theirs >= (0, 7, 4) || theirs == (0, 1, 0)
+    })
+}
+
+/// `list` as a build before 0.7.4 takes it.
+fn before(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+    for face in &mut list.faces {
+        face.expression = flottille_core::bot::face_expression_before(&face.expression).to_owned();
+        face.unread_since = None;
+    }
+    list
+}
+
+/// A line of what is served to a client of a build before 0.7.4 (a phone, another machine's
+/// window): each bot it says, in an answer or an event, has a face that client knows. A bot is
+/// what says `unread_since`.
+fn with_faces_of_before(line: String) -> String {
+    fn change(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(change),
+            Value::Object(fields) => {
+                if fields.remove("unread_since").is_some()
+                    && let Some(Value::String(said)) = fields.get_mut("expression")
+                {
+                    *said = flottille_core::bot::face_expression_before(said).to_owned();
+                }
+                fields.values_mut().for_each(change);
+            }
+            _ => {}
+        }
+    }
+    // Its quotes are escaped in a text: this is a field.
+    if !line.contains("\"unread_since\":") {
+        return line;
+    }
+    let Ok(mut said) = serde_json::from_str(&line) else {
+        return line;
+    };
+    change(&mut said);
+    said.to_string()
+}
+
 /// This build's hello; a test build may make it another's.
 /// The wall clock; in a test build, as far ahead as the file a test names says, in seconds, to
 /// play a suspend.
@@ -816,7 +863,12 @@ impl Remote {
         tokio::spawn(offer(
             link.clone(),
             self.faces.subscribe(),
-            MachineMessage::Faces,
+            // A build before 0.7.4 has no face for what is new since, and refuses a list whose
+            // faces say since when.
+            match knows_every_face(&link.theirs().flottille) {
+                true => MachineMessage::Faces,
+                false => |list: flottille_link::FaceList| MachineMessage::Faces(before(list)),
+            },
             Some((
                 name.to_owned(),
                 "the faces of this machine's bots: its bots are listed there, their faces as their \
@@ -1362,10 +1414,41 @@ impl Remote {
             let _ = daemon.emit(
                 "bot.state",
                 json!({"bot": face.bot, "machine": member.name, "state": state,
-                    "expression": face.expression}),
+                    "expression": face.expression, "unread_since": face.unread_since}),
             );
         }
         Ok(json!({}))
+    }
+
+    /// What a bot's face plays, said by the machine of key `key`: of its own bot, or of one of this
+    /// machine's (`reactions.rs`).
+    fn took_reaction(
+        &self,
+        key: &PublicKey,
+        said: &flottille_link::BotReaction,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .filter(|member| member.role == Role::Runner)
+            .ok_or_else(|| "only a runner has bots".to_owned())?;
+        said.check()?;
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        crate::reactions::told(&daemon, &member.name, said)?;
+        Ok(json!({}))
+    }
+
+    /// The links there are now to the machine of key `machine` (hexadecimal), or to every machine.
+    pub(crate) fn links_to(&self, machine: Option<&str>) -> Vec<Link> {
+        let peers = self.peers().machines;
+        let seen = self.seen.lock().unwrap();
+        peers
+            .iter()
+            .filter(|peer| machine.is_none_or(|machine| hex_of(&peer.key) == machine))
+            .filter_map(|peer| Some(seen.get(peer.key.as_bytes())?.link.as_ref()?.1.clone()))
+            .collect()
     }
 
     /// What the machine of `key` offers, said over its link of `generation`: kept when its member
@@ -1934,9 +2017,10 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
     Some(flottille_link::FaceList {
         faces: crate::bots::faces(daemon)
             .into_iter()
-            .map(|(bot, expression)| flottille_link::LightFace {
+            .map(|(bot, face)| flottille_link::LightFace {
                 bot,
-                expression: expression.to_owned(),
+                expression: face.expression.to_owned(),
+                unread_since: face.unread_since,
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
@@ -2114,12 +2198,9 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             };
             // What its machine says its face shows; offline while it is off. A machine of before
             // says none: a client gives its face by its state and what its bell counts of it.
+            let face = faces.iter().find(|face| linked && face.bot == bot.id);
             let expression = match linked {
-                true => faces
-                    .iter()
-                    .find(|face| face.bot == bot.id)
-                    .map(|face| Value::from(face.expression.as_str()))
-                    .unwrap_or(Value::Null),
+                true => face.map_or(Value::Null, |face| face.expression.as_str().into()),
                 false => "offline".into(),
             };
             bots.push(json!({
@@ -2129,6 +2210,7 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "appearance": appearance,
                 "state": state,
                 "expression": expression,
+                "unread_since": face.and_then(|face| face.unread_since),
                 "mode": bot.mode,
                 "machine": name,
                 "default": bot.default,
@@ -2598,6 +2680,17 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the faces {name} lists were not kept: {why}");
                 }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Reaction(said)) => {
+                let (taking, key, said) = (remote.clone(), link.peer(), said.clone());
+                let runtime = tokio::runtime::Handle::current();
+                let answer = crate::timings::spawn_blocking(move || {
+                    let _runtime = runtime.enter();
+                    taking.took_reaction(&key, &said)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the reaction could not be taken".to_owned()));
                 received.answer(answer);
             }
             Message::Machine(MachineMessage::Cards(list)) => {
@@ -3632,6 +3725,7 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
             continue;
         };
         let (remote, from, link) = (remote.clone(), from.clone(), link.clone());
+        let every_face = knows_every_face(&link.theirs().flottille);
         tokio::spawn(async move {
             let mut answer = received.stream();
             let mut lists = remote.lists.subscribe();
@@ -3669,6 +3763,10 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                         }
                     };
                     let Ok(Some(line)) = line else { break };
+                    let line = match every_face {
+                        true => line,
+                        false => with_faces_of_before(line),
+                    };
                     let Some(line) = fitting(line, &method) else {
                         continue;
                     };

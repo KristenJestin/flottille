@@ -1331,8 +1331,8 @@ pub(crate) fn keep_write(
     name: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
-    // Named by its nonce, which no other request has: each command numbers its own from 1, and
-    // one kept under another's number would take its place.
+    // Named by its nonce, which no other request has: each command numbers its own from 1, and one
+    // kept under another's number would take its place.
     let nonce: String = request
         .signed
         .nonce

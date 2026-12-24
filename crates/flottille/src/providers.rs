@@ -1158,6 +1158,26 @@ pub fn limited(
     }
 }
 
+/// When the limit that is spent on the provider's `account` resets, as its windows last said it: the
+/// latest of those used whole, passed or not. `None` when none is, or says when.
+pub fn spent_until(daemon: &Daemon, name: &str, account: Option<&str>) -> Option<u64> {
+    let account = crate::accounts::counted(name, account);
+    let kept = daemon.provider_limits.lock().unwrap();
+    let (_, windows) = kept
+        .iter()
+        .find(|((of, on), _)| *of == name && *on == account)?;
+    windows
+        .as_array()?
+        .iter()
+        .filter(|window| {
+            window["used_percent"]
+                .as_f64()
+                .is_some_and(|used| used >= 100.0)
+        })
+        .filter_map(|window| window["resets_at"].as_u64())
+        .max()
+}
+
 /// The user signed the program `name` in or out (its first account, which Flottille signs in), or
 /// removed its `account`: the limits known are those of the account it had.
 pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {

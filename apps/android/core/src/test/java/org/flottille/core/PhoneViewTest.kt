@@ -291,12 +291,12 @@ class PhoneViewTest {
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
                     state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
-                    showWork = false, expression = "thinking",
+                    showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL),
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
                     state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
-                    showWork = true, expression = "awake",
+                    showWork = true, expression = "awake", unreadSince = null, reaction = null,
                 ),
             ),
         ).copy(
@@ -325,7 +325,7 @@ class PhoneViewTest {
         ).toPhoneView()
         assertEquals(
             listOf(
-                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "thinking"),
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2)),
                 Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
             ),
             view.bots,

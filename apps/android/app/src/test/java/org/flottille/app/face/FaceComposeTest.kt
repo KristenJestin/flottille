@@ -59,7 +59,7 @@ class FaceComposeTest {
                     item {
                         SideEffect { row += 1 }
                         Row {
-                            Face("page", Head.Dome, Color(0xFF39C5BB), Expression.Busy, alive = true)
+                            Face("page", Head.Dome, Color(0xFF39C5BB), Expression.Busy)
                         }
                     }
                 }
@@ -68,7 +68,7 @@ class FaceComposeTest {
         advance(0.2)
         val (lists, rows, drawn) = Triple(list, row, drawings.size)
         advance(3.0)
-        assertTrue("the alive face drew its frames: ${drawings.size - drawn}", drawings.size - drawn > 100)
+        assertTrue("the face drew its frames: ${drawings.size - drawn}", drawings.size - drawn > 100)
         assertEquals("the list was not composed again", lists, list)
         assertEquals("the row was not composed again", rows, row)
     }
@@ -93,7 +93,7 @@ class FaceComposeTest {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
-                if (shown) Face("row", Head.Hexagon, Color(0xFFA371F7), Expression.Thinking)
+                if (shown) Face("row", Head.Hexagon, Color(0xFFA371F7), Expression.Awake)
             }
         }
         advance(12.0)
@@ -113,18 +113,18 @@ class FaceComposeTest {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
-                Face("page", Head.Pill, Color(0xFF57AB5A), expression, alive = true)
+                Face("page", Head.Pill, Color(0xFF57AB5A), expression)
             }
         }
         advance(1.0)
-        assertTrue("alive", drawings.size > 30)
+        assertTrue("it lives", drawings.size > 30)
 
         // Turned off while it lives: it stops, on its expression at rest.
         scale.scaleFactor = 0f
         Snapshot.sendApplyNotifications()
         advance(0.1)
         val drawn = drawings.size
-        val rest = Life(1, Expression.Busy, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
+        val rest = Life(1, Expression.Busy, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true)
         assertEquals(0.0, drawings.last().blink, 0.0)
         assertEquals(rest.roll, drawings.last().roll, 1e-9)
         advance(5.0)
@@ -136,11 +136,30 @@ class FaceComposeTest {
         advance(0.1)
         rule.onNode(SemanticsMatcher.expectValue(FaceExpressionKey, "Asking")).assertExists()
         assertTrue("a frame of the change", drawings.size > drawn)
-        val asking = Life(1, Expression.Asking, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true, false)
+        val asking = Life(1, Expression.Asking, Head.Pill, doubleArrayOf(87.0, 171.0, 90.0), FaceSize.Small).draw(0.0, true)
         assertEquals("not a blink", 0.0, drawings.last().blink, 0.0)
         assertEquals(asking.roll, drawings.last().roll, 1e-9)
         val after = drawings.size
         advance(3.0)
         assertEquals(after, drawings.size)
+    }
+
+    @Test
+    fun a_reaction_plays_once_and_one_of_before_does_not() {
+        var reaction by mutableStateOf<Reaction?>(Reaction(error = false, nth = 1))
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
+                Face("row", Head.Pill, Color(0xFF57AB5A), Expression.Offline, reaction = reaction)
+            }
+        }
+        advance(2.0)
+        val still = drawings.size
+        advance(5.0)
+        assertEquals("what came before it is not played", still, drawings.size)
+        reaction = Reaction(error = true, nth = 2)
+        Snapshot.sendApplyNotifications()
+        advance(5.0)
+        assertEquals("nor over a bot that is off", still, drawings.size)
     }
 }

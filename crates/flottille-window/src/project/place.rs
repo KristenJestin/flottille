@@ -546,12 +546,12 @@ impl PlaceBlock {
     pub fn answered(
         &mut self,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         let name = place_name(&self.data.place).to_owned();
         let said = match (self.busy.take(), refused) {
-            (Some(Busy::Removing), refused) => removal_toast(&name, refused, warned),
+            (Some(Busy::Removing), refused) => removal_toast(&name, refused, done),
             (_, None) => Toast::success(format!("Preparing {name} again"))
                 .detail("Its place on the project page lists the steps."),
             (_, Some(why)) => {
@@ -1511,31 +1511,36 @@ impl Render for PlaceBlock {
         let sessions = self.sessions(now, cx);
         let runs = self.run_rows(now, window, cx);
 
-        let confirm =
-            {
-                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-                crate::dialogs::confirm(
+        let confirm = {
+            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+            crate::dialogs::confirm(
                 id("workspace-removal"),
-                format!("Remove the workspace {name}?"), self.confirming, cx)
-            .sentence(
-                "Its folder goes, and each repository's branch that holds no commit of its own. \
-                 Flottille removes it only once all its work is committed and pushed.",
+                format!("Remove the workspace {name}?"),
+                self.confirming,
+                cx,
             )
+            .sentence(crate::project::removal_sentence(
+                self.data.waits_for_disk.then_some(&*self.data.folder),
+            ))
             .action("Remove workspace")
             .refused(self.removal_refused())
-            .when(!self.data.teardown.is_empty(), |confirm| {
-                let this = cx.entity().downgrade();
-                confirm.child(crate::teardown::boxes(
-                    &format!("place-{name}"),
-                    &self.data.teardown,
-                    &self.teardown_checked,
-                    0,
-                    move |index, _, cx| {
-                        this.update(cx, |this, cx| this.toggle_teardown(index, cx)).ok();
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                !self.data.teardown.is_empty() && !self.data.waits_for_disk,
+                |confirm| {
+                    let this = cx.entity().downgrade();
+                    confirm.child(crate::teardown::boxes(
+                        &format!("place-{name}"),
+                        &self.data.teardown,
+                        &self.teardown_checked,
+                        0,
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| this.toggle_teardown(index, cx))
+                                .ok();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.perform(Busy::Removing, cx))
                     .ok();
@@ -1548,7 +1553,7 @@ impl Render for PlaceBlock {
                     })
                     .ok();
             })
-            };
+        };
         let link = place.is_some().then(|| self.link_modal(&name, window, cx));
         let bounds = self.bounds.clone();
         div()

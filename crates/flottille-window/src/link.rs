@@ -86,6 +86,8 @@ pub enum Update {
     /// The face of a bot changed alone, with no other change to read (`bot.state` in the state the
     /// bot was in).
     BotFace(BotFace),
+    /// Something of a bot's went well or wrong, just now (`bot.reaction`): its face plays it once.
+    BotReaction(BotReaction),
     /// A fresh read of everything the shell shows, with the generation of the machine shown its
     /// connection was made for ([`crate::machines::Aim::generation`]).
     Snapshot(Snapshot, u64),
@@ -407,6 +409,7 @@ struct BotSaid {
     seq: u64,
     state: String,
     expression: Option<String>,
+    unread_since: Option<u64>,
 }
 
 impl Seen {
@@ -421,6 +424,7 @@ impl Seen {
             match said.get(&key) {
                 Some(newer) if newer.seq > from && newer.state == bot.state => {
                     bot.expression = newer.expression.clone();
+                    bot.unread_since = newer.unread_since;
                     read.insert(key, newer.clone());
                 }
                 _ => {
@@ -430,6 +434,7 @@ impl Seen {
                             seq: from,
                             state: bot.state.clone(),
                             expression: bot.expression.clone(),
+                            unread_since: bot.unread_since,
                         },
                     );
                 }
@@ -445,12 +450,14 @@ impl Seen {
         let bot = event.data["bot"].as_str()?.to_owned();
         let state = event.data["state"].as_str()?.to_owned();
         let expression = event.data["expression"].as_str()?.to_owned();
+        let unread_since = event.data["unread_since"].as_u64();
         let was = self.bot_states.lock().unwrap().insert(
             (machine.clone(), bot.clone()),
             BotSaid {
                 seq: event.seq,
                 state: state.clone(),
                 expression: Some(expression.clone()),
+                unread_since,
             },
         );
         was.is_some_and(|was| was.state == state)
@@ -458,8 +465,37 @@ impl Seen {
                 machine,
                 bot,
                 expression,
+                unread_since,
             })
     }
+}
+
+/// What the face of a bot plays once: its machine (none for this one), its id, and whether
+/// something went wrong or well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotReaction {
+    pub machine: Option<String>,
+    pub bot: String,
+    pub error: bool,
+    /// The number of its event, which no other reaction has.
+    pub nth: u64,
+}
+
+/// How old a reaction may be to be played: one of before, read as the link catches up, is not.
+const FRESH_MS: u64 = 5_000;
+
+fn reaction_of(event: &Event) -> Option<BotReaction> {
+    if event.name != "bot.reaction"
+        || flottille_core::store::now_ms().saturating_sub(event.at) > FRESH_MS
+    {
+        return None;
+    }
+    Some(BotReaction {
+        machine: event.data["machine"].as_str().map(str::to_owned),
+        bot: event.data["bot"].as_str()?.to_owned(),
+        error: event.data["reaction"] == "error",
+        nth: event.seq,
+    })
 }
 
 /// The face of a bot that changed alone: its machine (none for this one), its id and the
@@ -469,6 +505,7 @@ pub struct BotFace {
     pub machine: Option<String>,
     pub bot: String,
     pub expression: String,
+    pub unread_since: Option<u64>,
 }
 
 impl Seen {
@@ -796,6 +833,9 @@ fn follow(
                     stale.get_or_insert_with(Instant::now);
                 }
             }
+        }
+        if let Some(reaction) = reaction_of(event) {
+            let _ = updates.unbounded_send(Update::BotReaction(reaction));
         }
         if about_providers(event) {
             providers.get_or_insert_with(Instant::now);
@@ -1180,7 +1220,7 @@ pub(crate) fn matters(event: &Event) -> bool {
         Some("project" | "approval" | "daemon" | "workspace") => true,
         // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`), and which
         // are hidden is no part of the read.
-        Some("bot") => !matches!(name, "bot.state" | "bot.hidden_changed"),
+        Some("bot") => !matches!(name, "bot.state" | "bot.reaction" | "bot.hidden_changed"),
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: what its project's routines hold.
@@ -2013,11 +2053,12 @@ mod tests {
         let seen = Seen::default();
         seen.bots_read(4, &mut [a_bot("working", "busy")]);
         assert_eq!(
-            seen.face_alone(&said_of(5, "working", "thinking")),
+            seen.face_alone(&said_of(5, "working", "waiting")),
             Some(BotFace {
                 machine: None,
                 bot: "b1".into(),
-                expression: "thinking".into(),
+                expression: "waiting".into(),
+                unread_since: None,
             })
         );
         // Its state changed: a read shows it, not a face alone.
@@ -2048,13 +2089,13 @@ mod tests {
         seen.bots_read(4, &mut [a_bot("working", "busy")]);
         // A read begins at event 9; meanwhile the face thinks (event 10), and the shell shows it.
         assert!(
-            seen.face_alone(&said_of(10, "working", "thinking"))
+            seen.face_alone(&said_of(10, "working", "waiting"))
                 .is_some()
         );
         // The read answers what the daemon said before: the newer face is kept.
         let mut read = [a_bot("working", "busy")];
         seen.bots_read(9, &mut read);
-        assert_eq!(read[0].expression.as_deref(), Some("thinking"));
+        assert_eq!(read[0].expression.as_deref(), Some("waiting"));
         // A read begun after it says what it says.
         let mut later = [a_bot("working", "busy")];
         seen.bots_read(11, &mut later);

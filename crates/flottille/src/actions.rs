@@ -377,6 +377,11 @@ pub struct Card {
     /// the call are frozen with its request, so what only says them again is not in it, nor a
     /// name (a session's title), nor how two sessions stand to each other, which the gate judges.
     pub does: Vec<String>,
+    /// The digests of what the call runs that it names rather than writes (a task, a service, the
+    /// tasks of a setup, with the services they need: `services::pin`), taken with its words and
+    /// kept as its request's `digest` (a list, as `gate::Ask::pin`): the user's answer, or the
+    /// judge's, holds to it.
+    pub pin: Option<String>,
 }
 
 impl Card {
@@ -386,6 +391,7 @@ impl Card {
         Card {
             says,
             does: Vec::new(),
+            pin: None,
         }
     }
 
@@ -398,6 +404,7 @@ impl Card {
         Card {
             says: masked(self.says),
             does: masked(self.does),
+            pin: self.pin,
         }
     }
 }
@@ -411,6 +418,7 @@ impl From<Vec<String>> for Card {
                 .map(std::borrow::Cow::into_owned)
                 .collect(),
             says,
+            pin: None,
         }
     }
 }
@@ -433,10 +441,40 @@ pub async fn prepared(
         "agent_stop" => crate::tree::stop_says(daemon, grant, args).await,
         "session_read" => crate::session_read::says(daemon, grant, args).map(Card::of_arguments),
         "workspace" => workspace_card(daemon, grant, args).await,
-        _ => written_says(daemon, grant, tool, args)
-            .await
-            .map(Card::from),
+        _ => {
+            // Taken before the words: one changed in between is asked again, never run.
+            let named = crate::services::named(daemon, &grant.place, tool, args);
+            let says = written_says(daemon, grant, tool, args).await?;
+            Ok(match named {
+                Some((said, pin)) => Card {
+                    says: std::iter::once(said).chain(says).collect(),
+                    does: Vec::new(),
+                    pin: Some(json!(pin).to_string()),
+                },
+                None => Card::from(says),
+            })
+        }
     }
+}
+
+/// Whether a call names what it runs (`Card::pin`), `now` as it is now, and that is no longer what
+/// was `read`.
+pub fn renamed(read: Option<&str>, now: Option<&str>) -> bool {
+    now.is_some() && !crate::services::same(&crate::gate::pinned(read), &crate::gate::pinned(now))
+}
+
+/// What a call whose card has a `pin` names, in words, for who is told that it changed.
+pub fn names(tool: &str, args: &Value) -> String {
+    let name = |key: &str| args[key].as_str();
+    let what = match tool {
+        "run" => format!(
+            "the task {}",
+            name("task").or(name("command")).unwrap_or_default()
+        ),
+        "services" => format!("the service {}", name("name").unwrap_or_default()),
+        _ => "a task of its setup".to_owned(),
+    };
+    format!("what {what} runs (its line, its folder, its variables or what it needs)")
 }
 
 /// Adds to the `card` of a `forge` call, and to the gate's `ask`, what is read on the forge before
@@ -712,6 +750,8 @@ async fn rename_says(
 /// agent's own, the lines of its tree's commands running in it, which are stopped first.
 struct Removal {
     name: String,
+    /// Where its files stay, when it is forgotten without its disk.
+    left: Option<std::path::PathBuf>,
     losses: Vec<String>,
     own: Option<Vec<String>>,
     /// Its teardown steps, each with its line and the values it runs with, and whether it runs
@@ -735,9 +775,12 @@ async fn removal_losses(
         .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
     let chosen =
         crate::workspaces::chosen_teardown(&workspace, call.steps.as_deref()).map_err(refusal)?;
+    let waits = crate::workspaces::waits(daemon, workspace.id);
     let teardown = workspace
         .teardown
         .iter()
+        // They ran before it waited.
+        .filter(|_| !waits)
         .map(|step| {
             let runs = chosen.iter().any(|chosen| chosen.label == step.label);
             let line = flottille_core::params::shown(&step.line, &step.args);
@@ -755,6 +798,7 @@ async fn removal_losses(
     };
     Ok(Removal {
         name,
+        left: waits.then_some(workspace.folder),
         losses,
         own,
         teardown,
@@ -834,14 +878,22 @@ pub fn removal_loses(says: &[String]) -> bool {
 fn removal_words(removal: Removal) -> Vec<String> {
     let Removal {
         name,
+        left,
         losses,
         own,
         teardown,
     } = removal;
-    let mut says = vec![format!(
-        "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
-         repository where it holds no commit of its own"
-    )];
+    let mut says = vec![match left {
+        Some(left) => format!(
+            "Remove the workspace {name}: its removal waits for its disk, which is not mounted. It is \
+             forgotten without it: its files stay in {} if the disk comes back, and its branch is kept",
+            left.display()
+        ),
+        None => format!(
+            "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
+             repository where it holds no commit of its own"
+        ),
+    }];
     if let Some(lines) = &own
         && !lines.is_empty()
     {
@@ -2800,9 +2852,14 @@ async fn create_says(
     says.extend(bases.iter().map(|(path, base)| {
         format!("The repository {path} starts from {base}, in place of its base rule")
     }));
+    // Read again after the last wait: the setup said is the one held to.
+    let project = &projects::load_project(daemon, &project.name).map_err(refused)?;
     let chosen = crate::workspaces::chosen_setup(project, steps).map_err(refused)?;
     // The services a step starts first, by its line: said on it, and held to by none.
     let mut started = Vec::new();
+    // The line of a step's task, which the step only names: said on it, and held to by the pin.
+    let mut pins = Vec::new();
+    let services = crate::services::load(daemon).unwrap_or_default();
     match project.setup.is_empty() {
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
@@ -2815,7 +2872,27 @@ async fn create_says(
                     false => SETUP_UNCHECKED,
                 };
                 if let StepKind::Task(task) = step.kind() {
-                    let run = json!({"task": task});
+                    if let Some(task) = project.tasks.get(task) {
+                        let args = flottille_core::params::arguments(
+                            &name,
+                            &task.params,
+                            Some(&step.params),
+                        )
+                        .unwrap_or_default();
+                        let line = flottille_core::params::shown(&task.line, &args);
+                        let line = crate::runs::visible(&line);
+                        let at = match (&step.repository, step.for_each_repository) {
+                            (None, false) => format!(
+                                " in {}",
+                                task.repository.as_deref().unwrap_or("the workspace folder")
+                            ),
+                            _ => String::new(),
+                        };
+                        started.push((says.len(), format!(". It runs `{line}`{at}")));
+                        let what = json!([task.line, args, task.repository, project.variables]);
+                        pins.extend(crate::services::pin(daemon, &services, &what, &task.needs));
+                    }
+                    let run = json!({"task": task, "params": step.params});
                     for starts in crate::services::starts_said(daemon, place, "run", &run) {
                         started.push((says.len(), format!(". {starts}")));
                     }
@@ -2828,6 +2905,7 @@ async fn create_says(
     for (at, starts) in started {
         card.says[at].push_str(&starts);
     }
+    card.pin = (!pins.is_empty()).then(|| json!(pins).to_string());
     Ok(card)
 }
 

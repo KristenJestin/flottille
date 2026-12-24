@@ -4320,40 +4320,10 @@ fn the_page_comes(shell: &Entity<Shell>, page: bool, cx: &mut VisualTestContext)
     }
 }
 
-/// The steps where a face's tilt differs from the step before: its head moves.
-fn turning(tilts: &[f32]) -> Vec<usize> {
-    (1..tilts.len())
-        .filter(|&i| (tilts[i] - tilts[i - 1]).abs() > 1e-4)
-        .collect()
-}
-
-/// The steps where a blink began: the lid leaves 0.
-fn blink_starts(lids: &[f32]) -> Vec<usize> {
-    (1..lids.len())
-        .filter(|&i| lids[i] > 0.0 && lids[i - 1] == 0.0)
-        .collect()
-}
-
-/// The runs of `steps` closer than 160 ms, as (first, last): one glance each.
-fn runs(steps: &[usize]) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    for &s in steps {
-        match out.last_mut() {
-            Some(run) if s <= run.1 + 10 => run.1 = s,
-            _ => out.push((s, s)),
-        }
-    }
-    out
-}
-
-/// The frames a blink asks at most: a double one, 0.64 s, and the frames that start and end it.
-const BLINK_FRAMES: usize = 42;
-/// The frames a glance asks at most: the eyes, then the head over 0.78 s, and the frame after.
-const GLANCE_FRAMES: usize = 52;
-
 /// Ten seconds of a window at rest but for the bot's faces `faces` (their element ids), which
-/// live (#2047): a frame is asked only while one of them blinks or glances, no more frames than
-/// their blinks and glances take, and the shell is not rendered for them: each face redraws itself
+/// live (#2047, #2381): a frame is asked only while one of them moves (a blink, an act), so that
+/// about each one draws a face again; awake, each moves about a third of the time, so there are
+/// steps with none; and the shell is not rendered for them: each face redraws itself
 /// alone. With `page`, the page is not rendered either; without, it is rendered for a frame at
 /// most: a conversation with messages renders again on any frame drawn, whatever moved
 /// (`gpui-base`'s text selection writes its scope's global as it lays out and paints, and the
@@ -4365,71 +4335,35 @@ fn only_the_faces_frames(
     cx: &mut VisualTestContext,
 ) {
     use flottille_window::face::seen::seen;
-    let before = shell_and_page_renders(shell, cx);
-    let (mut asked, mut lids, mut tilts) = (
-        Vec::new(),
-        vec![Vec::new(); faces.len()],
-        vec![Vec::new(); faces.len()],
-    );
-    // The faces as they are before the first step: the frame asked at the first step may end a
-    // blink or a glance under way.
-    asked.push(0);
-    for (n, face) in faces.iter().enumerate() {
-        lids[n].push(seen(format!("{face}-blink")).unwrap_or(0.0));
-        tilts[n].push(seen(format!("{face}-tilt")).unwrap_or(0.0));
-    }
+    let built = || -> f32 {
+        faces
+            .iter()
+            .filter_map(|face| seen(format!("{face}-builds")))
+            .sum()
+    };
+    let (before, first) = (shell_and_page_renders(shell, cx), built());
     let mut rendered = Vec::new();
+    let mut total = 0;
     for i in 0..625 {
-        asked.push(step(shell, Duration::from_millis(16), cx));
+        total += step(shell, Duration::from_millis(16), cx);
         let now = shell_and_page_renders(shell, cx);
         if now != rendered.last().map_or(before, |&(_, r)| r) {
             rendered.push((i, now));
         }
-        for (n, face) in faces.iter().enumerate() {
-            lids[n].push(seen(format!("{face}-blink")).unwrap_or(0.0));
-            tilts[n].push(seen(format!("{face}-tilt")).unwrap_or(0.0));
-        }
     }
-    let blinks: Vec<Vec<usize>> = lids.iter().map(|l| blink_starts(l)).collect();
-    let moves: Vec<Vec<usize>> = tilts.iter().map(|t| turning(t)).collect();
-    let glances: usize = moves.iter().map(|m| runs(m).len()).sum();
-    let blinked: usize = blinks.iter().map(Vec::len).sum();
-    assert!(blinked >= 2, "several blinks: {blinks:?}");
-    for (i, &n) in asked.iter().enumerate() {
-        // A blink asks for the frame that starts it and the one that ends it, and a double
-        // blink for the 120 ms (8 frames) between its two; a glance for each frame the head
-        // moves, the one after, and those of the eyes leading it.
-        let blinking = lids.iter().any(|l| {
-            l[i.saturating_sub(8)..(i + 3).min(l.len())]
-                .iter()
-                .any(|lid| *lid > 0.0)
-        });
-        let moving = moves
-            .iter()
-            .any(|m| m.iter().any(|&m| m + 2 >= i && m <= i + 10));
-        assert!(
-            n == 0 || blinking || moving,
-            "a frame asked at step {i}, out of a blink or a glance"
-        );
-    }
-    let total: usize = asked.iter().sum();
-    let need = blinked * BLINK_FRAMES + glances * GLANCE_FRAMES;
+    let moved = (built() - first) as usize;
+    assert!(moved > 10, "the faces live: {moved}");
     assert!(
-        total <= need,
-        "{total} frames for {blinked} blinks and {glances} glances (at most {need})"
+        total * 4 <= moved * 5 && total < 625 * 9 / 10,
+        "{total} frames for {moved} moves of the faces"
     );
     let after = shell_and_page_renders(shell, cx);
-    let glances_seen: Vec<_> = moves.iter().map(|m| runs(m)).collect();
     assert_eq!(
         after.0, before.0,
-        "the shell is not rendered again for a face: rendered at {rendered:?}, blinks {blinks:?}, \
-         glances {glances_seen:?}"
+        "the shell is not rendered again for a face: rendered at {rendered:?}"
     );
     if page {
-        assert_eq!(
-            after.1, before.1,
-            "nor the page: rendered at {rendered:?}, blinks {blinks:?}, glances {glances_seen:?}"
-        );
+        assert_eq!(after.1, before.1, "nor the page: rendered at {rendered:?}");
     } else {
         assert!(after.1 - before.1 <= total, "the page, for a frame at most");
     }
@@ -4491,6 +4425,12 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
     });
     eventually("the bot at rest", || {
         user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
+    });
+    // The user saw what it told: its face is awake, and no longer calls for them.
+    eventually("the bot awake", || {
+        user.call("notifications.read", json!({"session": bot}))
+            .unwrap();
+        user.call("bot.list", json!({})).unwrap()["bots"][0]["expression"] == "awake"
     });
     the_page_comes(&shell, false, cx);
 

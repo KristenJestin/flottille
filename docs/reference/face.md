@@ -7,13 +7,17 @@ cheapest:
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
   kind, head, colour and mouth) and its `expression` now, the daemon's one answer, which the
   window and the phone show too and no client computes;
-  `flottille watch` says each change of it as `bot.state` (`docs/protocol.md`, "The bot methods";
-  `docs/events.md`).
+  `flottille watch` says each change of it as `bot.state`, and what plays over it as
+  `bot.reaction` (`docs/protocol.md`, "The bot methods"; `docs/events.md`). **A face says its state
+  by its expression and its moves alone**: draw nothing but the head, the eyes and the mouth. A name the program
+  does not know is shown as a face it knows.
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
   writes the face's resting frame, drawn by the window's geometry (`docs/cli.md`). A tile, a
   launcher's icon or a notification needs no port.
-- **Alive** (blinks, its life at rest, changes of expression): the program ports the face once and
-  checks its port against **the fixture** of the version it talks to. The fixture is
+- **Alive** (blinks, its acts, changes of expression, reactions): the program ports the face once and
+  checks its port against **the fixture** of the version it talks to; the prototype
+  (`docs/research/face.html`, one page with no dependency) is the drawing itself, its acts (`WAYS`,
+  `WRITTEN`) the ones to port. The fixture is
   `crates/flottille-window/src/face/phone.txt`, attached to every release as
   `face-fixture-<version>.txt` (`docs/releases.md`). The window makes it and is held to it
   (`face/phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
@@ -32,6 +36,8 @@ port.
 | `c` | The palette a face's colour is taken from, each as `<name>:<rrggbb>`, the window's shade of it: `c grey:8b8f98 red:e5534b …`. |
 | `f` | A few free colours and the shade the rule gives each (below), as `<rrggbb>:<r>,<g>,<b>`: `f 7b4fd6:123,79,214 12ab34:21.857…,207.642…,63.142… …` (a colour inside the band is its own shade). |
 | `n` | One number or table of the model, by name: `n <key> <value>…`. |
+| `a` | The acts an expression lives by: `a <expression> <every from> <every to> <first> <start> <act>:<weight>…`, one act every so many seconds, the first `first` seconds after its change ended, `start` (`none`, or an act) opening it. Unread has none: its acts are weighed by how far it is in its crescendo. |
+| `l` | The acts a seed gives: `l <expression> <seed> <when>:<act>.<way>…`, a face of that expression from its start, on a frame of 1/20 s, over two minutes (eleven for unread), each act with when it began and which of its ways it was played, from 1 (the act alone for one written on the spot). |
 | `s` | A scenario: `s <name> <field>=<value>…`, followed by its frames. |
 | `d` | One frame of the scenario above: `d <scenario> <k> <value>…`, `k` counting from 0. |
 
@@ -49,29 +55,25 @@ value is two numbers, `1 v` when present, `0 0` when not. Numbers are written as
 Every constant of the model is a line, and so is every table built from the model's types, in
 this order:
 
-- **Scalars and tables by their constant's name** (`CHANGE`, `BLINK_CLOSE`, `FUME_EVERY`,
-  `VIEW`, `EYE_INK`, `REST`, the glint's `AT`, `RADIUS`, `FIT_*`, `MOUTH_BASE`, `DONE`…): the
-  value, or the table's values in their order.
-- **`done.<candidate>`**: each candidate of done's face with a mouth (`settled`, `exhale`,
-  `squint`, `nod`; `n DONE` is the index of the one in use).
+- **Scalars and tables by their constant's name** (`CHANGE`, `BLINK_CLOSE`, `TIRED_AFTER`,
+  `VIEW`, `EYE_INK`, `REST`, the glint's `AT`, `RADIUS`, `FIT_*`, `MOUTH_BASE`…): the
+  value, or the table's values in their order. `DONE` is done's face: `squash puff_at puff_for
+  puff_w puff_h squint squint_at squint_in nod_at nod_for nod_pitch nod_bob`.
 - **`head.<head>`**: the head's kind (0 superellipse, 1 stadium, 2 rounded polygon, 3 egg, 4 bean,
   5 eared, 6 cloud), its own parameters, then `cx cy eyes_y spread base mouth_y`;
   **`head.<head>.outline`**: its outline, `x y` pairs.
 - **`eye.<eye>`**: `rx ry`, the upper lid (optional), its slope, the lower lid (optional), of the
-  eight eyes (`round`, `wide`, `soft`, `focus`, `sad`, `angry`, `happy`, `sleep`);
+  nine eyes (`round`, `wide`, `ease`, `keen`, `focus`, `sad`, `stuck`, `happy`, `sleep`);
   **`eye.<eye>.outline.<lid>`**: its outline with the lids open (`1`) and at `0.85`.
 - **`expression.<expression>`**: its eye (by its place in the list above), the stroke's weight, its
-  look (`yaw pitch roll gx gy bob hx sx sy drop load`), its idle life (by its place in `breathe
-  ponder scan ask none wave sway tremble fume glance`), its blinks (`1 from to double`, or `0 0 0
-  0`), then `alpha grey glint calm`.
+  look (`yaw pitch roll gx gy bob sy drop squint left right`, the last two each eye moved up or
+  down), its blinks (`1 from to double`, or `0 0 0 0`), then `alpha grey glint calm`.
 - **`mouth.<expression>`**: the mouth's shape (`w curve tilt top bottom wave freq phase`),
-  `weight alpha`, then its motion: a number (0 breathe, 1 purse, 2 mutter, 3 pop, 4 still, 5 ride,
-  6 wobble, 7 clench, 8 settle) and its parameters; **`mouth.<expression>.outline`**: its band.
+  `weight alpha`, then its motion: a number (0 still, 1 follow, 2 pop, 3 wobble, 4 clench,
+  5 settle) and its parameters; **`mouth.<expression>.outline`**: its band.
 - **`change.<from>.<to>`**: how long a change between two expressions lasts.
-- **`detail.<size>`**: each size's tuning (`mini`, `tiny`, `small`, `medium`, `large`): `eye spread
-  weight gain lid glint glint2 mouth mouth_wave`. The sidebar's row (36 px) is the window's alone
-  and has no line: its tuning is seven ninths of the way from `small` (22 px) to `medium` (40 px),
-  without the second glint.
+- **`detail.<size>`**: each size's tuning (`mini`, `tiny`, `small`, `row`, `medium`, `large`: 14, 16,
+  22, 36, 40 and 128 px): `eye spread weight gain lid glint glint2 mouth mouth_wave`.
 
 ### `s` and `d`: the scenarios
 
@@ -81,8 +83,9 @@ A scenario's fields:
 |---|---|
 | `seed` | The name the face's randomness is seeded from: its 32-bit FNV-1a hash (`seed_of`). |
 | `from`, `to` | The expression it starts with, and the one it changes to. |
+| `age` | When given: how many seconds before the change `to` began (a message that came before it was shown). |
+| `react` | In place of `to`: the reaction it plays over `from`, which it goes back to. |
 | `head`, `size` | Its head, and its size by name. |
-| `alive` | `1` with its idle life (a page's header), `0` still (a row). |
 | `mouth` | `1` with a mouth from the start. |
 | `pre` | Frames drawn every 0.2 s from 0 before the change, not written. |
 | `fine`, `coarse` | Frames drawn after the change, `fine` every 0.05 s then `coarse` every 0.4 s, each written. |
@@ -93,8 +96,11 @@ Each face starts in teal (57, 197, 187). A frame's values, in order: the head's 
 opacity, the blink, the head's colour (three); four points of the head where it is drawn (its
 outline's points at 0, ¼, ½ and ¾ of its length); for each eye its fourth point, its middle point
 and its number of points; the number of glints, the first one's first point and share (or `0 0
-0`); the number of shimmer slices, the first one's first point and share (or `0 0 0`); the mouth's
-number of points and opacity, then its first and middle points (or `0 0 0 0`).
+0`); the mouth's number of points and opacity, then its first and middle points (or `0 0 0 0`).
+
+A face is filled back to front: the head, the eyes, the glints, the mouth. One that is not opaque
+(offline) is as dim as a whole: its eyes and its mouth are cut out of its head before they are
+filled, not laid over it.
 
 ## A free colour
 
@@ -113,7 +119,8 @@ A port reads the fixture of the version it talks to and:
    within `1e-9`;
 2. compares each of its numbers with the `n` line of the same key, within `1e-9` of the larger of
    the value and 1, and fails on a constant of its own that has no line;
-3. plays each `s` line as the window does (`play` in `face/phone.rs`): a face of that seed, head,
+3. gives each `l` line its acts, by drawing a face of that expression and seed every 1/20 s;
+4. plays each `s` line as the window does (`play` in `face/phone.rs`): a face of that seed, head,
    size and expression, drawn `pre` times, changed, then drawn at each time of `fine` and
    `coarse`, and compares each frame with its `d` line, within `1e-7` of the larger of the value
    and 1, every `d` line drawn.
