@@ -334,6 +334,8 @@ fn run_is_stop_while_it_runs_and_the_foot_says_the_command_under_way(cx: &mut Te
     let run = buttons(cx, "run-code")[0].clone();
     assert_eq!(label(cx, run).as_deref(), Some("Stop"));
 
+    // Past the moment a click right after the start is held for.
+    settle(&shell, cx);
     click_run(&shell, cx, 0);
 
     until(&shell, cx, "it stopped", |cx| {
@@ -341,6 +343,73 @@ fn run_is_stop_while_it_runs_and_the_foot_says_the_command_under_way(cx: &mut Te
     });
     assert_eq!(runs(&user)[0]["state"], "stopped");
     assert_eq!(runs(&user)[0]["stopped_by"], "user");
+}
+
+/// The review of #2451: the second click of a double one found Stop where Run was.
+#[gpui_kit::test]
+fn a_second_click_right_after_a_start_or_an_end_does_nothing(cx: &mut TestAppContext) {
+    let user = answering("Do:\n\n```sh\nsleep 300\n```\n\nThat is all.");
+    let agent = session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "run-code").len() == 1
+    });
+    run_said(&shell, cx, 0);
+    let run = buttons(cx, "run-code")[0].clone();
+    let states = || -> Vec<Value> { runs(&user).iter().map(|run| run["state"].clone()).collect() };
+
+    cx.update(|window, cx| window.double_click(run.clone(), cx));
+    until(&shell, cx, "it runs", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("sleep 300 · "))
+    });
+    cx.update(|window, cx| window.click(run.clone(), cx));
+    settle(&shell, cx);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(states(), ["running"], "the second click stopped nothing");
+
+    // The second click of a double one on Stop runs it no second time.
+    cx.update(|window, cx| window.double_click(run.clone(), cx));
+    until(&shell, cx, "it stopped", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Stopped · "))
+    });
+    cx.update(|window, cx| window.click(run.clone(), cx));
+    settle(&shell, cx);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(states(), ["stopped"], "nothing ran again");
+
+    cx.update(|window, cx| window.click(run.clone(), cx));
+    until(&shell, cx, "it runs again", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("sleep 300 · "))
+    });
+    assert_eq!(states().len(), 2);
+}
+
+/// The review of #2451: indented with a tab, its closing fence was given to the shell.
+#[gpui_kit::test]
+fn a_block_indented_with_a_tab_in_a_list_runs_what_it_shows(cx: &mut TestAppContext) {
+    let user = answering("1. Do:\n\n\t```sh\n\techo one\n\techo two\n\t```\n\nThat is all.");
+    let agent = session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "run-code").len() == 1
+    });
+    let said = run_said(&shell, cx, 0);
+    assert!(said.starts_with("Run in "), "{said}");
+
+    click_run(&shell, cx, 0);
+
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · 2 commands · "))
+    });
+    assert_eq!(runs(&user)[0]["line"], "echo one && echo two");
 }
 
 #[gpui_kit::test]

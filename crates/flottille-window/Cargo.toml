@@ -56,6 +56,8 @@ resvg = { version = "0.46.0", default-features = false }
 # Already built for GPUI's paths; only its `LineJoin` and `LineCap`, which the mark's strokes round.
 lyon_tessellation = "1.0.23"
 serde_json = "1.0.154"
+# Already built for GPUI's text view: a shell block of a reply runs the very code its parser reads.
+markdown = "1.0.0"
 # The setup code, wiped when dropped; already built under flottille-link.
 zeroize = "1.9.1"
 # A reply's fenced code coloured (#1806, `highlight.rs`): tree-sitter and its official grammars with
@@ -79,7 +81,5 @@ tree-sitter-diff = "0.1.0"
 # Already built for the derive macros; the scan of `presence` gaps reads the window's sources
 # as a syntax tree (`tests/a_block_has_its_own_space.rs`).
 syn = { version = "2", features = ["full", "visit"] }
-# The pictures copied from a reply, read back as Markdown; already built for the kit's view.
-markdown = "1.0.0"
 # The throwaway folders of the unit tests of `shown_files`; already built for the daemon.
 tempfile = "3.27.0"

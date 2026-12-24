@@ -9495,9 +9495,7 @@ impl Row {
                         paths,
                         offset,
                         depth,
-                        run: block.map(|(nth, code)| {
-                            crate::run_block::RunBlock::new(self.seq, nth, code)
-                        }),
+                        run: block.map(|block| crate::run_block::RunBlock::new(self.seq, block)),
                         renders: 0,
                     }));
                 }
@@ -10096,13 +10094,18 @@ pub struct MarkdownPiece {
 }
 
 impl MarkdownPiece {
-    /// It is the shell block `nth` of the message `seq`, or none.
-    fn set_block(&mut self, seq: u64, block: Option<(usize, String)>, cx: &mut Context<Self>) {
+    /// It is the shell block `block` of the message `seq`, or none.
+    fn set_block(
+        &mut self,
+        seq: u64,
+        block: Option<crate::run_block::ShellBlock>,
+        cx: &mut Context<Self>,
+    ) {
         let changed = match (&mut self.run, block) {
-            (Some(run), Some((_, code))) => run.set_code(code),
+            (Some(run), Some(block)) => run.set_block(block),
             (None, None) => false,
             (run, block) => {
-                *run = block.map(|(nth, code)| crate::run_block::RunBlock::new(seq, nth, code));
+                *run = block.map(|block| crate::run_block::RunBlock::new(seq, block));
                 true
             }
         };

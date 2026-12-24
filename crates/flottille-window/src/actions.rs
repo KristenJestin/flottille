@@ -891,6 +891,7 @@ pub enum Command {
         session: String,
         agent: String,
         line: String,
+        language: String,
         block: String,
         ask: u64,
     },
@@ -900,6 +901,7 @@ pub enum Command {
         session: String,
         agent: String,
         line: String,
+        language: String,
         block: String,
         ask: u64,
         read: Box<crate::run_line::LineRead>,
@@ -5071,15 +5073,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             agent,
             line,
+            language,
             block,
             ask,
         } => {
-            let params = json!({"agent": agent, "line": line, "block": block});
+            let params =
+                json!({"agent": agent, "line": line, "language": language, "block": block});
             let read = connected(connect)
                 .and_then(|mut conn| {
                     let read = conn.ask_within_coded("run.check", params, bounds.quick)?;
                     match read {
-                        // An older machine knows no `block`: it is asked as it was then.
+                        // An older machine knows no `block` nor `language`, and gives nothing to
+                        // a shell: it is asked as it was then.
                         Err(refused) if refused.code == "invalid-params" => {
                             let params = json!({"agent": agent, "line": line});
                             conn.ask_within_coded("run.check", params, bounds.quick)
@@ -5094,6 +5099,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             agent,
             line,
+            language,
             block,
             ask,
             read,
@@ -5101,6 +5107,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             let mut params = json!({"agent": agent, "line": line, "read": read.confirmed()});
             if !read.older {
                 params["block"] = block.into();
+                params["language"] = language.into();
             }
             let answer = connected(connect)
                 .and_then(|mut conn| conn.ask_within_coded("run.start", params, bounds.quick));

@@ -50,6 +50,9 @@ const OUTPUT: Pixels = px(190.);
 /// How long after it was last drawn a block that runs is still taken to be in sight: it is drawn
 /// again for its time, ten times a second, three when the window is not in front.
 const IN_SIGHT: Duration = Duration::from_secs(1);
+/// How long Stop, or Run again, does nothing once the block started or ended: the second click of
+/// a double one is not for it.
+const HELD: Duration = Duration::from_millis(600);
 
 /// A part of a reply: one of its shell blocks, or what is between two of them.
 #[derive(Debug, PartialEq)]
@@ -59,9 +62,35 @@ pub struct Cut<'a> {
     pub at: usize,
     /// How many lists deep it is: the part is written as if it were outside them.
     pub depth: usize,
-    /// It is a shell block, its fence closed or still open: its number among those of the reply,
-    /// and its commands.
-    pub block: Option<(usize, String)>,
+    /// It is a shell block, its fence closed or still open.
+    pub block: Option<ShellBlock>,
+}
+
+/// A shell block of a reply, as Markdown reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellBlock {
+    /// Its number among those of the reply.
+    pub nth: usize,
+    /// The shell it is marked with.
+    pub language: String,
+    pub code: String,
+}
+
+/// The first bytes of a line that are its indentation, up to `most` columns, and how many columns
+/// they are: a tab goes to the next fourth one, as in Markdown.
+fn indentation(line: &str, most: usize) -> (usize, usize) {
+    let (mut bytes, mut columns) = (0, 0);
+    for c in line.chars().take_while(|c| matches!(c, ' ' | '\t')) {
+        if columns >= most {
+            break;
+        }
+        columns += match c {
+            '\t' => 4 - columns % 4,
+            _ => 1,
+        };
+        bytes += 1;
+    }
+    (bytes, columns)
 }
 
 /// The text, `columns` of its lines' indentation taken off.
@@ -70,8 +99,13 @@ fn dedented(text: &str, columns: usize) -> Cow<'_, str> {
         return text.into();
     }
     let line = |line: &str| {
-        let blank = line.len() - line.trim_start_matches(' ').len();
-        line[blank.min(columns)..].to_owned()
+        let (bytes, taken) = indentation(line, columns);
+        // What a tab covers beyond them stays.
+        format!(
+            "{}{}",
+            " ".repeat(taken.saturating_sub(columns)),
+            &line[bytes..]
+        )
     };
     text.split_inclusive('\n')
         .map(line)
@@ -96,7 +130,7 @@ pub fn cut(text: &str) -> Vec<Cut<'_>> {
     for line in text.split_inclusive('\n') {
         let next = at + line.len();
         let trimmed = line.trim();
-        let column = line.len() - line.trim_start_matches(' ').len();
+        let (_, column) = indentation(line, usize::MAX);
         let was_open = fences.open();
         if !was_open && !trimmed.is_empty() {
             while items.last().is_some_and(|item| *item > column) {
@@ -182,7 +216,7 @@ fn push<'a>(
         return;
     }
     let text = dedented(text, columns);
-    let block = block.map(|nth| (nth, code_of(&text)));
+    let block = block.and_then(|nth| shell_block(nth, &text));
     cuts.push(Cut {
         text,
         at,
@@ -191,19 +225,21 @@ fn push<'a>(
     });
 }
 
-/// What is between the marks of a fence, as the text view reads it.
-fn code_of(fenced: &str) -> String {
-    let mark = fenced.chars().next().unwrap_or('`');
-    let length = fenced.chars().take_while(|c| *c == mark).count();
-    let mut lines: Vec<&str> = fenced.lines().skip(1).collect();
-    let closes = |line: &&str| {
-        let line = line.trim();
-        line.chars().count() >= length && line.chars().all(|c| c == mark)
-    };
-    if lines.last().is_some_and(closes) {
-        lines.pop();
+/// The shell block a part of a reply is, read by the parser of the text view that draws it: what
+/// runs is what is drawn. None when it reads anything else there, which then has Copy alone.
+fn shell_block(nth: usize, text: &str) -> Option<ShellBlock> {
+    let read = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).ok()?;
+    match read.children()?.as_slice() {
+        [markdown::mdast::Node::Code(code)] => {
+            let language = code.lang.clone().filter(|lang| is_shell(lang))?;
+            Some(ShellBlock {
+                nth,
+                language,
+                code: code.value.clone(),
+            })
+        }
+        _ => None,
     }
-    lines.join("\n")
 }
 
 /// How far after a list item's marker its text starts.
@@ -230,6 +266,7 @@ pub struct Asked {
     /// The block's name, the same for whoever reads the conversation: the number of the event
     /// that made its message, and its place among the shell blocks of it.
     pub key: String,
+    pub language: String,
     pub code: String,
 }
 
@@ -273,6 +310,8 @@ pub struct RunBlock {
     chosen: bool,
     scroll: ScrollHandle,
     spinner: Option<Entity<StateIcon>>,
+    /// When it last started or ended: what a click does changed then ([`HELD`]).
+    turned: Option<Instant>,
     /// When it was last drawn within the window.
     drawn: Rc<Cell<Option<Instant>>>,
     /// The highlighter of its dimmed commands, and what it was made from.
@@ -280,10 +319,11 @@ pub struct RunBlock {
 }
 
 impl RunBlock {
-    pub fn new(seq: u64, nth: usize, code: String) -> Self {
-        let mut block = Self {
+    pub fn new(seq: u64, block: ShellBlock) -> Self {
+        let mut made = Self {
             asked: Asked {
-                key: format!("{seq}:{nth}"),
+                key: format!("{seq}:{}", block.nth),
+                language: String::new(),
                 code: String::new(),
             },
             commands: Vec::new(),
@@ -298,18 +338,21 @@ impl RunBlock {
             chosen: false,
             scroll: ScrollHandle::new(),
             spinner: None,
+            turned: None,
             drawn: Rc::default(),
             dimmer: None,
         };
-        block.set_code(code);
-        block
+        made.set_block(block);
+        made
     }
 
     /// The block's commands as its reply arrives. Whether they changed.
-    pub fn set_code(&mut self, code: String) -> bool {
-        if self.asked.code == code {
+    pub fn set_block(&mut self, block: ShellBlock) -> bool {
+        let ShellBlock { language, code, .. } = block;
+        if (&self.asked.code, &self.asked.language) == (&code, &language) {
             return false;
         }
+        self.asked.language = language;
         self.commands = match user_line::read(&code, "/") {
             Ok(Block::Steps(steps)) => steps
                 .into_iter()
@@ -345,6 +388,17 @@ impl RunBlock {
         self.starting || self.row.as_ref().is_some_and(CommandRow::running)
     }
 
+    /// Whether it started or ended so lately that a click was meant for what Run was before.
+    fn held(&self, now: Instant) -> bool {
+        (self.turned).is_some_and(|at| now.saturating_duration_since(at) < HELD)
+    }
+
+    /// What Run is: started and not known yet, or Stop.
+    fn turn(&self) -> (bool, bool) {
+        let runs = self.row.as_ref().is_some_and(CommandRow::running);
+        (self.starting, runs)
+    }
+
     fn has_foot(&self) -> bool {
         self.starting || self.not_run.is_some() || self.row.is_some()
     }
@@ -378,11 +432,12 @@ impl RunBlock {
     }
 
     /// What its machine answered to `run.start`.
-    pub(crate) fn started(&mut self, started: Result<String, NotStarted>) {
+    pub(crate) fn started(&mut self, started: Result<String, NotStarted>, now: Instant) {
         match started {
             Ok(run) => {
                 self.starting = self.row.as_ref().is_none_or(|row| row.run != run);
                 self.run = Some(run);
+                self.turned = Some(now);
             }
             Err(why) => {
                 self.starting = false;
@@ -415,6 +470,7 @@ impl RunBlock {
 
     /// `row` is its last run, or how it goes on.
     pub(crate) fn follow(&mut self, row: CommandRow, cx: &mut App) {
+        let turn = self.turn();
         let was = self.row.replace(row);
         let row = self.row.as_ref().expect("just put there");
         let another = was.as_ref().is_none_or(|was| was.run != row.run);
@@ -423,6 +479,9 @@ impl RunBlock {
         let watched = self.starting || self.run.as_deref() == Some(row.run.as_str()) || !another;
         if self.run.as_deref() == Some(row.run.as_str()) {
             self.starting = false;
+        }
+        if self.turn() != turn {
+            self.turned = Some(cx.background_executor().now());
         }
         if another {
             self.not_run = None;
@@ -700,8 +759,11 @@ pub(crate) fn corner(corner: Corner, window: &mut Window, cx: &mut App) -> AnyEl
             Button::icon(button, glyph, said)
                 .disabled(!enabled)
                 .track_focus(&runs)
-                .on_click(move |_, _, cx| {
-                    clicked.update(cx, |piece, cx| piece.press_run(cx)).ok();
+                .on_click(move |click, _, cx| {
+                    // One click of a sequence counts.
+                    if click.click_count() <= 1 {
+                        clicked.update(cx, |piece, cx| piece.press_run(cx)).ok();
+                    }
                 })
                 .into_any_element()
         },
@@ -997,6 +1059,10 @@ impl MarkdownPiece {
         let (Some(run), Some(page)) = (&mut self.run, self.page.clone()) else {
             return;
         };
+        let now = cx.background_executor().now();
+        if run.held(now) {
+            return;
+        }
         if let Some(row) = run.row.as_ref().filter(|row| row.running()) {
             let id = row.run.clone();
             cx.defer(move |cx| {
@@ -1008,6 +1074,7 @@ impl MarkdownPiece {
             return;
         };
         run.starting = true;
+        run.turned = Some(now);
         run.not_run = None;
         run.chosen = false;
         run.open = false;
@@ -1047,7 +1114,7 @@ impl MarkdownPiece {
         cx: &mut Context<Self>,
     ) {
         if let Some(run) = &mut self.run {
-            run.started(started);
+            run.started(started, cx.background_executor().now());
             cx.notify();
         }
     }
@@ -1076,6 +1143,7 @@ impl SessionPage {
             session,
             agent,
             line: asked.code,
+            language: asked.language,
             block: asked.key,
             ask,
         });
@@ -1094,6 +1162,7 @@ impl SessionPage {
             session,
             agent,
             line: asked.code,
+            language: asked.language,
             block: asked.key,
             ask,
             read: Box::new(read),
@@ -1106,7 +1175,7 @@ mod tests {
     use super::*;
 
     /// A part, how deep it is, and the block it is.
-    type Part = (String, usize, Option<(usize, String)>);
+    type Part = (String, usize, Option<ShellBlock>);
 
     fn parts(text: &str) -> Vec<Part> {
         cut(text)
@@ -1115,8 +1184,16 @@ mod tests {
             .collect()
     }
 
-    fn block(nth: usize, code: &str) -> Option<(usize, String)> {
-        Some((nth, code.to_owned()))
+    fn shell(nth: usize, language: &str, code: &str) -> ShellBlock {
+        ShellBlock {
+            nth,
+            language: language.to_owned(),
+            code: code.to_owned(),
+        }
+    }
+
+    fn block(nth: usize, code: &str) -> Option<ShellBlock> {
+        Some(shell(nth, "sh", code))
     }
 
     #[test]
@@ -1133,7 +1210,7 @@ mod tests {
                     block(0, "cd app\nmake")
                 ),
                 ("\nThen:\n\n```rust\nx\n```\n\n".into(), 0, None),
-                ("~~~bash\nls\n~~~".into(), 0, block(1, "ls")),
+                ("~~~bash\nls\n~~~".into(), 0, Some(shell(1, "bash", "ls"))),
             ]
         );
         let whole: String = cut(text).iter().map(|part| part.text.as_ref()).collect();
@@ -1157,6 +1234,46 @@ mod tests {
                 ("2. Second\n".into(), 0, None),
             ]
         );
+    }
+
+    /// Every shell block of a text, as the Markdown parser reads the whole of it.
+    fn of_markdown(text: &str) -> Vec<String> {
+        fn blocks(node: &markdown::mdast::Node, into: &mut Vec<String>) {
+            if let markdown::mdast::Node::Code(code) = node
+                && code.lang.as_deref().is_some_and(is_shell)
+            {
+                into.push(code.value.clone());
+            }
+            for child in node.children().into_iter().flatten() {
+                blocks(child, into);
+            }
+        }
+        let mut found = Vec::new();
+        let read = markdown::to_mdast(text, &markdown::ParseOptions::gfm()).unwrap();
+        blocks(&read, &mut found);
+        found
+    }
+
+    #[test]
+    fn the_text_that_runs_is_the_markdown_s_own_code_of_the_block() {
+        for text in [
+            "```sh\nls\n```\n",
+            "1. Do:\n\n\t```sh\n\tls\n\t```\n",
+            "- Do:\n\n\t```sh\n\tls\n\t\tdeep\n\t```\n\n\tthen.\n",
+            "- a\n\t- b\n\n\t\t```sh\n\t\tls\n\t\t```\n",
+            "- a\n  \n  ```sh\n\tls\n  ```\n",
+            "1. Do:\n\n    ```sh\n\tls\n    ```\n",
+            "   ```sh\n   ls\n     x\n  y\n   ```\n",
+            "````sh\nls\n```\n````\n",
+            "```sh\nls\n\n```\n",
+            "~~~sh\nls\n```\n~~~\n",
+            "- Do:\n\n  ```sh\n  ls\n\nAfter.\n",
+        ] {
+            let cut: Vec<String> = (cut(text).into_iter())
+                .filter_map(|part| Some(part.block?.code))
+                .collect();
+            assert_eq!(cut, of_markdown(text), "{text:?}");
+        }
     }
 
     #[test]
@@ -1229,7 +1346,7 @@ mod tests {
 
     #[test]
     fn the_foot_says_the_command_under_way_then_how_it_ended() {
-        let mut one = RunBlock::new(7, 0, "cd app\nmake  all\nls \\\n -l && pwd".into());
+        let mut one = RunBlock::new(7, shell(0, "sh", "cd app\nmake  all\nls \\\n -l && pwd"));
         assert_eq!(one.key(), "7:0");
         assert_eq!(one.said(), None, "no run, no foot");
         let mut said = |row: CommandRow| {
@@ -1244,7 +1361,7 @@ mod tests {
         one.not_run = Some("why".into());
         assert_eq!(one.said().unwrap(), "Not run · why");
         // One a shell runs is one command, its first line.
-        let mut shell = RunBlock::new(7, 1, "for x in a; do\n  echo $x\ndone".into());
+        let mut shell = RunBlock::new(7, shell(1, "sh", "for x in a; do\n  echo $x\ndone"));
         shell.row = Some(row("running", 1, None));
         assert_eq!(shell.said().unwrap(), "for x in a; do …");
         shell.row = Some(row("exited", 1, Some(0)));
@@ -1253,7 +1370,7 @@ mod tests {
 
     #[test]
     fn a_block_follows_the_last_of_its_own_runs() {
-        let mut block = RunBlock::new(7, 0, "make".into());
+        let mut block = RunBlock::new(7, shell(0, "sh", "make"));
         let of = |run: &str, agent: &str, key: Option<&str>, at| CommandRow {
             run: run.into(),
             agent: agent.into(),
