@@ -259,7 +259,10 @@ fn a_face_at_rest_asks_for_frames_only_while_it_moves(cx: &mut TestAppContext) {
     assert!(asked < steps / 2, "and rests: {asked} of {steps}");
     // A frame asked for is of a move: about none builds the same drawing again.
     let moved = built_steps(&built).len();
-    assert!(asked < moved * 5 / 3, "{asked} frames for {moved} drawings");
+    assert!(
+        asked * 5 <= moved * 6,
+        "{asked} frames for {moved} drawings"
+    );
 }
 
 #[gpui_kit::test]

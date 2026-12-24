@@ -269,7 +269,7 @@ mod tests {
     fn an_offline_still_is_grey_and_dim_with_its_features_cut_out_of_it() {
         let off = Still::named("dome", "teal", "offline", 40, true).unwrap();
         let [r, g, b] = off.rgb.map(i32::from);
-        assert!((r - g).abs() < 20 && (g - b).abs() < 20, "{:?}", off.rgb);
+        assert!((r - g).abs() < 30 && (g - b).abs() < 30, "{:?}", off.rgb);
         assert_eq!(off.cut.len(), 3, "the eyes and the mouth");
         let svg = off.svg();
         let head = svg

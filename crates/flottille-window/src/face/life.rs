@@ -308,6 +308,9 @@ impl Gaze {
     }
 }
 
+/// How long the start of a change moves at the most, but done's: blocked's fume.
+const STARTS: f64 = FUME_TREMBLE_TO + FUME_POP_RISE + FUME_POP_FALL;
+
 /// How long a glance moves: the head arrives after the eyes.
 const GLANCE: f64 = HEAD_FOLLOW_DELAY + HEAD_FOLLOW;
 
@@ -629,7 +632,9 @@ impl Life {
             self.done_t0 = if jump { -100.0 } else { t };
         }
         self.done.set(if done { 1.0 } else { 0.0 }, t, jump);
-        self.busy_till = self.busy_till.max(t + self.len.max(START) + 0.05);
+        // Done's nod outlasts its hop; no other start is as long.
+        let start = if done { START } else { STARTS };
+        self.busy_till = self.busy_till.max(t + self.len.max(start));
     }
 
     /// Turns the mouth on or off at `t`: it grows in and fades in, or out, while the eyes rise or
@@ -681,11 +686,7 @@ impl Life {
     pub(crate) fn moving(&self, t: f64) -> bool {
         let acts = self.playing.as_ref().is_some_and(|act| {
             let d = (t - act.t0) * act.speed;
-            // The head arrives a little after what the score says.
-            act.score
-                .moves
-                .iter()
-                .any(|m| (m[0]..=m[1] + 0.12).contains(&d))
+            act.score.moves.iter().any(|m| (m[0]..=m[1]).contains(&d))
         });
         t < self.busy_till
             || acts

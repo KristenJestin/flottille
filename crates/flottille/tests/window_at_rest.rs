@@ -4354,7 +4354,7 @@ fn only_the_faces_frames(
     let moved = (built() - first) as usize;
     assert!(moved > 10, "the faces live: {moved}");
     assert!(
-        total <= moved * 2 && total < 625 * 9 / 10,
+        total * 4 <= moved * 5 && total < 625 * 9 / 10,
         "{total} frames for {moved} moves of the faces"
     );
     let after = shell_and_page_renders(shell, cx);

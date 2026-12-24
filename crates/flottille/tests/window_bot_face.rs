@@ -24,7 +24,10 @@ use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 fn user() -> User {
-    let user = User::with_fake_agent();
+    set_up(User::with_fake_agent())
+}
+
+fn set_up(user: User) -> User {
     user.fake_script(json!({"turns": [
         // It answers the user with `tell` (#2048): no reminder wakes it again.
         {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
@@ -445,7 +448,7 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
         .map(|asked| usize::from(*asked > 0))
         .sum();
     let moved: usize = moves.iter().map(Vec::len).sum();
-    assert!(total < moved * 2, "{total} frames for {moved} moves");
+    assert!(total * 4 <= moved * 5, "{total} frames for {moved} moves");
     // At rest each moves about a third of the time, by its acts and its blinks: a face that never
     // stopped would ask for a frame at each step.
     let total: usize = asked[JUDGED]
@@ -643,7 +646,7 @@ fn the_faces_the_daemon_keeps_are_the_windows(_: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_message_seen_changes_one_face_and_reads_nothing_of_the_bots_again(cx: &mut TestAppContext) {
+fn a_message_seen_takes_the_unread_face_away_in_its_row_and_on_its_page(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", "circle", "red", false);
     let (shell, cx) = window(&user, cx);
@@ -660,6 +663,37 @@ fn a_message_seen_changes_one_face_and_reads_nothing_of_the_bots_again(cx: &mut 
         label(cx, row_face_id(&id)).as_deref() == Some("Awake")
             && label(cx, page_face_id(&id)).as_deref() == Some("Awake")
     });
+}
+
+#[gpui_kit::test]
+fn a_face_that_dozes_changes_alone_and_reads_nothing_again(cx: &mut TestAppContext) {
+    let user = set_up(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"));
+    let id = made(&user, "Ada", "circle", "red", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
+    let reads = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .seen()
+                .snapshots
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
+    };
+    let both = |cx: &mut VisualTestContext, said: &str| {
+        [row_face_id(&id), page_face_id(&id)]
+            .into_iter()
+            .all(|face| label(cx, face).as_deref() == Some(said))
+    };
+    until(&shell, cx, "awake", |cx| both(cx, "Awake"));
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    let before = reads(cx);
+    user.call("test.advance", json!({"ms": 11 * 60_000}))
+        .unwrap();
+    until(&shell, cx, "asleep", |cx| both(cx, "Asleep"));
+    settle(&shell, cx);
+    assert_eq!(reads(cx), before, "no read of the shell for a face");
 }
 
 #[gpui_kit::test]

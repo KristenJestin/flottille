@@ -1392,7 +1392,7 @@ pub(crate) const DONE: DoneDef = DoneDef {
     nod_bob: 0.35,
 };
 
-/// How long an expression's start moves at the least after a change to it.
+/// How long done's start moves, its nod the last.
 pub(crate) const START: f64 = 1.75;
 
 #[cfg(test)]

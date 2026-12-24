@@ -10,7 +10,8 @@
 //!
 //! A face lives by acts (`acts.rs`): short scores drawn by chance from its seed, which is its id,
 //! with nothing moving between two of them. It asks for frames only while something moves, and a
-//! timer wakes it for its next event (a blink, an act); one out of sight asks for none. A list of
+//! timer wakes it for its next event (a blink, an act); one out of sight, or in a window
+//! nobody sees, asks for none. A list of
 //! faces in one view is drawn again whenever one of them moves: a face whose pose did not change
 //! keeps its built drawing, and only paints it. With reduced motion, the expressions are stills,
 //! and a change jumps to the next, as everything in the window does.
@@ -35,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba, Styled, Task,
-    TestSupportExt, Window, canvas, div, point, px,
+    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba, Styled,
+    Subscription, Task, TestSupportExt, Window, canvas, div, point, px,
 };
 
 use crate::a11y::Told as _;
@@ -369,6 +370,8 @@ struct FaceState {
     drawn: Option<(Sketch, Arc<Drawing>)>,
     /// How many drawings it built, for the tests.
     builds: u32,
+    /// Draws it again when its window is seen again: it asks for nothing meanwhile.
+    _seen: Subscription,
     /// The timer that wakes it for its next event, and when it is due.
     wake: Option<(f64, Task<()>)>,
 }
@@ -418,6 +421,14 @@ impl RenderOnce for Face {
                 due: 0.0,
                 drawn: None,
                 builds: 0,
+                _seen: {
+                    let view = window.current_view();
+                    window.observe_window_visibility(move |shown, _, cx| {
+                        if shown.is_visible() {
+                            cx.notify(view);
+                        }
+                    })
+                },
                 wake: None,
             }
         });
@@ -508,7 +519,8 @@ impl RenderOnce for Face {
                 canvas(
                     // One out of sight asks for nothing: what brings it back draws it again.
                     move |bounds, window, cx| {
-                        let seen = window.content_mask().bounds.intersects(&bounds);
+                        let seen =
+                            window.is_visible() && window.content_mask().bounds.intersects(&bounds);
                         if moving && seen {
                             window.request_animation_frame();
                         }
