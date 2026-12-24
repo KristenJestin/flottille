@@ -1,0 +1,41 @@
+name: try
+
+# A worker's cargo command, run on a GitHub runner instead of the maintainer's machine.
+# gh-slot.sh pushes a throwaway snapshot of a worktree to try/<task>-<stamp>, with this file and
+# the command in .try-command; the branch is deleted once the run is read.
+on:
+  push:
+    branches: ["try/**"]
+
+jobs:
+  # The environment and the cache of ci.yml's `test-selected`: the dependencies dev compiled.
+  verify:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-rust
+          shared-key: verify
+          add-rust-environment-hash-key: false
+          save-if: false
+      - name: Have the window's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev
+      - name: Build the fakes
+        run: |
+          shopt -s nullglob
+          fakes=()
+          for crate in crates/flottille-fake-*; do fakes+=(-p "${crate#crates/}"); done
+          if [ ${#fakes[@]} -gt 0 ]; then cargo build --locked "${fakes[@]}"; fi
+      # As ci.yml: the confined runs' tests need user namespaces, which the runner's AppArmor refuses.
+      - name: Let the tests make user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the command
+        run: bash .try-command

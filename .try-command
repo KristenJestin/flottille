@@ -1,0 +1,1 @@
+bash -c cargo\ build\ -p\ flottille\ --tests\;\ bad=0\;\ for\ i\ in\ \$\(seq\ 40\)\;\ do\ cargo\ test\ -q\ -p\ flottille\ --test\ group_agents\ bot_sessions::a_session_that_waits_for_its_bot\ \>\ /tmp/o\ 2\>\&1\ \|\|\ \{\ bad=\$\(\(bad+1\)\)\;\ grep\ -a\ \"panicked\"\ -A2\ /tmp/o\;\ \}\;\ done\;\ echo\ BAD\ \$bad\ of\ 40 
