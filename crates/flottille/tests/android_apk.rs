@@ -416,7 +416,13 @@ fn a_release_is_where_an_installed_app_looks_for_it() {
 #[test]
 fn the_app_asks_to_install_its_own_update_and_says_why() {
     let manifest = read("apps/android/app/src/main/AndroidManifest.xml");
-    let asked = "android.permission.REQUEST_INSTALL_PACKAGES";
-    assert_eq!(manifest.matches(asked).count(), 1, "{manifest}");
-    assert!(read("docs/remote.md").contains("REQUEST_INSTALL_PACKAGES"));
+    let said = read("docs/remote.md");
+    for asked in [
+        "REQUEST_INSTALL_PACKAGES",
+        "UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+    ] {
+        let permission = format!("\"android.permission.{asked}\"");
+        assert_eq!(manifest.matches(&permission).count(), 1, "{manifest}");
+        assert!(said.contains(asked), "docs/remote.md says why {asked}");
+    }
 }

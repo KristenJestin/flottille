@@ -1,6 +1,7 @@
 package org.flottille.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -47,6 +48,9 @@ class FlottilleApplication : Application() {
         set(value) {
             playedUpdates = value
         }
+
+    /** The activity in front, which opens the installer's page. */
+    var front: Activity? = null
 
     /** The core. A test that plays it (a fake core and a fake server) sets this before the screens start. */
     var phone: Phone
@@ -131,7 +135,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as FlottilleApplication).updates?.inFront()
+        val app = application as FlottilleApplication
+        app.front = this
+        app.updates?.inFront()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val app = application as FlottilleApplication
+        // Another one may be in front already.
+        if (app.front === this) {
+            app.front = null
+            app.updates?.behind()
+        }
     }
 
     private fun keepReachable() {

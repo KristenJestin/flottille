@@ -158,11 +158,14 @@ class HubService : Service() {
     }
 }
 
-/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again. */
+/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again; an update says it is in place. */
 class StartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as FlottilleApplication
         if (app.phone.view.joined) HubService.start(context)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            UpToDateNotice.replaced(context, context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+        }
     }
 }
 

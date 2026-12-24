@@ -100,14 +100,27 @@ for runner in org.flottille.core.test org.flottille.app.test; do
 done
 
 # What an update keeps, on a real one: the app of version code 1, paired with a hub that runs here,
-# is replaced by the same app of version code 2, and must be the same phone to the hub.
-step "an update keeps the pairing and what waits"
+# replaces itself by the same app of version code 2 with nobody to answer a page of Android's, says so,
+# keeps its connection again, and must be the same phone to the hub.
+step "an update from within keeps the pairing and what waits"
 cargo build --locked -p flottille-hub
 hub=(target/debug/flottille-hub --state "$out/hub" --public-url http://127.0.0.1:7448)
 "${hub[@]}" --listen 127.0.0.1:7448 >"$out/hub.log" 2>&1 &
 hub_pid=$!
 trap 'kill "$hub_pid" 2>/dev/null || true' EXIT
 "$adb" reverse tcp:7448 tcp:7448 >/dev/null
+# Fails the job, and says what Android shows, unless <a command's output> holds <words> within a minute.
+shows() { # <what> <words> <command…>
+  local what=$1 words=$2
+  shift 2
+  for _ in $(seq 1 30); do
+    if "$@" 2>/dev/null | grep -F -- "$words" >/dev/null; then echo "$what: yes"; return; fi
+    sleep 2
+  done
+  echo "$what: no"
+  "$@" | tail -40
+  failed=true
+}
 survives() { # <before | after> [<argument> <value>]
   local log=$out/instrument-update-$1.txt
   timeout 300 "$adb" shell am instrument -w -r -e update "$@" \
@@ -120,10 +133,26 @@ for _ in $(seq 1 50); do [ -S "$out/hub/hub.sock" ] && break; sleep 0.2; done
 "${hub[@]}" pair >"$out/pair.txt" 2>&1 &
 for _ in $(seq 1 50); do [ "$(wc -l <"$out/pair.txt")" -ge 3 ] && break; sleep 0.2; done
 "$adb" shell pm clear org.flottille.app >/dev/null
+# What the user allowed once: to notify, and to install apps.
+"$adb" shell pm grant org.flottille.app android.permission.POST_NOTIFICATIONS
+"$adb" shell appops set org.flottille.app REQUEST_INSTALL_PACKAGES allow
 survives before -e code "$(sed -n 3p "$out/pair.txt")"
-"$android/gradle.sh" :app:assembleDebug -Pflottille.versionCode=2 >"$out/gradle-update.log" 2>&1 ||
+"$android/gradle.sh" :app:assembleDebug -Pflottille.versionCode=2 -Pflottille.version=0.7.5 >"$out/gradle-update.log" 2>&1 ||
   { tail -40 "$out/gradle-update.log"; exit 1; }
-"$adb" install -r "$android/app/build/outputs/apk/debug/app-debug.apk"
+"$adb" push "$android/app/build/outputs/apk/debug/app-debug.apk" /data/local/tmp/next.apk >/dev/null
+"$adb" shell chmod 644 /data/local/tmp/next.apk
+"$adb" logcat -c
+# The app ends as it is replaced, and the test with it: what follows says whether it was.
+timeout 120 "$adb" shell am instrument -w -r -e update itself -e next /data/local/tmp/next.apk \
+  -e class org.flottille.app.UpdateOnThePhoneTest#the_pairing_and_what_waits_survive_an_update \
+  org.flottille.app.test/androidx.test.runner.AndroidJUnitRunner >"$out/instrument-update-itself.txt" 2>&1 || true
+grep -E 'INSTRUMENTATION_STATUS: stack=|INSTRUMENTATION_RESULT' "$out/instrument-update-itself.txt" | head -20
+shows "the app replaced itself" "versionCode=2 " "$adb" shell dumpsys package org.flottille.app
+if "$adb" logcat -d | grep -E 'START u0 .*(CONFIRM_INSTALL|packageinstaller)'; then echo "Android opened a page"; failed=true; fi
+shows "it says that it is up to date" "Flottille is up to date" "$adb" shell dumpsys notification --noredact
+shows "its connection is kept again" "isForeground=true" "$adb" shell dumpsys activity services org.flottille.app/.HubService
+# It did not open by itself.
+if "$adb" shell dumpsys activity activities | grep -E 'ResumedActivity.*org.flottille.app/'; then echo "the app opened by itself"; failed=true; fi
 "${hub[@]}" role pixel viewer
 survives after
 step "done"

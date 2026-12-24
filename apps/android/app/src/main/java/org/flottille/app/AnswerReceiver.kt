@@ -39,6 +39,7 @@ class AnswerReceiver : BroadcastReceiver() {
         val toBot = !decides && notice.question == 0L
         // The service comes back with the process, and keeps the phone reachable after the answer.
         HubService.start(context)
+        val uncut = app.updates?.uncut ?: Uncut()
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             val hold = phone.keepConnected()
@@ -46,12 +47,14 @@ class AnswerReceiver : BroadcastReceiver() {
             try {
                 // The answer within the wait too: past the seconds Android gives, the process may go.
                 withTimeout(ANSWER_WAIT) {
-                    phone.views().first { view -> view.machines.any { it.name == notice.machine && it.state == MachineState.Online } }
-                    asked = true
-                    when {
-                        decides -> phone.answer(notice.machine, notice.request, what == "allow", notice.words)
-                        toBot -> phone.reply(notice.machine, notice.session, written, "user-" + UUID.randomUUID().toString().replace("-", ""))
-                        else -> phone.answerAsk(notice.machine, notice.session, notice.question, listOf(Reply(listOfNotNull(choice), written)))
+                    uncut.going(Until.Answered) {
+                        phone.views().first { view -> view.machines.any { it.name == notice.machine && it.state == MachineState.Online } }
+                        asked = true
+                        when {
+                            decides -> phone.answer(notice.machine, notice.request, what == "allow", notice.words)
+                            toBot -> phone.reply(notice.machine, notice.session, written, "user-" + UUID.randomUUID().toString().replace("-", ""))
+                            else -> phone.answerAsk(notice.machine, notice.session, notice.question, listOf(Reply(listOfNotNull(choice), written)))
+                        }
                     }
                 }
                 if (what == WRITE) app.notices.written(notice, phone.view) else app.notices.handled(notice.machine, notice.notification)

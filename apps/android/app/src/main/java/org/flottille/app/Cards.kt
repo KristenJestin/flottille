@@ -346,6 +346,9 @@ fun AskCard(
             ask.questions.indices.forEach { at -> drafts[Drafts.answer(ask, at)].let { add(Pick(other = it.isNotEmpty(), words = it)) } }
         }
     }
+    Writing(picks.joinToString("\n") { it.words })
+    // A note is not kept.
+    Holding(Until.Written, picks.any { it.note.isNotEmpty() })
     // The words of an answer that is an option's instead are not kept.
     fun put(at: Int, pick: Pick) {
         picks[at] = pick

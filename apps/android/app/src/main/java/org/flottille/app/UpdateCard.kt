@@ -147,7 +147,7 @@ fun UpdateSection(model: UpdateModel, machines: List<Machine>) {
             }
         }
         // Which versions are followed: the choice is the phone's own.
-        val busy = state is UpdateState.Looking || state is UpdateState.Downloading || state is UpdateState.Installing
+        val busy = state is UpdateState.Looking || state.underWay
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
             Choice("Stable", chosen = !model.betas, onChoose = { model.follow(betas = false) }, Modifier.testTag("update-stable"), enabled = !busy)
             Choice("Beta", chosen = model.betas, onChoose = { model.follow(betas = true) }, Modifier.testTag("update-beta"), enabled = !busy)
@@ -189,6 +189,7 @@ private fun Progress(done: Float, whole: String) {
 
 private fun title(state: UpdateState, installed: AppVersion): String = when (state) {
     is UpdateState.Downloading -> "Downloading Flottille ${state.release.version}"
+    is UpdateState.Waiting -> "Flottille ${state.release.version} is ready"
     is UpdateState.Installing -> "Installing Flottille ${state.release.version}"
     else -> state.release?.let { "Flottille ${it.version} is out" } ?: "Flottille $installed"
 }
@@ -204,10 +205,19 @@ private fun said(state: UpdateState, model: UpdateModel): Pair<String, Boolean>?
     is UpdateState.NotFound -> state.why to true
     is UpdateState.Offered -> "${megabytes(state.release)} to download." to false
     is UpdateState.Permission -> "Android asks once whether Flottille may install apps: that is how it installs its own update." to false
-    is UpdateState.Installing -> "Android asks you to confirm." to false
+    is UpdateState.Waiting -> "It installs by itself once ${words(state.until)}." to false
+    is UpdateState.Installing -> (if (state.asks) "Android asks you to confirm." else "Flottille closes while it installs.") to false
     is UpdateState.Failed -> state.why to true
     is UpdateState.Refused -> state.why to true
     else -> null
+}
+
+private fun words(until: Until): String = when (until) {
+    Until.Sent -> "your message is sent"
+    Until.Started -> "your session has started"
+    Until.Answered -> "your answer is given"
+    Until.Written -> "you are done writing"
+    Until.Placed -> "what you shared has its session"
 }
 
 private fun action(state: UpdateState): String? = when (state) {

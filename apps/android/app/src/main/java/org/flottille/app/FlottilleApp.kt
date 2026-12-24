@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,7 +106,7 @@ fun FlottilleApp(
     sounds: NotifySounds = NotifySounds.Silent,
     updates: UpdateModel? = null,
 ) {
-    FlottilleTheme {
+    Themed(updates) {
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val context = LocalContext.current
@@ -139,6 +140,7 @@ fun FlottilleApp(
         }
         // Pictures shared to the app wait for the user to say where they go: never sent unasked.
         var carried by remember(shared) { mutableStateOf(shared) }
+        Holding(Until.Placed, carried.isNotEmpty())
         val scope = rememberCoroutineScope()
 
         // Connected while the app is on screen; the screens draw what the core says.
@@ -288,6 +290,12 @@ fun FlottilleApp(
 }
 
 private const val TOAST_MILLIS = 5_000L
+
+/** The app's theme, and what the screens hold the app's own update with. */
+@Composable
+private fun Themed(updates: UpdateModel?, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalUncut provides (updates?.uncut ?: LocalUncut.current)) { FlottilleTheme(content = content) }
+}
 
 @Composable
 private fun Main(

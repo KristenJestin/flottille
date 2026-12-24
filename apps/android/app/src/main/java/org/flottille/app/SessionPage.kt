@@ -291,6 +291,7 @@ fun SessionPage(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val uncut = LocalUncut.current
     // A bot's page is its conversation (`docs/bots.md`): its rail a sheet from its header, no mode or tree, and its own ⋯.
     val bot = view.bots.firstOrNull { it.machine == key.machine && it.bot == key.agent }
     val machine = view.machines.firstOrNull { it.name == key.machine }
@@ -488,7 +489,7 @@ fun SessionPage(
         answering += "request:${request.number}"
         scope.launch {
             try {
-                phone.answerRequest(request, allow)
+                uncut.going(Until.Answered) { phone.answerRequest(request, allow) }
                 answered[request.number] = request to allow
             } catch (refused: PhoneException) {
                 if (refused.gone) {
@@ -595,7 +596,7 @@ fun SessionPage(
                             answering += "ask:${ask.asked}"
                             scope.launch {
                                 try {
-                                    phone.answerAsk(ask.machine, ask.agent, ask.asked, replies)
+                                    uncut.going(Until.Answered) { phone.answerAsk(ask.machine, ask.agent, ask.asked, replies) }
                                     Drafts(context).answered(ask)
                                     // A bot's card answered is a message to it (#2439).
                                     if (bot != null && ask.agent == key.agent) {
@@ -1701,6 +1702,10 @@ private fun Composer(
         if (!sending) drafts[draft] = words
     }
     val kept = quotes.filter { !it.removed }
+    // The words are kept (`Drafts`); the pictures, the files and the quotes are not.
+    val uncut = LocalUncut.current
+    Writing(text)
+    Holding(Until.Written, attached.isNotEmpty() || kept.isNotEmpty())
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
     fun attach(picked: Pictured) {
@@ -1719,18 +1724,20 @@ private fun Composer(
             return
         }
         sending = true
-        // Sent as far as the phone knows, the page left meanwhile too: a refusal alone puts it back.
-        drafts[draft] = ""
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
         val seen = inSight()
         sends.launch {
             try {
-                if (toBot) {
-                    phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
-                    onSent(readAs(text, kept))
-                } else {
-                    phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
+                uncut.going(Until.Sent) {
+                    // Sent as far as the phone knows, the page left meanwhile too: a refusal alone puts it back.
+                    drafts[draft] = ""
+                    if (toBot) {
+                        phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
+                        onSent(readAs(text, kept))
+                    } else {
+                        phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
+                    }
                 }
                 text = ""
                 attached.removeAll(going)

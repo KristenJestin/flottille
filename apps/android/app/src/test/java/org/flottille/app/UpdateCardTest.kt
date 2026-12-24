@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
@@ -216,6 +217,90 @@ class UpdateCardTest {
         rule.onNodeWithTag("page-back").performClick()
         session()
         composer("")
+    }
+
+    /** Update, tapped in Settings. */
+    private fun update() {
+        rule.onNodeWithTag("open-settings").performClick()
+        rule.onNodeWithTag("update-action").performClick()
+    }
+
+    @Test
+    fun an_update_waits_for_a_message_that_goes_and_goes_on_after() {
+        val phone = start()
+        val going = CompletableDeferred<Unit>()
+        phone.sending = going
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.onNodeWithTag("page-back").performClick()
+        update()
+        title().assertTextEquals("Flottille 0.7.5-beta.2 is ready")
+        said("It installs by itself once your message is sent.")
+        rule.onNodeWithTag("update-action").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, fake.installed.size) }
+        rule.runOnIdle { going.complete(Unit) }
+        said("Flottille closes while it installs.")
+        rule.runOnIdle { assertEquals(listOf(1, 1), listOf(phone.sent.size, fake.installed.size)) }
+    }
+
+    @Test
+    fun an_update_waits_for_an_answer_that_goes() {
+        val phone = start()
+        val going = CompletableDeferred<Unit>()
+        phone.sending = going
+        phone.state.value = phone.state.value.copy(asks = listOf(Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", listOf(AskOption("Shorter", "")), false)))))
+        rule.onNodeWithTag("option:0:Shorter").performClick()
+        rule.onNodeWithTag("ask-answer").performClick()
+        update()
+        said("It installs by itself once your answer is given.")
+        rule.runOnIdle { going.complete(Unit) }
+        said("Flottille closes while it installs.")
+    }
+
+    @Test
+    fun an_update_waits_for_what_is_being_written_and_for_what_is_not_kept() {
+        val phone = start()
+        phone.state.value = phone.state.value.copy(asks = listOf(Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", listOf(AskOption("Shorter", "")), false)))))
+        // Words that are kept: as long as they come.
+        rule.onNodeWithTag("other:0").performClick()
+        rule.onNodeWithTag("ask-words").performTextInput("It is")
+        update()
+        said("It installs by itself once you are done writing.")
+        rule.mainClock.advanceTimeBy(WRITING_MS)
+        said("Flottille closes while it installs.")
+        rule.runOnIdle { model.outcome(fake.session, Outcome.Cancelled) }
+        rule.onNodeWithTag("settings-back").performClick()
+
+        // A note is not kept: as long as it is there.
+        rule.onNodeWithTag("option:0:Shorter").performClick()
+        rule.onNodeWithTag("ask-note-add").performClick()
+        rule.onNodeWithTag("ask-note").performTextInput("and clearer")
+        update()
+        rule.mainClock.advanceTimeBy(WRITING_MS)
+        said("It installs by itself once you are done writing.")
+        rule.onNodeWithTag("settings-back").performClick()
+        rule.onNodeWithTag("ask-note").performTextClearance()
+        rule.runOnIdle { assertEquals(2, fake.installed.size) }
+    }
+
+    @Test
+    fun a_message_sent_as_android_installs_is_kept_until_it_goes() {
+        val phone = start()
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.mainClock.advanceTimeBy(WRITING_MS)
+        rule.runOnIdle { model.update() }
+        rule.onNodeWithTag("send").performClick()
+        rule.runOnIdle {
+            assertEquals(0, phone.sent.size)
+            assertEquals("there after the update", "and the tests", Drafts(context)[Drafts.message(SessionKey("laptop", "a1"))])
+            model.outcome(fake.session, Outcome.Failed)
+        }
+        rule.runOnIdle {
+            assertEquals("and the tests", phone.sent.single().text)
+            assertEquals("", Drafts(context)[Drafts.message(SessionKey("laptop", "a1"))])
+        }
     }
 
     @Test

@@ -250,6 +250,9 @@ private fun Form(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val drafts = remember { Drafts(context) }
+    val uncut = LocalUncut.current
+    Writing(form.message)
+    Holding(Until.Written, form.workspaceName.isNotEmpty() || form.branch.isNotEmpty())
     val draft = Drafts.start(project)
     val known = view.machines.firstOrNull { it.name == project.machine }
     val online = known?.state == MachineState.Online
@@ -398,21 +401,23 @@ private fun Form(
                     if (!canStart) return@FButton
                     form.sending = true
                     form.refused = null
-                    drafts[draft] = ""
                     scope.launch {
                         try {
-                            val started = phone.start(
-                                NewSession(
-                                    machine = project.machine,
-                                    project = project.name,
-                                    workspace = form.workspace,
-                                    agent = agent?.name,
-                                    model = agent?.model,
-                                    effort = agent?.effort,
-                                    mode = form.mode,
-                                    message = form.message.trim(),
-                                ),
-                            )
+                            val started = uncut.going(Until.Started) {
+                                drafts[draft] = ""
+                                phone.start(
+                                    NewSession(
+                                        machine = project.machine,
+                                        project = project.name,
+                                        workspace = form.workspace,
+                                        agent = agent?.name,
+                                        model = agent?.model,
+                                        effort = agent?.effort,
+                                        mode = form.mode,
+                                        message = form.message.trim(),
+                                    ),
+                                )
+                            }
                             onStarted(project.machine, started)
                         } catch (refused: PhoneException) {
                             form.refused = refused.why

@@ -36,8 +36,9 @@ a UniFFI library) for everything that talks to a daemon.
   tests do to play the core (`PlayedPhone`) against a fake server.
 
 - the app's own update (`Update.kt`, `UpdateCard.kt`, #2384): its next version found on GitHub's public
-  releases, its file checked, then Android's installer. The manifest asks `REQUEST_INSTALL_PACKAGES`
-  for this alone (`docs/remote.md`, "The app's update").
+  releases, its file checked, then Android's installer, once nothing goes that it would cut
+  (`Uncut.kt`: a screen that sends, or holds what the phone does not keep, says it there). The manifest
+  asks `REQUEST_INSTALL_PACKAGES` and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` for this alone (`docs/remote.md`, "The app's update").
 
 - Needs you (`NeedsYouScreen.kt`, #1443), where the app opens: what waits for the user on every
   machine, on the session page's cards, answered in place. The notifications come after #826.

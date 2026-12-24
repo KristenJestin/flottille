@@ -1,5 +1,7 @@
 package org.flottille.app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -33,8 +36,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -347,10 +350,13 @@ class AndroidPackages(private val context: Context) : Packages {
 
 // The installation.
 
-/** Android's installer, which asks the user. */
+/** Android's installer. */
 interface Installer {
-    /** Hands [apk], checked, to a new session of the installer: its id. */
-    fun install(apk: File): Int
+    /** Writes [apk], checked, into a new session of the installer: its id. Nothing is installed yet. */
+    fun prepare(apk: File): Int
+
+    /** Installs the session [id]: from here Android may end the app at any time. */
+    fun commit(id: Int)
 
     /** The session [id] is given up: nothing of it is installed. */
     fun abandon(id: Int)
@@ -361,33 +367,45 @@ interface Installer {
 
 enum class Outcome { Installed, Cancelled, Failed }
 
-/** The installer's sessions; what each says reaches [InstallStatus]. */
-class SessionInstaller(private val context: Context) : Installer {
+/**
+ * The installer's sessions; what each says reaches [InstallStatus]. Android is asked for no page of its
+ * own (an app that updates itself, once allowed to install apps), and may ask the user all the same.
+ */
+class SessionInstaller(
+    private val context: Context,
+    private val asking: Int = PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,
+) : Installer {
     private val installer get() = context.packageManager.packageInstaller
 
-    override fun install(apk: File): Int {
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(context.packageName)
-        params.setSize(apk.length())
-        // Android always asks: an update installed unasked would end the app under the user's thumb.
-        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
-        val id = installer.createSession(params)
+    internal fun params(apk: File) = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+        setAppPackageName(context.packageName)
+        setSize(apk.length())
+        setRequireUserAction(asking)
+    }
+
+    override fun prepare(apk: File): Int {
+        val id = installer.createSession(params(apk))
         try {
             installer.openSession(id).use { session ->
                 session.openWrite("flottille.apk", 0, apk.length()).use { out ->
                     apk.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
-                val status = Intent(context, InstallStatus::class.java)
-                // The installer adds what it says to the intent: it is one that can be changed.
-                val told = PendingIntent.getBroadcast(context, id, status, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
-                session.commit(told.intentSender)
             }
         } catch (failed: Exception) {
             abandon(id)
             throw failed
         }
         return id
+    }
+
+    override fun commit(id: Int) {
+        // The last words written are on the disk before Android ends the app.
+        Drafts(context).flush()
+        val status = Intent(context, InstallStatus::class.java)
+        // The installer adds what it says to the intent: it is one that can be changed.
+        val told = PendingIntent.getBroadcast(context, id, status, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+        installer.openSession(id).use { it.commit(told.intentSender) }
     }
 
     override fun abandon(id: Int) {
@@ -406,8 +424,10 @@ class InstallStatus : BroadcastReceiver() {
         val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val page = page(intent)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return updates.outcome(session, Outcome.Failed)
-                updates.asks(session) { runCatching { app.startActivity(page) } }
+                val page = page(intent) ?: return updates.outcome(session, Outcome.Failed)
+                // From the activity in front, in the app's own task: in a task of its own, a page left
+                // from an earlier installation could open twice, or keep this one from opening.
+                updates.asks(session) { runCatching { app.front?.startActivity(page) } }
             }
             PackageInstaller.STATUS_SUCCESS -> updates.outcome(session, Outcome.Installed)
             PackageInstaller.STATUS_FAILURE_ABORTED -> updates.outcome(session, Outcome.Cancelled)
@@ -426,8 +446,8 @@ class InstallStatus : BroadcastReceiver() {
 // What the app keeps.
 
 /**
- * Whether the app follows the betas, when it looks next, the release it found, and the version not to
- * offer again: the user hid it, or its file was refused.
+ * Whether the app follows the betas, when it looks next, the release it found, the version not to
+ * offer again (the user hid it, or its file was refused), and the one handed to Android's installer.
  */
 class UpdateMemory(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("update", Context.MODE_PRIVATE)
@@ -457,7 +477,15 @@ class UpdateMemory(context: Context) {
             .putString(NOTES, value?.notes)
             .apply()
 
+    /** What the next version reads to say that it is in place: on the disk at once, since Android ends the app. */
+    var replacing: AppVersion?
+        get() = prefs.getString(REPLACING, null)?.let(AppVersion::parse)
+        set(value) {
+            prefs.edit().putString(REPLACING, value?.toString()).commit()
+        }
+
     private companion object {
+        const val REPLACING = "replacing"
         const val BETAS = "betas"
         const val NEXT = "next-look"
         const val HIDDEN = "hidden"
@@ -470,9 +498,16 @@ class UpdateMemory(context: Context) {
 
 // The update.
 
+/**
+ * Where the update is: the one value the screens read ([UpdateModel.state]). It says nothing of how it is
+ * drawn, which is `UpdateCard.kt`'s alone.
+ */
 sealed interface UpdateState {
     /** The release it is about, when it is about one: its card and its line are drawn. */
     val release: Release? get() = null
+
+    /** Update was tapped, and goes on by itself. */
+    val underWay: Boolean get() = this is Downloading || this is Waiting || this is Installing
 
     /** Nothing to say. */
     data object Quiet : UpdateState
@@ -499,7 +534,10 @@ sealed interface UpdateState {
     /** The file failed a check, or is no longer there: trying again would give the same. */
     data class Refused(override val release: Release, val why: String) : UpdateState
 
-    /** Android's installer has it; [asks] once its page waits for the user. */
+    /** Downloaded and checked: it goes on by itself once [until], since installing ends the app. */
+    data class Waiting(override val release: Release, val until: Until) : UpdateState
+
+    /** Android's installer has it, and ends the app; [asks] when its page waits for the user instead. */
     data class Installing(override val release: Release, val asks: Boolean = false) : UpdateState
 }
 
@@ -511,8 +549,8 @@ const val GONE = "This version is no longer there."
 
 /**
  * The update of a build of [installed]: it looks as the app comes in front, at most once in
- * [LOOK_EVERY_MS] (in [RETRY_MS] after a look that failed), and when asked; then the download, the checks and the installation. [folder]
- * holds the APK, and nothing else. Every method is called on the main thread.
+ * [LOOK_EVERY_MS] (in [RETRY_MS] after a look that failed), and when asked; then the download, the checks and the installation,
+ * which waits for what is [uncut]. [folder] holds the APK, and nothing else. Every method is called on the main thread.
  */
 class UpdateModel(
     val installed: AppVersion,
@@ -523,8 +561,7 @@ class UpdateModel(
     private val folder: File,
     private val scope: CoroutineScope,
     private val io: CoroutineContext = Dispatchers.IO,
-    /** Back in the app, how long the installer's own answer is waited for before its page opens again. */
-    private val reopenAfterMs: Long = 500,
+    val uncut: Uncut = Uncut(),
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     var state by mutableStateOf<UpdateState>(UpdateState.Quiet)
@@ -550,6 +587,10 @@ class UpdateModel(
     /** The installer's session of this installation, what opens its page, and the file it was given. */
     private var session: Int? = null
     private var opens: (() -> Unit)? = null
+
+    /** The installer's page is to open: as the app is in front, once. Android blocks it from the background. */
+    private var unopened = false
+    private var front = false
     private var file: File? = null
 
     /** Each download has a file of its own: one given up that ends late removes its own only. */
@@ -558,11 +599,10 @@ class UpdateModel(
     /**
      * The app comes in front. The first time, what the last start left is given up. Then the app looks
      * when it is time; back from Android's page that allows it, the update goes on; and the
-     * installer's page, left or never shown, opens again: Android blocks without a word one that
-     * opens while the app is in the background.
+     * installer's page that was asked for in the background opens.
      */
     fun inFront() {
-        val waiting = state
+        front = true
         when {
             !started -> {
                 started = true
@@ -570,20 +610,22 @@ class UpdateModel(
                     withContext(io) {
                         folder.listFiles()?.forEach { it.delete() }
                         installer.abandonAll()
+                        // Another version than this one was handed over: it was not installed.
+                        if (memory.replacing != installed) memory.replacing = null
                     }
                     offer(memory.found)
                     if (due()) look(asked = false)
                 }
             }
-            waiting is UpdateState.Permission -> if (packages.canInstall()) update()
-            waiting is UpdateState.Installing -> opens?.let { open ->
-                scope.launch {
-                    delay(reopenAfterMs)
-                    if (state == waiting && opens === open) open()
-                }
-            }
+            state is UpdateState.Permission -> if (packages.canInstall()) update()
+            state is UpdateState.Installing -> open()
             job?.isActive != true && due() -> job = scope.launch { look(asked = false) }
         }
+    }
+
+    /** The app is no longer in front. */
+    fun behind() {
+        front = false
     }
 
     /** A clock put back does not stop the app from looking. */
@@ -591,7 +633,7 @@ class UpdateModel(
 
     /** The user follows the betas, or the releases alone: the app looks at once. */
     fun follow(betas: Boolean) {
-        if (betas == this.betas || state is UpdateState.Downloading || state is UpdateState.Installing) return
+        if (betas == this.betas || state.underWay) return
         this.betas = betas
         memory.betas = betas
         memory.found = null
@@ -643,7 +685,7 @@ class UpdateModel(
     fun update() {
         val release = state.release ?: return
         val apk = release.apk ?: return
-        if (state is UpdateState.Downloading || state is UpdateState.Installing) return
+        if (state.underWay) return
         if (!packages.canInstall()) {
             state = UpdateState.Permission(release)
             return
@@ -684,14 +726,22 @@ class UpdateModel(
                 refuse(release, why)
                 return@launch
             }
-            state = UpdateState.Installing(release)
             try {
-                val id = withContext(io) { installer.install(file) }
-                // The installer may have answered already: its session is then over.
-                if (state is UpdateState.Installing) session = id
+                // Its number is known before it is committed: whatever Android answers, however soon, is
+                // matched to it, and what it says of an older session stops nothing.
+                val id = withContext(io) { installer.prepare(file).also { if (!isActive) installer.abandon(it) } }
+                session = id
+                uncut.close { until -> state = UpdateState.Waiting(release, until) }
+                state = UpdateState.Installing(release)
+                withContext(io) {
+                    memory.replacing = release.version
+                    installer.commit(id)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failed: Exception) {
+                // Given up meanwhile: nothing to say.
+                ensureActive()
                 giveUp()
                 state = UpdateState.Failed(release, NOT_INSTALLED)
             }
@@ -706,30 +756,44 @@ class UpdateModel(
         state = UpdateState.Refused(release, why)
     }
 
-    /** The installation under way when the installer speaks of it: its session [id], or one not named yet. */
-    private fun installing(id: Int): UpdateState.Installing? =
-        (state as? UpdateState.Installing)?.takeIf { session == null || session == id }
-
-    /** The installer asks the user about the session [id], on a page that [open] opens. */
+    /** The installer asks the user about the session [id] all the same, on a page that [open] opens. */
     fun asks(id: Int, open: () -> Unit) {
-        // One given up before the installer named it is given up now.
-        val installing = installing(id) ?: return installer.abandon(id)
-        session = id
+        val release = state.release
+        if (release == null || session != id) return installer.abandon(id)
         opens = open
-        state = installing.copy(asks = true)
-        open()
+        state = UpdateState.Installing(release, asks = true)
+        // The user's answer ends the app, not Android by itself: what they send meanwhile goes.
+        uncut.reopen()
+        proceed()
     }
 
     /** Continue: the installer's page again. */
     fun proceed() {
-        opens?.invoke()
+        unopened = opens != null
+        open()
+    }
+
+    /** Opens the installer's page once, in front, when nothing goes that its answer would cut. */
+    private fun open() {
+        val release = state.release ?: return
+        if (!unopened || !front) return
+        job?.cancel()
+        job = scope.launch {
+            uncut.close { until -> state = UpdateState.Waiting(release, until) }
+            uncut.reopen()
+            state = UpdateState.Installing(release, asks = true)
+            if (!front) return@launch
+            unopened = false
+            opens?.invoke()
+        }
     }
 
     /** What became of the session [id]. */
     fun outcome(id: Int, outcome: Outcome) {
-        val release = installing(id)?.release ?: return
+        val release = state.release?.takeIf { session == id } ?: return
+        job?.cancel()
         session = null
-        giveUp()
+        giveUp(installed = outcome == Outcome.Installed)
         state = when (outcome) {
             Outcome.Installed -> UpdateState.Quiet
             Outcome.Cancelled -> UpdateState.Offered(release)
@@ -746,10 +810,14 @@ class UpdateModel(
     }
 
     /** Nothing is left half done: the installer's session is given up and the file deleted. */
-    private fun giveUp() {
+    private fun giveUp(installed: Boolean = false) {
         session?.let(installer::abandon)
         session = null
         opens = null
+        unopened = false
+        uncut.reopen()
+        // Installed, it is the next version's to read.
+        if (!installed && memory.replacing != null) memory.replacing = null
         file?.delete()
         file = null
     }
@@ -768,4 +836,41 @@ fun updatesOf(context: Context): UpdateModel? {
         File(context.cacheDir, "update"),
         CoroutineScope(SupervisorJob() + Dispatchers.Main),
     )
+}
+
+/**
+ * One notification, once Android put this version in place of the one that handed it over: the app does
+ * not open by itself, and Android says nothing of an update it asked nothing for.
+ */
+object UpToDateNotice {
+    const val CHANNEL = "updates"
+    const val ID = 8281
+    const val TITLE = "Flottille is up to date"
+
+    /** Android replaced the app, by [installed]. One replaced otherwise (by hand) says nothing. */
+    fun replaced(context: Context, installed: String?) {
+        val memory = UpdateMemory(context)
+        val replacing = memory.replacing ?: return
+        memory.replacing = null
+        if (installed != replacing.toString()) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Updates of the app", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(
+            context,
+            ID,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        // Not allowed to notify, Android draws none.
+        manager.notify(
+            ID,
+            NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(TITLE)
+                .setContentText("Version $installed")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
 }

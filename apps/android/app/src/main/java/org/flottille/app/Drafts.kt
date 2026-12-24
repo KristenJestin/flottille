@@ -25,6 +25,11 @@ class Drafts(context: Context, private val now: () -> Long = System::currentTime
     /** The answer to [ask] is sent: nothing written of it stays. */
     fun answered(ask: Ask) = ask.questions.indices.forEach { this[answer(ask, it)] = "" }
 
+    /** What was written is on the disk as this returns. */
+    fun flush() {
+        prefs.edit().commit()
+    }
+
     /** The phone left its hub: nothing of its conversations stays. */
     fun clear() = prefs.edit().clear().apply()
 

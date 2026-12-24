@@ -389,6 +389,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
         }
     }
 
+    Holding(Until.Written, visible && read?.let { name != it.name || role != it.role } == true)
     Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = onClose) {
         Crossfade(read, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { settings ->
             if (settings == null) {

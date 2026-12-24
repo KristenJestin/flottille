@@ -2007,11 +2007,25 @@ library, and nothing of the core.
   deleted, the card says so, and that version is not offered again unless it is asked.
 - **`REQUEST_INSTALL_PACKAGES`** is asked by the manifest for this alone. Android wants the user to allow
   it once, on a page of its own: the card says why before it opens, and the update goes on by itself
-  as the app comes back. Android then asks to confirm each update. It could install some with no
-  question (`setRequireUserAction`, since Android 12): never used, since an update ends the app, under
-  the user's thumb and with a message half written.
-- **Nothing is left half done**: a download cut leaves no file; the installer's page, which Android
-  blocks without a word when the app is in the background, opens again as the app comes back; a
+  as the app comes back.
+- **One tap on Update is all (#2455)**: the session asks Android for no page (`setRequireUserAction`, and
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION`), which Android 12 and later, the only ones the app installs on,
+  grant to an app that updates itself, whoever installed it before (a browser, a file). Android may ask
+  all the same (another update less than half a minute before, a store that owns the app's updates
+  since Android 14, a policy of the phone): its page opens once, from the activity in front and in the
+  app's own task, or as the app comes back; **Continue** opens it again.
+- **What an update never cuts** (`Uncut.kt`), since Android ends the app to install: a message that goes with its
+  files, a session that starts, an answer (a notification's too), what is written and not kept (pictures,
+  quotes, a note, the fields of a workspace or a bot, pictures shared), and words being typed or
+  dictated, until five seconds after the last one. The card says what it waits for, and it goes on by
+  itself. What the user sends while Android installs waits for its end, half a minute at most: ended
+  first, its words are a draft in the next version.
+- **After**: the version is noted on the disk before Android is told to install. The new one, told by Android
+  that it replaced the app, reads the note once and says **Flottille is up to date** in a notification,
+  with its version; a tap opens the app, which never opens by itself. The connection to the hub is kept
+  again by the same word of Android's. An installation that failed takes its note away.
+- **Nothing is left half done**: a download cut leaves no file; the session has its number before Android is
+  told to install it, so that an answer, however soon, is matched to it and an older session's stops nothing; a
   start gives up the sessions and the file of the one before; a beta that was cleaned from GitHub
   is said, and the next one offered.
 - **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
@@ -2024,8 +2038,8 @@ library, and nothing of the core.
   behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
 - **Tested** against a played GitHub (the tests never reach the real one): `UpdateTest`,
   `UpdateCardTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, of one signed
-  with another key and of one whose key was handed over (`ci.sh` signs them), its installer asking, and an update for real, the app paired with a hub then replaced by one of a higher
-  version code (`ci.sh`).
+  with another key and of one whose key was handed over (`ci.sh` signs them), its installer asking, and an update for real: the app paired with a hub
+  replaces itself by one of a higher version code with no page, says so and is connected again (`ci.sh`).
 
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is
 a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras

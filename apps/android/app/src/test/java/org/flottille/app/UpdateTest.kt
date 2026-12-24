@@ -1,7 +1,12 @@
 package org.flottille.app
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -9,6 +14,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URL
 import java.time.ZoneId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.flottille.app.FakeUpdate.Companion.APK
 import org.flottille.app.FakeUpdate.Companion.CODE
 import org.flottille.app.FakeUpdate.Companion.KEY
@@ -16,6 +24,7 @@ import org.flottille.app.FakeUpdate.Companion.identity
 import org.flottille.app.FakeUpdate.Companion.listing
 import org.flottille.app.FakeUpdate.Companion.release
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -369,21 +378,139 @@ class UpdateTest {
     }
 
     @Test
-    fun the_installer_s_page_opens_again_as_the_app_comes_back() {
+    fun an_update_asks_nothing_from_android_12_and_its_page_before() {
+        val params = SessionInstaller(context).params(File(context.cacheDir, "next.apk"))
+        // The one thing Android reads of it, which it gives no app.
+        val asking = PackageInstaller.SessionParams::class.java.getField("requireUserAction").getInt(params)
+        assertEquals(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED, asking)
+        val manifest = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+        assertTrue("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" in manifest.requestedPermissions!!)
+        // Before Android 12 there is no such app: were it to come to it, its page is the one thing to handle.
+        assertEquals(Build.VERSION_CODES.S, context.applicationInfo.minSdkVersion)
+
+        // One tap on Update is all.
+        val model = updating()
+        assertEquals(UpdateState.Installing(model.state.release!!), model.state)
+        assertEquals(1, fake.installed.size)
+    }
+
+    @Test
+    fun android_that_asks_all_the_same_opens_its_page_once() {
         val model = updating()
         var opened = 0
         model.asks(fake.session) { opened++ }
         assertEquals(UpdateState.Installing(model.state.release!!, asks = true), model.state)
+        assertEquals(1, opened)
+        // The user leaves the page, and comes back: Continue alone opens it again.
+        model.behind()
         model.inFront()
-        assertEquals("blocked in the background, or left", 2, opened)
+        assertEquals(1, opened)
         model.proceed()
-        assertEquals(3, opened)
+        assertEquals(2, opened)
         // Another session's word is not this one's: given up.
         model.asks(99) { opened = 0 }
         model.outcome(99, Outcome.Installed)
-        assertEquals(3, opened)
+        assertEquals(2, opened)
         assertEquals(listOf(99), fake.abandoned)
         assertTrue(model.state is UpdateState.Installing)
+
+        // Asked for in the background, where Android blocks it: as the app comes back, once.
+        model.outcome(fake.session, Outcome.Cancelled)
+        model.behind()
+        model.update()
+        model.asks(fake.session) { opened++ }
+        assertEquals(2, opened)
+        model.inFront()
+        model.behind()
+        model.inFront()
+        assertEquals(3, opened)
+
+        // What was sent meanwhile is not cut by what the user answers there.
+        val sent = model.uncut.hold(Until.Sent)
+        model.proceed()
+        assertEquals(UpdateState.Waiting(model.state.release!!, Until.Sent), model.state)
+        assertEquals(3, opened)
+        sent.close()
+        assertEquals(4, opened)
+        assertEquals(UpdateState.Installing(model.state.release!!, asks = true), model.state)
+    }
+
+    @Test
+    fun an_answer_of_the_installer_before_its_number_is_matched() {
+        lateinit var model: UpdateModel
+        // An older session ends while the new one has no number yet: it stops nothing.
+        fake.preparing = { model.outcome(17, Outcome.Cancelled) }
+        // Android answers of the new one before the call that installs it returned.
+        var opened = 0
+        fake.committing = { id -> model.asks(id) { opened++ } }
+        model = fake.model()
+        model.inFront()
+        model.update()
+        assertEquals(UpdateState.Installing(model.state.release!!, asks = true), model.state)
+        assertEquals(1, opened)
+        assertEquals(emptyList<Int>(), fake.abandoned)
+
+        model.hide()
+        fake.committing = { id -> model.outcome(id, Outcome.Failed) }
+        model.check()
+        model.update()
+        assertEquals(UpdateState.Failed(model.state.release!!, NOT_INSTALLED), model.state)
+    }
+
+    @Test
+    fun what_is_sent_while_android_installs_waits_for_its_end() {
+        val model = updating()
+        var gone = false
+        val sending = CoroutineScope(Dispatchers.Unconfined).launch { model.uncut.going(Until.Sent) { gone = true } }
+        assertFalse("cut by the update", gone)
+        model.outcome(fake.session, Outcome.Failed)
+        assertTrue("the update failed: it goes", gone && sending.isCompleted)
+        // One given up as it waited holds nothing.
+        model.update()
+        CoroutineScope(Dispatchers.Unconfined).launch { model.uncut.going(Until.Sent) {} }.cancel()
+        model.outcome(fake.session, Outcome.Failed)
+        model.update()
+        assertTrue(model.state is UpdateState.Installing)
+    }
+
+    @Test
+    fun an_update_that_waits_can_be_given_up() {
+        val model = fake.model().apply { inFront() }
+        val sent = model.uncut.hold(Until.Sent)
+        model.update()
+        assertEquals(UpdateState.Waiting(model.state.release!!, Until.Sent), model.state)
+        assertEquals("nothing goes", 0, fake.installed.size)
+        model.hide()
+        assertEquals(listOf(fake.session), fake.abandoned)
+        assertEquals(emptyList<String>(), fake.files)
+        sent.close()
+        assertEquals(UpdateState.Quiet to 0, model.state to fake.installed.size)
+    }
+
+    @Test
+    fun the_new_version_says_once_that_it_is_up_to_date() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        updating()
+        assertEquals("noted before Android is told to install", listOf(version("0.7.5-beta.2")), fake.noted)
+        UpToDateNotice.replaced(context, "0.7.5-beta.2")
+        val said = manager.activeNotifications.single().notification
+        assertEquals("Flottille is up to date", said.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Version 0.7.5-beta.2", said.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals(MainActivity::class.java.name, shadowOf(said.contentIntent).savedIntent.component?.className)
+        manager.cancelAll()
+        UpToDateNotice.replaced(context, "0.7.5-beta.2")
+        assertEquals("once", 0, manager.activeNotifications.size)
+
+        // One that failed, or another version put there by hand, is not the update's.
+        updating().outcome(fake.session, Outcome.Failed)
+        UpToDateNotice.replaced(context, "0.7.5-beta.2")
+        updating()
+        UpToDateNotice.replaced(context, "0.7.6")
+        assertEquals(0, manager.activeNotifications.size)
+        // Killed as it installed, and still the old version: the note goes at its next start.
+        updating()
+        fake.model().inFront()
+        assertNull(UpdateMemory(context).replacing)
     }
 
     @Test

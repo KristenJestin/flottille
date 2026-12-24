@@ -36,10 +36,17 @@ class FakeUpdate(private val context: Context) {
     var archive: Identity? = identity(CODE + 1)
     var allowed = true
 
+    /** What was written into a session, then what was installed, and the version noted for the next one by then. */
+    val prepared = mutableListOf<ByteArray>()
     val installed = mutableListOf<ByteArray>()
+    val noted = mutableListOf<AppVersion?>()
+
+    /** What the installer says while it takes the file, before its session has a number, and as it is told to install. */
+    var preparing: () -> Unit = {}
+    var committing: (Int) -> Unit = {}
     val abandoned = mutableListOf<Int>()
     var abandonedAll = 0
-    val session get() = 40 + installed.size
+    val session get() = 40 + prepared.size
     var now = 1_800_000_000_000L
     val folder = File(context.cacheDir, "update")
     val files get() = folder.list().orEmpty().toList()
@@ -77,9 +84,16 @@ class FakeUpdate(private val context: Context) {
             override fun canInstall() = allowed
         },
         object : Installer {
-            override fun install(apk: File): Int {
-                installed += apk.readBytes()
+            override fun prepare(apk: File): Int {
+                preparing()
+                prepared += apk.readBytes()
                 return session
+            }
+
+            override fun commit(id: Int) {
+                installed += prepared[id - 41]
+                noted += UpdateMemory(context).replacing
+                committing(id)
             }
 
             override fun abandon(id: Int) {
@@ -94,7 +108,6 @@ class FakeUpdate(private val context: Context) {
         folder,
         scope,
         io,
-        reopenAfterMs = 0,
     ) { now }
 
     companion object {
