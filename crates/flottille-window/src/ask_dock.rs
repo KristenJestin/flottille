@@ -330,6 +330,7 @@ impl AskDock {
 impl Render for AskDock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let now = cx.background_executor().now();
         if self.open.is_running(now) {
             window.request_animation_frame();

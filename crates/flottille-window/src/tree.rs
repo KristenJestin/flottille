@@ -2696,6 +2696,7 @@ impl SessionRow {
 impl Render for SessionRow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let shell = self.shell.clone();
         let id = self.id.clone();
         let elsewhere = self.elsewhere.clone();

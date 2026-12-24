@@ -1409,6 +1409,7 @@ impl PlaceBlock {
 impl Render for PlaceBlock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let p = palette(cx);
         let now = now_ms();
         self.shown_times = self.times(now);

@@ -722,6 +722,7 @@ impl ProjectPage {
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         // A "leads" link moves the page to a place over `PANEL`.
         if let Some(motion) = self.scrolling {
             let now = cx.background_executor().now();
