@@ -46,6 +46,48 @@ pub(crate) fn note_face(id: &ElementId, notes: &Notes) {
     note(&part(id, "shows"), notes.shows as f32);
 }
 
+thread_local! {
+    static PICTURES: RefCell<HashMap<ElementId, (flottille_face::Look, u32, u32)>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Notes the look the still picture `id` was drawn with, and how many drawings it built.
+pub(crate) fn note_picture(id: &ElementId, look: flottille_face::Look, builds: u32) {
+    PICTURES.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        let renders = seen.get(id).map_or(0, |(_, _, renders)| *renders);
+        seen.insert(id.clone(), (look, builds, renders + 1));
+    });
+}
+
+/// The look the still picture `id` was last drawn with, how many drawings it built and how many
+/// times it was drawn; `None` if it never was on this thread.
+#[doc(hidden)]
+pub fn picture(id: impl Into<ElementId>) -> Option<(flottille_face::Look, u32, u32)> {
+    PICTURES.with(|seen| seen.borrow().get(&id.into()).copied())
+}
+
+thread_local! {
+    static FAMILIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes that a family of the maker (`face_maker.rs`) was drawn.
+pub(crate) fn note_family() {
+    FAMILIES.set(FAMILIES.get() + 1);
+}
+
+/// How many times the families of the maker were drawn on this thread.
+#[doc(hidden)]
+pub fn families_drawn() -> u32 {
+    FAMILIES.get()
+}
+
+/// How many times the still pictures of this thread were drawn.
+#[doc(hidden)]
+pub fn pictures_drawn() -> u32 {
+    PICTURES.with(|seen| seen.borrow().values().map(|(_, _, n)| *n).sum())
+}
+
 /// The id of the part `name` of the face `id`: `<id>-<name>` when the id is a name.
 fn part(id: &ElementId, name: &str) -> ElementId {
     match id {

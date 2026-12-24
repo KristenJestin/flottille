@@ -1222,6 +1222,11 @@ impl Life {
         }
     }
 
+    /// Its next act comes at once, whatever it waited for.
+    pub fn hurry(&mut self, t: f64) {
+        self.act_at = t + self.rand.within([0.1, 0.4]);
+    }
+
     /// Whether it glances instead of playing acts: asking, which lives as it always did.
     fn glances(&self) -> bool {
         self.state == Expression::Asking
