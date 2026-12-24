@@ -17,10 +17,11 @@ use std::rc::Rc;
 use gpui_design_system::{Confirm, FollowFocus, Modal};
 use gpui_kit::{
     AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global, IntoElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Window,
+    SharedString, StatefulInteractiveElement, Subscription, Window,
 };
 
-/// A dialog that opened or closed: its id, the view that draws it, and whether it is open now.
+/// A dialog that opened or closed: its id, the view that draws it, and whether it is open now. One
+/// that went with its view (the page it is in, let go) closed too: `view` is gone then.
 pub struct Change {
     pub id: ElementId,
     pub owner: EntityId,
@@ -31,30 +32,31 @@ pub struct Change {
 /// What is told of each dialog that opens or closes.
 pub type OnChange = Rc<dyn Fn(&Change, &mut App)>;
 
-/// The dialogs open, by id and the view that draws them, and who is told.
+/// The dialogs open, by id and the view that draws them, with what waits for that view to go, and
+/// who is told.
 #[derive(Default)]
 struct Dialogs {
-    open: Vec<(ElementId, EntityId, AnyWeakEntity)>,
+    open: Vec<(ElementId, EntityId, AnyWeakEntity, Subscription)>,
     on_change: Option<OnChange>,
 }
 
 impl Global for Dialogs {}
 
 fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
-    let (owner, weak) = (cx.entity_id(), AnyWeakEntity::from(cx.weak_entity()));
-    said_by(id, open, owner, weak, cx);
+    let of = cx.entity();
+    said_by(id, open, &of, cx);
 }
 
-/// What [`said`] does for the view `weak`, whose id is `owner`.
-fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx: &mut App) {
-    let view = weak.clone();
+/// What [`said`] does for the view `of`.
+fn said_by<T: 'static>(id: &ElementId, open: bool, of: &Entity<T>, cx: &mut App) {
+    let (owner, view) = (of.entity_id(), AnyWeakEntity::from(of.downgrade()));
     // Read first, written only on a change: writing a global tells its observers, and every
     // draw of every dialog would have the window drawn again.
     let at = cx.try_global::<Dialogs>().and_then(|dialogs| {
         dialogs
             .open
             .iter()
-            .position(|(known, by, _)| known == id && *by == owner)
+            .position(|(known, by, ..)| known == id && *by == owner)
     });
     match (open, at) {
         (true, None) => {
@@ -79,21 +81,51 @@ fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx:
                     }
                 });
             }
+            let left = id.clone();
+            let gone = cx.observe_release(of, move |_, cx| went(&left, owner, cx));
             cx.default_global::<Dialogs>()
                 .open
-                .push((id.clone(), owner, weak));
+                .push((id.clone(), owner, view.clone(), gone));
         }
         (false, Some(at)) => {
             cx.default_global::<Dialogs>().open.remove(at);
         }
         _ => return,
     }
-    let change = Change {
-        id: id.clone(),
-        owner,
-        view,
-        open,
+    tell(
+        Change {
+            id: id.clone(),
+            owner,
+            view,
+            open,
+        },
+        cx,
+    );
+}
+
+/// The view `owner` went with its dialog `id` open: nothing draws it closed.
+fn went(id: &ElementId, owner: EntityId, cx: &mut App) {
+    let open = &mut cx.default_global::<Dialogs>().open;
+    let Some(at) = open
+        .iter()
+        .position(|(known, by, ..)| known == id && *by == owner)
+    else {
+        return;
     };
+    let (id, owner, view, _) = open.remove(at);
+    let open = false;
+    tell(
+        Change {
+            id,
+            owner,
+            view,
+            open,
+        },
+        cx,
+    );
+}
+
+fn tell(change: Change, cx: &mut App) {
     // Told once the view is drawn: the one told may update entities of its own.
     cx.defer(move |cx| {
         if let Some(on_change) = cx
@@ -128,7 +160,7 @@ pub fn modal_of<T: 'static>(
     cx: &mut App,
 ) -> Modal {
     let id = id.into();
-    said_by(&id, open, of.entity_id(), of.downgrade().into(), cx);
+    said_by(&id, open, of, cx);
     Modal::new(id, title).open(open)
 }
 
@@ -170,7 +202,7 @@ pub fn any_other(known: impl Fn(&ElementId, EntityId) -> bool, cx: &mut App) -> 
             .global::<Dialogs>()
             .open
             .iter()
-            .any(|(id, owner, _)| !known(id, *owner))
+            .any(|(id, owner, ..)| !known(id, *owner))
 }
 
 /// Whether a dialog is open; one whose view is gone is forgotten.
@@ -179,12 +211,12 @@ pub fn any_open(cx: &mut App) -> bool {
         dialogs
             .open
             .iter()
-            .any(|(_, _, view)| view.upgrade().is_none())
+            .any(|(_, _, view, _)| view.upgrade().is_none())
     });
     if gone {
         cx.default_global::<Dialogs>()
             .open
-            .retain(|(_, _, view)| view.upgrade().is_some());
+            .retain(|(_, _, view, _)| view.upgrade().is_some());
     }
     cx.try_global::<Dialogs>()
         .is_some_and(|dialogs| !dialogs.open.is_empty())

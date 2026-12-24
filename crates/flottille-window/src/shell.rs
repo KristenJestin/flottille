@@ -1062,6 +1062,11 @@ impl Shell {
                     }) else {
                         return;
                     };
+                    // One that went with its page: there is no closing of its own to give the
+                    // focus back after.
+                    if change.view.upgrade().is_none() {
+                        return;
+                    }
                     handle
                         .update(cx, |_, window, cx| {
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -10086,8 +10091,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let _frame = crate::timings::frame("shell", cx);
-        // A hold whose connection was lost while its dialog stays open is taken again; one whose
-        // dialog went with its page (a project removed, a machine gone) is let go.
+        // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
