@@ -1021,9 +1021,10 @@ window chooses them ("Choosing a face").
   out it is none, as that client says it. A face said without its head or its colour is a part of
   one: all it leaves out is kept, the mouth too (`{"face": {"top": "none"}}` takes the hat off alone).
 - **What its face wears is kept beside its look too** (`bots.worn`): a bot that is an icon or a
-  picture for a while wears it again once it is a face, and so does one whose machine ran a former
-  build meanwhile, which drops the four keys. `bot.show` says it (`worn`) for a bot that is no face
-  now.
+  picture for a while wears it again once it is a face (`bot set --look face:egg:teal` too), and so does one whose machine ran a former
+  build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
+- **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
+  of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
@@ -1057,8 +1058,10 @@ the look is a face, is the validated prototype's:
 - **Surprise me** gives a face never given before, unlike those of the user's bots on every machine;
   when nothing new is left with what is locked, it says so.
 - **The keyboard** goes through a grid as through a group of choices: one stop of the Tab key, the
-  arrows, Home and End choosing.
-- **It costs no frame at rest**: an option is a still picture built once and kept (`face/picture.rs`),
+  arrows, Home and End choosing. The option chosen is brought in sight; where none is, a screen reader
+  is given the first.
+- **It costs no frame at rest**: an option is a still picture, built again only when the head, the
+  colour, the eyes or the mouth under it change (`face/picture.rs`; once a colour being picked rests),
   each family is a view of its own, only the large face lives, and the temper looked at, which shows
   its habits. Nothing of it is built once the dialog is closed.
 - It is kept with Create or Save, as the rest of the form.

@@ -736,3 +736,132 @@ fn a_machine_that_keeps_a_part_of_the_face_only_is_said(cx: &mut TestAppContext)
         json!({"head": "egg", "colour": "orange", "mouth": true})
     );
 }
+
+#[gpui_kit::test]
+fn a_face_looked_away_from_keeps_its_head(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Grace", json!({"face": chosen_face()}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    click(&shell, cx, "bot-settings-look-kind-icon");
+    click(&shell, cx, "bot-settings-look-kind-face");
+    assert_eq!(selected(cx, "bot-settings-face-head-egg"), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_hat_saved_takes_back_nothing_changed_elsewhere(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Grace", json!({"face": chosen_face()}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    user.call(
+        "bot.set",
+        json!({"bot": id, "look": {"face": {"head": "dome", "colour": "red"}}}),
+    )
+    .unwrap();
+    choose(&shell, cx, "bot-settings", "top-cat");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the hat saved", |_| {
+        face(&created(&user))["top"] == "cat"
+    });
+    let now = face(&created(&user));
+    assert_eq!(
+        (&now["head"], &now["colour"]),
+        (&json!("dome"), &json!("red"))
+    );
+    assert!(
+        now["mouth"].is_null(),
+        "its mouth, taken off elsewhere: {now}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_option_the_arrows_choose_comes_in_sight(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_on_a_face(&shell, cx);
+    for (width, height) in [(1280., 640.), (480., 560.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(&shell, cx);
+        for _ in 0..60 {
+            if on_the_hats(cx) {
+                break;
+            }
+            cx.update(|window, cx| window.press("tab", cx));
+            settle(&shell, cx);
+        }
+        assert!(on_the_hats(cx), "the Tab key reaches the grid");
+        for (key, option) in [("end", Top::ALL.last().unwrap()), ("home", &Top::ALL[0])] {
+            cx.update(|window, cx| window.press(key, cx));
+            settle(&shell, cx);
+            let option = bounds(cx, &format!("new-bot-face-top-{}", option.name())).unwrap();
+            let above = bounds(cx, "new-bot-dialog-sentence").unwrap().bottom();
+            let below = bounds(cx, "new-bot-create").unwrap().top();
+            assert!(
+                option.top() >= above && option.bottom() <= below,
+                "{key} in {width} by {height}: {option:?} between {above:?} and {below:?}"
+            );
+        }
+    }
+}
+
+/// Whether the grid of what is on the head has the focus.
+fn on_the_hats(cx: &mut VisualTestContext) -> bool {
+    let grid = ElementId::Name("new-bot-face-top-grid".into());
+    cx.update(|window, _| window.try_find(grid).and_then(|grid| grid.focused())) == Some(true)
+}
+
+#[gpui_kit::test]
+fn a_colour_being_picked_draws_the_options_again_once_it_rests(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_on_a_face(&shell, cx);
+    let builds = || picture("new-bot-face-eyes-iris-face").unwrap().1;
+    let first = builds();
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    let mut shades = Vec::new();
+    for at in 0..12 {
+        let picked = gpui_kit::hsla(at as f32 / 12., 0.8, 0.6, 1.);
+        dialog.update(cx, |dialog, cx| {
+            dialog.act(flottille_window::face_maker::Act::Picked(picked), cx)
+        });
+        step(&shell, cx);
+        step(&shell, cx);
+        assert_eq!(builds(), first, "the options wait");
+        shades.push(flottille_window::face::seen::colour(
+            "new-bot-face-preview-head",
+        ));
+    }
+    shades.dedup();
+    assert!(shades.len() > 8, "the large face follows: {}", shades.len());
+    settle(&shell, cx);
+    assert_eq!(builds(), first + 1, "once it rests, once");
+}
+
+#[gpui_kit::test]
+fn a_part_not_kept_is_said_with_the_settings_closed(cx: &mut TestAppContext) {
+    let before = fresh().with_env("FLOTTILLE_TEST_PLAIN_FACES", "1");
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(fresh()), before);
+    let id = made(
+        &server.user,
+        "Grace",
+        json!({"face": {"head": "egg", "colour": "teal"}}),
+    );
+    let (shell, cx) = window_of(&pc, cx);
+    open_settings(&shell, &id, cx);
+    choose(&shell, cx, "bot-settings", "top-cat");
+    let save = ElementId::Name("bot-settings-save".into());
+    cx.update(|window, cx| window.click(save, cx));
+    shell.update(cx, |shell, cx| {
+        shell
+            .bot_settings_dialog()
+            .update(cx, |dialog, cx| dialog.close(cx))
+    });
+    until(&shell, cx, "what was not kept, said", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.toasts().read(cx).toasts().any(|toast| {
+                toast.second_line() == Some("Update Flottille on server to keep the rest of it.")
+            })
+        })
+    });
+}

@@ -3,7 +3,7 @@
 //! changes what is not locked. New bot and a bot's settings hold one under the look's preview.
 //!
 //! A family is a view of its own, so that a hover draws its grid again and nothing around it, and
-//! its options are pictures built once ([`Picture`]). Only the preview lives, and the temper under
+//! its options are pictures kept until the face under them changes ([`Picture`]). Only the preview lives, and the temper under
 //! the pointer, which shows its habits.
 //!
 //! What moves: the ring and the fill of the option chosen (`PANEL`), a hover (`HOVER`), the ring of
@@ -13,7 +13,7 @@
 
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_design_system::color::{hex, mix};
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
@@ -22,10 +22,10 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    Toggled, Window, canvas, div, point, px,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    TestSupportExt as _, Toggled, Window, canvas, div, point, px,
 };
 
 use crate::a11y::Told as _;
@@ -45,6 +45,8 @@ const NARROW: f32 = 520.;
 const DIALOG: f32 = 640.;
 const MARGIN: f32 = 48.;
 const AROUND: f32 = 50.;
+/// How long a colour being picked has not moved once it rests.
+pub(crate) const RESTED: Duration = Duration::from_millis(80);
 /// The side of a padlock, and of its drawing.
 const LOCK: f32 = 28.;
 const LOCK_GLYPH: f32 = 16.;
@@ -181,6 +183,12 @@ pub struct Maker {
     pub nothing_left: bool,
     /// The hat its role suggests, as it is written.
     pub hat: Option<Top>,
+    /// The colour the options are drawn in while another is being picked, and what ends it.
+    pub rests: Option<u32>,
+    pub rested: Option<Task<()>>,
+    /// What the dialog's body scrolls by, and where it goes.
+    pub scroll: ScrollHandle,
+    glide: Option<Glide>,
     /// The form is open, or still closing: nothing of it is built otherwise.
     pub drawn: bool,
 }
@@ -192,9 +200,63 @@ impl Maker {
             surprise: Surprise::new(chance as u32),
             nothing_left: false,
             hat: None,
+            rests: None,
+            rested: None,
+            scroll: ScrollHandle::new(),
+            glide: None,
             drawn: false,
         }
     }
+
+    /// Has the dialog's body go to `option` when it is not whole in sight. Whether it does.
+    pub fn show(&mut self, option: Bounds<Pixels>, now: Instant, reduce: bool) -> bool {
+        let (view, here) = (self.scroll.bounds(), self.scroll.offset().y);
+        let first = view.top() - option.top() + space::LG;
+        let last = view.bottom() - option.bottom() - space::LG;
+        let by = px(0.).min(last).max(first);
+        let to = (here + by).clamp(-self.scroll.max_offset().y.max(px(0.)), px(0.));
+        if to == here {
+            return false;
+        }
+        let mut motion = Motion::settled(0.0);
+        motion.play(0.0, 1.0, Duration::ZERO, PANEL, now, reduce);
+        self.glide = Some(Glide {
+            motion,
+            from: here,
+            at: here,
+            to,
+        });
+        true
+    }
+
+    /// Moves the body on to where it goes, as the form is drawn. A scroll of the user's stops it.
+    pub(crate) fn glide(&mut self, window: &Window, cx: &App) {
+        let Some(glide) = &mut self.glide else {
+            return;
+        };
+        let here = self.scroll.offset();
+        if (here.y - glide.at).abs() > px(1.) {
+            self.glide = None;
+            return;
+        }
+        let now = cx.background_executor().now();
+        glide.at = glide.from + (glide.to - glide.from) * glide.motion.value(now);
+        self.scroll.set_offset(point(here.x, glide.at));
+        if glide.motion.is_running(now) {
+            window.request_animation_frame();
+        } else {
+            self.glide = None;
+        }
+    }
+}
+
+/// The dialog's body on its way to an option.
+struct Glide {
+    motion: Motion,
+    from: Pixels,
+    /// Where it last put the body: anywhere else, the user scrolled.
+    at: Pixels,
+    to: Pixels,
 }
 
 impl Default for Maker {
@@ -207,6 +269,8 @@ impl Default for Maker {
 #[derive(Clone, Copy, Debug)]
 pub enum Act {
     Choose(Family, usize),
+    /// The option the keys chose is there: it is brought in sight.
+    Show(Bounds<Pixels>),
     /// The free colour it holds, chosen again.
     Free,
     /// A free colour picked.
@@ -241,6 +305,8 @@ struct Props {
 /// The face being made, as a form holds it.
 pub(crate) struct Being {
     pub look: Look,
+    /// The colour its options stay in while another is being picked.
+    pub rests: Option<u32>,
     pub locked: Locked,
     pub free: Free,
     /// The hat its role suggests.
@@ -258,6 +324,7 @@ pub(crate) fn families(
     let on_act: OnAct = Rc::new(on_act);
     let Being {
         look,
+        rests,
         mut locked,
         free,
         hat,
@@ -272,7 +339,10 @@ pub(crate) fn families(
         let props = Props {
             scope: scope.to_owned().into(),
             family,
-            ground: family.ground(look),
+            ground: family.ground(Look {
+                colour: rests.unwrap_or(look.colour),
+                ..look
+            }),
             chosen: family
                 .chosen(&look)
                 .filter(|_| family != Family::Colour || !free.chosen),
@@ -308,6 +378,8 @@ struct FamilyView {
     focus: FocusHandle,
     /// The option under the pointer.
     pointed: Option<usize>,
+    /// The keys just chose: where it is drawn is told once.
+    follows: bool,
     order: Vec<usize>,
     /// Where each option was before the order changed, and how far it is from there.
     before: Vec<usize>,
@@ -342,6 +414,7 @@ impl FamilyView {
                                 before: Vec::new(),
                                 slide: Motion::settled(1.0),
                                 pointed: None,
+                                follows: false,
                                 props,
                                 on_act,
                                 focus,
@@ -394,6 +467,7 @@ impl FamilyView {
         };
         cx.stop_propagation();
         if Some(to) != at {
+            self.follows = true;
             (self.on_act)(Act::Choose(self.props.family, self.order[to]), cx);
         }
     }
@@ -518,7 +592,7 @@ impl FamilyView {
 
     /// An option of the grid.
     fn option(
-        &self,
+        &mut self,
         at: usize,
         (name, label): (&'static str, &'static str),
         lit: f32,
@@ -572,7 +646,8 @@ impl FamilyView {
             .aria_selected(on)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when(suggested, |d| d.aria_description("Suggested"))
-            .when(on, |d| d.aria_active_descendant());
+            // The first, for a reader, while none is chosen.
+            .when(holds, |d| d.aria_active_descendant());
         let option = selectable(option, on, move |option, hover, on| {
             option
                 .bg(mix(mix(p.bg, p.hover, hover), p.sel, on))
@@ -614,6 +689,16 @@ impl FamilyView {
                             .test_support(),
                     )
             });
+        // The keys leave the focus on the grid: the dialog is told where the option is.
+        let shown = (on && std::mem::take(&mut self.follows)).then(|| {
+            let on_act = self.on_act.clone();
+            canvas(
+                move |bounds, _, cx| cx.defer(move |cx| on_act(Act::Show(bounds), cx)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
         let (dx, dy) = self.away(at, cx);
         div()
             .id(SharedString::from(format!("{id}-at")))
@@ -633,6 +718,7 @@ impl FamilyView {
                 }
             }))
             .child(option)
+            .children(shown)
             .children(ring)
             .children(hint)
             .into_any_element()

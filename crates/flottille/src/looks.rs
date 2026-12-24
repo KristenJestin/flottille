@@ -49,11 +49,13 @@ impl Worn {
 
     /// The look they make: of the face `given` by `--look`, else of the one the bot `had` (null
     /// for none), unlike the looks of the `others`, for the bot's `role`. `seed` is the chance of a
-    /// surprise. For a bot that has a face it says what changes alone: the rest is the bot's.
+    /// surprise. For a bot that has a face it says what changes alone: the rest is the bot's, as is
+    /// what its face `wore` when its look is another now (null for nothing).
     pub fn look(
         &self,
         given: Option<&Value>,
         had: &Value,
+        wore: &Value,
         others: &[Value],
         role: &str,
         seed: u32,
@@ -84,7 +86,9 @@ impl Worn {
             );
         }
         // A face given now is a whole one: only a bot of before has no temper.
-        if had["face"].is_null() {
+        if had["face"].is_null() && wore["temper"].is_string() {
+            // What is not said comes back: the bot keeps it.
+        } else if had["face"].is_null() {
             face.entry("temper")
                 .or_insert_with(|| Temper::default().name().into());
         } else {
@@ -245,14 +249,18 @@ mod tests {
                 keep: ["colour", "eyes", "top"].map(str::to_owned).to_vec(),
                 ..worn()
             };
-            let look = asked.look(None, &had, &others, "", seed).unwrap();
+            let look = asked
+                .look(None, &had, &Value::Null, &others, "", seed)
+                .unwrap();
             let face = &look["face"];
             // It is not said again: the bot keeps what is not.
             for family in ["colour", "eyes", "top", "mouth"] {
                 assert!(face[family].is_null(), "{family}: {look}");
             }
             assert_eq!(face["mark"], "freckles");
-            let changed = asked.look(None, &had, &others, "", seed).unwrap();
+            let changed = asked
+                .look(None, &had, &Value::Null, &others, "", seed)
+                .unwrap();
             assert_eq!(changed, look, "the same chance, the same face");
         }
     }
@@ -266,17 +274,21 @@ mod tests {
             surprise: false,
             ..worn()
         };
-        let look = asked.look(None, &had, &[], "", 1).unwrap();
+        let look = asked.look(None, &had, &Value::Null, &[], "", 1).unwrap();
         assert_eq!(look, json!({"face": {"top": "none"}}));
         let given = json!({"face": {"head": "dome", "colour": "red"}});
-        let look = asked.look(Some(&given), &had, &[], "", 1).unwrap();
+        let look = asked
+            .look(Some(&given), &had, &Value::Null, &[], "", 1)
+            .unwrap();
         assert_eq!(
             look,
             json!({"face": {"head": "dome", "colour": "red", "top": "none"}})
         );
         // A surprise that says a head and a colour says the mouth it has.
         for seed in 0..40 {
-            let look = worn().look(None, &had, &[], "", seed).unwrap();
+            let look = worn()
+                .look(None, &had, &Value::Null, &[], "", seed)
+                .unwrap();
             let face = &look["face"];
             if face["head"].is_string() && face["colour"].is_string() {
                 assert_eq!(face["mouth"], true, "{look}");
@@ -285,9 +297,28 @@ mod tests {
     }
 
     #[test]
+    fn a_face_given_to_a_bot_that_was_one_leaves_it_what_it_wore() {
+        let given = json!({"face": {"head": "egg", "colour": "teal"}});
+        let icon = json!({"icon": {"name": "key", "colour": "blue"}});
+        let wore = json!({"eyes": "iris", "top": "cook", "mark": "none", "temper": "shy"});
+        let plain = Worn {
+            surprise: false,
+            ..worn()
+        };
+        let look = plain.look(Some(&given), &icon, &wore, &[], "", 1).unwrap();
+        assert_eq!(look, given);
+        for never in [Value::Null, json!({})] {
+            let look = plain.look(Some(&given), &icon, &never, &[], "", 1).unwrap();
+            assert_eq!(look["face"]["temper"], "calm");
+        }
+    }
+
+    #[test]
     fn a_surprise_for_a_new_bot_says_a_whole_face_the_daemon_takes() {
         for seed in 0..40 {
-            let look = worn().look(None, &Value::Null, &[], "", seed).unwrap();
+            let look = worn()
+                .look(None, &Value::Null, &Value::Null, &[], "", seed)
+                .unwrap();
             let kept: Kept = serde_json::from_value(look.clone()).unwrap();
             assert_eq!(kept.refusal(), None, "{look}");
             for (family, _) in face_families() {
@@ -298,6 +329,10 @@ mod tests {
             keep: vec!["head".into()],
             ..worn()
         };
-        assert!(keeps.look(None, &Value::Null, &[], "", 1).is_err());
+        assert!(
+            keeps
+                .look(None, &Value::Null, &Value::Null, &[], "", 1)
+                .is_err()
+        );
     }
 }

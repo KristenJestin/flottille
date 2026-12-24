@@ -109,12 +109,15 @@ struct Set {
     default: Option<bool>,
 }
 
+/// Whether a test build answers as one of before, which knows nothing of what a face wears.
+fn of_before() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_PLAIN_FACES").is_some()
+}
+
 /// Answers a `bot.*` request.
 pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answer {
     let daemon = &daemon;
-    // A test build answers as one of before, which knows nothing of what a face wears.
-    if cfg!(debug_assertions)
-        && std::env::var_os("FLOTTILLE_TEST_PLAIN_FACES").is_some()
+    if of_before()
         && let Some(face) = params
             .pointer_mut("/look/face")
             .and_then(Value::as_object_mut)
@@ -165,11 +168,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                     .encode(picture)
                     .into();
             }
-            // What its face wore, for a form that gives it one again.
-            if !matches!(bot.look, Look::Face { .. })
-                && let Some(worn) = daemon.read(|store| store.bot_worn(&bot.id))?
-            {
-                shown["worn"] = json!(worn);
+            // What its face wears or wore, for a form that gives it one again. That it is said, null
+            // or not, tells that a part of a face can be set here.
+            if !of_before() {
+                shown["worn"] = json!(daemon.read(|store| store.bot_worn(&bot.id))?);
             }
             Ok(json!({"bot": shown}))
         }
@@ -732,10 +734,13 @@ pub fn give_own_faces(daemon: &Daemon) {
 }
 
 /// The look asked of `bot`, which may say a part of a face alone: with its head and its colour both
-/// it is a whole one (no mouth said is none), else what is missing is as the bot has it.
+/// it is a whole one (no mouth said is none), else what is missing is as the bot has it, and so is
+/// a mouth said null.
 fn look_asked(mut look: Value, bot: &Bot) -> Result<Look, Failure> {
     if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
-        && !(face.contains_key("head") && face.contains_key("colour"))
+        && !(face.contains_key("head")
+            && face.contains_key("colour")
+            && face.get("mouth") != Some(&Value::Null))
     {
         let Look::Face {
             head,
@@ -749,6 +754,7 @@ fn look_asked(mut look: Value, bot: &Bot) -> Result<Look, Failure> {
                 "it has no face to change a part of: say its head and its colour too",
             ));
         };
+        face.retain(|_, said| !said.is_null());
         for (key, had) in [
             ("head", json!(head)),
             ("colour", json!(colour)),

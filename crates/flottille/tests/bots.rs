@@ -1217,6 +1217,11 @@ fn a_bot_that_is_no_face_for_a_while_wears_again_what_it_wore() {
     assert_eq!(again, worn);
     assert!(user.run(&["daemon", "stop"]).status.success());
     assert_eq!(listed(&user)[0]["look"], worn, "it is not dressed again");
+
+    // And from the command line, which says a head and a colour.
+    set(json!({"icon": {"name": "key", "colour": "blue"}}));
+    let again = ran(&user, &["bot", "set", "Ada", "--look", "face:egg:teal"]);
+    assert_eq!(again["bot"]["look"], worn, "shy still");
 }
 
 #[test]
@@ -1231,6 +1236,9 @@ fn a_part_of_a_face_is_set_alone() {
     let mut bare = worn.clone();
     bare["face"]["top"] = "none".into();
     assert_eq!(kept, bare, "its mouth too");
+    // A mouth that is null beside a head and a colour is the one it has.
+    let kept = set(json!({"face": {"head": "dome", "colour": "red", "mouth": null}}));
+    assert_eq!(kept.unwrap()["bot"]["look"]["face"]["mouth"], true);
     bot(&user, "Bo");
     let refused = user.call(
         "bot.set",
