@@ -578,7 +578,19 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
   makes a task of it when it leaves work to do, and tells the user (`tell`) only what needs them
   (the bot role's fixed part).
-- **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
+- **One may wake it in its own conversation** (`target` `bot`, #2365) in place of starting a
+  session, on a schedule or any event, a program's signal among them (`docs/design.md` §5.10):
+  "when an exercise ends in trainer, read it and tell me what to work on". It is in no project: a
+  bot whose scope has none makes one too. The bot is delivered the routine's instruction, then what
+  was said since the last time in a `<routine-event>` block, as data (`routine-woke`), after its
+  turn when it works, its process started when it is at rest; while its agent has failed, or has not taken the last one,
+  what comes is held and told together. It acts in its own mode and tells
+  the user itself (`tell`): the routine takes no `mode`, `rings`, `provider`, `model` nor
+  `effort`. The bot makes it with `routine`, which is the user's to decide, once, in every mode;
+  or the user does (`flottille routine add … --bot Ada`). It reads the programs heard with
+  `routine` `signals`. In the window it is a row of the bot's settings, with when it last woke it;
+  it is in no project, so the row opens no page. Such a routine goes with its bot: nobody is left to wake.
+- **Removing the bot leaves its other routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
 
 ## Its instructions
@@ -1038,7 +1050,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
-  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  not moved for 3 days`, `woken · «Coach»` (a routine that wakes it in this conversation), and `routine · PR digest`
+  with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
 - **While its machine is off**, the badge of its machine's mark says so in its header, and its

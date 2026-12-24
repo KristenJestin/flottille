@@ -217,6 +217,9 @@ pub struct Remote {
     /// What this machine's routines hold for the user, while its member is a runner: sent as a
     /// message of its own, as the projects are (#1893).
     routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
+    /// What this machine's routines follow of the user's programs, while its member is a runner:
+    /// sent as a message of its own, as the projects are.
+    follows: tokio::sync::watch::Sender<Option<flottille_link::FollowList>>,
     /// What is proper to each of this machine's projects that a global entry may not name, while
     /// its member is a runner: sent as a message of its own, as the projects are.
     words: tokio::sync::watch::Sender<Option<flottille_link::WordList>>,
@@ -484,6 +487,7 @@ impl Remote {
             faces: tokio::sync::watch::Sender::new(None),
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
+            follows: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
@@ -896,6 +900,15 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.follows.subscribe(),
+            MachineMessage::Follows,
+            Some((
+                name.to_owned(),
+                "what this machine's routines follow: a signal said there wakes nobody here",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.words.subscribe(),
             MachineMessage::Words,
             Some((
@@ -1142,7 +1155,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, faces, cards)) =
+        let (offers, sessions, projects, pilots, (routines, follows), words, (bots, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1166,12 +1179,18 @@ impl Remote {
                         .zip(remote.daemon())
                         .map(|(sessions, daemon)| routines_of(&daemon, sessions))
                 });
+                let follows = sessions.as_ref().map(|sessions| {
+                    sessions
+                        .as_ref()
+                        .zip(remote.daemon())
+                        .map(|(_, daemon)| crate::signals::followed_here(&daemon))
+                });
                 (
                     remote.offers_here(listed.as_ref()),
                     sessions,
                     remote.projects_here(listed.as_ref()),
                     pilots,
-                    routines,
+                    (routines, follows),
                     remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
@@ -1209,6 +1228,13 @@ impl Remote {
             self.routines.send_if_modified(|current| {
                 let changed = *current != routines;
                 *current = routines;
+                changed
+            });
+        }
+        if let Some(follows) = follows {
+            self.follows.send_if_modified(|current| {
+                let changed = *current != follows;
+                *current = follows;
                 changed
             });
         }
@@ -2075,6 +2101,27 @@ pub(crate) fn bots_and_cards_elsewhere(daemon: &Daemon) -> Vec<BotElsewhere> {
         .collect()
 }
 
+/// The user's other machines that say what their routines follow, each by its key as hex and its
+/// name: one of before says none, and hears no signal of this one.
+pub(crate) fn follows_elsewhere(
+    daemon: &Daemon,
+) -> Vec<(String, String, flottille_link::FollowList)> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let peers = remote.peers().machines;
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(machine, _, list, _)| {
+            let peer = peers.iter().find(|peer| hex_of(&peer.key) == machine)?;
+            let follows = serde_json::from_value(list["follows"].clone()).ok()?;
+            Some((machine, peer.name.clone(), follows))
+        })
+        .collect()
+}
+
 /// Forgets the faces the machine `machine` (hexadecimal) said of its bots, when it said any.
 fn forget_faces(daemon: &Daemon, machine: &str) {
     let kept = daemon
@@ -2710,6 +2757,25 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Follows(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_follows(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("what is followed could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: what {name} follows was not kept: {why}");
+                }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Signal(signal)) => {
+                let (remote, signal, peer) = (remote.clone(), (**signal).clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = crate::signals::serve(&remote, &peer, signal).await;
+                    received.answer(crate::across::answer_of(answered, "a signal"));
+                });
+            }
             Message::Machine(MachineMessage::InFront(front)) => {
                 let (taking, key, front) = (remote.clone(), link.peer(), front.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -3092,6 +3158,43 @@ impl Remote {
             .map_err(|error| error.to_string())?;
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
+        Ok(json!({}))
+    }
+
+    /// What the routines of the machine of key `key` follow, said over its link: kept beside its
+    /// sessions under the same conditions as them (`took_sessions`), read when a signal is said.
+    fn took_follows(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::FollowList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists what its routines follow",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let follows = serde_json::to_value(&list).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store
+                    .keep_machine_part(&hex_of(key), &member.name, "follows", &follows, now())
+                    .map(|()| ((), None))
+            })
+            .map_err(|error| error.to_string())?;
         Ok(json!({}))
     }
 

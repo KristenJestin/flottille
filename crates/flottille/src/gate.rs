@@ -746,11 +746,16 @@ pub fn session_leave(grant: &Grant, args: &Value) -> Verdict {
 pub const ROUTINE_RUNS: &str = "it leaves a routine in ask or auto, whose runs start sessions \
     that act by themselves: the user decides, every time, in every mode, Full included";
 
-/// The verdict on a call of `routine` that leaves one running in `ask` or `auto`: base, never
+/// Why a bot's write of a routine that wakes it comes to the user, every time.
+pub const ROUTINE_WAKES: &str = "it leaves a routine that wakes this bot by itself, to act in its \
+    own mode: the user decides, every time, in every mode, Full included";
+
+/// The verdict on a call of `routine` that leaves one running in `ask` or `auto`
+/// ([`ROUTINE_RUNS`]), or waking its bot ([`ROUTINE_WAKES`]), as `why` says: base, never
 /// judged, and held in Full (`asks_routine`), with the reasons it had besides.
-pub fn routine_runs(verdict: Verdict) -> Verdict {
+pub fn routine_runs(verdict: Verdict, why: &str) -> Verdict {
     let mut found = Found::default();
-    found.base(ROUTINE_RUNS.into());
+    found.base(why.into());
     match verdict {
         Verdict::Deny(_) => return verdict,
         Verdict::Ask(ask) => {
@@ -763,9 +768,12 @@ pub fn routine_runs(verdict: Verdict) -> Verdict {
     found.verdict(Kind::Action)
 }
 
-/// Whether a held call leaves a routine in `ask` or `auto`: only the user answers it.
+/// Whether a held call leaves a routine in `ask` or `auto`, or waking its bot: only the user
+/// answers it.
 pub fn asks_routine(ask: &Ask) -> bool {
-    ask.reasons.iter().any(|reason| reason == ROUTINE_RUNS)
+    ask.reasons
+        .iter()
+        .any(|reason| reason == ROUTINE_RUNS || reason == ROUTINE_WAKES)
 }
 
 /// Why `agent_stop` of a session that is not the caller's child comes to the user, every time:

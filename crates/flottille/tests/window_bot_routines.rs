@@ -337,3 +337,34 @@ fn the_routines_of_a_bot_are_its_own_by_id_not_those_of_a_bot_of_the_same_name(
         "the other Ada's routine is not shown"
     );
 }
+
+#[gpui_kit::test]
+fn a_routine_that_wakes_the_bot_is_a_row_of_its_settings_with_its_last_wake(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (bot, _) = bot(&user);
+    user.call(
+        "routine.add",
+        json!({"name": "Coach", "bot": bot, "prompt": "Read the exercise",
+            "event": {"kind": "signal", "source": "trainer", "name": "exercise-ended"}}),
+    )
+    .unwrap();
+    user.call("routine.run", json!({"routine": "Coach"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+
+    open_settings(&shell, &bot, cx);
+
+    until(&shell, cx, "its row", |cx| present(cx, "bot-routine-Coach"));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, "bot-routine-Coach-line").as_deref(),
+        Some("A program says something (trainer: exercise-ended)")
+    );
+    let last = label(cx, "bot-routine-Coach-meta").unwrap_or_default();
+    assert!(last.contains("Woke Ada"), "{last}");
+    // It is in no project: the row opens no page, and the settings stay.
+    click(&shell, cx, "bot-routine-Coach");
+    assert!(present(cx, "bot-settings-routines-field"));
+}

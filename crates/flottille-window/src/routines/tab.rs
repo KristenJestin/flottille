@@ -53,6 +53,8 @@ pub enum Then {
         what: &'static str,
         name: String,
     },
+    /// `signal.list`: the programs heard, which the form tells.
+    Heard { project: String },
     /// The form's save, of a routine made or edited.
     Saved { project: String, name: String },
 }
@@ -64,6 +66,7 @@ impl Then {
             Then::Listed { project, .. }
             | Then::Shown { project, .. }
             | Then::Acted { project, .. }
+            | Then::Heard { project }
             | Then::Saved { project, .. } => project,
         }
     }
@@ -297,6 +300,12 @@ impl RoutinesTab {
                         _ => format!("{name} was not changed"),
                     };
                     toast(Toast::failure(title).detail(why), cx);
+                }
+            }
+            Then::Heard { .. } => {
+                // A daemon of before hears none: the form then says how a program names itself.
+                if let Ok(listed) = answer {
+                    self.form.update(cx, |form, cx| form.set_heard(&listed, cx));
                 }
             }
             Then::Saved { name, .. } => match answer {

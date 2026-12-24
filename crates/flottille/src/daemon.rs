@@ -1266,6 +1266,8 @@ async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Resul
         while connections.join_next().await.is_some() {}
     })
     .await;
+    // No client says a signal any more: those only counted are held now.
+    crate::signals::stopping(daemon).await;
     // What was said while they ended: the flush task may never run, the runtime ends with this.
     drop(daemon.stored());
     Ok(())
@@ -1335,6 +1337,85 @@ async fn write_line(
     Ok(())
 }
 
+/// The longest line of a `signal.say`, in bytes: the longest data, every character of it written
+/// as an escape, and its names.
+const SIGNAL_LINE: usize = 128 * 1024;
+
+/// What a client sent on one line.
+enum Sent {
+    Line(String),
+    /// A signal too long to be one, dropped as it came: its request's id.
+    TooLong(Option<String>),
+}
+
+/// The lines a client sends, read as they come. Any program says a signal: one past
+/// [`SIGNAL_LINE`] is never held whole.
+struct Requests<R> {
+    read: BufReader<R>,
+    line: Vec<u8>,
+    too_long: bool,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> Requests<R> {
+    fn new(read: R) -> Self {
+        Requests {
+            read: BufReader::new(read),
+            line: Vec::new(),
+            too_long: false,
+        }
+    }
+
+    /// The next line, `None` once the client left. What was read of a line is kept when this is
+    /// dropped before its end.
+    async fn next(&mut self) -> std::io::Result<Option<Sent>> {
+        loop {
+            let came = self.read.fill_buf().await?;
+            let left = came.is_empty();
+            let end = came.iter().position(|byte| *byte == b'\n');
+            let used = end.map_or(came.len(), |end| end + 1);
+            if !self.too_long {
+                self.line.extend_from_slice(&came[..used]);
+            }
+            self.read.consume(used);
+            if self.line.len() > SIGNAL_LINE && !self.too_long && self.head().contains(SAY) {
+                self.too_long = true;
+                self.line.truncate(HEAD);
+            }
+            if left && self.line.is_empty() {
+                return Ok(None);
+            }
+            if end.is_some() || left {
+                let too_long = std::mem::take(&mut self.too_long);
+                if too_long {
+                    let id = id_in(&self.head());
+                    self.line.clear();
+                    return Ok(Some(Sent::TooLong(id)));
+                }
+                let mut line = String::from_utf8(std::mem::take(&mut self.line))
+                    .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
+                line.truncate(line.trim_end_matches(['\n', '\r']).len());
+                return Ok(Some(Sent::Line(line)));
+            }
+        }
+    }
+
+    /// The start of the line, where a request says its id and its method.
+    fn head(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.line[..self.line.len().min(HEAD)])
+    }
+}
+
+/// The id of the request whose line starts with `head`, whatever the spaces its client writes.
+fn id_in(head: &str) -> Option<String> {
+    let (_, rest) = head.split_once("\"id\"")?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let (id, _) = rest.strip_prefix('"')?.split_once('"')?;
+    Some(id.to_owned())
+}
+
+const HEAD: usize = 256;
+const SAY: &str = "\"signal.say\"";
+
 async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let asked_by = ASKED_BY.try_with(Arc::clone).ok();
     // Which client this is, read once timings are recorded (`timings::client_of`).
@@ -1375,7 +1456,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         false
     });
 
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = Requests::new(read);
     let mut stopping = daemon.stopping.subscribe();
     let mut subscriptions = JoinSet::new();
     // The requests carried to a machine: ended with the connection, so that a watch carried does
@@ -1392,7 +1473,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let mut update_hold: Option<crate::updates::Hold> = None;
     let client_left = loop {
         let line = tokio::select! {
-            line = lines.next_line() => line,
+            line = lines.next() => line,
             _ = stopping.wait_for(|stopping| *stopping) => break false,
             _ = watch_dropped.recv() => break true,
             // Nothing can be written to it any more: it stopped reading, or it left.
@@ -1403,7 +1484,18 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             // again after its last event (#2143).
             Some(_) = subscriptions.join_next(), if !subscriptions.is_empty() => break true,
         };
-        let Ok(Some(line)) = line else { break true };
+        let line = match line {
+            Ok(Some(Sent::Line(line))) => line,
+            Ok(Some(Sent::TooLong(id))) => {
+                let why = format!(
+                    "a signal's data is {} characters of JSON at most",
+                    flottille_link::SIGNAL_DATA_LIMIT
+                );
+                let _ = out.send(Message::error(id, "invalid-params", why)).await;
+                continue;
+            }
+            _ => break true,
+        };
         // A request a client signed for a machine it names (`docs/remote.md`, "Requests from
         // another machine's clients"): carried, never served here as it is. Never on a
         // connection serving another machine's client, which carries one request of its own.
@@ -1542,6 +1634,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             "tunnel.",
             "whatsnew.",
             "signin.",
+            "signal.",
             "client.",
         ]
         .iter()
@@ -1599,6 +1692,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         crate::tunnel::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("signin.") {
                         crate::sign_in::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("signal.") {
+                        crate::signals::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("whatsnew.") {
                         crate::whatsnew::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("items.") {
@@ -2306,6 +2401,46 @@ pub(crate) mod tests {
     use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_signal_too_long_is_refused_by_its_id_whatever_the_spaces_of_its_client() {
+        let long = "x".repeat(2 * SIGNAL_LINE);
+        for (start, id) in [
+            (
+                r#"{"id":"7","method":"signal.say","params":{"data":""#,
+                Some("7"),
+            ),
+            (
+                r#"{"id": "7", "method": "signal.say", "params": {"data": ""#,
+                Some("7"),
+            ),
+            (
+                r#"{ "method" : "signal.say" , "id" : "7", "params": {"data": ""#,
+                Some("7"),
+            ),
+            (r#"{"method": "signal.say", "params": {"data": ""#, None),
+        ] {
+            let sent = format!("{start}{long}\"}}}}\n{{\"id\": \"8\"}}\n");
+            let mut requests = Requests::new(sent.as_bytes());
+            match requests.next().await.unwrap() {
+                Some(Sent::TooLong(said)) => assert_eq!(said.as_deref(), id, "{start}"),
+                _ => panic!("not refused: {start}"),
+            }
+            // The next one is read as ever.
+            assert!(matches!(
+                requests.next().await.unwrap(),
+                Some(Sent::Line(line)) if line == r#"{"id": "8"}"#
+            ));
+            assert!(requests.next().await.unwrap().is_none());
+        }
+        // Any other request may be as long as it is.
+        let sent = format!("{{\"id\":\"9\",\"method\":\"agent.upload\",\"params\":\"{long}\"}}\n");
+        let mut requests = Requests::new(sent.as_bytes());
+        assert!(matches!(
+            requests.next().await.unwrap(),
+            Some(Sent::Line(line)) if line.len() == sent.len() - 1
+        ));
+    }
 
     const OURS: (u64, u64) = (1, 2);
 
