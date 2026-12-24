@@ -1729,7 +1729,7 @@ private fun Composer(
         val seen = inSight()
         sends.launch {
             try {
-                uncut.going(Until.Sent) {
+                uncut.going(if (going.isEmpty()) Until.Sent else Until.File) {
                     // Sent as far as the phone knows, the page left meanwhile too: a refusal alone puts it back.
                     drafts[draft] = ""
                     if (toBot) {

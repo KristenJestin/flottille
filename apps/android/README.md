@@ -35,7 +35,7 @@ a UniFFI library) for everything that talks to a daemon.
   notification has Close. `FlottilleApplication.phone` can be replaced, which the instrumentation
   tests do to play the core (`PlayedPhone`) against a fake server.
 
-- the app's own update (`Update.kt`, `UpdateCard.kt`, #2384): its next version found on GitHub's public
+- the app's own update (`Update.kt`, `UpdatePage.kt`, #2384): its next version found on GitHub's public
   releases, its file checked, then Android's installer, once nothing goes that it would cut
   (`Uncut.kt`: a screen that sends, or holds what the phone does not keep, says it there). The manifest
   asks `REQUEST_INSTALL_PACKAGES` and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` for this alone (`docs/remote.md`, "The app's update").

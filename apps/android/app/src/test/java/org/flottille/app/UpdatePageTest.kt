@@ -4,19 +4,22 @@ import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,8 +28,14 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import org.flottille.core.Ask
 import org.flottille.core.AskOption
 import org.flottille.core.AskQuestion
@@ -44,10 +53,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The update as the screens say it (#2384): its line on the first page, its card in Settings. */
+/** The update as the screens say it (#2384): a row of the first page and one of Settings lead to its page. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
-class UpdateCardTest {
+class UpdatePageTest {
     @get:Rule
     val rule = createComposeRule()
 
@@ -75,95 +84,221 @@ class UpdateCardTest {
         return phone
     }
 
-    private fun title() = rule.onNodeWithTag("update-title")
+    /** The words of [tag], without the joiners that keep a version whole. */
+    private fun read(tag: String): String =
+        rule.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString(" ").replace("\u2060", "")
 
-    private fun said(words: String) = rule.onNodeWithTag("update-said").assertTextEquals(words)
+    private fun title(words: String) = assertEquals(words, read("update-title"))
+
+    private fun said(words: String) = assertEquals(words, read("update-said"))
+
+    private fun button(words: String?) {
+        rule.waitForIdle()
+        if (words == null) rule.onNodeWithTag("update-action").assertDoesNotExist() else rule.onNodeWithTag("update-action").assertTextEquals(words)
+    }
+
+    private fun there(tag: String, there: Boolean) {
+        val node = rule.onNodeWithTag(tag)
+        if (there) node.assertIsDisplayed() else node.assertDoesNotExist()
+    }
+
+    /** From Settings to the update's page. */
+    private fun open() {
+        rule.onNodeWithTag("open-settings").performClick()
+        rule.onNodeWithTag("update-row").performClick()
+    }
+
+    private fun leave() {
+        rule.onNodeWithTag("update-back").performClick()
+        rule.onNodeWithTag("settings-back").performClick()
+    }
 
     @Test
-    fun the_first_page_says_it_on_one_line_that_leads_to_its_card() {
+    fun the_first_page_and_settings_say_it_on_a_row_that_leads_to_its_page() {
         start()
-        rule.onNode(hasText("Flottille 0.7.5-beta.2 is out") and hasAnyAncestor(hasTestTag("update-line"))).assertIsDisplayed()
+        assertEquals("Flottille 0.7.5-beta.2 is out See what's new", read("update-line"))
         // On the first page only.
         rule.onNodeWithTag("tab:machines").performClick()
         rule.onNodeWithTag("update-line").assertDoesNotExist()
         rule.onNodeWithTag("tab:needs-you").performClick()
 
-        rule.onNodeWithTag("update-see").performClick()
-        title().assertTextEquals("Flottille 0.7.5-beta.2 is out")
-        // What is new, folded until it is asked.
-        rule.onNodeWithTag("update-notes").assertDoesNotExist()
-        rule.onNodeWithTag("update-notes-fold").performClick()
+        rule.onNodeWithTag("update-line").performClick()
+        title("0.7.5-beta.2 is out")
+        said("1 MB")
+        rule.onNodeWithText("Remote").assertIsDisplayed()
         rule.onNodeWithText("The phone updates itself.").assertIsDisplayed()
         rule.onNodeWithText("#12", substring = true).assertDoesNotExist()
-    }
+        rule.onNodeWithTag("update-back").performClick()
+        there("update-page", false)
 
-    @Test
-    fun the_cross_hides_the_line_and_the_card() {
-        start()
-        rule.onNodeWithTag("update-line-hide").performClick()
-        rule.onNodeWithTag("update-line").assertDoesNotExist()
         rule.onNodeWithTag("open-settings").performClick()
-        title().assertTextEquals("Flottille 0.7.5-beta.1")
-        rule.onNodeWithTag("update-action").assertDoesNotExist()
-        // Asked, it is there again; and its own cross hides it.
-        rule.onNodeWithTag("update-check").performClick()
-        title().assertTextEquals("Flottille 0.7.5-beta.2 is out")
-        rule.onNodeWithTag("update-hide").performClick()
-        title().assertTextEquals("Flottille 0.7.5-beta.1")
+        assertEquals("0.7.5-beta.2 is out 1 MB", read("update-row"))
+        rule.onNodeWithTag("update-row").performClick()
+        title("0.7.5-beta.2 is out")
+        rule.onNodeWithTag("update-back").performClick()
+        there("settings", true)
     }
 
     @Test
-    fun the_card_says_each_step_and_what_went_wrong() {
+    fun skipping_a_version_is_on_its_page() {
+        start()
+        open()
+        rule.onNodeWithTag("update-skip").performClick()
+        title("0.7.5-beta.1")
+        said("0.7.5-beta.2 skipped")
+        there("update-skip", false)
+        there("update-notes", false)
+        // Asked, it is there again.
+        button("Check")
+        rule.onNodeWithTag("update-action").performClick()
+        title("0.7.5-beta.2 is out")
+        rule.onNodeWithTag("update-skip").performClick()
+        leave()
+        rule.onNodeWithTag("update-line").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_update_s_page_has_one_button_for_each_state() {
         fake.allowed = false
         start()
-        rule.onNodeWithTag("update-see").performClick()
-        rule.onNodeWithTag("update-action").assertTextContains("Update").performClick()
-        said("Android asks once whether Flottille may install apps: that is how it installs its own update.")
-        rule.onNodeWithTag("update-action").assertTextContains("Allow")
+        open()
+        button("Update")
+        rule.onNodeWithTag("update-action").performClick()
+        said("Android asks once")
+        assertEquals("Allow Flottille to install apps: that is how it installs its own update.", read("update-note"))
+        button("Allow")
+        there("update-skip", true)
 
         fake.allowed = true
         fake.archive = null
         rule.runOnIdle { model.inFront() }
-        said(NOT_FLOTTILLE)
-        rule.onNodeWithTag("update-action").assertDoesNotExist()
+        said("Not installed")
+        assertEquals("The file is not Flottille's. It was deleted.", read("update-note"))
+        button(null)
+        there("update-skip", false)
 
+        // Looked for again, the version is offered.
         fake.archive = FakeUpdate.identity(FakeUpdate.CODE + 1)
-        rule.onNodeWithTag("update-check").assertIsEnabled().performClick()
+        fake.apk = { ByteArrayInputStream(FakeUpdate.APK.copyOf(1000)) }
+        rule.runOnIdle { model.check() }
         rule.onNodeWithTag("update-action").performClick()
-        title().assertTextEquals("Installing Flottille 0.7.5-beta.2")
-        rule.onNodeWithTag("update-check").assertIsNotEnabled()
+        said("The download stopped")
+        button("Try again")
+        fake.apk = { ByteArrayInputStream(FakeUpdate.APK) }
+        rule.onNodeWithTag("update-action").performClick()
+        title("Installing 0.7.5-beta.2")
+        said("Flottille closes for a moment")
+        button(null)
         var opened = 0
         rule.runOnIdle { model.asks(fake.session) { opened++ } }
-        rule.onNodeWithTag("update-action").assertTextContains("Continue").performClick()
+        said("Android asks you to confirm")
+        button("Continue")
+        rule.onNodeWithTag("update-action").performClick()
         rule.runOnIdle { assertEquals(2, opened) }
         rule.runOnIdle { model.outcome(fake.session, Outcome.Failed) }
-        said(NOT_INSTALLED)
-        rule.onNodeWithTag("update-action").assertTextContains("Try again")
+        said("Android did not install it")
+        button("Try again")
 
         fake.listing = null
-        rule.onNodeWithTag("update-check").performClick()
-        said(UNREACHABLE)
+        rule.runOnIdle { model.check() }
+        title("0.7.5-beta.1")
+        said("GitHub could not be reached")
+        button("Check")
         fake.listing = "[]"
-        rule.onNodeWithTag("update-check").performClick()
-        said("This is the newest version.")
+        rule.onNodeWithTag("update-action").performClick()
+        said("The newest version")
+        button("Check")
+        fake.limited = fake.now + 3_600_000
+        rule.onNodeWithTag("update-action").performClick()
+        said("Look again after ${timeOfDay(fake.limited!!, ZoneId.systemDefault())}")
+        assertEquals("GitHub was asked too much from this network.", read("update-note"))
+        button(null)
+    }
+
+    @Test
+    fun a_download_says_how_much_came_and_stops_on_its_page() {
+        // It comes to two fifths, and waits there.
+        val rest = CountDownLatch(1)
+        val some = FakeUpdate.APK.size * 2 / 5
+        fake.apk = {
+            object : InputStream() {
+                private var at = 0
+
+                override fun read(): Int = throw IOException("read by blocks")
+
+                override fun read(into: ByteArray, from: Int, count: Int): Int {
+                    if (at == some) rest.await().also { throw IOException("connection reset") }
+                    val part = minOf(count, some - at)
+                    FakeUpdate.APK.copyInto(into, from, at, at + part)
+                    at += part
+                    return part
+                }
+            }
+        }
+        val slow = fake.model(io = Dispatchers.IO)
+        start(updates = slow)
+        rule.waitUntil(10_000) { slow.state is UpdateState.Offered }
+        open()
+        rule.onNodeWithTag("update-action").performClick()
+        rule.waitUntil(10_000) { slow.progress >= 0.4f }
+        title("Downloading 0.7.5-beta.2")
+        button("Stop")
+        there("update-skip", false)
+        rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo(slow.progress, 0f..1f)) and hasAnyAncestor(hasTestTag("update-page"))).assertExists()
+        rule.onNodeWithTag("update-action").performClick()
+        title("0.7.5-beta.2 is out")
+        button("Update")
+        rest.countDown()
+    }
+
+    @Test
+    fun open_on_github_shows_only_where_nothing_else_is_left() {
+        val opened = mutableListOf<String>()
+        start(browser = object : UriHandler {
+            override fun openUri(uri: String) {
+                opened += uri
+            }
+        })
+        open()
+        there("update-github", false)
+        fun left(words: String, change: () -> Unit, back: () -> Unit) {
+            change()
+            rule.onNodeWithTag("update-action").performClick()
+            said(words)
+            button(null)
+            rule.onNodeWithTag("update-github").performClick()
+            assertEquals(Published.page(AppVersion(0, 7, 5, "beta", 2)), opened.removeAt(0))
+            back()
+            rule.runOnIdle { model.check() }
+            there("update-github", false)
+        }
+        left("Not installed", { fake.archive = null }, { fake.archive = FakeUpdate.identity(FakeUpdate.CODE + 1) })
+        left("Not downloaded", { fake.redirect = "https://files.example.org/apk" }, { fake.redirect = FakeUpdate.STORED })
+        left("No longer there", { fake.gone = true }, { fake.gone = false })
+        // One not yet for phones: the user can look again too.
+        fake.listing = FakeUpdate.listing(FakeUpdate.release("0.7.5-beta.3", apk = false))
+        rule.runOnIdle { model.check() }
+        said("0.7.5-beta.3 is out, not yet for phones")
+        button("Check")
+        rule.onNodeWithTag("update-github").performClick()
+        assertEquals(listOf(Published.page(AppVersion(0, 7, 5, "beta", 3))), opened)
     }
 
     @Test
     fun what_goes_together_is_said_before_the_update() {
         start(MachineState.NeedsUpdate, old)
-        rule.onNodeWithTag("update-see").performClick()
-        rule.onNodeWithTag("update-together").assertIsDisplayed()
-        rule.onNodeWithText("server: needs an update").assertIsDisplayed()
-        rule.onNodeWithText(old).assertIsDisplayed()
-        rule.onNodeWithText("laptop: ", substring = true).assertDoesNotExist()
-        rule.onNodeWithTag("update-action").assertTextContains("Update")
+        open()
+        there("update-together", true)
+        rule.onNodeWithText("Runs 0.6.1: update it too, or your phone no longer reaches it.").assertIsDisplayed()
+        rule.onNode(hasText("laptop") and hasAnyAncestor(hasTestTag("update-page"))).assertDoesNotExist()
+        button("Update")
     }
 
     @Test
     fun a_phone_whose_machines_all_speak_with_it_says_nothing_of_them() {
         start()
-        rule.onNodeWithTag("update-see").performClick()
-        rule.onNodeWithTag("update-together").assertDoesNotExist()
+        open()
+        there("update-together", false)
     }
 
     @Test
@@ -171,28 +306,40 @@ class UpdateCardTest {
         start(updates = null)
         rule.onNodeWithTag("update-line").assertDoesNotExist()
         rule.onNodeWithTag("open-settings").performClick()
-        rule.onNodeWithTag("this-device").assertIsDisplayed()
-        rule.onNodeWithTag("update-card").assertDoesNotExist()
+        there("settings", true)
+        there("update-row", false)
+        there("update-channel", false)
     }
 
     @Test
-    fun the_versions_followed_are_a_choice_and_github_is_the_way_out() {
+    fun the_channel_is_a_row_with_its_value_and_a_sheet_to_choose() {
         fake.listing = FakeUpdate.listing(FakeUpdate.release("0.7.5-beta.2"), FakeUpdate.release("0.7.4"))
-        val opened = mutableListOf<String>()
-        start(browser = object : UriHandler {
-            override fun openUri(uri: String) {
-                opened += uri
-            }
-        })
-        rule.onNodeWithTag("update-see").performClick()
-        said("1 MB to download.")
+        start()
+        rule.onNodeWithTag("open-settings").performClick()
+        assertEquals("Channel Beta", read("update-channel"))
+        rule.onNodeWithTag("update-channel").performClick()
         rule.onNodeWithTag("update-beta").assertIsSelected()
-        rule.onNodeWithTag("update-page").performClick()
-        rule.onNodeWithTag("update-stable").performClick().assertIsSelected()
-        title().assertTextEquals("Flottille 0.7.5-beta.1")
-        said("No release is newer than this beta yet.")
-        rule.onNodeWithTag("update-page").performClick()
-        assertEquals(listOf(Published.page(AppVersion(0, 7, 5, "beta", 2)), Published.PAGES), opened)
+        rule.onNodeWithTag("update-stable").performClick()
+        there("update-channels", false)
+        assertEquals("Channel Stable", read("update-channel"))
+        assertEquals("0.7.5-beta.1 No release is newer than this beta yet", read("update-row"))
+        // While a version is being installed, the channel it was found on stays.
+        rule.runOnIdle { model.follow(betas = true) }
+        rule.runOnIdle { model.update() }
+        rule.onNodeWithTag("update-channel").performClick()
+        rule.onNodeWithTag("update-stable").assertIsNotEnabled()
+    }
+
+    @Test
+    fun the_new_version_says_it_with_a_check() {
+        UpdateMemory(context).arrived = true
+        fake.listing = "[]"
+        start()
+        open()
+        title("0.7.5-beta.1")
+        said("The newest version")
+        // On Settings' row, and on the page.
+        rule.onAllNodesWithTag("update-done", useUnmergedTree = true).assertCountEquals(2)
     }
 
     private fun session() {
@@ -219,9 +366,9 @@ class UpdateCardTest {
         composer("")
     }
 
-    /** Update, tapped in Settings. */
+    /** Update, tapped on its page. */
     private fun update() {
-        rule.onNodeWithTag("open-settings").performClick()
+        open()
         rule.onNodeWithTag("update-action").performClick()
     }
 
@@ -235,13 +382,24 @@ class UpdateCardTest {
         rule.onNodeWithTag("send").performClick()
         rule.onNodeWithTag("page-back").performClick()
         update()
-        title().assertTextEquals("Flottille 0.7.5-beta.2 is ready")
-        said("It installs by itself once your message is sent.")
+        title("0.7.5-beta.2 is ready")
+        said("Installs once your message is sent")
         rule.onNodeWithTag("update-action").assertDoesNotExist()
         rule.runOnIdle { assertEquals(0, fake.installed.size) }
         rule.runOnIdle { going.complete(Unit) }
-        said("Flottille closes while it installs.")
+        said("Flottille closes for a moment")
         rule.runOnIdle { assertEquals(listOf(1, 1), listOf(phone.sent.size, fake.installed.size)) }
+    }
+
+    @Test
+    fun an_update_says_a_file_that_goes_as_a_file() {
+        start()
+        open()
+        val file = model.uncut.hold(Until.File)
+        rule.onNodeWithTag("update-action").performClick()
+        said("Installs once your file is sent")
+        file.close()
+        said("Flottille closes for a moment")
     }
 
     @Test
@@ -253,9 +411,9 @@ class UpdateCardTest {
         rule.onNodeWithTag("option:0:Shorter").performClick()
         rule.onNodeWithTag("ask-answer").performClick()
         update()
-        said("It installs by itself once your answer is given.")
+        said("Installs once your answer is sent")
         rule.runOnIdle { going.complete(Unit) }
-        said("Flottille closes while it installs.")
+        said("Flottille closes for a moment")
     }
 
     @Test
@@ -266,11 +424,11 @@ class UpdateCardTest {
         rule.onNodeWithTag("other:0").performClick()
         rule.onNodeWithTag("ask-words").performTextInput("It is")
         update()
-        said("It installs by itself once you are done writing.")
+        said("Installs once you have finished writing")
         rule.mainClock.advanceTimeBy(WRITING_MS)
-        said("Flottille closes while it installs.")
+        said("Flottille closes for a moment")
         rule.runOnIdle { model.outcome(fake.session, Outcome.Cancelled) }
-        rule.onNodeWithTag("settings-back").performClick()
+        leave()
 
         // A note is not kept: as long as it is there.
         rule.onNodeWithTag("option:0:Shorter").performClick()
@@ -278,8 +436,8 @@ class UpdateCardTest {
         rule.onNodeWithTag("ask-note").performTextInput("and clearer")
         update()
         rule.mainClock.advanceTimeBy(WRITING_MS)
-        said("It installs by itself once you are done writing.")
-        rule.onNodeWithTag("settings-back").performClick()
+        said("Installs once you have finished writing")
+        leave()
         rule.onNodeWithTag("ask-note").performTextClearance()
         rule.runOnIdle { assertEquals(2, fake.installed.size) }
     }
@@ -373,7 +531,7 @@ class UpdateCardTest {
         rule.onNodeWithTag("composer").performTextInput("and the tests")
         rule.onNodeWithTag("page-back").performClick()
         rule.onNodeWithTag("open-settings").performClick()
-        rule.onNodeWithText("Remove this device").performScrollTo().performClick()
+        rule.onNodeWithText("Remove this phone").performScrollTo().performClick()
         rule.onNodeWithTag("confirm").performClick()
         rule.onNodeWithText("Connect to your hub").assertIsDisplayed()
         assertEquals("", Drafts(context)[Drafts.message(SessionKey("laptop", "a1"))])

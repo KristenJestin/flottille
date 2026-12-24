@@ -116,6 +116,8 @@ fun FlottilleApp(
         var joining by rememberSaveable { mutableStateOf(!phone.view.joined) }
         var tab by rememberSaveable { mutableStateOf(Tab.NeedsYou) }
         var settings by rememberSaveable { mutableStateOf(false) }
+        // The update's page, over the first page or Settings, whichever led to it.
+        var updating by rememberSaveable { mutableStateOf(false) }
         var newSession by rememberSaveable { mutableStateOf(false) }
         var toast by remember { mutableStateOf<String?>(null) }
         // The session page on screen: one entry point, by machine and session id, for the list and
@@ -140,7 +142,7 @@ fun FlottilleApp(
         }
         // Pictures shared to the app wait for the user to say where they go: never sent unasked.
         var carried by remember(shared) { mutableStateOf(shared) }
-        Holding(Until.Placed, carried.isNotEmpty())
+        Holding(Until.File, carried.isNotEmpty())
         val scope = rememberCoroutineScope()
 
         // Connected while the app is on screen; the screens draw what the core says.
@@ -153,6 +155,7 @@ fun FlottilleApp(
             if (!view.joined) {
                 joining = true
                 settings = false
+                updating = false
                 Drafts(context).clear()
             }
         }
@@ -198,6 +201,7 @@ fun FlottilleApp(
                     },
                     onToast = { toast = it },
                     updates = updates,
+                    onUpdate = { updating = true },
                 )
                 NewSessionSheet(
                     visible = newSession && view.role != "viewer",
@@ -265,6 +269,7 @@ fun FlottilleApp(
                         background = background,
                         sounds = sounds,
                         updates = updates,
+                        onUpdate = { updating = true },
                         onBack = { settings = false },
                         onRemove = {
                             scope.launch {
@@ -277,6 +282,14 @@ fun FlottilleApp(
                             }
                         },
                     )
+                }
+                AnimatedVisibility(
+                    visible = updating && updates != null,
+                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
+                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
+                ) {
+                    BackHandler { updating = false }
+                    if (updates != null) UpdatePage(updates, view.machines, onBack = { updating = false })
                 }
             }
             // A result, as a toast: it comes in and goes out, and goes by itself.
@@ -312,6 +325,7 @@ private fun Main(
     onDiscard: () -> Unit,
     onToast: (String) -> Unit,
     updates: UpdateModel?,
+    onUpdate: () -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxSize()) {
@@ -344,7 +358,7 @@ private fun Main(
                 tab == Tab.NeedsYou,
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) { UpdateLine(updates, onSettings, Modifier.padding(horizontal = Space.Lg)) }
+            ) { UpdateLine(updates, onUpdate, Modifier.padding(horizontal = Space.Lg)) }
         }
         Box(Modifier.weight(1f)) {
             AnimatedContent(

@@ -48,7 +48,7 @@ class UpdateOnThePhoneTest {
         assertEquals("the app's own APK, as a file", installed, packages.archive(File(application.packageCodePath)))
         val tests = packages.archive(File(instrumentation.context.packageCodePath))
         assertEquals("org.flottille.app.test", tests?.packageName)
-        assertEquals(NOT_FLOTTILLE, refusal(tests, installed))
+        assertEquals(Why.NotFlottilles, refusal(tests, installed))
         val junk = File(application.cacheDir, "junk.apk").apply { writeText("no APK") }
         assertNull(packages.archive(junk))
         assertNull("a debug build looks for nothing", updatesOf(application))
@@ -71,7 +71,7 @@ class UpdateOnThePhoneTest {
             packages.archive(File(checkNotNull(path) { "ci.sh gave no $name APK" }))!!.let { it.copy(versionCode = it.versionCode + 1) }
         }
         assertEquals(installed.packageName, foreign.packageName)
-        assertEquals(NOT_FLOTTILLE, refusal(foreign, installed))
+        assertEquals(Why.NotFlottilles, refusal(foreign, installed))
         assertTrue("$rotated", rotated.signers != installed.signers)
         assertNull("$rotated over $installed", refusal(rotated, installed))
     }
@@ -130,7 +130,7 @@ class UpdateOnThePhoneTest {
             until("the page in front of the app") { application.front == null }
             assertEquals(1, pages.hits)
             assertEquals(1, installer.mySessions.size)
-            instrumentation.runOnMainSync(model::hide)
+            instrumentation.runOnMainSync(model::skip)
             until("the session given up") { installer.mySessions.isEmpty() }
             assertEquals(emptyList<String>(), folder.list()!!.toList())
         } finally {

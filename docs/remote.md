@@ -1906,8 +1906,10 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
   machine that is offline is greyed and not opened) and **Machines**
   (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
-  update`); **Settings**, from the top bar's gear icon: this device's name and role, the
-  members, **Remove this device** (it asks once). There is no Add a device. The hub's card says
+  update`); **Settings**, from the top bar's gear icon, quiet groups of rows with their value at the
+  end (`ui/Rows.kt`, #2460): Flottille (its update and its channel, below), Notifications (and their sound, on
+  a page of its own), Your hub (this phone first, then the other devices, each with its role) and
+  **Remove this phone** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
 - **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
   starts nothing) opens a sheet. First the project: every project of every machine the phone sees
@@ -1974,13 +1976,13 @@ core behind it, the screens' tests play a fake) and never the generated bindings
 ### The app's update
 
 **The app updates itself, from within (#2384).** `Update.kt` finds the next version, checks its file and
-hands it to Android's installer; `UpdateCard.kt` says it. Kotlin and Android's own HTTPS client, no
+hands it to Android's installer; `UpdatePage.kt` says it. Kotlin and Android's own HTTPS client, no
 library, and nothing of the core.
 
 - **When it looks**: as the app comes in front (a start, or a return to it), at most once in six hours,
-  or a quarter of an hour after a look that failed, and with **Check now** in Settings. It reads one
+  or a quarter of an hour after a look that failed, and with **Check** on its page. It reads one
   page of this repository's public releases, with no account.
-- **Which versions**: two choices in Settings, Updates: **Stable** (the releases) and **Beta** (the betas
+- **Which versions**: a row of Settings, **Channel**, and its sheet: **Stable** (the releases) and **Beta** (the betas
   and the releases). The phone keeps its own, as a desktop does: the first version that ran with this
   decides (a beta: Beta; a release, a stable line's `rc` or a `next`: Stable), and the user after it. A
   phone on the betas that takes a release goes on with the betas. A phone on a beta that chooses
@@ -1990,23 +1992,27 @@ library, and nothing of the core.
   hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone
   (`api.github.com`, `github.com` and whatever is under `githubusercontent.com`, whose names change),
   each redirect followed by hand and refused elsewhere.
-- **What the user sees**: one line on Needs you, `Flottille 0.7.5 is out`, whose **See** opens Settings.
-  There, **Updates** holds the card: the size of the download, its one action (**Update**, **Allow**,
-  **Try again**, **Continue**), the download's progress, and **What's new**, a fold with the release's own notes by
-  area, as the window says them. The cross of either hides both until the version after; Check now
-  says a hidden one again. **Open on GitHub** is always there: the page of the release, the way out
-  when the app cannot. GitHub's limit (sixty looks an hour for a network) is said as such, with when to
-  look again.
-- **What goes together**: a machine the phone says **needs an update** ("The version", above) is named in
-  the card, with the sentence of its refusal, before Update. The phone does not know which protocol
+- **What the user sees (#2460)**: the update has a page of its own, which a row of Settings and one of
+  Needs you (while there is a version to say something of) lead to. Each row says where it is in a few
+  words, over a line that fills while it downloads and breathes while it waits. The page holds the
+  version, its size, what is new by area, as the window says it, and what goes together; at its bottom, the
+  **one** button of the state (**Update**, **Allow**, **Stop**, **Continue**, **Try again**, **Check**, or none), and
+  **Skip this version** under it, which hides that version until the one after, or until Check. **Stop** ends
+  the download and offers the version again. **Open on GitHub** shows only where nothing else is left: a
+  refused file, an address not known as GitHub's, a version no longer there, one with no APK yet.
+  GitHub's limit (sixty looks an hour for a network) is said with when to look again: Check goes until then.
+  `UpdateState` is the one value that says where the update is; how it is drawn, and in which words, is
+  `UpdatePage.kt` alone.
+- **What goes together**: a machine the phone says **needs an update** ("The version", above) is on the page
+  before Update, with the version it runs. The phone does not know which protocol
   the next version speaks: a machine that speaks with it today, and would not after, is not foreseen.
 - **The checks**, before anything is installed: the size the release says, then the package, the
   certificates and a higher version code. The certificates are exactly the installed app's, or the
   file's signing history, which Android verifies, holds the installed one: the release key can be
   handed over to another (`apksigner rotate`), and to none otherwise. A file that fails one is
-  deleted, the card says so, and that version is not offered again unless it is asked.
+  deleted, the page says so, and that version is not offered again unless it is asked.
 - **`REQUEST_INSTALL_PACKAGES`** is asked by the manifest for this alone. Android wants the user to allow
-  it once, on a page of its own: the card says why before it opens, and the update goes on by itself
+  it once, on a page of its own: the update's says why before it opens, and the update goes on by itself
   as the app comes back.
 - **One tap on Update is all (#2455)**: the session asks Android for no page (`setRequireUserAction`, and
   `UPDATE_PACKAGES_WITHOUT_USER_ACTION`), which Android 12 and later, the only ones the app installs on,
@@ -2017,7 +2023,7 @@ library, and nothing of the core.
 - **What an update never cuts** (`Uncut.kt`), since Android ends the app to install: a message that goes with its
   files, a session that starts, an answer (a notification's too), what is written and not kept (pictures,
   quotes, a note, the fields of a workspace or a bot, pictures shared), and words being typed or
-  dictated, until five seconds after the last one. The card says what it waits for, and it goes on by
+  dictated, until five seconds after the last one. The page says what it waits for, and it goes on by
   itself. What the user sends while Android installs waits for its end, half a minute at most: ended
   first, its words are a draft in the next version.
 - **After**: the version is noted on the disk before Android is told to install. The new one, told by Android
@@ -2037,7 +2043,7 @@ library, and nothing of the core.
   (`flottille-<version>.apk`), GitHub's hosts and the key (or one it handed over to), all in `Published`. Changing one leaves every phone
   behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
 - **Tested** against a played GitHub (the tests never reach the real one): `UpdateTest`,
-  `UpdateCardTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, of one signed
+  `UpdatePageTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, of one signed
   with another key and of one whose key was handed over (`ci.sh` signs them), its installer asking, and an update for real: the app paired with a hub
   replaces itself by one of a higher version code with no page, says so and is connected again (`ci.sh`).
 
@@ -2411,12 +2417,14 @@ core reads what each notice is about and the app draws it.
   machine not reached, it says why (`Not answered: …`, or `It may not have been answered: …` when no
   answer came), with what the user had written, and opens the session. A reply to a bot names its
   delivery and is sent once more over the next link when no answer came: it is taken once.
-- **Settings, Notifications**: what keeps the phone reachable, said once: **This phone stays
-  connected to your hub…** when Android lets the app notify and exempted it from battery
-  optimisation; otherwise what is missing, each with its way: **Allow notifications** (the system's
-  page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
+- **Settings, Notifications**: what keeps the phone reachable, a row each: **When an agent needs you**, `On`
+  when Android lets the app notify, else why not and **Allow** (the system's page of the app's
+  notifications); and, only while Android has not exempted the app from battery optimisation, **Android may
+  put Flottille to sleep** and **Keep awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
-- **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
+- **Its mark**: every notification of the app is made by `noticeBuilder`: the boat, on the app's own dark, never
+  an icon of Android's (`AppIconTest`). A bot's face is its large picture.
+- **Settings, Sound** (#2139), a page of its own: this phone's own choice, whatever its computers': **The
   phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
   or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
   one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,

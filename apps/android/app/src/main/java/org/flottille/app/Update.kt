@@ -26,7 +26,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URL
 import java.security.MessageDigest
-import java.time.ZoneId
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.CoroutineContext
@@ -35,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -304,18 +304,16 @@ interface Packages {
     fun canInstall(): Boolean
 }
 
-const val NOT_FLOTTILLE = "The file is not Flottille's: it was deleted, and nothing was installed."
-const val NOT_NEWER = "The file is not newer than this app: it was deleted, and nothing was installed."
 
 /**
  * Why [apk] must not be installed over [installed], null when it may: the same package, of a higher
  * version code, signed by exactly the same certificates, or by a key the installed one handed over to
  * (the release key can be changed so, never otherwise). What cannot be read is refused.
  */
-fun refusal(apk: Identity?, installed: Identity?): String? = when {
-    apk == null || installed == null || apk.packageName != installed.packageName -> NOT_FLOTTILLE
-    apk.signers.isEmpty() || (apk.signers != installed.signers && installed.signers.singleOrNull() !in apk.history) -> NOT_FLOTTILLE
-    apk.versionCode <= installed.versionCode -> NOT_NEWER
+fun refusal(apk: Identity?, installed: Identity?): Why? = when {
+    apk == null || installed == null || apk.packageName != installed.packageName -> Why.NotFlottilles
+    apk.signers.isEmpty() || (apk.signers != installed.signers && installed.signers.singleOrNull() !in apk.history) -> Why.NotFlottilles
+    apk.versionCode <= installed.versionCode -> Why.NotNewer
     else -> null
 }
 
@@ -483,7 +481,13 @@ class UpdateMemory(context: Context) {
             prefs.edit().putString(REPLACING, value?.toString()).commit()
         }
 
+    /** Whether Android has put this version in place, and the app has not said it yet. */
+    var arrived: Boolean
+        get() = prefs.getBoolean(ARRIVED, false)
+        set(value) = prefs.edit().putBoolean(ARRIVED, value).apply()
+
     private companion object {
+        const val ARRIVED = "arrived"
         const val REPLACING = "replacing"
         const val BETAS = "betas"
         const val NEXT = "next-look"
@@ -497,9 +501,30 @@ class UpdateMemory(context: Context) {
 
 // The update.
 
+/** Why an update did not go to its end. */
+enum class Why {
+    /** The download ended before its size. */
+    Cut,
+
+    /** Android did not install it. */
+    NotInstalled,
+
+    /** The file is not of the app, or not of its key. */
+    NotFlottilles,
+
+    /** The file's version is not above the app's. */
+    NotNewer,
+
+    /** GitHub sent the download to an address that is not known as its own. */
+    Elsewhere,
+
+    /** The release's file is no longer there. */
+    Gone,
+}
+
 /**
  * Where the update is: the one value the screens read ([UpdateModel.state]). It says nothing of how it is
- * drawn, which is `UpdateCard.kt`'s alone.
+ * drawn, nor in which words, which are `UpdatePage.kt`'s alone.
  */
 sealed interface UpdateState {
     /** The release it is about, when it is about one: its card and its line are drawn. */
@@ -517,8 +542,20 @@ sealed interface UpdateState {
     /** The user asked, and nothing is newer. */
     data object UpToDate : UpdateState
 
-    /** The user asked, and there is nothing to offer: [why]. */
-    data class NotFound(val why: String) : UpdateState
+    /** Android has just put this version in place of the one before. */
+    data object Updated : UpdateState
+
+    /** [version] is out, and the user skipped it. */
+    data class Skipped(val version: AppVersion) : UpdateState
+
+    /** The user asked, and GitHub could not be reached. */
+    data object Unreachable : UpdateState
+
+    /** The user asked, and GitHub answers no more to this network until [until] (milliseconds since the epoch). */
+    data class Limited(val until: Long) : UpdateState
+
+    /** The user asked: [version] is out, with no APK yet. */
+    data class NoApk(val version: AppVersion) : UpdateState
 
     data class Offered(override val release: Release) : UpdateState
 
@@ -528,10 +565,10 @@ sealed interface UpdateState {
     data class Downloading(override val release: Release) : UpdateState
 
     /** It did not go to its end; it can be tried again. */
-    data class Failed(override val release: Release, val why: String) : UpdateState
+    data class Failed(override val release: Release, val why: Why) : UpdateState
 
-    /** The file failed a check, or is no longer there: trying again would give the same. */
-    data class Refused(override val release: Release, val why: String) : UpdateState
+    /** The app can do no more for it: trying again would give the same. */
+    data class Refused(override val release: Release, val why: Why) : UpdateState
 
     /** Downloaded and checked: it goes on by itself once [until], since installing ends the app. */
     data class Waiting(override val release: Release, val until: Until) : UpdateState
@@ -540,11 +577,6 @@ sealed interface UpdateState {
     data class Installing(override val release: Release, val asks: Boolean = false) : UpdateState
 }
 
-const val UNREACHABLE = "GitHub could not be reached."
-const val ELSEWHERE = "GitHub sent the download to an address this version does not know: take it from GitHub's page."
-const val DOWNLOAD_CUT = "The download stopped before its end."
-const val NOT_INSTALLED = "Android did not install it."
-const val GONE = "This version is no longer there."
 
 /**
  * The update of a build of [installed]: it looks as the app comes in front, at most once in
@@ -578,7 +610,7 @@ class UpdateModel(
         private set
 
     /** GitHub's page of the release the card is about, else of them all. */
-    val page: String get() = state.release?.let { Published.page(it.version) } ?: Published.PAGES
+    val page: String get() = (state.release?.version ?: (state as? UpdateState.NoApk)?.version)?.let(Published::page) ?: Published.PAGES
 
     private var started = false
     private var job: Job? = null
@@ -602,6 +634,7 @@ class UpdateModel(
      */
     fun inFront() {
         front = true
+        (state as? UpdateState.Limited)?.let(::over)
         when {
             !started -> {
                 started = true
@@ -611,6 +644,10 @@ class UpdateModel(
                         installer.abandonAll()
                         // Another version than this one was handed over: it was not installed.
                         if (memory.replacing != installed) memory.replacing = null
+                    }
+                    if (memory.arrived) {
+                        memory.arrived = false
+                        state = UpdateState.Updated
                     }
                     offer(memory.found)
                     if (due()) look(asked = false)
@@ -639,10 +676,19 @@ class UpdateModel(
         check()
     }
 
-    /** Offers what was found, unless the user hid it or its file was refused. */
+    /** Offers what was found, unless the user skipped it or its file was refused. */
     private fun offer(found: Release?) {
-        val shown = found?.takeIf { it.version > installed && it.version != memory.hidden }
-        state = if (shown == null) UpdateState.Quiet else UpdateState.Offered(shown)
+        val newer = found?.takeIf { it.version > installed }
+        state = when {
+            newer == null -> if (state == UpdateState.Updated) UpdateState.Updated else UpdateState.Quiet
+            newer.version == memory.hidden -> UpdateState.Skipped(newer.version)
+            else -> UpdateState.Offered(newer)
+        }
+    }
+
+    /** GitHub's limit has passed: the user can look again. */
+    private fun over(limited: UpdateState.Limited) {
+        if (state == limited && now() >= limited.until) state = UpdateState.Quiet
     }
 
     /** "Check now": a look whatever the time, and what it found is said, a version hidden before too. */
@@ -662,12 +708,18 @@ class UpdateModel(
             throw cancelled
         } catch (limited: Limited) {
             memory.next = (limited.until ?: 0).coerceIn(now() + RETRY_MS, now() + LOOK_EVERY_MS)
-            val after = timeOfDay(memory.next, ZoneId.systemDefault())
-            if (asked) state = UpdateState.NotFound("GitHub was asked too much from this network. Look again after $after.")
+            if (asked) {
+                val told = UpdateState.Limited(memory.next)
+                state = told
+                scope.launch {
+                    delay(told.until - now())
+                    over(told)
+                }
+            }
             return
         } catch (failed: Exception) {
             // Unasked, it is not said: what was offered before still is.
-            if (asked) state = UpdateState.NotFound(UNREACHABLE)
+            if (asked) state = UpdateState.Unreachable
             return
         }
         memory.next = now() + LOOK_EVERY_MS
@@ -675,7 +727,7 @@ class UpdateModel(
         when {
             !asked -> offer(memory.found)
             found == null -> state = UpdateState.UpToDate
-            found.apk == null -> state = UpdateState.NotFound("Flottille ${found.version} is out, but not yet for phones.")
+            found.apk == null -> state = UpdateState.NoApk(found.version)
             else -> state = UpdateState.Offered(found)
         }
     }
@@ -706,18 +758,18 @@ class UpdateModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (other: Oversized) {
-                refuse(release, NOT_FLOTTILLE)
+                refuse(release, Why.NotFlottilles)
                 return@launch
             } catch (other: Elsewhere) {
-                state = UpdateState.Failed(release, ELSEWHERE)
+                state = UpdateState.Refused(release, Why.Elsewhere)
                 return@launch
             } catch (gone: Gone) {
                 // An old beta that was cleaned: the next one is offered, when there is one.
                 look(asked = false)
-                if (state.release.let { it == null || it.version <= release.version }) refuse(release, GONE)
+                if (state.release.let { it == null || it.version <= release.version }) refuse(release, Why.Gone)
                 return@launch
             } catch (failed: Exception) {
-                state = UpdateState.Failed(release, DOWNLOAD_CUT)
+                state = UpdateState.Failed(release, Why.Cut)
                 return@launch
             }
             val why = withContext(io) { refusal(packages.archive(file), packages.installed()) }
@@ -742,13 +794,13 @@ class UpdateModel(
                 // Given up meanwhile: nothing to say.
                 ensureActive()
                 giveUp()
-                state = UpdateState.Failed(release, NOT_INSTALLED)
+                state = UpdateState.Failed(release, Why.NotInstalled)
             }
         }
     }
 
     /** [release] is not Flottille's, or not there: said now, and not offered again unless it is asked. */
-    private fun refuse(release: Release, why: String) {
+    private fun refuse(release: Release, why: Why) {
         giveUp()
         memory.hidden = release.version
         memory.found = null
@@ -796,16 +848,25 @@ class UpdateModel(
         state = when (outcome) {
             Outcome.Installed -> UpdateState.Quiet
             Outcome.Cancelled -> UpdateState.Offered(release)
-            Outcome.Failed -> UpdateState.Failed(release, NOT_INSTALLED)
+            Outcome.Failed -> UpdateState.Failed(release, Why.NotInstalled)
         }
     }
 
-    /** The cross: hidden until the next version, and what was under way is given up. */
-    fun hide() {
+    /** Stop: the download ends, and the version is offered again. */
+    fun stop() {
+        val release = (state as? UpdateState.Downloading)?.release ?: return
         job?.cancel()
         giveUp()
-        state.release?.let { memory.hidden = it.version }
-        state = UpdateState.Quiet
+        state = UpdateState.Offered(release)
+    }
+
+    /** Skip this version: not offered until the next one, and what was under way is given up. */
+    fun skip() {
+        val release = state.release ?: return
+        job?.cancel()
+        giveUp()
+        memory.hidden = release.version
+        state = UpdateState.Skipped(release.version)
     }
 
     /** Nothing is left half done: the installer's session is given up and the file deleted. */
@@ -852,6 +913,7 @@ object UpToDateNotice {
         val replacing = memory.replacing ?: return
         memory.replacing = null
         if (installed != replacing.toString()) return
+        memory.arrived = true
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Updates of the app", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(

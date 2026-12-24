@@ -403,7 +403,7 @@ private fun Form(
                     form.refused = null
                     scope.launch {
                         try {
-                            val started = uncut.going(Until.Started) {
+                            val started = uncut.going(Until.Sent) {
                                 drafts[draft] = ""
                                 phone.start(
                                     NewSession(

@@ -13,10 +13,14 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URL
-import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.flottille.app.FakeUpdate.Companion.APK
 import org.flottille.app.FakeUpdate.Companion.CODE
 import org.flottille.app.FakeUpdate.Companion.KEY
@@ -34,6 +38,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The app updates itself (#2384), against a played GitHub and a played Android: one test for each scenario. */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class UpdateTest {
@@ -145,13 +150,23 @@ class UpdateTest {
     @Test
     fun github_s_limit_is_said_with_when_to_look_again() {
         fake.limited = fake.now + 60 * 60 * 1000
-        val model = fake.model().apply { check() }
-        val time = timeOfDay(fake.limited!!, ZoneId.systemDefault())
-        assertEquals(UpdateState.NotFound("GitHub was asked too much from this network. Look again after $time."), model.state)
+        val clock = TestCoroutineScheduler()
+        val model = fake.model(scope = CoroutineScope(UnconfinedTestDispatcher(clock))).apply {
+            // Unasked, the limit is not said.
+            inFront()
+            assertEquals(UpdateState.Quiet, state)
+            check()
+        }
+        assertEquals(UpdateState.Limited(fake.limited!!), model.state)
         fake.now = fake.limited!! - 1
         model.inFront()
-        assertEquals(1, fake.looks)
+        assertEquals(2, fake.looks)
+        assertTrue(model.state is UpdateState.Limited)
         fake.now += 1
+        // At the time said, with the page still open: the user can look again.
+        clock.advanceTimeBy(60 * 60 * 1000L)
+        clock.runCurrent()
+        assertEquals(UpdateState.Quiet, model.state)
         fake.limited = null
         model.inFront()
         assertEquals("0.7.5-beta.2", model.offered())
@@ -163,8 +178,31 @@ class UpdateTest {
         assertTrue(updating().state is UpdateState.Refused)
         assertEquals(UpdateState.Quiet, fake.model().apply { inFront() }.state)
         fake.now += LOOK_EVERY_MS
-        assertEquals(UpdateState.Quiet, fake.model().apply { inFront() }.state)
+        assertEquals(UpdateState.Skipped(version("0.7.5-beta.2")), fake.model().apply { inFront() }.state)
         assertEquals("0.7.5-beta.2", fake.model().apply { check() }.offered())
+    }
+
+    @Test
+    fun stop_ends_the_download_and_offers_the_version_again() {
+        val scope = TestScope()
+        val going = StandardTestDispatcher(scope.testScheduler)
+        val model = fake.model(scope = CoroutineScope(UnconfinedTestDispatcher(scope.testScheduler)), io = going).apply { inFront() }
+        scope.testScheduler.runCurrent()
+        // It waits for its first byte.
+        model.update()
+        assertTrue(model.state is UpdateState.Downloading)
+        model.stop()
+        scope.testScheduler.runCurrent()
+        assertEquals("0.7.5-beta.2", model.offered())
+        assertEquals("nothing is left of it", emptyList<String>() to 0, fake.files to fake.prepared.size)
+        // It is not skipped: another start offers it, and it can be taken again at once.
+        assertEquals("0.7.5-beta.2", fake.model().apply { inFront() }.offered())
+        model.update()
+        scope.testScheduler.runCurrent()
+        assertTrue("${model.state}", model.state is UpdateState.Installing)
+        // Only a download is stopped.
+        model.stop()
+        assertTrue(model.state is UpdateState.Installing)
     }
 
     @Test
@@ -172,7 +210,7 @@ class UpdateTest {
         fake.listing = listing(release("0.7.6-beta.1"))
         val model = fake.model().apply { inFront() }
         assertEquals("0.7.6-beta.1", model.offered())
-        model.hide()
+        model.skip()
         model.follow(betas = false)
         assertEquals(UpdateState.UpToDate, model.state)
         fake.now += LOOK_EVERY_MS
@@ -186,12 +224,12 @@ class UpdateTest {
         val installed = identity(CODE)
         val other = setOf("9c1d")
         assertNull(refusal(identity(CODE + 1, signers = other).copy(history = setOf(KEY, "9c1d")), installed))
-        assertEquals("a history without the installed key", NOT_FLOTTILLE, refusal(identity(CODE + 1, signers = other).copy(history = other), installed))
+        assertEquals("a history without the installed key", Why.NotFlottilles, refusal(identity(CODE + 1, signers = other).copy(history = other), installed))
         // The other way: the old key signs nothing over the new one.
         val rotated = identity(CODE, signers = other).copy(history = setOf(KEY, "9c1d"))
-        assertEquals(NOT_FLOTTILLE, refusal(identity(CODE + 1).copy(history = setOf(KEY)), rotated))
+        assertEquals(Why.NotFlottilles, refusal(identity(CODE + 1).copy(history = setOf(KEY)), rotated))
         // An app of several signers has none that hands over.
-        assertEquals(NOT_FLOTTILLE, refusal(identity(CODE + 1, signers = other).copy(history = setOf(KEY)), identity(CODE, signers = setOf(KEY, "77aa"))))
+        assertEquals(Why.NotFlottilles, refusal(identity(CODE + 1, signers = other).copy(history = setOf(KEY)), identity(CODE, signers = setOf(KEY, "77aa"))))
     }
 
     @Test
@@ -222,13 +260,13 @@ class UpdateTest {
     @Test
     fun an_apk_that_is_not_flottilles_is_deleted_and_never_installed() {
         val refused = mapOf(
-            identity(CODE + 1, name = "org.example.other") to NOT_FLOTTILLE,
-            identity(CODE + 1, signers = setOf("9c1d")) to NOT_FLOTTILLE,
-            identity(CODE + 1, signers = setOf(KEY, "9c1d")) to NOT_FLOTTILLE,
-            identity(CODE + 1, signers = emptySet()) to NOT_FLOTTILLE,
-            null to NOT_FLOTTILLE,
-            identity(CODE) to NOT_NEWER,
-            identity(CODE - 1) to NOT_NEWER,
+            identity(CODE + 1, name = "org.example.other") to Why.NotFlottilles,
+            identity(CODE + 1, signers = setOf("9c1d")) to Why.NotFlottilles,
+            identity(CODE + 1, signers = setOf(KEY, "9c1d")) to Why.NotFlottilles,
+            identity(CODE + 1, signers = emptySet()) to Why.NotFlottilles,
+            null to Why.NotFlottilles,
+            identity(CODE) to Why.NotNewer,
+            identity(CODE - 1) to Why.NotNewer,
         )
         for ((archive, why) in refused) {
             fake.archive = archive
@@ -241,14 +279,14 @@ class UpdateTest {
         // A file too big is not the release's.
         fake.apk = { ByteArrayInputStream(APK + 1) }
         val big = updating()
-        assertEquals(UpdateState.Refused(big.state.release!!, NOT_FLOTTILLE), big.state)
+        assertEquals(UpdateState.Refused(big.state.release!!, Why.NotFlottilles), big.state)
         assertEquals(emptyList<String>(), fake.files)
 
         // One cut, by an error or by an end too early, can be tried again.
         for (cut in listOf({ Cutting(APK) }, { ByteArrayInputStream(APK.copyOf(APK.size / 3)) })) {
             fake.apk = cut
             val model = updating()
-            assertEquals(UpdateState.Failed(model.state.release!!, DOWNLOAD_CUT), model.state)
+            assertEquals(UpdateState.Failed(model.state.release!!, Why.Cut), model.state)
             assertEquals("half a file is kept", emptyList<String>(), fake.files)
         }
         assertEquals("nothing was installed", 0, fake.installed.size)
@@ -263,12 +301,13 @@ class UpdateTest {
     @Test
     fun a_hidden_version_stays_hidden_until_the_next() {
         val model = fake.model().apply { inFront() }
-        model.hide()
-        assertEquals(UpdateState.Quiet, model.state)
+        model.skip()
+        val skipped = UpdateState.Skipped(version("0.7.5-beta.2"))
+        assertEquals(skipped, model.state)
         fake.now += LOOK_EVERY_MS
         model.inFront()
-        assertEquals(UpdateState.Quiet, model.state)
-        assertEquals(UpdateState.Quiet, fake.model().apply { inFront() }.state)
+        assertEquals(skipped, model.state)
+        assertEquals(skipped, fake.model().apply { inFront() }.state)
         // Asked, it is said again.
         assertEquals("0.7.5-beta.2", fake.model().apply { check() }.offered())
 
@@ -303,7 +342,7 @@ class UpdateTest {
             fake.redirect = address
             fake.asked.clear()
             val model = updating()
-            assertEquals(address, UpdateState.Failed(model.state.release!!, ELSEWHERE), model.state)
+            assertEquals(address, UpdateState.Refused(model.state.release!!, Why.Elsewhere), model.state)
             assertEquals("https://github.com/KristenJestin/flottille/releases/tag/v0.7.5-beta.2", model.page)
             assertTrue("$address was asked", address !in fake.asked)
         }
@@ -316,7 +355,7 @@ class UpdateTest {
         fake.now += LOOK_EVERY_MS
         fake.listing = listing(release("0.7.5-beta.2", url = "https://example.org/flottille-0.7.5-beta.2.apk"))
         fake.asked.clear()
-        assertEquals(ELSEWHERE, (updating().state as UpdateState.Failed).why)
+        assertEquals(Why.Elsewhere, (updating().state as UpdateState.Refused).why)
         assertEquals(listOf(Published.RELEASES), fake.asked)
 
         // GitHub changes the host that serves its files: the phones follow.
@@ -335,10 +374,10 @@ class UpdateTest {
         model.inFront()
         assertEquals(UpdateState.Quiet, model.state)
         model.check()
-        assertEquals(UpdateState.NotFound(UNREACHABLE), model.state)
+        assertEquals(UpdateState.Unreachable, model.state)
         fake.listing = "[" + " ".repeat(GitHub.MAX_LISTING) + "]"
         model.check()
-        assertEquals("a list with no end is not read", UpdateState.NotFound(UNREACHABLE), model.state)
+        assertEquals("a list with no end is not read", UpdateState.Unreachable, model.state)
 
         // A release with no APK: the one before, when it is newer than the app, else it is said.
         fake.listing = listing(release("0.7.5-beta.3", apk = false), release("0.7.5-beta.2"))
@@ -346,7 +385,8 @@ class UpdateTest {
         assertEquals("0.7.5-beta.2", model.offered())
         fake.listing = listing(release("0.7.5-beta.3", apk = false))
         model.check()
-        assertEquals(UpdateState.NotFound("Flottille 0.7.5-beta.3 is out, but not yet for phones."), model.state)
+        assertEquals(UpdateState.NoApk(version("0.7.5-beta.3")), model.state)
+        assertEquals(Published.page(version("0.7.5-beta.3")), model.page)
         fake.listing = listing(release("0.7.5-beta.1"))
         model.check()
         assertEquals(UpdateState.UpToDate, model.state)
@@ -356,7 +396,7 @@ class UpdateTest {
         fake.gone = true
         model.check()
         model.update()
-        assertEquals(UpdateState.Refused(model.state.release!!, GONE), model.state)
+        assertEquals(UpdateState.Refused(model.state.release!!, Why.Gone), model.state)
         model.check()
         fake.listing = listing(release("0.7.5-beta.3"))
         model.update()
@@ -450,11 +490,11 @@ class UpdateTest {
         assertEquals(1, opened)
         assertEquals(emptyList<Int>(), fake.abandoned)
 
-        model.hide()
+        model.skip()
         fake.committing = { id -> model.outcome(id, Outcome.Failed) }
         model.check()
         model.update()
-        assertEquals(UpdateState.Failed(model.state.release!!, NOT_INSTALLED), model.state)
+        assertEquals(UpdateState.Failed(model.state.release!!, Why.NotInstalled), model.state)
     }
 
     @Test
@@ -480,11 +520,11 @@ class UpdateTest {
         model.update()
         assertEquals(UpdateState.Waiting(model.state.release!!, Until.Sent), model.state)
         assertEquals("nothing goes", 0, fake.installed.size)
-        model.hide()
+        model.skip()
         assertEquals(listOf(fake.session), fake.abandoned)
         assertEquals(emptyList<String>(), fake.files)
         sent.close()
-        assertEquals(UpdateState.Quiet to 0, model.state to fake.installed.size)
+        assertEquals(UpdateState.Skipped(version("0.7.5-beta.2")) to 0, model.state to fake.installed.size)
     }
 
     @Test
@@ -498,6 +538,11 @@ class UpdateTest {
         assertEquals("Version 0.7.5-beta.2", said.extras.getString(Notification.EXTRA_TEXT))
         assertEquals(MainActivity::class.java.name, shadowOf(said.contentIntent).savedIntent.component?.className)
         manager.cancelAll()
+        // The app, opened, says it too, once.
+        fake.listing = "[]"
+        assertEquals(UpdateState.Updated, fake.model("0.7.5-beta.2").apply { inFront() }.state)
+        assertEquals(UpdateState.Quiet, fake.model("0.7.5-beta.2").apply { inFront() }.state)
+        fake.listing = listing(release("0.7.5-beta.2"))
         UpToDateNotice.replaced(context, "0.7.5-beta.2")
         assertEquals("once", 0, manager.activeNotifications.size)
 
@@ -521,10 +566,10 @@ class UpdateTest {
         assertEquals(emptyList<String>(), fake.files)
         model.update()
         model.outcome(fake.session, Outcome.Failed)
-        assertEquals(UpdateState.Failed(model.state.release!!, NOT_INSTALLED), model.state)
+        assertEquals(UpdateState.Failed(model.state.release!!, Why.NotInstalled), model.state)
         model.update()
         // The cross while it installs: the session is given up.
-        model.hide()
+        model.skip()
         assertEquals(listOf(fake.session), fake.abandoned)
         assertEquals(emptyList<String>(), fake.files)
     }

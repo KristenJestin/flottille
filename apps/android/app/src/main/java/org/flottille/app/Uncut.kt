@@ -11,22 +11,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What the update waits for: a value, whose words are the card's (`UpdateCard.kt`). */
+/** What the update waits for: a value, whose words are the page's (`UpdatePage.kt`). */
 enum class Until {
-    /** A message goes, with its files. */
+    /** A message goes, a new session's first one too. */
     Sent,
-
-    /** A session starts. */
-    Started,
 
     /** An answer goes. */
     Answered,
 
+    /** A file or a picture goes, or waits for the session it goes to. */
+    File,
+
     /** Something is written that would be cut, or lost. */
     Written,
-
-    /** Pictures shared to the app wait for their session. */
-    Placed,
 }
 
 /**
