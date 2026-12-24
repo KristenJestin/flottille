@@ -2069,7 +2069,8 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         r#"
     -- What a bot or a session hands its user (`docs/documents.md`), kept once it is closed.
     -- `author`: its name then; `project`: the session's, empty for a bot's; `known`: the text as
-    -- the agent last knew it; `choices`: the passages both wrote, as JSON.
+    -- the agent last knew it; `choices`: the passages both wrote, as JSON; `numbered`: the last number one
+    -- was given.
     CREATE TABLE documents (
         id         TEXT PRIMARY KEY,
         agent      TEXT NOT NULL,
@@ -2079,6 +2080,7 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         kind       TEXT NOT NULL,
         known      TEXT NOT NULL,
         choices    TEXT NOT NULL DEFAULT '[]',
+        numbered   INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX documents_of_agent ON documents (agent);

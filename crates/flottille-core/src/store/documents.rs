@@ -9,7 +9,7 @@ use crate::document::{By, Document, MAX_VERSIONS, Text, Version};
 
 /// A document with its last version, whose text is only counted.
 const DOCUMENT: &str = "SELECT d.id, d.agent, d.author, d.project, d.title, d.kind, d.choices, \
-    d.created_at, v.number, v.writer, v.said, v.at, length(v.text) FROM documents d \
+    d.created_at, v.number, v.writer, v.said, v.at, length(v.text), d.numbered FROM documents d \
     JOIN document_versions v ON v.document = d.id AND v.number = \
     (SELECT max(number) FROM document_versions WHERE document = d.id)";
 
@@ -25,6 +25,7 @@ fn document_row(row: &rusqlite::Row) -> rusqlite::Result<Document> {
         choices: serde_json::from_str(&choices).unwrap_or_default(),
         created_at: row.get(7)?,
         version: version_row(row, 8)?,
+        numbered: row.get(13)?,
     })
 }
 
@@ -145,9 +146,9 @@ impl Store {
         let version = &document.version;
         transaction.execute(
             "INSERT INTO documents (id, agent, author, project, title, kind, known, choices, \
-             created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, ''), ?8, ?9) \
+             created_at, numbered) VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, ''), ?8, ?9, ?10) \
              ON CONFLICT (id) DO UPDATE SET title = ?5, kind = ?6, known = coalesce(?7, known), \
-             choices = ?8",
+             choices = ?8, numbered = ?10",
             params![
                 document.id,
                 document.agent,
@@ -158,6 +159,7 @@ impl Store {
                 known,
                 serde_json::to_string(&document.choices)?,
                 document.created_at,
+                document.numbered,
             ],
         )?;
         transaction.execute(
@@ -236,6 +238,7 @@ mod tests {
                 characters: 0,
             },
             choices: Vec::new(),
+            numbered: 0,
             created_at: 1,
         }
     }

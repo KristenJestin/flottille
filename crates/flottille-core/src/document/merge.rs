@@ -4,11 +4,14 @@
 //! goes in where the user wrote nothing; where both wrote, the user's words stay and the agent's
 //! are kept beside, to be chosen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use markdown::mdast::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::By;
 
 /// The most passages a document has: what bounds the time a merge takes.
 pub const MAX_PASSAGES: usize = 2_000;
@@ -16,8 +19,8 @@ pub const MAX_PASSAGES: usize = 2_000;
 /// The most pairs of rewritten passages weighed by their words; past it they pair in their order.
 const MAX_WEIGHED: usize = 40_000;
 
-/// A passage both wrote: the user's words are in the text, the agent's are here until the user
-/// keeps theirs or takes the agent's.
+/// A passage both wrote: the user's words are in the text, the others are here until the user keeps
+/// theirs or takes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     /// What names it in its document.
@@ -25,15 +28,19 @@ pub struct Choice {
     /// The passage of the text it is about, by its place; where it would go, for one the user
     /// deleted.
     pub at: usize,
-    /// The user's words, as the text holds them; none: they deleted the passage.
+    /// The user's words, as the text holds them (several passages when they split one); none: they
+    /// deleted the passage.
     pub mine: Option<String>,
-    /// The agent's words; none: it took the passage out.
+    /// The other words; none: the passage taken out.
     pub other: Option<String>,
+    /// Whose the other words are: the agent's, or the user's own, written from another client.
+    pub by: By,
 }
 
 impl Choice {
     pub fn to_json(&self) -> Value {
-        json!({"id": self.id, "at": self.at, "mine": self.mine, "other": self.other})
+        json!({"id": self.id, "at": self.at, "mine": self.mine, "other": self.other,
+            "by": self.by.as_str()})
     }
 }
 
@@ -41,8 +48,10 @@ impl Choice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merged {
     pub text: String,
-    /// The passages both wrote, in their order, numbered from 1.
+    /// The passages both wrote, in their order, numbered from 1, the other words the agent's.
     pub choices: Vec<Choice>,
+    /// What each was in the text both started from; none for one the agent added.
+    former: Vec<Option<String>>,
 }
 
 /// One passage that is not the same in two texts.
@@ -83,6 +92,8 @@ enum Kind {
 #[derive(Clone, Debug)]
 struct Passage {
     kind: Kind,
+    /// How deep it is: a title's level, the indentation of anything else.
+    depth: usize,
     /// Its text, without the blank after it.
     body: String,
     /// The blank between it and the next.
@@ -108,8 +119,8 @@ pub fn count(text: &str) -> usize {
 }
 
 /// Where each passage of `text` starts: always at the start of a line.
-fn starts(text: &str) -> BTreeMap<usize, Kind> {
-    fn walk(node: &Node, text: &str, starts: &mut BTreeMap<usize, Kind>) {
+fn starts(text: &str) -> BTreeMap<usize, (Kind, usize)> {
+    fn walk(node: &Node, text: &str, starts: &mut BTreeMap<usize, (Kind, usize)>) {
         let kind = match node {
             Node::Root(_) | Node::List(_) | Node::Blockquote(_) | Node::Table(_) => None,
             Node::ListItem(_) => Some(Kind::Item),
@@ -126,7 +137,14 @@ fn starts(text: &str) -> BTreeMap<usize, Kind> {
                 .rposition(|byte| *byte == b'\n')
                 .map_or(0, |end| end + 1);
             // The first to start on a line is the passage: an item, not the paragraph in it.
-            starts.entry(line).or_insert(kind);
+            let depth = match node {
+                Node::Heading(heading) => heading.depth.into(),
+                _ => text[line..]
+                    .bytes()
+                    .take_while(|byte| *byte == b' ' || *byte == b'\t')
+                    .count(),
+            };
+            starts.entry(line).or_insert((kind, depth));
         }
         let within = match node {
             Node::Root(_)
@@ -167,11 +185,11 @@ fn split(text: &str) -> Vec<Passage> {
     if text.trim().is_empty() {
         return Vec::new();
     }
-    let mut starts: Vec<(usize, Kind)> = starts(text).into_iter().collect();
+    let mut starts: Vec<(usize, (Kind, usize))> = starts(text).into_iter().collect();
     // What comes before the first belongs to it: nothing of the text is outside a passage.
     match starts.first_mut() {
         Some(first) => first.0 = 0,
-        None => starts.push((0, Kind::Other)),
+        None => starts.push((0, (Kind::Other, 0))),
     }
     let ends = starts
         .iter()
@@ -182,11 +200,12 @@ fn split(text: &str) -> Vec<Passage> {
     starts
         .iter()
         .zip(ends)
-        .map(|((at, kind), end)| {
+        .map(|((at, (kind, depth)), end)| {
             let whole = &text[*at..end];
             let body = whole.trim_end();
             Passage {
                 kind: *kind,
+                depth: *depth,
                 body: body.to_owned(),
                 gap: whole[body.len()..].to_owned(),
                 key: key(*kind, body),
@@ -234,49 +253,248 @@ struct Side {
     added: Vec<Vec<usize>>,
     /// The passages it moved: gone from their place, the same words added elsewhere.
     moved: BTreeMap<usize, usize>,
+    /// The passages it adds, those it moved left out.
+    new: BTreeSet<usize>,
 }
 
-fn align(from: &[Passage], to: &[Passage]) -> Side {
+/// The passages one of the two made of one: none when it deleted it.
+type Run = Option<Range<usize>>;
+
+/// Words the user wrote, and the passage of the former text they wrote them over, when they did.
+struct Written<'a> {
+    key: &'a str,
+    over: Option<usize>,
+}
+
+/// `to` against the text it was written from. What it says that is in `written` it took from the
+/// user: it is no passage of its own, and is neither added nor paired with another.
+fn align(from: &[Passage], to: &[Passage], written: &[Written]) -> Side {
+    let kept = common(from, to);
+    let (stays, holds): (BTreeSet<usize>, BTreeSet<usize>) = kept.iter().copied().unzip();
+    let mut written: Vec<&Written> = written.iter().collect();
+    let mut took: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    for k in (0..to.len()).filter(|k| !holds.contains(k)) {
+        if let Some(at) = written.iter().position(|words| words.key == to[k].key) {
+            let over = written.remove(at).over.filter(|i| !stays.contains(i));
+            took.insert(k, over);
+        }
+    }
+    let agreed: BTreeSet<usize> = took.values().flatten().copied().collect();
+    // The same words elsewhere are the passage moved, never another one written again.
+    let mut moved = BTreeMap::new();
+    let mut placed = BTreeSet::new();
+    for i in (0..from.len()).filter(|i| !stays.contains(i) && !agreed.contains(i)) {
+        let found = (0..to.len()).find(|j| {
+            to[*j].key == from[i].key
+                && !holds.contains(j)
+                && !took.contains_key(j)
+                && !placed.contains(j)
+        });
+        if let Some(j) = found {
+            placed.insert(j);
+            moved.insert(i, j);
+        }
+    }
     let mut became = vec![Became::Gone; from.len()];
     let (mut at, mut other) = (0, 0);
-    let kept = common(from, to);
     for (i, j) in kept.iter().copied().chain([(from.len(), to.len())]) {
-        for (a, b) in rewritten(&from[at..i], &to[other..j]) {
-            became[at + a] = Became::Rewritten(other + b);
+        let former: Vec<usize> = (at..i)
+            .filter(|a| !agreed.contains(a) && !moved.contains_key(a))
+            .collect();
+        let new: Vec<usize> = (other..j)
+            .filter(|b| !took.contains_key(b) && !placed.contains(b))
+            .collect();
+        let passages = |list: &[usize], of: &[Passage]| -> Vec<Passage> {
+            list.iter().map(|i| of[*i].clone()).collect()
+        };
+        for (a, b) in rewritten(&passages(&former, from), &passages(&new, to)) {
+            became[former[a]] = Became::Rewritten(new[b]);
         }
         if i < from.len() {
             became[i] = Became::Kept(j);
         }
         (at, other) = (i + 1, j + 1);
     }
+    let own = |range: Range<usize>| range.filter(|k| !took.contains_key(k)).collect::<Vec<_>>();
     let mut added = vec![Vec::new(); from.len() + 1];
     let mut next = 0;
     for (i, became) in became.iter().enumerate() {
         if let Became::Kept(j) | Became::Rewritten(j) = became {
-            added[i].extend(next..*j);
+            added[i].extend(own(next..*j));
             next = j + 1;
         }
     }
-    added[from.len()].extend(next..to.len());
-    let mut moved = BTreeMap::new();
-    for (i, _) in became
-        .iter()
-        .enumerate()
-        .filter(|(_, became)| **became == Became::Gone)
-    {
-        let found = added
-            .iter()
-            .flatten()
-            .find(|j| to[**j].key == from[i].key && !moved.values().any(|taken| taken == *j));
-        if let Some(j) = found {
-            moved.insert(i, *j);
+    added[from.len()].extend(own(next..to.len()));
+    for (k, over) in &took {
+        if let Some(i) = over {
+            became[*i] = Became::Rewritten(*k);
         }
     }
+    let new = added.iter().flatten().copied();
+    let new = new.filter(|j| !placed.contains(j)).collect();
     Side {
         became,
         added,
         moved,
+        new,
     }
+}
+
+impl Side {
+    /// Whether the passage `i` of the former text is no longer there, at any place.
+    fn deleted(&self, i: usize) -> bool {
+        self.became[i] == Became::Gone && !self.moved.contains_key(&i)
+    }
+
+    /// The passages of `to` that are the passage `i` of `from` written again: several when it was
+    /// split, those beside it that hold the words it no longer does.
+    fn run(&self, i: usize, j: usize, from: &[Passage], to: &[Passage]) -> Range<usize> {
+        let mut left = without(words(&from[i]), &words(&to[j]));
+        let mut half = |x: usize| {
+            if !self.new.contains(&x) {
+                return false;
+            }
+            let own = words(&to[x]);
+            let kind = to[x].kind == from[i].kind || to[x].kind == Kind::Paragraph;
+            // Three words of five, of `shared`'s two for each.
+            let half = kind && !own.is_empty() && shared(&own, &left) * 5 >= own.len() * 6;
+            if half {
+                left = without(std::mem::take(&mut left), &own);
+            }
+            half
+        };
+        let (mut start, mut end) = (j, j + 1);
+        while end < to.len() && half(end) {
+            end += 1;
+        }
+        while start > 0 && half(start - 1) {
+            start -= 1;
+        }
+        start..end
+    }
+}
+
+/// The words of a passage, sorted: "Three." and "three," are the same one.
+fn words(passage: &Passage) -> Vec<String> {
+    let mut words: Vec<String> = passage
+        .key
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    words.sort_unstable();
+    words
+}
+
+/// The words of a sorted list less those of another, one for one.
+fn without(from: Vec<String>, less: &[String]) -> Vec<String> {
+    let mut less = less.iter().peekable();
+    from.into_iter()
+        .filter(|word| {
+            while less.next_if(|other| *other < word).is_some() {}
+            less.next_if(|other| *other == word).is_none()
+        })
+        .collect()
+}
+
+/// The passages of `list` a text says as one, with the blanks between them.
+fn said(list: &[Passage], run: Range<usize>) -> String {
+    let mut text = String::new();
+    for i in run.clone() {
+        text.push_str(&list[i].body);
+        if i + 1 < run.end {
+            text.push_str(&list[i].gap);
+        }
+    }
+    text
+}
+
+/// The passages in a row of `list` that say `text`, whatever the blanks between them.
+fn runs<'a>(list: &'a [Passage], text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    let text = text.trim_end();
+    (0..list.len()).filter_map(move |start| {
+        let mut rest = text;
+        for (i, passage) in list.iter().enumerate().skip(start) {
+            rest = rest.strip_prefix(passage.body.as_str())?;
+            if rest.is_empty() {
+                return Some(start..i + 1);
+            }
+            // The blank between two: up to the line the next one starts on.
+            let blank = &rest[..rest.len() - rest.trim_start().len()];
+            rest = &rest[blank.rfind('\n')? + 1..];
+        }
+        None
+    })
+}
+
+/// What holds the passage `k` of `list`: the titles over it and the items it is under, the nearest
+/// first.
+fn holders(list: &[Passage], k: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut level = usize::MAX;
+    let mut indent = list[k].depth;
+    let mut in_list = list[k].kind != Kind::Heading;
+    if !in_list {
+        level = list[k].depth;
+    }
+    for i in (0..k).rev() {
+        let passage = &list[i];
+        if passage.kind == Kind::Heading {
+            in_list = false;
+            if passage.depth < level {
+                level = passage.depth;
+                found.push(i);
+            }
+        } else if in_list && passage.kind == Kind::Item && passage.depth < indent {
+            indent = passage.depth;
+            found.push(i);
+        } else if passage.kind != Kind::Item && passage.depth == 0 {
+            in_list = false;
+        }
+    }
+    found
+}
+
+/// What the title or the item `i` of `list` holds, itself first.
+fn held(list: &[Passage], i: usize) -> Range<usize> {
+    let head = &list[i];
+    let end = (i + 1..list.len()).find(|x| match head.kind {
+        Kind::Heading => list[*x].kind == Kind::Heading && list[*x].depth <= head.depth,
+        _ => list[*x].kind == Kind::Heading || list[*x].depth <= head.depth,
+    });
+    i..end.unwrap_or(list.len())
+}
+
+/// Whether the passage `k` the agent added is in what the user deleted: a section, an item, a list
+/// or a table of which they left nothing. It has no place in their text.
+/// `was_at`: where each of the agent's passages was in the former text, when it was there.
+fn in_deleted(
+    k: usize,
+    base: &[Passage],
+    theirs: &[Passage],
+    mine: &Side,
+    was_at: &[Option<usize>],
+) -> bool {
+    let former = |x: usize| was_at[x];
+    let gone = holders(theirs, k)
+        .into_iter()
+        .filter_map(former)
+        .any(|i| held(base, i).all(|i| mine.deleted(i)));
+    if gone || !matches!(theirs[k].kind, Kind::Item | Kind::Row) {
+        return gone;
+    }
+    // The list or the table it is in.
+    let same = |x: &usize| {
+        let passage = &theirs[*x];
+        passage.kind == theirs[k].kind || (theirs[k].kind == Kind::Item && passage.depth > 0)
+    };
+    let around: Vec<usize> = (0..k)
+        .rev()
+        .take_while(same)
+        .chain((k + 1..theirs.len()).take_while(same))
+        .filter_map(former)
+        .collect();
+    !around.is_empty() && around.iter().all(|i| mine.deleted(*i))
 }
 
 /// The passages of the same words in both texts, in the same order: the longest such list.
@@ -323,28 +541,17 @@ fn rewritten(from: &[Passage], to: &[Passage]) -> Vec<(usize, usize)> {
     if from.len() * to.len() > MAX_WEIGHED {
         return (0..from.len().min(to.len()))
             .filter(|i| from[*i].kind == to[*i].kind)
+            .filter(|i| shared(&words(&from[*i]), &words(&to[*i])) > 0)
             .map(|i| (i, i))
             .collect();
     }
-    let words = |list: &[Passage]| -> Vec<Vec<String>> {
-        list.iter()
-            .map(|passage| {
-                // Without what is no word: "three." and "three," are the same one.
-                let mut words: Vec<String> = passage
-                    .key
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                words.sort_unstable();
-                words
-            })
-            .collect()
-    };
-    let (theirs, ours) = (words(from), words(to));
+    let all = |list: &[Passage]| -> Vec<Vec<String>> { list.iter().map(words).collect() };
+    let (theirs, ours) = (all(from), all(to));
+    // Two that share no word are not one written over the other.
     let weight = |i: usize, j: usize| match from[i].kind == to[j].kind {
-        // Two of one kind that share nothing are still one written over the other.
-        true => 1 + 100 * shared(&theirs[i], &ours[j]) / (theirs[i].len() + ours[j].len()).max(1),
+        true => {
+            (100 * shared(&theirs[i], &ours[j])).div_ceil((theirs[i].len() + ours[j].len()).max(1))
+        }
         false => 0,
     };
     let mut best = vec![vec![0usize; to.len() + 1]; from.len() + 1];
@@ -407,6 +614,7 @@ pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
     let whole = |text: &String| Merged {
         text: text.clone(),
         choices: Vec::new(),
+        former: Vec::new(),
     };
     if ours == base || ours == theirs {
         return whole(&theirs);
@@ -419,99 +627,180 @@ pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
 
 fn by_passage(base: &str, ours: &str, theirs: &str) -> Merged {
     let (base, ours, theirs) = (split(base), split(ours), split(theirs));
-    let (mine, other) = (align(&base, &ours), align(&base, &theirs));
+    let mine = align(&base, &ours, &[]);
+    let over = mine
+        .became
+        .iter()
+        .enumerate()
+        .filter_map(|(i, became)| match became {
+            Became::Rewritten(j) => Some((*j, Some(i))),
+            _ => None,
+        });
+    let new = mine.new.iter().map(|j| (*j, None));
+    let written: Vec<Written> = over
+        .chain(new)
+        .map(|(j, over)| Written {
+            key: &ours[j].key,
+            over,
+        })
+        .collect();
+    let other = align(&base, &theirs, &written);
+    // The passages both wrote, or the user deleted, and what each made of them.
+    let mut runs: BTreeMap<usize, (Run, Run)> = BTreeMap::new();
+    for i in 0..base.len() {
+        let run = |side: &Side, list: &[Passage]| match side.became[i] {
+            Became::Kept(j) | Became::Rewritten(j) => Some(side.run(i, j, &base, list)),
+            Became::Gone => None,
+        };
+        let both = match (mine.became[i], other.became[i]) {
+            (Became::Rewritten(j), Became::Rewritten(k)) => ours[j].key != theirs[k].key,
+            (Became::Rewritten(_), Became::Gone) => !other.moved.contains_key(&i),
+            (Became::Gone, Became::Rewritten(_)) => true,
+            _ => false,
+        };
+        if both {
+            runs.insert(i, (run(&mine, &ours), run(&other, &theirs)));
+        }
+    }
+    // What the agent made of one is put, or left to choose, whole: none of it is added beside.
+    let whole: BTreeSet<usize> = runs
+        .values()
+        .filter_map(|(_, other)| other.clone())
+        .flatten()
+        .collect();
+    // The rest of a passage the user split is put beside its main part.
+    let halves: BTreeSet<usize> = runs
+        .values()
+        .filter_map(|(mine, _)| mine.clone())
+        .flatten()
+        .collect();
+    let mut was_at = vec![None; theirs.len()];
+    for (i, became) in other.became.iter().enumerate() {
+        if let Became::Kept(k) | Became::Rewritten(k) = became {
+            was_at[*k] = Some(i);
+        }
+    }
+    let nowhere: BTreeSet<usize> = other
+        .added
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|k| ours.is_empty() || in_deleted(*k, &base, &theirs, &mine, &was_at))
+        .collect();
     let mut put: Vec<Put> = Vec::new();
     let mut choices: Vec<Choice> = Vec::new();
-    let mut choose = |at: usize, mine: Option<&Passage>, other: Option<&Passage>| {
-        choices.push(Choice {
-            id: choices.len() as u64 + 1,
-            at,
-            mine: mine.map(|passage| passage.body.clone()),
-            other: other.map(|passage| passage.body.clone()),
-        });
-    };
+    let mut former: Vec<Option<String>> = Vec::new();
+    let mut choose =
+        |at: usize, was: Option<&Passage>, mine: Option<String>, other: Option<String>| {
+            choices.push(Choice {
+                id: choices.len() as u64 + 1,
+                at,
+                mine,
+                other,
+                by: By::Agent,
+            });
+            former.push(was.map(|passage| passage.body.clone()));
+        };
     for i in 0..=base.len() {
-        for &j in &mine.added[i] {
+        for &j in mine.added[i].iter().filter(|j| !halves.contains(j)) {
             let from = mine.moved.iter().find(|(_, to)| **to == j).map(|(b, _)| *b);
             // One the user only moved has the agent's words, at the user's place.
-            let (passage, there) = match from.map(|b| other.became[b]) {
-                Some(Became::Rewritten(k)) => (&theirs[k], Some(k)),
-                Some(Became::Kept(k)) => (&ours[j], Some(k)),
-                _ => (&ours[j], None),
-            };
+            if let Some((None, Some(run))) = from.and_then(|b| runs.get(&b)) {
+                put.extend(run.clone().map(|k| Put {
+                    passage: &theirs[k],
+                    base: None,
+                    ours: (run.len() == 1).then_some(j),
+                    theirs: Some(k),
+                }));
+                continue;
+            }
+            let there = from.and_then(|b| match other.became[b] {
+                Became::Kept(k) => Some(k),
+                _ => None,
+            });
             put.push(Put {
-                passage,
+                passage: &ours[j],
                 base: from,
                 ours: Some(j),
                 theirs: there,
             });
         }
-        for &k in &other.added[i] {
-            let twice = mine.added[i].iter().any(|j| ours[*j].key == theirs[k].key);
-            // One the agent moved goes where it put it, unless the user wrote it, deleted it or
-            // moved it: it stays where they left it.
+        for &k in other.added[i].iter().filter(|k| !whole.contains(k)) {
             let from = other
                 .moved
                 .iter()
                 .find(|(_, to)| **to == k)
                 .map(|(b, _)| *b);
-            let held = from.is_some_and(|b| !matches!(mine.became[b], Became::Kept(_)));
-            if !twice && !held {
-                put.push(Put {
+            // One the agent moved goes where it put it, unless the user wrote it, deleted it or
+            // moved it, or has nothing left there: it stays where they left it.
+            match (from, nowhere.contains(&k)) {
+                (Some(b), nowhere) if nowhere || !matches!(mine.became[b], Became::Kept(_)) => {}
+                (None, true) => choose(put.len(), None, None, Some(theirs[k].body.clone())),
+                _ => put.push(Put {
                     passage: &theirs[k],
                     base: None,
                     ours: None,
                     theirs: Some(k),
-                });
+                }),
             }
         }
-        let Some(former) = base.get(i) else {
+        let Some(was) = base.get(i) else {
             break;
         };
-        let at = put.len();
-        let mut keep = |passage, ours, theirs| {
+        if let Some((run, others)) = runs.get(&i)
+            && !mine.moved.contains_key(&i)
+        {
+            choose(
+                put.len(),
+                Some(was),
+                run.clone().map(|run| said(&ours, run)),
+                others.clone().map(|run| said(&theirs, run)),
+            );
+        }
+        let mine_alone = |j: usize| Put {
+            passage: &ours[j],
+            base: None,
+            ours: Some(j),
+            theirs: None,
+        };
+        let run = runs.get(&i).and_then(|(mine, _)| mine.clone());
+        let mut keep = |passage, j: usize, theirs| {
+            let run = run.clone().unwrap_or(j..j + 1);
+            put.extend((run.start..j).map(mine_alone));
             put.push(Put {
                 passage,
                 base: Some(i),
-                ours: Some(ours),
+                ours: Some(j),
                 theirs,
             });
+            put.extend((j + 1..run.end).map(mine_alone));
         };
         match (mine.became[i], other.became[i]) {
             (Became::Kept(j), Became::Kept(k)) => {
                 // The same words: wrapped, aligned or numbered as the one who changed that.
-                let passage = match ours[j].body == former.body {
+                let passage = match ours[j].body == was.body {
                     true => &theirs[k],
                     false => &ours[j],
                 };
                 keep(passage, j, Some(k));
             }
             (Became::Kept(j), Became::Rewritten(k)) => keep(&theirs[k], j, Some(k)),
-            (Became::Kept(_), Became::Gone) => {}
-            (Became::Rewritten(j), Became::Kept(k)) => keep(&ours[j], j, Some(k)),
-            (Became::Rewritten(j), Became::Rewritten(k)) => {
-                if ours[j].key != theirs[k].key {
-                    choose(at, Some(&ours[j]), Some(&theirs[k]));
+            (Became::Kept(j), Became::Gone) => {
+                if other.moved.get(&i).is_some_and(|k| nowhere.contains(k)) {
+                    keep(&ours[j], j, None);
                 }
+            }
+            (Became::Rewritten(j), Became::Kept(k) | Became::Rewritten(k)) => {
                 keep(&ours[j], j, Some(k));
             }
-            (Became::Rewritten(j), Became::Gone) => {
-                if !other.moved.contains_key(&i) {
-                    choose(at, Some(&ours[j]), None);
-                }
-                keep(&ours[j], j, None);
-            }
-            (Became::Gone, Became::Rewritten(k)) => {
-                if !mine.moved.contains_key(&i) {
-                    choose(at, None, Some(&theirs[k]));
-                }
-            }
-            (Became::Gone, Became::Kept(_) | Became::Gone) => {}
+            (Became::Rewritten(j), Became::Gone) => keep(&ours[j], j, None),
+            (Became::Gone, _) => {}
         }
     }
     Merged {
         text: joined(&put, &base, &ours, &theirs),
         choices,
+        former,
     }
 }
 
@@ -553,7 +842,7 @@ fn needed(one: Kind, next: Kind) -> &'static str {
 /// What changed from one text to another, in the order of the new one.
 pub fn changes(before: &str, after: &str) -> Vec<Changed> {
     let (from, to) = (split(&normal(before)), split(&normal(after)));
-    let side = align(&from, &to);
+    let side = align(&from, &to, &[]);
     let mut found = Vec::new();
     for i in 0..=from.len() {
         for j in &side.added[i] {
@@ -576,22 +865,23 @@ pub fn changes(before: &str, after: &str) -> Vec<Changed> {
     found
 }
 
-/// The passage of `text` the choice is about: the one of its words nearest to its place.
-fn place(text: &[Passage], choice: &Choice) -> Option<usize> {
-    let mine = choice.mine.as_deref()?.trim_end();
-    (0..text.len())
-        .filter(|i| text[*i].body == mine)
-        .min_by_key(|i| i.abs_diff(choice.at))
+/// The passages of `text` the choice is about: those of its words nearest to its place.
+fn place(text: &[Passage], choice: &Choice) -> Option<Range<usize>> {
+    runs(text, choice.mine.as_deref()?).min_by_key(|run| run.start.abs_diff(choice.at))
 }
 
-/// The choices still open once the user made `after` of `before`: each follows its passage, and
-/// one whose passage now says what the agent wrote is settled.
-pub fn followed(choices: &[Choice], before: &str, after: &str) -> Vec<Choice> {
+/// The choices still open once `after` was made of `before`: each follows its passage, and one
+/// whose passage now says the other words is settled.
+fn followed(choices: &[Choice], before: &str, after: &str) -> Vec<Choice> {
     if choices.is_empty() || before == after {
         return choices.to_vec();
     }
     let (from, to) = (split(before), split(after));
-    let side = align(&from, &to);
+    let side = align(&from, &to, &[]);
+    let now = |i: usize| match side.became[i] {
+        Became::Kept(j) | Became::Rewritten(j) => Some(j),
+        Became::Gone => side.moved.get(&i).copied(),
+    };
     // Where what stood before the passage `at` now ends.
     let end = |at: usize| {
         side.became
@@ -608,25 +898,22 @@ pub fn followed(choices: &[Choice], before: &str, after: &str) -> Vec<Choice> {
         .iter()
         .filter_map(|choice| {
             let mut choice = choice.clone();
-            let now = match place(&from, &choice) {
-                Some(i) => match (side.became[i], side.moved.get(&i)) {
-                    (Became::Kept(j) | Became::Rewritten(j), _) => Some(j),
-                    (Became::Gone, Some(j)) => Some(*j),
-                    (Became::Gone, None) => None,
-                },
-                None => None,
+            let run = place(&from, &choice).and_then(|run| {
+                let all: Vec<usize> = run.filter_map(now).collect();
+                Some(*all.iter().min()?..*all.iter().max()? + 1)
+            });
+            choice.at = match &run {
+                Some(run) => run.start,
+                None => end(choice.at.min(from.len())),
             };
-            choice.at = now.unwrap_or_else(|| end(choice.at.min(from.len())));
-            choice.mine = now.map(|j| to[j].body.clone());
-            let said = |other: &str| {
-                now.map_or_else(
-                    || side.added.iter().flatten().any(|j| to[*j].body == other),
-                    |j| to[j].body == other,
-                )
-            };
-            let settled = match choice.other.as_deref() {
-                Some(other) => said(other.trim_end()),
-                None => now.is_none(),
+            choice.mine = run.map(|run| said(&to, run));
+            let settled = match choice.other.as_deref().map(str::trim_end) {
+                Some(other) => {
+                    choice.mine.as_deref() == Some(other)
+                        || (runs(&to, other).next().is_some()
+                            && runs(&from, other).next().is_none())
+                }
+                None => choice.mine.is_none(),
             };
             (!settled).then_some(choice)
         })
@@ -635,61 +922,191 @@ pub fn followed(choices: &[Choice], before: &str, after: &str) -> Vec<Choice> {
 
 /// The choices still open once the agent handed `theirs`: one whose words it no longer says is
 /// settled, since it took the user's or wrote others, which are a choice of their own.
-pub fn still_said(choices: &[Choice], theirs: &str) -> Vec<Choice> {
+fn still_said(choices: &[Choice], theirs: &str) -> Vec<Choice> {
     let theirs = split(theirs);
-    let says = |text: &Option<String>| {
-        text.as_deref()
-            .is_some_and(|text| theirs.iter().any(|passage| passage.body == text.trim_end()))
-    };
+    let says = |text: &str| runs(&theirs, text).next().is_some();
     choices
         .iter()
-        .filter(|choice| match &choice.other {
-            Some(_) => says(&choice.other),
-            None => !says(&choice.mine),
+        .filter(|choice| match (&choice.other, &choice.mine) {
+            _ if choice.by == By::User => true,
+            (Some(other), _) => says(other),
+            (None, Some(mine)) => !says(mine),
+            (None, None) => false,
         })
         .cloned()
         .collect()
 }
 
-/// `text` with the agent's words of the choice in place of the user's; none when the passage it
-/// is about is no longer there.
-pub fn taken(text: &str, choice: &Choice) -> Option<String> {
+/// `text` with the other words of the choice in place of the user's; none when the passage it is
+/// about is no longer there.
+fn taken(text: &str, choice: &Choice) -> Option<String> {
     let ours = split(text);
-    let at = match &choice.mine {
+    let run = match &choice.mine {
         Some(_) => place(&ours, choice)?,
-        None => choice.at.min(ours.len()),
+        None => {
+            let at = choice.at.min(ours.len());
+            at..at
+        }
     };
-    let near = [at.checked_sub(1), Some(at)]
+    let near = [run.start.checked_sub(1), Some(run.start)]
         .into_iter()
         .flatten()
         .filter_map(|i| ours.get(i).map(|passage| passage.kind));
-    let other: Vec<Passage> = choice
-        .other
-        .iter()
-        .map(|body| Passage {
-            kind: alone(body, near.clone()),
-            body: body.trim_end().to_owned(),
-            gap: String::new(),
-            key: String::new(),
-        })
-        .collect();
+    let other = choice.other.as_ref().map(|body| Passage {
+        kind: alone(body, near),
+        depth: 0,
+        body: body.trim_end().to_owned(),
+        gap: String::new(),
+        key: String::new(),
+    });
     let own = |i: usize| Put {
         passage: &ours[i],
         base: None,
         ours: Some(i),
         theirs: None,
     };
-    let rest = at + usize::from(choice.mine.is_some());
-    let mut put: Vec<Put> = (0..at).map(own).collect();
-    put.extend(other.iter().enumerate().map(|(k, passage)| Put {
+    let mut put: Vec<Put> = (0..run.start).map(own).collect();
+    put.extend(other.iter().map(|passage| Put {
         passage,
         base: None,
-        // Put over the user's, it has the blanks theirs had.
-        ours: (choice.mine.is_some() && k == 0).then_some(at),
-        theirs: Some(k),
+        // Put over one of the user's, it has the blanks theirs had.
+        ours: (run.len() == 1).then_some(run.start),
+        theirs: None,
     }));
-    put.extend((rest..ours.len()).map(own));
-    Some(joined(&put, &[], &ours, &other))
+    put.extend((run.end..ours.len()).map(own));
+    Some(joined(&put, &[], &ours, &[]))
+}
+
+/// A document as both write it: what a change of either makes of it, and of what is left to
+/// choose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Both {
+    /// The agent's text: what its next one is written from.
+    pub handed: String,
+    /// What the document says.
+    pub text: String,
+    pub choices: Vec<Choice>,
+    /// The last number a choice was given: none is given twice.
+    pub numbered: u64,
+}
+
+impl Both {
+    /// The agent hands a whole text, which it may write from memory: the user's words stay where
+    /// they wrote.
+    pub fn handed(&self, given: &str) -> Both {
+        let merged = merge(&self.handed, &self.text, given);
+        let open = still_said(&self.choices, given);
+        let open = followed(&open, &self.text, &merged.text);
+        self.with(given.to_owned(), merged.text, open, merged.choices)
+    }
+
+    /// The agent makes `text` of what the document says now, whose words it quoted: it has read
+    /// them, the user's included. Its own text has that change alone: what else the user wrote is
+    /// still theirs.
+    pub fn quoted(&self, text: &str) -> Both {
+        let mut own = merge(&self.text, &self.handed, text);
+        // From the last: the place of those before is as it was.
+        while let Some(choice) = own.choices.pop() {
+            if let Some(took) = taken(&own.text, &choice) {
+                own.text = took;
+            }
+        }
+        // A passage it wrote again is no longer to choose.
+        let open = still_said(&self.choices, &own.text)
+            .iter()
+            .filter_map(|choice| {
+                let now = followed(std::slice::from_ref(choice), &self.text, text).pop()?;
+                (now.mine == choice.mine).then_some(now)
+            })
+            .collect();
+        self.with(own.text, text.to_owned(), open, Vec::new())
+    }
+
+    /// The user makes `text` of `from`, what the document said when they started.
+    pub fn corrected(&self, from: &str, text: &str) -> Both {
+        let mut merged = merge(from, text, &self.text);
+        let handed = split(&self.handed);
+        let says = |text: &str| runs(&handed, text).next().is_some();
+        for (choice, former) in merged.choices.iter_mut().zip(&merged.former) {
+            // What is there now and is not the agent's is theirs, from another client.
+            let agents = match &choice.other {
+                Some(other) => says(other),
+                None => !former.as_deref().is_some_and(says),
+            };
+            if !agents {
+                choice.by = By::User;
+            }
+        }
+        let open = followed(&self.choices, &self.text, &merged.text);
+        self.with(self.handed.clone(), merged.text, open, merged.choices)
+    }
+
+    /// The user takes the other words of the choice `id`; none when it is not there, or its
+    /// passage no longer is.
+    pub fn took(&self, id: u64) -> Option<Both> {
+        let choice = self.choices.iter().find(|choice| choice.id == id)?;
+        let text = taken(&self.text, choice)?;
+        let rest: Vec<Choice> = self
+            .choices
+            .iter()
+            .filter(|c| c.id != id)
+            .cloned()
+            .collect();
+        let open = followed(&rest, &self.text, &text);
+        Some(self.with(self.handed.clone(), text, open, Vec::new()))
+    }
+
+    fn with(&self, handed: String, text: String, open: Vec<Choice>, new: Vec<Choice>) -> Both {
+        let mut choices: Vec<Choice> = open
+            .into_iter()
+            .filter(|old| {
+                // One passage has one choice, the last; two deleted at one place are two.
+                !new.iter().any(|new| match &new.mine {
+                    Some(_) => (new.at, &new.mine) == (old.at, &old.mine),
+                    None => old.mine.is_none() && new.other == old.other,
+                })
+            })
+            .collect();
+        let numbered = self.numbered + new.len() as u64;
+        choices.extend(
+            (self.numbered + 1..)
+                .zip(new)
+                .map(|(id, choice)| Choice { id, ..choice }),
+        );
+        choices.sort_by_key(|choice| (choice.at, choice.id));
+        Both {
+            handed,
+            text,
+            choices,
+            numbered,
+        }
+    }
+}
+
+/// Whether most of the words of `before` are no longer in `after`.
+pub fn drops_most(before: &str, after: &str) -> bool {
+    let all = |text: &str| {
+        let mut all: Vec<String> = split(text).iter().flat_map(words).collect();
+        all.sort_unstable();
+        all
+    };
+    let before = all(before);
+    // `shared` counts each in both.
+    shared(&before, &all(after)) < before.len()
+}
+
+/// The characters and the passages of `text` that are not the agent's `handed`.
+pub fn own(text: &str, handed: &str) -> (usize, usize) {
+    let handed: BTreeSet<String> = split(handed)
+        .into_iter()
+        .map(|passage| passage.key)
+        .collect();
+    split(text)
+        .iter()
+        .filter(|passage| !handed.contains(&passage.key))
+        .fold((0, 0), |(characters, passages), passage| {
+            (characters + passage.body.chars().count(), passages + 1)
+        })
 }
 
 /// The kind of a passage out of its text, where a row reads as a paragraph and an item under
@@ -921,6 +1338,108 @@ mod tests {
             choices: &[("-", "One is there.")],
         },
         Case {
+            name: "added by the user, taken over by the agent",
+            base: "- Ada: 2 days\n",
+            ours: "- Ada: 2 days\n- Max: 2 days\n",
+            theirs: "- Ada: 5 weeks\n- Max: 2 days\n",
+            text: "- Ada: 5 weeks\n- Max: 2 days\n",
+            choices: &[],
+        },
+        Case {
+            name: "added by the user, taken over by the agent at another place",
+            base: "# Plan\n\nOne is here.\n",
+            ours: "# Plan\n\nMine.\n\nOne is here.\n",
+            theirs: "# Plan\n\nOne is there.\n\nMine.\n",
+            text: "# Plan\n\nMine.\n\nOne is there.\n",
+            choices: &[],
+        },
+        Case {
+            name: "corrected by the user, taken over by the agent at another place",
+            base: "One is here.\n\nTwo.\n\nThree.\n",
+            ours: "One is mine.\n\nTwo.\n\nThree.\n",
+            theirs: "Two.\n\nThree.\n\nOne is mine.\n",
+            text: "One is mine.\n\nTwo.\n\nThree.\n",
+            choices: &[],
+        },
+        Case {
+            name: "two passages that share no word are not one written again",
+            base: "Alpha.\n\nEnd.\n",
+            ours: "Wholly other words.\n\nEnd.\n",
+            theirs: "Alpha, its.\n\nEnd.\n",
+            text: "Wholly other words.\n\nEnd.\n",
+            choices: &[("-", "Alpha, its.")],
+        },
+        Case {
+            name: "added by the agent to a section the user deleted",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n",
+            theirs: "# A\n\nOne.\n\n# B\n\nTwo.\n\nThree.\n",
+            text: "# A\n\nOne.\n",
+            choices: &[("-", "Three.")],
+        },
+        Case {
+            name: "a section of its own after the one the user deleted",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n",
+            theirs: "# A\n\nOne.\n\n# B\n\nTwo.\n\n# C\n\nThree.\n",
+            text: "# A\n\nOne.\n\n# C\n\nThree.\n",
+            choices: &[],
+        },
+        Case {
+            name: "added to a section whose title alone the user deleted",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n\nTwo.\n",
+            theirs: "# A\n\nOne.\n\n# B\n\nTwo.\n\nThree.\n",
+            text: "# A\n\nOne.\n\nTwo.\n\nThree.\n",
+            choices: &[],
+        },
+        Case {
+            name: "a row added to a table the user deleted",
+            base: "Days:\n\n| who |\n|---|\n| Ada |\n\nEnd.\n",
+            ours: "Days:\n\nEnd.\n",
+            theirs: "Days:\n\n| who |\n|---|\n| Ada |\n| Max |\n\nEnd.\n",
+            text: "Days:\n\nEnd.\n",
+            choices: &[("-", "| Max |")],
+        },
+        Case {
+            name: "an item added under one the user deleted",
+            base: "- bread\n- fruit\n  - apples\n",
+            ours: "- bread\n",
+            theirs: "- bread\n- fruit\n  - apples\n  - figs\n",
+            text: "- bread\n",
+            choices: &[("-", "  - figs")],
+        },
+        Case {
+            name: "moved by the agent into a section the user deleted",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n",
+            theirs: "# A\n\n# B\n\nTwo.\n\nOne.\n",
+            text: "# A\n\nOne.\n",
+            choices: &[],
+        },
+        Case {
+            name: "split by the user, changed by the agent",
+            base: "Before.\n\nThe build is red and the tests are slow.\n\nAfter.\n",
+            ours: "Before.\n\nThe build is red.\n\nThe tests are slow.\n\nAfter.\n",
+            theirs: "Before.\n\nThe build is green and the tests are slow.\n\nAfter.\n",
+            text: "Before.\n\nThe build is red.\n\nThe tests are slow.\n\nAfter.\n",
+            choices: &[(
+                "The build is red.\n\nThe tests are slow.",
+                "The build is green and the tests are slow.",
+            )],
+        },
+        Case {
+            name: "changed by the user, split by the agent",
+            base: "The build is red and the tests are slow.\n\nAfter.\n",
+            ours: "The build is green and the tests are slow.\n\nAfter.\n",
+            theirs: "The build is red.\n\nThe tests are slow.\n\nAfter.\n",
+            text: "The build is green and the tests are slow.\n\nAfter.\n",
+            choices: &[(
+                "The build is green and the tests are slow.",
+                "The build is red.\n\nThe tests are slow.",
+            )],
+        },
+        Case {
             name: "line ends of another system",
             base: "One.\r\n\r\nTwo.\r\n",
             ours: "One, mine.\r\n\r\nTwo.\r\n",
@@ -1031,7 +1550,8 @@ mod tests {
             found,
             [
                 Changed::Changed("Build it.".into(), "Build it twice.".into()),
-                Changed::Changed("Old.".into(), "New one.".into()),
+                Changed::Removed("Old.".into()),
+                Changed::Added("New one.".into()),
                 Changed::Added("And another.".into()),
             ]
         );
@@ -1118,5 +1638,279 @@ mod tests {
         let gone = followed(&merged.choices, before, "First.\n");
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].other.as_deref(), Some("Two is its."));
+    }
+
+    /// What one of the two does in an exchange.
+    enum Step {
+        /// The agent hands a whole text.
+        Hands(&'static str),
+        /// The agent makes this of what the document says, whose words it quoted.
+        Quotes(&'static str),
+        /// The user makes this of what the document says.
+        Corrects(&'static str),
+        /// The user makes this of that, which it no longer says.
+        CorrectsFrom(&'static str, &'static str),
+        Takes(u64),
+        Keeps(u64),
+    }
+    use Step::*;
+
+    /// An exchange from the agent's first text: what the document says at its end, and each
+    /// passage left to choose, its number, the user's words, the others and whose they are.
+    struct Exchange {
+        name: &'static str,
+        first: &'static str,
+        steps: &'static [Step],
+        text: &'static str,
+        choices: &'static [(u64, &'static str, &'static str, By)],
+    }
+
+    const EXCHANGES: &[Exchange] = &[
+        Exchange {
+            name: "of two passages the user deleted, each changed in its turn, both are shown",
+            first: "One is here.\n\nTwo is here.\n\nEnd.\n",
+            steps: &[
+                Corrects("End.\n"),
+                Hands("One is there.\n\nTwo is here.\n\nEnd.\n"),
+                Hands("One is there.\n\nTwo is there.\n\nEnd.\n"),
+            ],
+            text: "End.\n",
+            choices: &[
+                (1, "-", "One is there.", By::Agent),
+                (2, "-", "Two is there.", By::Agent),
+            ],
+        },
+        Exchange {
+            name: "a deleted passage changed twice is shown as it is last",
+            first: "One is here.\n\nEnd.\n",
+            steps: &[
+                Corrects("End.\n"),
+                Hands("One is there.\n\nEnd.\n"),
+                Hands("One is everywhere.\n\nEnd.\n"),
+            ],
+            text: "End.\n",
+            choices: &[(2, "-", "One is everywhere.", By::Agent)],
+        },
+        Exchange {
+            name: "a number is never given to another passage",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Corrects("One is mine.\n\nTwo is here.\n"),
+                Hands("One is its.\n\nTwo is here.\n"),
+                Keeps(1),
+                Corrects("One is mine.\n\nTwo is mine.\n"),
+                Hands("One is its.\n\nTwo is its.\n"),
+            ],
+            text: "One is mine.\n\nTwo is mine.\n",
+            choices: &[(2, "Two is mine.", "Two is its.", By::Agent)],
+        },
+        Exchange {
+            name: "the agent rewrites what the user corrected, quoted, and nothing else of theirs",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Corrects("One is mine.\n\nTwo is mine.\n"),
+                Quotes("One is as you asked.\n\nTwo is mine.\n"),
+                Hands("One is as you asked.\n\nTwo is here.\n\nThree.\n"),
+            ],
+            text: "One is as you asked.\n\nTwo is mine.\n\nThree.\n",
+            choices: &[],
+        },
+        Exchange {
+            name: "the agent removes the line the user added",
+            first: "- one\n- two\n",
+            steps: &[
+                Corrects("- one\n- two\n- three\n"),
+                Quotes("- one\n- two\n"),
+                Hands("- one\n- two more\n"),
+            ],
+            text: "- one\n- two more\n",
+            choices: &[],
+        },
+        Exchange {
+            name: "the agent puts back what it had",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Corrects("One is mine.\n\nTwo is here.\n"),
+                Quotes("One is here.\n\nTwo is here.\n"),
+                Hands("One is there.\n\nTwo is here.\n"),
+            ],
+            text: "One is there.\n\nTwo is here.\n",
+            choices: &[],
+        },
+        Exchange {
+            name: "what the agent rewrites is no longer to choose, the rest is",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Corrects("One is mine.\n\nTwo is mine.\n"),
+                Hands("One is its.\n\nTwo is its.\n"),
+                Quotes("One is ours.\n\nTwo is mine.\n"),
+            ],
+            text: "One is ours.\n\nTwo is mine.\n",
+            choices: &[(2, "Two is mine.", "Two is its.", By::Agent)],
+        },
+        Exchange {
+            name: "taken where the user split it, both halves go",
+            first: "The build is red and the tests are slow.\n\nAfter.\n",
+            steps: &[
+                Corrects("The build is red.\n\nThe tests are slow.\n\nAfter.\n"),
+                Hands("The build is green and the tests are slow.\n\nAfter.\n"),
+                Takes(1),
+            ],
+            text: "The build is green and the tests are slow.\n\nAfter.\n",
+            choices: &[],
+        },
+        Exchange {
+            name: "from another client of the user's, the other words are theirs",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Corrects("One is mine.\n\nTwo is here.\n"),
+                CorrectsFrom(
+                    "One is here.\n\nTwo is here.\n",
+                    "One is mine too.\n\nTwo is here.\n",
+                ),
+            ],
+            text: "One is mine too.\n\nTwo is here.\n",
+            choices: &[(1, "One is mine too.", "One is mine.", By::User)],
+        },
+        Exchange {
+            name: "from a text the agent changed meanwhile, the other words are the agent's",
+            first: "One is here.\n\nTwo is here.\n",
+            steps: &[
+                Hands("One is there.\n\nTwo is here.\n"),
+                CorrectsFrom(
+                    "One is here.\n\nTwo is here.\n",
+                    "One is mine.\n\nTwo is here.\n",
+                ),
+            ],
+            text: "One is mine.\n\nTwo is here.\n",
+            choices: &[(1, "One is mine.", "One is there.", By::Agent)],
+        },
+    ];
+
+    #[test]
+    fn what_each_exchange_makes() {
+        let mut wrong = Vec::new();
+        for exchange in EXCHANGES {
+            let mut both = Both {
+                handed: exchange.first.to_owned(),
+                text: exchange.first.to_owned(),
+                choices: Vec::new(),
+                numbered: 0,
+            };
+            for step in exchange.steps {
+                both = match step {
+                    Hands(text) => both.handed(text),
+                    Quotes(text) => both.quoted(text),
+                    Corrects(text) => both.corrected(&both.text, text),
+                    CorrectsFrom(from, text) => both.corrected(from, text),
+                    Takes(id) => both.took(*id).expect("the choice is there"),
+                    Keeps(id) => {
+                        let mut kept = both.clone();
+                        kept.choices.retain(|choice| choice.id != *id);
+                        kept
+                    }
+                };
+            }
+            let left: Vec<(u64, String, String, By)> = both
+                .choices
+                .iter()
+                .zip(said(&both.choices))
+                .map(|(choice, (mine, other))| (choice.id, mine, other, choice.by))
+                .collect();
+            let choices: Vec<(u64, String, String, By)> = exchange
+                .choices
+                .iter()
+                .map(|(id, mine, other, by)| (*id, (*mine).into(), (*other).into(), *by))
+                .collect();
+            if both.text != exchange.text || left != choices {
+                wrong.push(format!("{}: {both:#?}", exchange.name));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What `who` may do to a text, one thing each: change, delete or move a passage, or add one.
+    fn done(text: &[String], who: &str) -> Vec<Vec<String>> {
+        let mut all = Vec::new();
+        for i in 1..text.len() {
+            let mut changed = text.to_vec();
+            changed[i] = format!("{} as {who} says.", changed[i].trim_end_matches('.'));
+            all.push(changed);
+            let mut deleted = text.to_vec();
+            let gone = deleted.remove(i);
+            all.push(deleted.clone());
+            deleted.push(gone);
+            all.push(deleted);
+            let mut more = text.to_vec();
+            more.insert(i, format!("Something {who} thought of."));
+            all.push(more);
+        }
+        all
+    }
+
+    /// Whatever each does, from the same text or the agent from the user's: no passage comes out
+    /// twice, in the text or beside it, and none that one of them wrote is lost.
+    #[test]
+    fn no_passage_of_either_comes_out_twice() {
+        let base: Vec<String> = ["# Plan", "Alpha is one.", "Beta is two.", "Gamma is three."]
+            .map(str::to_owned)
+            .to_vec();
+        let whole = |text: &[String]| format!("{}\n", text.join("\n\n"));
+        let keys = |text: &str| -> Vec<String> {
+            split(text).into_iter().map(|passage| passage.key).collect()
+        };
+        let mut users = done(&base, "the user");
+        for once in users.clone() {
+            users.extend(done(&once, "their second thought"));
+        }
+        let mut wrong = Vec::new();
+        for ours in &users {
+            let mut agents = done(&base, "the agent");
+            agents.extend(done(ours, "the agent"));
+            for theirs in &agents {
+                let first = Both {
+                    handed: whole(&base),
+                    text: whole(&base),
+                    choices: Vec::new(),
+                    numbered: 0,
+                };
+                let corrected = first.corrected(&first.text, &whole(ours));
+                let both = corrected.handed(&whole(theirs));
+                let mut out = keys(&both.text);
+                for choice in &both.choices {
+                    if let Some(other) = &choice.other {
+                        out.extend(keys(other));
+                    }
+                }
+                let twice = (0..out.len()).any(|i| out[i + 1..].contains(&out[i]));
+                let lost = ours
+                    .iter()
+                    .chain(theirs)
+                    .filter(|passage| !base.contains(passage))
+                    .any(|passage| !out.contains(&key(Kind::Paragraph, passage)));
+                let unplaced = both.choices.iter().any(|choice| {
+                    choice.mine.is_some() && place(&split(&both.text), choice).is_none()
+                });
+                // Handed again, it changes nothing.
+                let again = both.handed(&whole(theirs));
+                let taken = both.choices.iter().any(|choice| {
+                    let took = keys(&both.took(choice.id).expect("it can be taken").text);
+                    (0..took.len()).any(|i| took[i + 1..].contains(&took[i]))
+                });
+                if twice || lost || unplaced || again != both || taken {
+                    wrong.push(format!(
+                        "twice {twice} lost {lost} unplaced {unplaced} again {} taken {taken}\n\
+                         user: {ours:?}\nagent: {theirs:?}\n{both:#?}",
+                        again != both
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong[..wrong.len().min(6)].join("\n\n")
+        );
     }
 }

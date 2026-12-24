@@ -1,6 +1,7 @@
 //! A document a bot or a session hands its user (`docs/documents.md`): Markdown both write, each
 //! version of it kept. The merge of what they wrote is `merge`, a pure function.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod merge;
@@ -21,8 +22,9 @@ pub const MAX_VERSIONS: usize = 100;
 /// cannot take.
 const MAX_DEPTH: usize = 50;
 
-/// Who wrote a version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who wrote a version, or a passage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum By {
     Agent,
     User,
@@ -60,6 +62,8 @@ pub struct Document {
     pub version: Version,
     /// The passages both wrote, not chosen yet.
     pub choices: Vec<Choice>,
+    /// The last number a passage to choose was given: none is given twice.
+    pub numbered: u64,
     pub created_at: u64,
 }
 
@@ -118,30 +122,66 @@ impl Document {
     }
 }
 
-/// The text of a document as it is kept, or why it cannot be one.
+/// A text of the agent's as it is kept, or why it cannot be one.
 pub fn checked(text: &str) -> Result<String, String> {
-    let text = merge::normal(text);
-    let count = text.chars().count();
-    if count > MAX_CHARS {
+    let text = shallow(text)?;
+    let (characters, passages) = (text.chars().count(), merge::count(&text));
+    match over(characters, passages) {
+        Some(why) => Err(format!("this text {why}: cut it, or make two of it")),
+        None => Ok(text),
+    }
+}
+
+/// A text of the user's as it is kept, or why it cannot be one: they have the bounds for their own
+/// words, beside what the agent handed, and what is there already is never refused.
+pub fn corrected(text: &str, now: &str, handed: &str) -> Result<String, String> {
+    let text = shallow(text)?;
+    let characters = text.chars().count();
+    if characters <= now.chars().count() {
+        return Ok(text);
+    }
+    // Past twice the bounds it is not read: whoever wrote it, no document is as long.
+    if characters > 2 * MAX_CHARS {
         return Err(format!(
-            "this text is {count} characters and a document holds {MAX_CHARS} at most: cut it, or \
-             make two of it"
+            "this text has {characters} characters, past what a document of {MAX_CHARS} and its \
+             corrections hold"
         ));
     }
-    if text.lines().any(|line| depth(line) > MAX_DEPTH) {
-        return Err(format!(
-            "a line of this text opens more than {MAX_DEPTH} lists or quotes in one another"
+    let (characters, passages) = merge::own(&text, handed);
+    match over(characters, passages) {
+        Some(why) => Err(format!("what you wrote in it {why}")),
+        None => Ok(text),
+    }
+}
+
+/// Why a text is over the bounds of a document; none when it is not.
+pub fn over_bounds(text: &str) -> Option<String> {
+    over(text.chars().count(), merge::count(text))
+}
+
+fn over(characters: usize, passages: usize) -> Option<String> {
+    if characters > MAX_CHARS {
+        return Some(format!(
+            "has {characters} characters and a document holds {MAX_CHARS} at most"
         ));
     }
-    let passages = merge::count(&text);
-    if passages > merge::MAX_PASSAGES {
-        return Err(format!(
-            "this text has {passages} passages (paragraphs, items, rows) and a document holds {} \
-             at most: make two of it",
+    (passages > merge::MAX_PASSAGES).then(|| {
+        format!(
+            "has {passages} passages (paragraphs, items, rows) and a document holds {} at most",
             merge::MAX_PASSAGES
-        ));
+        )
+    })
+}
+
+/// The text with one kind of line end, unless a parser could not take it.
+fn shallow(text: &str) -> Result<String, String> {
+    let text = merge::normal(text);
+    match text.lines().any(|line| depth(line) > MAX_DEPTH) {
+        true => Err(format!(
+            "a line of this text opens more than {MAX_DEPTH} lists or quotes in one another"
+        )),
+        false => Ok(text),
     }
-    Ok(text)
 }
 
 /// How many lists and quotes a line opens in one another.
@@ -188,6 +228,21 @@ mod tests {
         assert!(checked("---------------------------------------------------------------").is_ok());
         assert!(checked(&"- a\n".repeat(merge::MAX_PASSAGES + 1)).is_err());
         assert!(checked(&"- a\n".repeat(merge::MAX_PASSAGES)).is_ok());
+    }
+
+    #[test]
+    fn a_correction_is_never_refused_for_the_agents_length() {
+        let handed = format!("{}\n", "a".repeat(MAX_CHARS - 1));
+        // One more sentence beside the longest text an agent hands.
+        let text = format!("{handed}\nMine.\n");
+        assert_eq!(corrected(&text, &handed, &handed).unwrap(), text);
+        assert!(over_bounds(&text).is_some());
+        // Their own words have the same bounds.
+        let long = format!("{}\n", "b".repeat(MAX_CHARS + 1));
+        assert!(corrected(&long, "Short.\n", "Short.\n").is_err());
+        // What is there already is not refused.
+        assert!(corrected(&long, &long, "Short.\n").is_ok());
+        assert!(corrected(&"- a\n".repeat(merge::MAX_PASSAGES + 1), "", "").is_err());
     }
 
     #[test]
