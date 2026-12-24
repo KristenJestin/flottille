@@ -413,21 +413,26 @@ The two jobs:
   draft by a failed upload is deleted and made again. No alpha is pruned while its branch lives:
   they pile up, one per push, until the branch is deleted.
 
-  **The betas are pruned**: one is published per merge into `dev`, and GitHub counts them all.
-  **`.github/workflows/beta-cleanup.yml`**, a workflow of its own, keeps the **last ten betas of
-  each version** (`vX.Y.Z-beta.N`, by `N`) and deletes the older, each with its tag
-  (`gh release delete --cleanup-tag`). It is never a job of `ci.yml`: a failure (a deletion the
-  settings refuse) or a cancellation there would fail or cancel the push run of `dev`, which
+  **The old pre-releases are pruned**: a beta is published per merge into `dev`, a next build or a
+  release candidate per push of its line, and the phone reads one page of a hundred releases.
+  **`.github/workflows/beta-cleanup.yml`**, a workflow of its own, keeps of each version **the last
+  ten betas, the last ten next builds and the last ten release candidates** (`vX.Y.Z-beta.N`,
+  `-next.N`, `-rc.N`, by `N`), and **the last two of each once `vX.Y.Z` is released** (a machine or
+  a phone may still be on one). It deletes the older, each with its tag
+  (`gh release delete --cleanup-tag`), the oldest version first. It is never a job of `ci.yml`: a
+  failure (a deletion the settings refuse) or a cancellation there would fail or cancel the push run of `dev`, which
   `verified-on-dev` reads to let `main` skip its verification. It runs every six hours and by
   hand (a release made with the workflow's token starts no `release` run, so there is none to
-  wait for), **deletes at most thirty betas per run, two seconds apart** (each is two writes, and
+  wait for), **deletes at most thirty per run, two seconds apart** (each is two writes, and
   GitHub's secondary rate limit refuses a burst), so a pile drains over a few runs and a run with
-  nothing to delete is a listing. It holds the token that deletes releases and nothing else (no
-  checkout, no action, nothing of a branch), lists the pre-releases whose tag is
-  `v<X.Y.Z>-beta.<N>` and no other: **a release, its release candidates, a next build or an alpha
-  is never deleted by it** (the alphas are `alpha-cleanup.yml`'s). A beta a newer one has replaced
-  is no longer a build anyone installs: `install.sh` and `flottille update` read the newest, and a
-  version is counted from the commits, not from the tags, so pruning moves no number.
+  nothing to delete is a listing. **A dry run** (`gh workflow run beta-cleanup.yml --ref dev -f
+  dry_run=true`) lists in its log every one that is old, and deletes none. It holds the token that
+  deletes releases and nothing else (no checkout, no action, nothing of a branch). **A release is never deleted, whatever its name**
+  (GitHub's own mark says what is a pre-release), nor is an alpha (`alpha-cleanup.yml`'s). A
+  pre-release a newer one has replaced is no longer a build anyone installs: `install.sh` and `flottille update` read the newest, and a
+  version is counted from the commits, not from the tags, so pruning moves no number. A stable
+  line's commit is released from its own candidate's tag ("Releasing"): one older than the last ten
+  can no longer be.
 
 ### The hub
 
@@ -606,11 +611,11 @@ as applied today):
   ones are merged with a merge commit, the others by squash.
 - **`dev`**: pull requests required (with `verify`, `commit-messages` and `shape`), squash only,
   no force-push, no deletion.
-- **Tags `v*`, but the alphas' and the betas'**: a ruleset on `refs/tags/v*`, excluding
-  `refs/tags/v*-alpha.*` and `refs/tags/v*-beta.*`, that lets nobody update or delete them. The
-  exclusions are the tags the workflows delete: `alpha-cleanup.yml` deletes a branch's alphas,
-  and `beta-cleanup.yml` the betas beyond the last ten of a version (a stable release and a release
-  candidate stay protected). **Creating a tag is not restricted**: a personal repository cannot
+- **Tags `v*`, but the pre-releases'**: a ruleset on `refs/tags/v*`, excluding
+  `refs/tags/v*-alpha.*`, `refs/tags/v*-beta.*`, `refs/tags/v*-next.*` and `refs/tags/v*-rc.*`, that
+  lets nobody update or delete them. The exclusions are the tags the workflows delete:
+  `alpha-cleanup.yml` deletes a branch's alphas, and `beta-cleanup.yml` the old betas, next builds
+  and release candidates of a version (a stable release stays protected). **Creating a tag is not restricted**: a personal repository cannot
   give GitHub Actions a bypass, and the CI creates the betas' tags (and `Release` the lines').
 - **Bypass**: the repository's admin (the maintainer) only.
 - **Labels** `backport X.Y`, one per line kept, and `alpha` ("What CI publishes").

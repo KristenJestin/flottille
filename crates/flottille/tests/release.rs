@@ -4959,7 +4959,8 @@ fn an_exact_alpha_version_is_read_under_its_own_tag() {
 // The workflows' scripts, run with a `gh` of their own.
 
 /// A `gh` that keeps the published tags in `$FAKE_GH_STATE` (one per line, `draft:` before a
-/// draft's) and notes each call in `$FAKE_GH_LOG`: what `publish` and `alpha-cleanup` ask of it.
+/// draft's, `tag:` before a tag with no release yet, `release:` before a release that is no
+/// pre-release though its name has a dash) and notes each call in `$FAKE_GH_LOG`: what `publish` and `alpha-cleanup` ask of it.
 const FAKE_RELEASES_GH: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "$FAKE_GH_LOG"
@@ -4993,6 +4994,9 @@ case "$1 $2" in
   "release list")
     if [ -n "${FAKE_LIST_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     case "$*" in
+      # What the query of `beta-cleanup.yml` answers: what each release is, then its tag.
+      *isPrerelease*)
+        sed -E 's/^draft:(v[0-9.]+)$/draft \1/; t; s/^draft:/pre /; t; s/^release:/release /; t; s/^[^-]*$/release &/; t; s/^/pre /' "$FAKE_GH_STATE" ;;
       *--exclude-drafts*) sed '/^draft:/d' "$FAKE_GH_STATE" ;;
       *) sed 's/^draft://' "$FAKE_GH_STATE" ;;
     esac ;;
@@ -8306,21 +8310,51 @@ fn the_android_tests_never_fetch_at_test_time() {
     );
 }
 
-/// The `prune` step of `beta-cleanup.yml`, run against `FAKE_RELEASES_GH`, with no pause between
-/// two deletions: the other settings of the workflow (`env`) are the ones the tests below read.
+/// The steps of `beta-cleanup.yml`, run one after the other against `FAKE_RELEASES_GH` until one
+/// fails, with no pause between two deletions: the other settings of the workflow (`env`) are the
+/// ones the tests below read.
 fn prune(fake: &Fake) -> Output {
-    fake.run(
-        &step_script(".github/workflows/beta-cleanup.yml", "prune"),
-        &[
-            ("GH_TOKEN", "unused"),
-            ("KEEP", &prune_setting("KEEP")),
-            ("MAX_DELETIONS", &prune_setting("MAX_DELETIONS")),
-            ("PAUSE", "0"),
-        ],
-    )
+    prune_steps(fake, &["list", "old", "prune"])
 }
 
-/// The value of an `env` entry of the pruning step, as the workflow says it.
+fn prune_steps(fake: &Fake, steps: &[&str]) -> Output {
+    let mut last = None;
+    for step in steps {
+        let output = fake.run(
+            &step_script(".github/workflows/beta-cleanup.yml", step),
+            &[
+                ("GH_TOKEN", "unused"),
+                ("KEEP", &prune_setting("KEEP")),
+                ("KEEP_RELEASED", &prune_setting("KEEP_RELEASED")),
+                ("MAX_DELETIONS", &prune_setting("MAX_DELETIONS")),
+                ("PAUSE", "0"),
+            ],
+        );
+        let failed = !output.status.success();
+        last = Some(output);
+        if failed {
+            break;
+        }
+    }
+    last.expect("a step")
+}
+
+/// What the step `old` alone chooses of these releases (`release <tag>`, `pre <tag>`,
+/// `draft <tag>`): it reads a list and writes one, and calls nothing.
+fn old_prereleases(releases: &[String]) -> Vec<String> {
+    let fake = Fake::new();
+    std::fs::write(fake.dir.path().join("releases"), releases.join("\n") + "\n").unwrap();
+    let output = prune_steps(&fake, &["old"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.log(), "", "it calls no `gh`");
+    std::fs::read_to_string(fake.dir.path().join("old"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The value of an `env` entry of the pruning steps, as the workflow says it.
 fn prune_setting(name: &str) -> String {
     let text = std::fs::read_to_string(tool(".github/workflows/beta-cleanup.yml")).unwrap();
     let prefix = format!("{name}: ");
@@ -8335,13 +8369,11 @@ fn the_betas_of_a_version_keep_the_last_ten() {
     let mut state: Vec<String> = (1..=14).map(|n| format!("v0.4.0-beta.{n}")).collect();
     // Another version: eleven, and only the oldest goes.
     state.extend((1..=11).map(|n| format!("v0.5.0-beta.{n}")));
-    // Few of a version: kept. Never a stable release, a release candidate, a next build or an alpha,
-    // however many.
-    state.extend((1..=3).map(|n| format!("v0.3.0-beta.{n}")));
-    state.extend((1..=12).map(|n| format!("v0.4.1-rc.{n}")));
-    state.extend((1..=12).map(|n| format!("v0.6.0-next.{n}")));
+    // Few of a version: kept. Never an alpha, however many.
+    state.extend((1..=3).map(|n| format!("v0.5.1-beta.{n}")));
     state.extend((1..=12).map(|n| format!("v0.4.0-alpha.feat-a.{n}")));
-    state.extend(["v0.4.0".into(), "v0.3.0".into(), "v0.4.1".into()]);
+    // A release still a draft is not out: its version keeps ten.
+    state.extend(["v0.3.0".into(), "draft:v0.5.0".into()]);
     let before = state.clone();
     fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
 
@@ -8414,8 +8446,172 @@ fn the_pruning_of_the_betas_never_touches_a_release_run() {
     // One at a time, none cancelled half-way.
     assert!(workflow.contains("concurrency:"), "{workflow}");
     assert!(workflow.contains("cancel-in-progress: false"), "{workflow}");
-    // The betas' tags only: a release candidate, a release or an alpha is never listed.
-    assert!(script.contains("-beta\\."), "{script}");
+    // The step that chooses holds no token.
+    let old = &workflow[workflow.find("id: old").unwrap()..workflow.find("id: prune").unwrap()];
+    assert!(!old.contains("GH_TOKEN"), "{old}");
+}
+
+#[test]
+fn the_next_builds_and_the_candidates_are_pruned_as_the_betas_are() {
+    let pre = |kind: &str, version: &str, numbers: std::ops::RangeInclusive<u32>| {
+        numbers
+            .map(|n| format!("v{version}-{kind}.{n}"))
+            .collect::<Vec<_>>()
+    };
+    for kind in ["beta", "rc", "next"] {
+        let fake = Fake::new();
+        // Of a version not released the last ten stay; of a released one, the last two.
+        let state = [
+            pre(kind, "0.7.0", 1..=12),
+            vec!["v0.7.0".to_owned()],
+            pre(kind, "0.8.0", 1..=12),
+        ]
+        .concat();
+        fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+        let output = prune(&fake);
+
+        assert!(output.status.success(), "{kind}: {output:?}");
+        let kept = [
+            pre(kind, "0.7.0", 11..=12),
+            vec!["v0.7.0".to_owned()],
+            pre(kind, "0.8.0", 3..=12),
+        ]
+        .concat();
+        assert_eq!(fake.tags(), kept, "{kind}");
+    }
+
+    // Each kind of a version is counted apart.
+    let state = [
+        pre("beta", "0.7.0", 1..=2),
+        pre("next", "0.7.0", 30..=31),
+        pre("rc", "0.7.0", 5..=6),
+        vec!["v0.7.0".to_owned()],
+    ]
+    .concat();
+    let fake = Fake::new();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+    let output = prune(&fake);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), state);
+}
+
+#[test]
+fn a_release_is_never_deleted() {
+    let fake = Fake::new();
+    // Releases by what GitHub says they are, whatever their names look like.
+    let mut state: Vec<String> = (1..=15)
+        .map(|n| format!("release:v0.7.0-beta.{n}"))
+        .collect();
+    state.extend((1..=15).map(|n| format!("release:v0.7.0-next.{n}")));
+    state.extend((0..=15).map(|n| format!("v0.7.{n}")));
+    // A pre-release of a name that is none of the three.
+    state.extend((1..=15).map(|n| format!("v0.7.0-preview.{n}")));
+    state.extend((1..=15).map(|n| format!("v0.7.0-beta.{n}-x")));
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let output = prune(&fake);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fake.tags(), state);
+    assert!(!fake.log().contains("release delete"), "{}", fake.log());
+
+    // A listing that fails deletes nothing, and is red.
+    let steps = step_script(".github/workflows/beta-cleanup.yml", "list");
+    let output = fake.run(&steps, &[("FAKE_LIST_FAILS", "1")]);
+    assert!(!output.status.success(), "{output:?}");
+}
+
+/// The releases of the repository on 24 December 2026, the alphas left out: a version, whether it
+/// was released, a kind of pre-release and the numbers published.
+const RELEASES_OF_A_DAY: &str = "\
+0.1.0 released beta 145 146 148 149 151 152 154 157 159 162
+0.1.1 released beta 1 2 3
+0.1.2 released beta 113 116 117 120 124 125 127 137 140 141
+0.1.3 open beta 5 7
+0.2.0 released beta 5 8
+0.2.1 released beta 28 32 34 37 43 45 46 51 54 56
+0.2.2 open beta 2 3 4 5 8 9 11 15 16 17
+0.3.0 released beta 23 26
+0.3.1 open beta 3 4 5 6 9 10 11 25 26
+0.4.0 released beta 133 134 135 136 137 138 139 153 154 155
+0.4.1 released beta 27 32 33 34 40 41 46 49 54 55
+0.4.2 released beta 6 7 9
+0.4.3 released beta 26 32 33 34 36
+0.4.4 released beta 1 2 32 33 35 36
+0.4.5 released beta 20 21 22 23 24 26 29 31 32 33
+0.4.6 released beta 34 35 36 37 38 40 41 42 44 45
+0.4.7 released beta 8 9 10 11 12 13 14 16 17 18
+0.4.8 released beta 1 2 3
+0.4.9 released beta 1 2 3 4 5 6 7 8
+0.4.10 released beta 2 3 5 6 7 8 11
+0.4.11 released rc 1 3
+0.5.0 released beta 48 49 50 51 52 53 54 55 56 58
+0.5.0 released next 16 18 38 39 41 51 52 155 156
+0.5.1 open beta 13 14 15 16 17 18 19 20 26 34
+0.6.0 released beta 35 36
+0.6.1 released beta 45 46 48 49 50 51 52
+0.7.0 released beta 1 3 4 5
+0.7.0 released next 31 35 36 37 38 39 40 43 44 46 47 49 51 52 53 54 56 57 58 59 60 62 63 69 70 71
+0.7.1 released beta 1
+0.7.2 released beta 45 47 48 49 50 51 52 53 56 57
+0.7.3 released beta 15 22 28 33 36 42 43 46 54 55
+0.7.4 open beta 3 4 9 11 14 15 16 17 21";
+
+#[test]
+fn the_list_of_a_real_day_loses_its_old_prereleases_and_no_release() {
+    let mut releases = Vec::new();
+    let mut expected = Vec::new();
+    for line in RELEASES_OF_A_DAY.lines() {
+        let mut words = line.split(' ');
+        let (version, state) = (words.next().unwrap(), words.next().unwrap());
+        let kind = words.next().unwrap();
+        let tags: Vec<String> = words.map(|n| format!("v{version}-{kind}.{n}")).collect();
+        let release = format!("release v{version}");
+        if state == "released" && !releases.contains(&release) {
+            releases.push(release);
+        }
+        releases.extend(tags.iter().map(|tag| format!("pre {tag}")));
+        let keep = if state == "released" { 2 } else { 10 };
+        expected.extend_from_slice(&tags[..tags.len().saturating_sub(keep)]);
+    }
+    // The order GitHub lists them in does not count.
+    releases.reverse();
+
+    let mut old = old_prereleases(&releases);
+
+    // The oldest version goes first: a run that stops at its cap leaves the newest.
+    assert_eq!(old.first().map(String::as_str), Some("v0.1.0-beta.145"));
+    assert_eq!(old.last().map(String::as_str), Some("v0.7.3-beta.46"));
+    old.sort();
+    expected.sort();
+    assert_eq!(old, expected);
+    assert_eq!(old.len(), 147);
+}
+
+#[test]
+fn a_dry_run_says_what_would_go_and_deletes_nothing() {
+    let fake = Fake::new();
+    let state: Vec<String> = (1..=45).map(|n| format!("v0.8.0-next.{n}")).collect();
+    fake.state(&state.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let output = prune_steps(&fake, &["list", "old"]);
+
+    // Every one, more than a run may delete.
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    let named: Vec<&str> = said.lines().filter(|l| l.starts_with('v')).collect();
+    assert_eq!(named, state[..35]);
+    assert_eq!(fake.tags(), state);
+    assert!(!fake.log().contains("release delete"), "{}", fake.log());
+
+    // Only the last step deletes, and a dry run, asked for by hand, leaves it out.
+    let workflow = std::fs::read_to_string(tool(".github/workflows/beta-cleanup.yml")).unwrap();
+    assert!(workflow.contains("      dry_run:\n"), "{workflow}");
+    let delete = &workflow[workflow.find("- name: Delete").expect("the step")..];
+    assert!(delete.contains("id: prune"), "{delete}");
+    assert!(delete.contains("if: ${{ !inputs.dry_run }}"), "{delete}");
+    assert_eq!(workflow.matches("release delete").count(), 1, "{workflow}");
 }
 
 #[test]
