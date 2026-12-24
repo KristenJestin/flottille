@@ -1167,6 +1167,61 @@ fn a_held_launch_runs_no_setup_step_until_the_user_allows() {
 }
 
 #[test]
+fn a_service_edited_while_a_launch_is_held_is_not_started_by_its_setup() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let services = |seconds: u64| {
+        std::fs::write(
+            server.user.path("config/flottille/services.toml"),
+            format!("[services.db]\nline = \"sleep {seconds}\"\n"),
+        )
+        .unwrap();
+    };
+    services(301);
+    server.register(
+        "[tasks.api]\nline = \"git status --short\"\nneeds = [\"db\"]\n\n\
+         [[setup]]\ntask = \"api\"\n",
+    );
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    for edited in [false, true] {
+        let number = held_launch(&pc, &server, &mcp, "Held service");
+        // Its card says the services of the machine it would run on.
+        let card = server
+            .requests()
+            .into_iter()
+            .find(|request| request["number"] == number)
+            .unwrap();
+        assert!(card["says"].to_string().contains("sleep 301"), "{card}");
+        if edited {
+            let _ = server.user.call("service.stop", json!({"name": "db"}));
+            services(302);
+        }
+        server
+            .user
+            .call("approval.approve", json!({"number": number}))
+            .unwrap();
+
+        let state = if edited { "failed" } else { "ready" };
+        eventually("the setup, once allowed", || {
+            let listed = server.user.call("workspace.list", json!({})).unwrap();
+            let listed = listed["workspaces"].as_array().unwrap().clone();
+            listed.iter().any(|workspace| workspace["state"] == state)
+        });
+        let shown = server
+            .user
+            .call("service.show", json!({"name": "db"}))
+            .unwrap();
+        assert_eq!(shown["state"] == "running", !edited, "{shown}");
+        if !edited {
+            server
+                .user
+                .call("service.stop", json!({"name": "db"}))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_setup_step_unchecked_by_default_never_runs_in_a_workspace_launched_from_another_machine() {
     // Machines are one: a launch from another machine chooses no step, so the defaults run, as
     // a creation on this machine that names none.

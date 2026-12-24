@@ -2063,6 +2063,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE left_folders ADD COLUMN made TEXT;
 "#,
     ),
+    (
+        "runs_allowed",
+        r#"
+    -- What a run of a task was allowed to run (#2392), as the digests of its line, its folder and
+    -- the services it needs, in JSON: a restart runs nothing else without the user. NULL for a
+    -- line, and for a run of a version before it.
+    ALTER TABLE runs ADD COLUMN allowed TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2580,6 +2589,19 @@ impl Store {
         let event = append_event(&transaction, event.0, event.1)?;
         transaction.commit()?;
         Ok(event)
+    }
+
+    /// Writes again what these steps do, by their positions, in one transaction.
+    pub fn set_step_actions(&mut self, workspace: i64, actions: &[(u32, Action)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (position, action) in actions {
+            transaction.execute(
+                "UPDATE workspace_steps SET action = ?3 WHERE workspace = ?1 AND position = ?2",
+                params![workspace, position, serde_json::to_string(action)?],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// The workspace's preparation ended: when, kept with it, and its `workspace.ready` event, in
@@ -3687,6 +3709,29 @@ impl Store {
             )
             .optional()?;
         Ok(given.flatten())
+    }
+
+    /// Keeps what a run of a task was allowed to run, as a JSON list of digests.
+    pub fn set_run_allowed(&mut self, id: &str, allowed: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET allowed = ?2 WHERE id = ?1",
+            params![id, allowed],
+        )?;
+        Ok(())
+    }
+
+    /// What a run of a task was allowed to run, as a JSON list of digests; none for a line, and
+    /// for a run of a version that kept none.
+    pub fn run_allowed(&self, id: &str) -> Result<Option<String>> {
+        let allowed = self
+            .connection
+            .query_row(
+                "SELECT allowed FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(allowed.flatten())
     }
 
     /// Who stopped the run, when it was stopped.

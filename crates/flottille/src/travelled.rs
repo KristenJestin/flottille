@@ -544,6 +544,8 @@ pub(crate) struct Classed {
     /// The project's file they were classed against, as it is written: they are laid only on it
     /// (`projects::take_travelled`). None when nothing is laid.
     pub text: Option<String>,
+    /// The project as it is once they are laid. None when nothing is laid.
+    pub after: Option<Project>,
 }
 
 /// Whether the settings of a launch of the machine `machine` (its key) are laid on `project`:
@@ -612,7 +614,11 @@ pub(crate) fn classed(
     classing.checks(&before);
     classing.repositories(&before, &others)?;
     classing.conventions(&before);
-    Ok(classing.classed)
+    let classed = classing.classed;
+    Ok(Classed {
+        after: Some(after),
+        ..classed
+    })
 }
 
 /// Where the launch's agent will work, which a write of the settings is classed in, as a local

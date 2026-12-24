@@ -1190,7 +1190,8 @@ async fn place_travels(
         repositories,
         setup: launch.is_some(),
     };
-    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled))
+    let read = launch.and_then(crate::launches::services_read);
+    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled), read.as_deref())
         .await
         .map_err(|failure| failure.message)?;
     stored(daemon.write(|store| {

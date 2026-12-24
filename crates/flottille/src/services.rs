@@ -639,16 +639,34 @@ pub fn started_first(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -
         return Vec::new();
     };
     let (needs, own) = match tool {
-        "run" => (runs::needs_of(daemon, place, args), None),
+        "run" => return first_of(daemon, &services, &runs::needs_of(daemon, place, args)),
         "services" if args["action"] == "start" => match args["name"].as_str() {
             Some(name) if services.contains_key(name) => (vec![name.to_owned()], Some(name)),
             _ => return Vec::new(),
         },
         _ => return Vec::new(),
     };
-    service::in_order(&services, &needs)
+    let mut first = first_of(daemon, &services, &needs);
+    first.retain(|name| Some(name.as_str()) != own);
+    first
+}
+
+/// The services a task that `needs` them starts first, as [`started_first`] says those of a call.
+pub fn needed_first(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    load(daemon).map_or_else(
+        |_| Vec::new(),
+        |services| first_of(daemon, &services, needs),
+    )
+}
+
+fn first_of(
+    daemon: &Daemon,
+    services: &BTreeMap<String, Service>,
+    needs: &[String],
+) -> Vec<String> {
+    service::in_order(services, needs)
         .into_iter()
-        .filter(|name| Some(name.as_str()) != own && !flottille_runs(daemon, name))
+        .filter(|name| !flottille_runs(daemon, name))
         .collect()
 }
 
@@ -840,6 +858,45 @@ pub async fn start_needed(
         return Ok(Vec::new());
     }
     let services = load(daemon).map_err(|failure| failure.message)?;
+    start_among(daemon, &services, needs, judged).await
+}
+
+/// [`start_needed`] with nobody asked now (a setup step, a run started again): the services as they
+/// are are compared with what was `held`, and one that would start and is not of it starts nothing.
+pub async fn start_held(
+    daemon: &Arc<Daemon>,
+    needs: &[String],
+    held: &[String],
+) -> Result<Vec<String>, String> {
+    if needs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let services = load(daemon).map_err(|failure| failure.message)?;
+    let now = pin(daemon, &services, &Value::Null, needs);
+    let changed = unread(held, &now);
+    if !changed.is_empty() {
+        let what = match changed.as_slice() {
+            [one] => format!("the service {one} is"),
+            several => format!("the services {} are", several.join(", ")),
+        };
+        return Err(format!(
+            "{what} not what was read when this was allowed (changed, added or stopped since), so \
+             nothing was started"
+        ));
+    }
+    let judged: Vec<String> = self::held(&now, Some(held))
+        .iter()
+        .map(|each| named_by(each).to_owned())
+        .collect();
+    start_among(daemon, &services, needs, Some(&judged)).await
+}
+
+async fn start_among(
+    daemon: &Arc<Daemon>,
+    services: &BTreeMap<String, Service>,
+    needs: &[String],
+    judged: Option<&[String]>,
+) -> Result<Vec<String>, String> {
     if let Some(unknown) = needs.iter().find(|need| !services.contains_key(*need)) {
         return Err(format!(
             "it needs the service {unknown}, which {} does not hold",
@@ -847,8 +904,8 @@ pub async fn start_needed(
         ));
     }
     let mut started = Vec::new();
-    for name in service::in_order(&services, needs) {
-        if start_one(daemon, &services, &name, true, judged).await? {
+    for name in service::in_order(services, needs) {
+        if start_one(daemon, services, &name, true, judged).await? {
             started.push(name);
         }
     }
@@ -1369,6 +1426,14 @@ pub fn starts_said(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -> 
     }
 }
 
+/// What a task that `needs` these services starts first, in words, as [`starts_said`].
+pub fn needs_said(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    match load(daemon) {
+        Ok(services) => said_first(daemon, &services, first_of(daemon, &services, needs)),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// What a call of `run` or `services start` runs that it names rather than writes, as it is now: its
 /// line, where it runs and what it needs, in words, and their `pin`. `None` for a call that writes
 /// its line, or that does not fit (the tool refuses it); an error when its folder does not answer.
@@ -1528,11 +1593,47 @@ pub fn same(read: &[String], now: &[String]) -> bool {
         let own = pin.iter().filter(|each| !each.contains(' '));
         own.cloned().collect()
     };
-    own(read) == own(now)
-        && now
-            .iter()
-            .filter(|each| each.contains(' ') && !each.ends_with(UP))
-            .all(|each| read.contains(each))
+    own(read) == own(now) && unread(read, now).is_empty()
+}
+
+/// The services of `now` that would start and are not as they were `read`, by their names.
+fn unread<'a>(read: &[String], now: &'a [String]) -> Vec<&'a str> {
+    now.iter()
+        .filter(|each| each.contains(' ') && !each.ends_with(UP) && !read.contains(each))
+        .map(|each| named_by(each))
+        .collect()
+}
+
+fn named_by(entry: &str) -> &str {
+    entry.split(' ').next().unwrap_or_default()
+}
+
+/// The services of the pin `now`, for what starts them later with nobody asked again: each by its
+/// line, up or not. Of what was `read`, only those it said: one that was up then was not.
+pub fn held(now: &[String], read: Option<&[String]>) -> Vec<String> {
+    now.iter()
+        .filter(|each| each.contains(' '))
+        .map(|each| each.strip_suffix(UP).unwrap_or(each).to_owned())
+        .filter(|each| read.is_none_or(|read| read.contains(each)))
+        .collect()
+}
+
+/// What a run of a task was allowed to run, kept with it, from its pin `now`: a service that is up
+/// on another line than the one allowed `before` is not of it, since nobody read that line.
+pub fn allowed(now: &[String], before: &[String]) -> Vec<String> {
+    let read = |each: &String| match each.strip_suffix(UP) {
+        Some(line) => before.is_empty() || before.iter().any(|read| read == line),
+        None => true,
+    };
+    let own = now.iter().filter(|each| !each.contains(' ')).cloned();
+    let known: Vec<String> = now.iter().filter(|each| read(each)).cloned().collect();
+    own.chain(held(&known, None)).collect()
+}
+
+/// The pin of the services `needs` names, as they are now.
+pub fn needs_pin(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    let services = load(daemon).unwrap_or_default();
+    pin(daemon, &services, &Value::Null, needs)
 }
 
 /// How the line begins that says the services a call starts before what it names.
