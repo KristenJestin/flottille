@@ -891,15 +891,7 @@ impl Render for ProjectPage {
                     .flex()
                     .flex_col()
                     .gap(space::SM)
-                    // Those out of sight are not built: a project may have a hundred workspaces.
                     .children(blocks.into_iter().map(|(key, block, placement)| {
-                        let (placed, asks) = (block.read(cx).placed(), block.read(cx).asks());
-                        let block = crate::sight::in_sight(
-                            ElementId::Name(format!("place-sight-{key}").into()),
-                            block,
-                        )
-                        .placed(placed)
-                        .always(asks);
                         gpui_design_system::Item::new(
                             ElementId::Name(format!("place-item-{key}").into()),
                             placement,
