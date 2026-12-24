@@ -1321,7 +1321,7 @@ async fn performed(
         tool,
         arguments.clone(),
         recorded,
-        removes_a_workspace(request).then_some(&masks),
+        (&masks, removes_a_workspace(request)),
         number,
         class,
         &pinned,
@@ -1354,7 +1354,10 @@ async fn performed(
     // secret that its teardown would have written meanwhile and printed.
     let masks = match removes_a_workspace(request) {
         true => Ok(masks),
-        false => mcp::Masks::read(&grant.place).await,
+        // With what was one before: a secret the call took away is one still.
+        false => mcp::Masks::read(&grant.place)
+            .await
+            .map(|now| now.and(masks)),
     };
     let approved = match asked_again(&request.reasons) {
         true => "was approved by the user as it is now, changed since they first allowed it",

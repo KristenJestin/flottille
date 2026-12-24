@@ -46,6 +46,12 @@ fn session(user: &User, mode: &str) -> (PathBuf, String, Mcp) {
     std::fs::write(folder.join(".env"), format!("TOKEN={SECRET}\n")).unwrap();
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    let (id, mcp) = another(user, mode);
+    (folder, id, mcp)
+}
+
+/// One more session of `app` in its main checkout: its id and its tools.
+fn another(user: &User, mode: &str) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
     let asked = json!({"project": "app", "message": "hello", "gate_mode": mode});
     let started = user.call("agent.start", asked).unwrap();
@@ -54,7 +60,7 @@ fn session(user: &User, mode: &str) -> (PathBuf, String, Mcp) {
     eventually("the end of its turn", || {
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
-    (folder, id, Mcp::initialize(&url, &authorization))
+    (id, Mcp::initialize(&url, &authorization))
 }
 
 fn pipe(file: &Path) {
@@ -184,12 +190,11 @@ fn a_call_the_gate_never_ends_looking_at_is_refused_at_the_limit() {
 
     assert!(asked.elapsed() < Duration::from_secs(20), "it has no limit");
     assert!(answer.error, "{}", answer.text);
-    let said = format!(
-        "{} does not answer",
-        folder.canonicalize().unwrap().display()
-    );
-    assert!(answer.text.contains(&said), "{}", answer.text);
+    assert!(answer.text.contains("with no end"), "{}", answer.text);
     assert!(!folder.join("made").exists());
+    // All answers there: no folder is said silent, and the next call is looked at in its turn.
+    let next = mcp.call("fs_read", json!({"path": "README.md"}));
+    assert!(next.text.contains("with no end"), "{}", next.text);
 }
 
 /// How many times `file` is opened while `calls` are made, as the kernel tells it: with its closings,
@@ -253,4 +258,132 @@ fn a_call_reads_the_secrets_of_its_place_twice_at_most() {
     );
     // The judge is given one more reading of them.
     assert!(judged <= 3, "a judged write opens them {judged} times");
+}
+
+#[test]
+fn a_look_through_a_link_to_a_dead_share_shuts_no_other_call_out() {
+    let user = User::with_fake_agent();
+    let data = user.path("work/app/data");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", data.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "1500");
+    let (_, _, mcp) = session(&user, "auto");
+    let share = user.path("share");
+    std::fs::create_dir(&share).unwrap();
+    std::os::unix::fs::symlink(&share, &data).unwrap();
+    pipe(&share.join(".hangs"));
+
+    for n in 0..5 {
+        let asked = Instant::now();
+        let answer = mcp.call("fs_read", json!({"path": format!("data/{n}")}));
+        assert!(answer.error, "{}", answer.text);
+        let said = "app/data does not answer";
+        assert!(answer.text.contains(said), "{}", answer.text);
+        // Known silent, it is refused at once.
+        assert!(n == 0 || asked.elapsed() < Duration::from_secs(1));
+    }
+
+    let read = |mcp: &Mcp| mcp.call("fs_read", json!({"path": "README.md"}));
+    let own = read(&mcp);
+    assert!(!own.error, "{}", own.text);
+    let (_, other) = another(&user, "auto");
+    let others = read(&other);
+    assert!(!others.error, "{}", others.text);
+    answers_again(&share.join(".hangs"));
+}
+
+#[test]
+fn an_agent_reports_and_asks_from_a_folder_that_never_answers() {
+    let user = user("1500");
+    let (folder, agent, mcp) = session(&user, "auto");
+    let secrets = folder.join(".env");
+    std::fs::remove_file(&secrets).unwrap();
+    pipe(&secrets);
+    let token = "ghp_fakefakefakefakefakefakefake0010";
+
+    let read = mcp.call("fs_read", json!({"path": "README.md"}));
+    assert!(read.error, "{}", read.text);
+    let question = format!("The disk is gone, {token}: wait?");
+    let asked = mcp.call("ask", json!({"question": question}));
+    assert!(!asked.error, "{}", asked.text);
+    let text = format!("The disk is gone, {token}.");
+    let reported = mcp.call("report", json!({"text": text}));
+    assert!(!reported.error, "{}", reported.text);
+
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    for (name, key) in [("agent.asked", "question"), ("agent.reported", "text")] {
+        let events = store.last_agent_events(&agent, name, 10).unwrap();
+        assert_eq!(events.len(), 1, "{name}");
+        let said = events[0].data[key].as_str().unwrap();
+        assert!(said.contains("The disk is gone"), "{said}");
+        assert!(!said.contains(token), "{said}");
+    }
+    let calls = recorded(&user, &agent);
+    let kept: Vec<_> = calls
+        .iter()
+        .map(|call| (call["tool"].as_str().unwrap(), &call["arguments"]))
+        .collect();
+    let none = json!({});
+    assert_eq!(
+        kept,
+        [("fs_read", &none), ("ask", &none), ("report", &none)]
+    );
+    std::fs::remove_file(&secrets).unwrap();
+}
+
+#[test]
+fn what_an_agent_reports_is_masked_of_the_secrets_of_its_place() {
+    let user = user("4000");
+    let (_, agent, mcp) = session(&user, "auto");
+
+    let text = format!("The token is {SECRET}.");
+    let reported = mcp.call("report", json!({"text": text}));
+
+    assert!(!reported.error, "{}", reported.text);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let events = store
+        .last_agent_events(&agent, "agent.reported", 1)
+        .unwrap();
+    let said = events[0].data["text"].as_str().unwrap();
+    assert!(said.contains("The token is"), "{said}");
+    assert!(!said.contains(SECRET), "{said}");
+}
+
+#[test]
+fn a_call_given_up_while_it_waits_its_turn_is_not_done() {
+    let user = user("20000");
+    let (folder, agent, mcp) = session(&user, "full");
+    let hangs = folder.join(".hangs");
+    pipe(&hangs);
+
+    let write = json!({"path": "made", "content": "x"});
+    let sent = Instant::now();
+    mcp.call_given_up("fs_write", write, || {
+        sent.elapsed() > Duration::from_secs(1)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    answers_again(&hangs);
+
+    eventually("its record", || !recorded(&user, &agent).is_empty());
+    assert!(!folder.join("made").exists(), "it was done");
+    assert_eq!(recorded(&user, &agent)[0]["outcome"], "failed");
+}
+
+#[test]
+fn a_secret_that_goes_while_the_call_is_made_is_masked_in_its_result() {
+    // The gate looks for two seconds: `.env` goes meanwhile.
+    let user = user("20000")
+        .with_env("FLOTTILLE_TEST_HOLD", "1")
+        .with_env("FLOTTILLE_TEST_JUDGE_MS", "2000");
+    let (folder, _, mcp) = session(&user, "auto");
+    // Nothing but its value tells that it is a secret.
+    std::fs::write(folder.join("notes.md"), format!("it was {SECRET}\n")).unwrap();
+
+    let calling = std::thread::spawn(move || mcp.call("fs_read", json!({"path": "notes.md"})));
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::remove_file(folder.join(".env")).unwrap();
+
+    let answer = calling.join().unwrap();
+    assert!(answer.text.contains("it was"), "{}", answer.text);
+    assert!(!answer.text.contains(SECRET), "{}", answer.text);
 }

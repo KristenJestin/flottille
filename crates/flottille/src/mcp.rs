@@ -2169,6 +2169,12 @@ impl Masks {
         secrets::mask_also(text, &self.env, &self.values)
     }
 
+    /// These, and what `before` masks too: a secret a call took away is one still.
+    pub fn and(mut self, before: Masks) -> Masks {
+        self.values.extend(before.values);
+        self
+    }
+
     /// `text` masked, then cut at `limit` as `cut` does.
     pub fn cut(&self, text: &str, limit: usize) -> String {
         cut(&self.text(text), limit)
@@ -3783,6 +3789,7 @@ async fn played_through(
         .contains(&tool)
         .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
         .flatten();
+    let asked_as = own.is_none().then(|| args.clone());
     // One that names a project of another machine is played there, by the same code.
     let holder =
         (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
@@ -3829,8 +3836,27 @@ async fn played_through(
     // reads there in its turn.
     let masks = match masks {
         Ok(masks) => masks,
-        Err(why) => return unread(daemon, grant, tool, key, started, why),
+        Err(why) => {
+            let outcome = match stale(daemon, grant, tool) {
+                Some(refused) => refused,
+                None if speaks(tool) && !given_up.is_cancelled() => {
+                    Box::pin(spoken(daemon, grant, tool, args, cancelled, key)).await
+                }
+                None => Outcome::Failed(why),
+            };
+            return answered_plainly(daemon, grant, tool, key, started, outcome);
+        }
     };
+    // Given up while it waited for its turn: no one reads its answer, and nothing of it is done.
+    if given_up.is_cancelled() {
+        let outcome = Outcome::Failed("the call was stopped before it began".into());
+        return answered_plainly(daemon, grant, tool, key, started, outcome);
+    }
+    // Its scope, or the project it named, may have changed while that one's secrets were read.
+    let scoped_out = scoped_out.or_else(|| {
+        let asked = asked_as.as_ref().filter(|_| elsewhere)?;
+        crate::bots::refusal(daemon, &grant.agent, tool, asked)
+    });
     // Where a bot reads a path: one its message writes is found there (`show::paths`). That of
     // another machine is said by its answer.
     if holder.is_none()
@@ -3908,6 +3934,11 @@ async fn played_through(
         away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
     let recorded = record_with(&args, &masks);
     let reads_a_result = reads_a_result(tool, &args);
+    // What an agent says is read by others: masked of its place's secrets too, whole.
+    let args = match speaks(tool) {
+        true => whole_with(&args, &masks),
+        false => args,
+    };
     // The rules of a project of another machine come before the bot's first write there.
     let ruled_there = match &acts {
         Some(acts) => project_rules::first_there(daemon, grant, acts, tool, &args).await,
@@ -4262,7 +4293,7 @@ async fn played_through(
         true => {
             let _turn = daemon.mcp.arrives(&grant.agent).await;
             match Masks::read(&grant.place).await {
-                Ok(masks) => (outcome, masks),
+                Ok(now) => (outcome, now.and(masks)),
                 Err(why) => (unsaid(outcome, &why), masks),
             }
         }
@@ -4344,18 +4375,65 @@ async fn played_through(
     }
 }
 
-/// The answer of a call whose place does not answer, as `why` says: it is not played, and its
-/// record says that it came and what became of it, never its arguments. One that is refused for
-/// its session's sake (its workspace is being removed) says that first.
-fn unread(
+/// The tools an agent speaks with, to its parent, its pilot or the user: they name no file.
+fn speaks(tool: &str) -> bool {
+    matches!(tool, "report" | "ask" | "ask_user" | "ask_parent")
+}
+
+/// What an agent says ([`speaks`]) from a place that does not answer: it goes through, since why it
+/// can do nothing else is to be heard. Its words are masked by the tool, of the environment and of
+/// what looks like a secret; nothing is read of the place, its last commit included.
+async fn spoken(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    cancelled: CancellationToken,
+    key: Option<&str>,
+) -> Outcome {
+    let tool = match tool {
+        "ask_user" | "ask_parent" if grant.tools.contains(&"ask") => "ask",
+        tool => tool,
+    };
+    if !grant.tools.contains(&tool) {
+        return Outcome::Refused(format!("refused: this agent has no tool {tool}"));
+    }
+    if let Some(why) = crate::routines::refuses(daemon, &grant.agent, tool, &args) {
+        return Outcome::Refused(why);
+    }
+    let nowhere = Arc::new(Grant {
+        place: Place {
+            repositories: Vec::new(),
+            ..grant.place.clone()
+        },
+        ..Grant::clone(grant)
+    });
+    let reads = Reads::default();
+    perform(
+        daemon,
+        &nowhere,
+        tool,
+        args,
+        cancelled,
+        None,
+        &[],
+        &[],
+        key,
+        &reads,
+    )
+    .await
+}
+
+/// The answer of a call that was not masked, `outcome` in Flottille's own words: its record says
+/// that it came and what became of it, never its arguments.
+fn answered_plainly(
     daemon: &Daemon,
     grant: &Grant,
     tool: &str,
     key: Option<&str>,
     started: Instant,
-    why: String,
+    outcome: Outcome,
 ) -> Played {
-    let outcome = stale(daemon, grant, tool).unwrap_or(Outcome::Failed(why));
     record(
         daemon,
         grant,
@@ -4369,6 +4447,7 @@ fn unread(
         None,
         None,
     );
+    let error = !matches!(outcome, Outcome::Done(_) | Outcome::Held(_));
     let word = outcome.word();
     let (Outcome::Done(text)
     | Outcome::Held(text)
@@ -4378,7 +4457,7 @@ fn unread(
     | Outcome::Unknown(text)) = outcome;
     Played {
         text: cut(&deliveries::escape(&text), ERROR_LIMIT),
-        error: true,
+        error,
         word,
         request: None,
         result: None,
@@ -4548,27 +4627,37 @@ pub async fn judged_off(
 }
 
 /// `look`, which reads on the disk what a call names, off the runtime's thread and for as long as a
-/// folder is waited for. What the call names on another mount than its place is asked first, by the
-/// folder that mount is at: one that does not answer is said by its name, and its place, which
-/// answers, is not taken for it. What a link of the place leads to is waited for as the place.
+/// folder is waited for (`held::look_at`). What does not answer is said by the folder the call
+/// names, never by its place, which every agent there works in.
 pub async fn looked_at<T: Send + 'static>(
     place: &Place,
     tool: &str,
     args: &Value,
     look: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
-    for mount in mounts_named(place, tool, args) {
-        crate::git::held::answers(&mount).await?;
-    }
-    // A panic is the call's to say (`caught`), not a folder that does not answer.
-    let look = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(look));
-    let looked = crate::git::held::read_in(&place.root, crate::git::Class::Read, look).await?;
+    let named = folders_named(place, tool, args);
+    let (outside, mut named): (Vec<_>, Vec<_>) = named
+        .into_iter()
+        .partition(|path| !path.starts_with(&place.root));
+    named.extend(crate::git::held::tops(outside, &place.root).await);
+    named.sort();
+    named.dedup();
+    let hung = named.clone();
+    let look = move || {
+        hung.iter()
+            .for_each(|path| crate::test_time::may_hang(path));
+        // A panic is the call's to say (`caught`), not a folder that does not answer.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(look))
+    };
+    let looked = crate::git::held::look_at(&named, &place.root, look).await?;
     looked.map_err(|panic| std::panic::resume_unwind(panic))
 }
 
-/// The other mounts the full paths of a call are on, as they are written: its `path`, and the words
-/// of its line.
-fn mounts_named(place: &Place, tool: &str, args: &Value) -> Vec<std::path::PathBuf> {
+/// The folders a call names, as they are written, no link followed and nothing read: that of its
+/// `path`, and those of the words of its line. A path right in the place, or in one of its
+/// repositories, is itself: those folders are every agent's.
+fn folders_named(place: &Place, tool: &str, args: &Value) -> Vec<std::path::PathBuf> {
+    const MOST: usize = 16;
     let words = match (tool, args["line"].as_str()) {
         ("run", Some(line)) => flottille_core::command::split_line(line).unwrap_or_default(),
         _ => args["path"]
@@ -4577,26 +4666,34 @@ fn mounts_named(place: &Place, tool: &str, args: &Value) -> Vec<std::path::PathB
             .into_iter()
             .collect(),
     };
-    let full = |word: &String| {
+    let base = place
+        .known_base(args["repository"].as_str())
+        .map_or(place.root.as_path(), |(_, base)| base);
+    let folder = |word: &String| {
         // `--file=/mnt/x` names a path too.
-        let word = word
-            .split_once('=')
-            .map_or(word.as_str(), |(_, value)| value);
+        let word = match word.strip_prefix('-') {
+            Some(option) => option.split_once('=')?.1,
+            None => word.as_str(),
+        };
         let path = match (word.strip_prefix("~/"), &place.home) {
             (Some(rest), Some(home)) => home.join(rest),
-            _ => std::path::PathBuf::from(word),
+            _ => base.join(word),
         };
         let path = crate::place::lexical(&path);
-        (path.is_absolute() && !path.starts_with(&place.root)).then_some(path)
+        let top = |at: &std::path::Path| {
+            at == place.root || place.repositories.iter().any(|(_, folder)| folder == at)
+        };
+        match path.parent() {
+            _ if top(&path) => None,
+            Some(parent) if !top(parent) => Some(parent.to_owned()),
+            _ => Some(path),
+        }
     };
-    let mut mounts: Vec<_> = words
-        .iter()
-        .filter_map(full)
-        .filter_map(|path| crate::git::held::other_mount(&path, &place.root))
-        .collect();
-    mounts.sort();
-    mounts.dedup();
-    mounts
+    let mut folders: Vec<_> = words.iter().filter_map(folder).collect();
+    folders.sort();
+    folders.dedup();
+    folders.truncate(MOST);
+    folders
 }
 
 /// The gate's verdict on a call of one of the agent's tools.
@@ -5326,7 +5423,8 @@ fn remote_refs(git: &std::ffi::OsStr, folder: &std::path::Path, wait: Duration) 
 /// `pinned`, what the request pinned of what it acts on (`gate::Ask::pin`). `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
-/// `masks`, what masked a removal's card: its place may be gone when its answer is masked.
+/// `masks`, what masked its card, and whether its place is gone with it (a removal's), so that
+/// nothing more is read there.
 #[allow(clippy::too_many_arguments)]
 pub async fn performed(
     daemon: &Arc<Daemon>,
@@ -5334,7 +5432,7 @@ pub async fn performed(
     tool: &str,
     args: Value,
     recorded: Value,
-    masks: Option<&Masks>,
+    (masks, gone): (&Masks, bool),
     request: u64,
     class: gate::Class,
     pinned: &[String],
@@ -5367,21 +5465,21 @@ pub async fn performed(
     // A long result is masked whole before it is cut, off the runtime's thread.
     let (outcome, cut) = match outcome {
         Outcome::Done(text) if !reads_a_result && crate::results::is_cut(daemon, grant, &text) => {
-            let (text, cut) = match masks {
-                Some(masks) => {
-                    let mask = |text: &str| masks.text(text);
+            let now = match gone {
+                true => Ok(None),
+                false => Masks::read(&grant.place).await.map(Some),
+            };
+            let (text, cut) = match now {
+                Ok(now) => {
+                    let mask = |text: &str| {
+                        let text = masks.text(text);
+                        now.map_or(text.clone(), |now| now.text(&text))
+                    };
                     crate::results::cut_done(daemon, grant, tool, text, mask)
                 }
-                None => {
-                    let (daemon, of, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
-                    let cutting = move |place: &Place| {
-                        let mask = |text: &str| masked(text, place);
-                        crate::results::cut_done(&daemon, &of, &tool, text, mask)
-                    };
-                    grant.place.aside(cutting).await.unwrap_or_else(|why| {
-                        let said = format!("It was done, and what it said cannot be shown: {why}");
-                        (said, None)
-                    })
+                Err(why) => {
+                    let said = format!("It was done, and what it said cannot be shown: {why}");
+                    (said, None)
                 }
             };
             (Outcome::Done(text), cut)
@@ -5814,30 +5912,50 @@ pub fn cut(text: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn the_other_mounts_a_call_names_are_those_of_its_full_paths_out_of_its_place() {
-        let dir = tempfile::tempdir().unwrap();
+    fn the_folders_a_call_names_are_never_its_place_nor_its_repositories() {
+        let root = std::path::PathBuf::from("/work/app");
         let place = Place {
             project: "app".into(),
             workspace: None,
-            root: dir.path().canonicalize().unwrap(),
-            repositories: Vec::new(),
+            root: root.clone(),
+            repositories: vec![("api".into(), root.join("api"))],
             branch: String::new(),
             variables: BTreeMap::new(),
-            home: None,
+            home: Some("/home/ada".into()),
         };
-        // `/proc` is a mount of its own, as a network folder is.
-        let proc = [std::path::PathBuf::from("/proc")];
-        let run = |line: &str| mounts_named(&place, "run", &json!({"line": line}));
+        let paths = |named: &[&str]| -> Vec<std::path::PathBuf> {
+            named.iter().map(std::path::PathBuf::from).collect()
+        };
+        let read = |args: Value| folders_named(&place, "fs_read", &args);
+        let run = |line: &str| folders_named(&place, "run", &json!({"line": line}));
 
-        assert_eq!(run("cat /proc/version README.md --file=/proc/self/x"), proc);
-        assert_eq!(run("cat ../proc/version README.md"), run("true"));
-        assert!(run("cat README.md --count=3").is_empty());
-        let read = json!({"path": "/proc/version"});
-        assert_eq!(mounts_named(&place, "fs_read", &read), proc);
-        let own = json!({"path": place.root.join("README.md")});
-        assert!(mounts_named(&place, "fs_read", &own).is_empty());
+        assert_eq!(read(json!({"path": "data/x"})), paths(&["/work/app/data"]));
+        assert_eq!(
+            read(json!({"path": "huge.log"})),
+            paths(&["/work/app/huge.log"])
+        );
+        let own = json!({"path": "huge.log", "repository": "api"});
+        assert_eq!(read(own), paths(&["/work/app/api/huge.log"]));
+        assert!(read(json!({"path": "."})).is_empty());
+        assert!(read(json!({"path": "api"})).is_empty());
+        assert_eq!(
+            run("cat -n data/x --file=/mnt/nas/b"),
+            paths(&["/mnt/nas", "/work/app/cat", "/work/app/data"])
+        );
+        let home = json!({"path": "~/notes/a"});
+        assert_eq!(read(home), paths(&["/home/ada/notes"]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_is_on_another_mount_is_asked_by_its_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // `/proc` is a mount of its own, as a network folder is.
+        let named = vec!["/proc/self".into(), root.join("data")];
+        let tops = crate::git::held::tops(named, &root).await;
+        assert_eq!(tops, ["/proc".into(), root.join("data")]);
     }
 
     #[test]
