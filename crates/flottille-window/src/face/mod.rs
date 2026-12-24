@@ -653,7 +653,8 @@ impl RenderOnce for Face {
     }
 }
 
-/// How often an act of a bot at rest is drawn: at every other tick, fifteen times a second.
+/// How often an act of an expression that lasts is drawn: at every other tick, fifteen times a
+/// second.
 const AT_EASE: u64 = clock::EVERY_OTHER;
 
 /// How long after it was due a face is seen again to have been out of sight.
