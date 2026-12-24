@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::attached;
 use flottille_protocol::memory_given;
-use flottille_protocol::prompt::{is_replay, sections};
+use flottille_protocol::pictures::by_section;
+use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
@@ -2371,6 +2372,8 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The user's messages that have an entry, by what names each.
+    let mut said = HashSet::new();
     // The calls that told it, which are no work to see.
     let mut tells = HashSet::new();
     // The exchanges between bots, each with the entry that says it.
@@ -2416,7 +2419,7 @@ fn entries<'a>(
             continue;
         }
         if event["name"] == "agent.prompted" {
-            entries.extend(delivered(event, child, children));
+            entries.extend(delivered(event, child, children, &mut said));
             message = None;
             continue;
         }
@@ -2578,10 +2581,16 @@ fn row<'a>(entry: &'a Entry, told: &HashSet<u64>) -> Row<'a> {
 }
 
 /// The entries of one prompt, a delivery each, as the window draws them: the user's words (and a
-/// root's brief, which the user wrote) are the user's message, with the prompt's pictures; any
-/// other delivery is said in one line, its body folded under it. What replays the conversation
-/// after a compaction is not news, and is left out.
-fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
+/// root's brief, which the user wrote) are the user's message, with the pictures it was sent with;
+/// any other delivery is said in one line, its body folded under it. What replays the conversation
+/// after a compaction is not news, and is left out, as is a message of the user's given again
+/// (`said`: those that have an entry).
+fn delivered(
+    event: &Value,
+    child: bool,
+    children: &[ChildView],
+    said: &mut HashSet<String>,
+) -> Vec<Entry> {
     let data = &event["data"];
     let seq = event["seq"].as_u64().unwrap_or_default();
     let found = sections(data["text"].as_str().unwrap_or_default());
@@ -2594,18 +2603,50 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
     // One id per delivery: when they do not line up, nothing is known of which is a replay.
     let aligned = ids.len() == found.len();
     let replays = |at: usize| aligned && is_replay(ids[at]);
-    let mut images: Vec<String> = data["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(text)
-        .collect();
+    let mut pictures = by_section(data);
+    // Pictures with no text at all, as a daemon of before said them.
+    let bare: Vec<String> = match found.is_empty() {
+        true => data["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect(),
+        false => Vec::new(),
+    };
+    // Pictures with no words of their own: a message of theirs.
+    let alone = |images: Vec<String>| Entry {
+        seq,
+        kind: "user".into(),
+        text: String::new(),
+        images,
+        link: String::new(),
+        delivery: String::new(),
+        summary: String::new(),
+        files: Vec::new(),
+        task: 0,
+        work: false,
+        led_to: 0,
+        at: event["at"].as_u64().unwrap_or_default(),
+        given: Vec::new(),
+    };
     let mut out = Vec::new();
+    if !bare.is_empty() {
+        out.push(alone(bare));
+    }
     for (at, (kind, body)) in found.into_iter().enumerate() {
         // Another bot's message is in its exchange's line (`bot.talked`).
         if replays(at) || kind == "bot" {
             continue;
         }
+        if !child
+            && matches!(kind.as_str(), "" | "user" | "brief")
+            && aligned
+            && !said.insert(same_message(ids[at]).to_owned())
+        {
+            continue;
+        }
+        let images = std::mem::take(&mut pictures[at]);
         let entry = |kind: &str, text: String, delivery: &str, summary: String| Entry {
             seq,
             kind: kind.to_owned(),
@@ -2682,26 +2723,11 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 entry("delivery", body, label, line)
             }
         });
-    }
-    // The pictures went with the user's words: a message of its own when they came alone.
-    if !images.is_empty() {
-        match out.iter_mut().find(|entry| entry.kind == "user") {
-            Some(mine) => mine.images = std::mem::take(&mut images),
-            None => out.push(Entry {
-                seq,
-                kind: "user".into(),
-                text: String::new(),
-                images,
-                link: String::new(),
-                delivery: String::new(),
-                summary: String::new(),
-                files: Vec::new(),
-                task: 0,
-                work: false,
-                led_to: 0,
-                at: event["at"].as_u64().unwrap_or_default(),
-                given: Vec::new(),
-            }),
+        match out.last_mut() {
+            Some(mine) if mine.kind == "user" => mine.images = images,
+            // What an allowed call answered with, whose line holds no picture.
+            _ if !images.is_empty() => out.push(alone(images)),
+            _ => {}
         }
     }
     out
@@ -5058,6 +5084,60 @@ mod tests {
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_sent_to_a_bot_shows_once_in_its_own_message() {
+        use serde_json::json;
+        let page = bot_page(json!([
+            prompted(
+                1,
+                json!({
+                    "text": "[flottille:user]\nold [Image 1: a.png]\n\n[flottille:user]\nfirst\n\n\
+                        [flottille:user]\nlook [Image 1: b.png]\n\n[flottille:child-report]\nDone.",
+                    "deliveries": ["brief-b1-1-replay", "user-1", "user-2", "report-1"],
+                    "images": ["b-0.png"],
+                    "delivery_images": [[], [], ["b-0.png"], []],
+                })
+            ),
+            // Stored before the daemon said which: the markers do. Its first message is given back
+            // by the turn that failed, the other came meanwhile.
+            prompted(
+                2,
+                json!({
+                    "text": "[flottille:user]\nlook [Image 1: b.png]\n\n\
+                        [flottille:user]\nand this [Image 1: c.png]",
+                    "deliveries": ["user-2", "user-3"],
+                    "images": ["b-0.png", "c-0.png"],
+                })
+            ),
+            // The turn was cut: what it held is given again.
+            prompted(
+                3,
+                json!({
+                    "text": "[flottille:resume]\nYour last turn was cut. [Image 1: c.png]",
+                    "deliveries": ["resume-b1-0-cut-9"],
+                    "images": ["c-0.png"],
+                })
+            ),
+        ]));
+        let said: Vec<(&str, Vec<&str>)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .map(|entry| {
+                let images = entry.images.iter().map(String::as_str).collect();
+                (entry.text.as_str(), images)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("first", vec![]),
+                ("look [Image 1: b.png]", vec!["b-0.png"]),
+                ("and this [Image 1: c.png]", vec!["c-0.png"]),
             ]
         );
     }
