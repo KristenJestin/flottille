@@ -69,6 +69,14 @@ struct Over {
     from: Option<String>,
 }
 
+impl Over {
+    /// The last of them, which says how many came before it, and where it was said.
+    fn told(mut self) -> (Signal, Option<String>) {
+        self.last.earlier = self.count - 1;
+        (self.last, self.from)
+    }
+}
+
 static LATELY: crate::locks::Lock<Lately> = crate::locks::Lock::named(
     "LATELY",
     Lately {
@@ -135,10 +143,9 @@ impl Lately {
         let mut ended = Vec::new();
         for key in over {
             if self.has_room(&key.0, now)
-                && let Some(mut over) = self.over.remove(&key)
+                && let Some(over) = self.over.remove(&key)
             {
-                over.last.earlier = over.count - 1;
-                ended.push((over.last, over.from));
+                ended.push(over.told());
             }
         }
         ended
@@ -159,6 +166,25 @@ pub fn check(daemon: &Arc<Daemon>) {
                 eprintln!("flottille daemon: a signal could not be kept: {error}");
             }
         });
+    }
+}
+
+/// The daemon stops: what a program said past the bound is held in the store before its minute
+/// ends, here and for the other machines that follow it, which are told it once they are linked.
+pub async fn stopping(daemon: &Arc<Daemon>) {
+    let left = std::mem::take(&mut LATELY.lock().unwrap().over);
+    for (mut signal, from) in left.into_values().map(Over::told) {
+        if from.is_none() {
+            described_and_masked(daemon, &mut signal).await;
+        }
+        if let Err(error) = hear(daemon, &signal, from.as_deref()) {
+            eprintln!("flottille daemon: a signal could not be kept: {error}");
+        }
+        if from.is_none() {
+            for (machine, name, list) in crate::link::follows_elsewhere(daemon) {
+                keep_for(daemon, &machine, &name, &list, &signal);
+            }
+        }
     }
 }
 
@@ -239,9 +265,9 @@ async fn say(daemon: &Arc<Daemon>, asked: Say) -> Result<Value, Failure> {
     Ok(answer(followed, false, &said))
 }
 
-/// A signal of a program of this machine, heard here and on the user's other machines: what it
-/// says and what its program says of itself are masked before either.
-async fn pass_on(daemon: &Arc<Daemon>, mut signal: Signal) -> flottille_core::Result<Vec<Value>> {
+/// Gives the signal of a program of this machine what the program says of itself, and masks both,
+/// before anything of it is kept or leaves.
+async fn described_and_masked(daemon: &Daemon, signal: &mut Signal) {
     let (paths, source) = (daemon.paths.clone(), signal.source.clone());
     let about = crate::timings::spawn_blocking(move || described(&paths, &source))
         .await
@@ -250,6 +276,11 @@ async fn pass_on(daemon: &Arc<Daemon>, mut signal: Signal) -> flottille_core::Re
     let known = secrets::Secrets::new(&std::env::vars_os().collect(), &[]);
     signal.data = masked(&signal.data, &known);
     signal.about = about.map(|about| masked(&about, &known));
+}
+
+/// A signal of a program of this machine, heard here and on the user's other machines.
+async fn pass_on(daemon: &Arc<Daemon>, mut signal: Signal) -> flottille_core::Result<Vec<Value>> {
+    described_and_masked(daemon, &mut signal).await;
     let mut followed = hear(daemon, &signal, None)?;
     followed.extend(elsewhere(daemon, &signal).await);
     Ok(followed)
@@ -500,6 +531,18 @@ async fn there(
             _ => {}
         }
     }
+    keep_for(daemon, machine, name, list, signal)
+}
+
+/// Keeps the signal for the machine `machine`, named `name`, when a routine of its `list` follows
+/// it: who it waits for there.
+fn keep_for(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    list: &FollowList,
+    signal: &Signal,
+) -> Vec<Value> {
     let followers: Vec<&LightFollow> = list
         .follows
         .iter()
@@ -521,10 +564,8 @@ async fn there(
     followers
         .into_iter()
         .map(|follow| {
-            on_it(
-                json!({"routine": follow.routine, "bot": follow.bot, "state": state,
-                "until": null}),
-            )
+            json!({"routine": follow.routine, "bot": follow.bot, "machine": name,
+                "state": state, "until": null})
         })
         .collect()
 }

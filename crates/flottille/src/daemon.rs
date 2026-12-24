@@ -1258,6 +1258,8 @@ async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Resul
         while connections.join_next().await.is_some() {}
     })
     .await;
+    // No client says a signal any more: those only counted are held now.
+    crate::signals::stopping(daemon).await;
     // What was said while they ended: the flush task may never run, the runtime ends with this.
     drop(daemon.stored());
     Ok(())
@@ -1377,10 +1379,7 @@ impl<R: tokio::io::AsyncRead + Unpin> Requests<R> {
             if end.is_some() || left {
                 let too_long = std::mem::take(&mut self.too_long);
                 if too_long {
-                    let id = self
-                        .head()
-                        .split_once("\"id\":\"")
-                        .and_then(|(_, rest)| rest.split_once('"').map(|(id, _)| id.to_owned()));
+                    let id = id_in(&self.head());
                     self.line.clear();
                     return Ok(Some(Sent::TooLong(id)));
                 }
@@ -1396,6 +1395,14 @@ impl<R: tokio::io::AsyncRead + Unpin> Requests<R> {
     fn head(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.line[..self.line.len().min(HEAD)])
     }
+}
+
+/// The id of the request whose line starts with `head`, whatever the spaces its client writes.
+fn id_in(head: &str) -> Option<String> {
+    let (_, rest) = head.split_once("\"id\"")?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let (id, _) = rest.strip_prefix('"')?.split_once('"')?;
+    Some(id.to_owned())
 }
 
 const HEAD: usize = 256;
@@ -2386,6 +2393,46 @@ pub(crate) mod tests {
     use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_signal_too_long_is_refused_by_its_id_whatever_the_spaces_of_its_client() {
+        let long = "x".repeat(2 * SIGNAL_LINE);
+        for (start, id) in [
+            (
+                r#"{"id":"7","method":"signal.say","params":{"data":""#,
+                Some("7"),
+            ),
+            (
+                r#"{"id": "7", "method": "signal.say", "params": {"data": ""#,
+                Some("7"),
+            ),
+            (
+                r#"{ "method" : "signal.say" , "id" : "7", "params": {"data": ""#,
+                Some("7"),
+            ),
+            (r#"{"method": "signal.say", "params": {"data": ""#, None),
+        ] {
+            let sent = format!("{start}{long}\"}}}}\n{{\"id\": \"8\"}}\n");
+            let mut requests = Requests::new(sent.as_bytes());
+            match requests.next().await.unwrap() {
+                Some(Sent::TooLong(said)) => assert_eq!(said.as_deref(), id, "{start}"),
+                _ => panic!("not refused: {start}"),
+            }
+            // The next one is read as ever.
+            assert!(matches!(
+                requests.next().await.unwrap(),
+                Some(Sent::Line(line)) if line == r#"{"id": "8"}"#
+            ));
+            assert!(requests.next().await.unwrap().is_none());
+        }
+        // Any other request may be as long as it is.
+        let sent = format!("{{\"id\":\"9\",\"method\":\"agent.upload\",\"params\":\"{long}\"}}\n");
+        let mut requests = Requests::new(sent.as_bytes());
+        assert!(matches!(
+            requests.next().await.unwrap(),
+            Some(Sent::Line(line)) if line.len() == sent.len() - 1
+        ));
+    }
 
     const OURS: (u64, u64) = (1, 2);
 
