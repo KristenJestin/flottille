@@ -2446,6 +2446,11 @@ fn a_service_up_on_the_card_of_a_creation_and_stopped_before_its_step_is_not_sta
     assert!(!says.contains(&server(0)), "{says}");
 
     approve(&user, number);
+    // Made: what the Allow compares was compared with db up.
+    eventually("the workspace", || {
+        user.call("workspace.show", json!({"project": "app", "name": "one"}))
+            .is_ok()
+    });
     user.call("service.stop", json!({"name": "db"})).unwrap();
 
     let shown = prepared(&user, "one");
