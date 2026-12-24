@@ -402,10 +402,19 @@ private fun play(act: Playing, d: Double, out: DoubleArray) {
     }
 }
 
+/**
+ * What a size changes of a life: the outlines of its eyes and its mouth, tuned for it. What the face
+ * does, and when, is the same at every size.
+ */
+private class Tuned(val detail: Detail, var from: Target, var to: Target, var mouthNow: Mouth)
+
 /** What a face is, over time. */
-class Life(seed: Int, state: Expression, head: Head, rgb: DoubleArray, size: FaceSize) {
+class Life(seed: Int, state: Expression, head: Head, rgb: DoubleArray, private var size: FaceSize) {
     private val rand = Rng(seed)
-    private val detail = detail(size)
+    private var detail = detail(size)
+
+    /** The other sizes it is drawn at ([tune]). */
+    private val others = HashMap<FaceSize, Tuned>()
 
     /** What it shows now: the state said, or the reaction that plays over it. */
     var state: Expression = state
@@ -457,6 +466,24 @@ class Life(seed: Int, state: Expression, head: Head, rgb: DoubleArray, size: Fac
 
     init {
         begin(0.0, first = true)
+    }
+
+    /**
+     * Draws it at [size] from here on: one life is drawn at each size its faces have, one after the
+     * other at the same time.
+     */
+    fun tune(size: FaceSize) {
+        if (size == this.size) return
+        val next = others.remove(size) ?: detail(size).let { d ->
+            val to = target(state, d)
+            Tuned(d, Target(from.pose, target(prev, d).eye, target(prev, d).mouth), to, to.mouth)
+        }
+        others[this.size] = Tuned(detail, from, to, mouthNow)
+        this.size = size
+        detail = next.detail
+        from = next.from
+        to = next.to
+        mouthNow = next.mouthNow
     }
 
     /** The expression's life from [t]: its first act and its glances drawn anew. */
@@ -532,10 +559,14 @@ class Life(seed: Int, state: Expression, head: Head, rgb: DoubleArray, size: Fac
         if (!jump) {
             val now = now(t)
             from = Target(now.pose, now.eye, mouthNow)
+            for (other in others.values) {
+                other.from = Target(now.pose, mixPoints(other.from.eye, other.to.eye, now.ko), other.mouthNow)
+            }
         }
         prev = this.state
         this.state = state
         to = target(state, detail)
+        for (other in others.values) other.to = target(state, other.detail)
         t0 = if (jump) -100.0 else t
         len = changeLength(prev, state)
         begin(t, first = false)
