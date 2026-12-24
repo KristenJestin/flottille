@@ -937,7 +937,6 @@ fn a_look_keeps_its_eyes_its_hat_its_mark_and_its_temper() {
             "freckles",
             "--temper",
             "shy",
-            "--json",
         ],
     );
     let worn = face("dome", "iris", "wizard", "freckles", "shy");
@@ -949,7 +948,7 @@ fn a_look_keeps_its_eyes_its_hat_its_mark_and_its_temper() {
     );
 
     // One of them changed alone; what is taken off is written as such.
-    let set = ran(&user, &["bot", "set", "Ada", "--top", "none", "--json"]);
+    let set = ran(&user, &["bot", "set", "Ada", "--top", "none"]);
     let bare = face("dome", "iris", "none", "freckles", "shy");
     assert_eq!(set["bot"]["look"], bare);
 
@@ -1026,7 +1025,6 @@ fn a_value_of_a_later_version_is_kept_and_draws_nothing() {
             "face:egg:teal",
             "--eyes",
             "tall",
-            "--json",
         ],
     );
     assert_eq!(
@@ -1079,22 +1077,14 @@ fn a_name_that_does_not_exist_is_refused_with_those_that_do() {
 #[test]
 fn a_surprise_gives_another_face_and_keeps_what_is_kept() {
     let user = user();
-    let made = ran(&user, &["bot", "create", "Ada", "--surprise", "--json"]);
+    let made = ran(&user, &["bot", "create", "Ada", "--surprise"]);
     let first = made["bot"]["look"]["face"].clone();
     for family in ["head", "colour", "eyes", "top", "mark", "temper"] {
         assert!(first[family].is_string(), "{family}: {first}");
     }
     let set = ran(
         &user,
-        &[
-            "bot",
-            "set",
-            "Ada",
-            "--surprise",
-            "--keep",
-            "head,colour",
-            "--json",
-        ],
+        &["bot", "set", "Ada", "--surprise", "--keep", "head,colour"],
     );
     let second = &set["bot"]["look"]["face"];
     assert_eq!(second["head"], first["head"]);
@@ -1105,7 +1095,7 @@ fn a_surprise_gives_another_face_and_keeps_what_is_kept() {
 #[test]
 fn bot_looks_lists_every_family_and_its_names() {
     let user = user();
-    let looks = ran(&user, &["bot", "looks", "--json"]);
+    let looks = ran(&user, &["bot", "looks"]);
     let families: Vec<&String> = looks.as_object().unwrap().keys().collect();
     assert_eq!(families.len(), 6, "{families:?}");
     let said = user.run(&["bot", "looks"]);
@@ -1179,7 +1169,7 @@ fn a_bot_of_before_gets_its_own_face_once_and_keeps_its_head_and_colour() {
     );
 
     // Once: what the user takes off after it stays off.
-    ran(&user, &["bot", "set", "Ada", "--top", "none", "--json"]);
+    ran(&user, &["bot", "set", "Ada", "--top", "none"]);
     let bare = look(&user, "Ada");
     again(&user);
     assert_eq!(look(&user, "Ada"), bare);
