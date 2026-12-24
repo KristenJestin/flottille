@@ -740,17 +740,31 @@ session resumed after its cache expired**).
 - **Each fact is asked once** (#2442), in the first of these that fits it, since the new session is
   given them all: what lasts beyond the work, in its memory; the tasks, by `bot_task`; what it is in
   the middle of, why, what else it waits for and its next steps, in its notebook; the rest, in its
+  checkpoint. **Two exceptions, so that nothing is lost.** The checkpoint keeps every decision and
+  constraint that still binds the work under way, noted in memory or not: the digest is short and
+  cuts the rest, and the memory writer drops what looks like a plan; one that no longer binds is left
+  to the memory. And next steps the notebook refused are written under `## Next`, a last section of the
   checkpoint.
 - **What Flottille holds of its work** (`<flottille_state>`): its open tasks, each with its pull
-  requests, tickets, handoff, watches and sessions with their states; its last 20 tasks that ended, with
-  their proof or reason; its questions and requests that wait for their answer; its last 20 notes
-  the memory writer has not filed yet, which its digest does not hold; its agents that run. Read as
-  it is then, masked, for the memory-first turn and again for the new session.
+  requests, tickets, handoff, watches and sessions, each `working`, `idle` or `waits for the user` in
+  the same words on every machine, one that is off said to be; its last 20 tasks that ended, with
+  their proof or reason; its questions and requests that wait for their answer; its notes
+  the memory writer has not filed yet, which its digest does not hold (read before the digest is
+  built, so that one filed meanwhile is not missed); its agents that run. Read as
+  it is then, masked, for the memory-first turn and again for the new session. **At most 24,000
+  characters** (some 6,000 tokens): the least useful is cut first, the tasks that ended, then the why
+  of the notes, then the notes, the oldest first, then the agents, what the open tasks hold and what
+  waits. What is cut is said, with where to read it (`history`, `agent_status`). An open task is
+  always named: only their names can pass the bound.
+- **The more recent of the two is said**: the new session is told whether the notebook was written in
+  the memory-first turn or since, and wins over the checkpoint, or was not, and the checkpoint wins,
+  the notebook's next steps being maybe old.
 - **The checkpoint** has fixed sections, in this order: Goal, Done, Decisions, Constraints, Exact
   names and identifiers, Not verified. Flottille keeps each section of the bot's answer, `None.` under one it left out or empty, masked. One of before
   #2442 had three more (Waiting for the user, Open tasks, Next): it is given back whole, the next
   memory-first turn asks the bot to move what still holds of them to its tasks or its notebook, and
-  one the bot still writes something under is kept, after the others.
+  one the bot still writes something under is kept, after the others. A heading that starts with a
+  section's name (`Next steps`) is that section; a section is empty when it says `None` alone.
 - **The new session** starts from its instructions (the role, the rules, the tools, cached), and its
   first message: its notebook ("Its notebook"), the checkpoint
   (`<checkpoint>`), what Flottille holds of its work (`<flottille_state>`), the

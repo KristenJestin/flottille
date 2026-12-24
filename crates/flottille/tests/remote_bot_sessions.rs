@@ -1343,6 +1343,36 @@ fn an_agent_of_a_machine_that_is_off_wakes_nobody_and_a_compaction_says_it_is_of
     assert!(told.contains("on server, which is off"), "{told}");
 }
 
+#[test]
+fn a_compaction_says_the_state_of_a_task_s_session_on_a_machine_that_is_off() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    script(
+        &pc,
+        json!([{"when": "FULL", "times": 1, "do": [
+            {"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}]),
+    );
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its session at rest there", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        listed["open"][0]["sessions"][0]["state"] == "idle"
+    });
+    off(&server);
+    offline(&pc, "server");
+
+    pc.user
+        .call("bot.send", json!({"bot": bot, "message": "FULL"}))
+        .unwrap();
+
+    let told = prompt_of(&pc, "Before Flottille compacts your conversation");
+    let line = format!("session {session} \"Finish the export\": idle, on server, which is off");
+    assert!(told.contains(&line), "{line}: {told}");
+}
+
 // A session that waits for something is not idle, wherever it runs (#2231).
 
 #[test]

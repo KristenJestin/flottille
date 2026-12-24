@@ -30,9 +30,6 @@ const SECTIONS: [&str; 6] = [
     "## Not verified",
 ];
 
-/// Those a checkpoint had before #2442: the notebook and what Flottille holds say them.
-const FORMER: [&str; 3] = ["## Waiting for the user", "## Open tasks", "## Next"];
-
 /// A value of the daemon's environment, which every text an agent stores is masked of.
 const SECRET: &str = "s3cr3t-history-value-7341";
 
@@ -423,9 +420,20 @@ fn the_memory_turn_asks_for_each_fact_once() {
         assert_eq!(asked.matches(section).count(), 1, "{section}: {asked}");
     }
     // The tasks, what waits for the user and what is next are the tasks' and the notebook's.
-    for section in FORMER {
+    // Next is there only for what the notebook refuses.
+    for section in ["## Waiting for the user", "## Open tasks"] {
         assert!(!asked.contains(section), "{section}: {asked}");
     }
+    assert!(
+        asked.contains("if your notebook refuses them, write them under `## Next`"),
+        "{asked}"
+    );
+    assert_eq!(asked.matches("## Next").count(), 1, "{asked}");
+    // What binds the work under way stays in the checkpoint, noted or not.
+    assert!(
+        asked.contains("every one that still binds the work under way, noted in memory or not"),
+        "{asked}"
+    );
     assert_eq!(asked.matches("your next steps").count(), 1, "{asked}");
     // The notebook is corrected, not written whole.
     assert!(asked.contains("notebook edit"), "{asked}");
@@ -475,6 +483,88 @@ fn a_new_session_starts_with_the_tasks_and_what_waits_for_the_user_though_the_ch
         assert!(state.contains(held), "{held}: {first}");
         assert!(!checkpoint.contains(held), "{held}: {checkpoint}");
     }
+}
+
+/// The bot past the threshold after its notebook said `Next: the old step.`, its memory-first turn
+/// played by `memory`: the first message of its new session.
+fn after_an_old_step(memory: Value) -> String {
+    let user = user_with(memory, "");
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Next: the old step."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    new_context(&user)
+}
+
+/// The step that corrects `old` in the notebook.
+fn corrects(old: &str) -> Value {
+    json!({"mcp": {"tool": "notebook", "arguments": {"action": "edit",
+        "edits": [{"old": old, "new": "merge #12"}]}}})
+}
+
+const NOTEBOOK_WINS: &str = "Your notebook is the more recent";
+const CHECKPOINT_WINS: &str = "Your notebook was not changed when you wrote it";
+
+#[test]
+fn a_notebook_corrected_in_the_memory_turn_wins_over_the_checkpoint() {
+    let first = after_an_old_step(json!([
+        corrects("the old step"),
+        {"say": "## Goal\nShip the CSV export."}
+    ]));
+    assert!(first.contains("Next: merge #12."), "{first}");
+    assert!(first.contains(NOTEBOOK_WINS), "{first}");
+}
+
+#[test]
+fn the_next_steps_reach_the_new_session_when_the_notebook_refused_the_edit() {
+    let first = after_an_old_step(json!([
+        corrects("no such text"),
+        {"say": "## Goal\nShip the CSV export.\n\n## Next\nMerge #12."}
+    ]));
+    assert!(
+        block(&first, "checkpoint").contains("## Next\nMerge #12."),
+        "{first}"
+    );
+    assert!(first.contains(CHECKPOINT_WINS), "{first}");
+    assert!(
+        first.contains("Its section Next holds next steps"),
+        "{first}"
+    );
+}
+
+#[test]
+fn a_notebook_the_memory_turn_left_alone_is_said_to_be_the_older() {
+    let first = after_an_old_step(json!([{"say": "## Goal\nShip the CSV export."}]));
+    assert!(first.contains("Next: the old step."), "{first}");
+    assert!(first.contains(CHECKPOINT_WINS), "{first}");
+    assert!(
+        first.contains("The next steps in your notebook may be old"),
+        "{first}"
+    );
+}
+
+#[test]
+fn a_bot_whose_session_is_lost_starts_with_its_tasks() {
+    let user = losing(false);
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Add the export"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let first = lost(&user, &id);
+
+    let state = block(&first, "flottille_state");
+    assert!(state.contains("\"Add the export\": to_do"), "{first}");
 }
 
 #[test]

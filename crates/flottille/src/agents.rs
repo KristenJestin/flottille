@@ -3592,11 +3592,14 @@ fn user_delivery(id: &str) -> bool {
     })
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A daemon whose store holds the bot `b1`, its notebook `notebook`.
-    fn a_bot_with_its_notebook(dir: &std::path::Path, notebook: &str) -> (Arc<Daemon>, Agent) {
+    pub(crate) fn a_bot_with_its_notebook(
+        dir: &std::path::Path,
+        notebook: &str,
+    ) -> (Arc<Daemon>, Agent) {
         let agent = Agent {
             role: crate::roles::BOT.name.into(),
             ..crate::daemon::tests::an_agent("b1")
