@@ -1411,10 +1411,10 @@ mod tests {
         },
         Case {
             name: "moved by the agent into a section the user deleted",
-            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
-            ours: "# A\n\nOne.\n",
-            theirs: "# A\n\n# B\n\nTwo.\n\nOne.\n",
-            text: "# A\n\nOne.\n",
+            base: "# A\n\nOne is here.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne is here.\n",
+            theirs: "# A\n\n# B\n\nTwo.\n\nOne is here.\n",
+            text: "# A\n\nOne is here.\n",
             choices: &[],
         },
         Case {
@@ -1438,6 +1438,73 @@ mod tests {
                 "The build is green and the tests are slow.",
                 "The build is red.\n\nThe tests are slow.",
             )],
+        },
+        Case {
+            name: "the same words written by each under its own title",
+            base: "# Risks\n\nTo write.\n\n# Costs\n\nTo write.\n",
+            ours: "# Risks\n\nNone.\n\n# Costs\n\nTo write.\n",
+            theirs: "# Risks\n\nTo write.\n\n# Costs\n\nNone.\n",
+            text: "# Risks\n\nNone.\n\n# Costs\n\nNone.\n",
+            choices: &[],
+        },
+        Case {
+            name: "the same title added by each to another section",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n\n### Tests\n\nUnits.\n\n# B\n\nTwo.\n",
+            theirs: "# A\n\nOne.\n\n# B\n\nTwo.\n\n### Tests\n\nFrames.\n",
+            text: "# A\n\nOne.\n\n### Tests\n\nUnits.\n\n# B\n\nTwo.\n\n### Tests\n\nFrames.\n",
+            choices: &[],
+        },
+        Case {
+            name: "the same title added by both to one section",
+            base: "# A\n\nOne.\n",
+            ours: "# A\n\nOne.\n\n### Tests\n\nUnits.\n",
+            theirs: "# A\n\nOne.\n\n### Tests\n\nFrames.\n",
+            text: "# A\n\nOne.\n\n### Tests\n\nUnits.\n\nFrames.\n",
+            choices: &[],
+        },
+        Case {
+            name: "added by the user to a section the agent moved",
+            base: "# P\n\n## A\n\na1\n\n## B\n\nb1\n\nb2\n\nb3\n",
+            ours: "# P\n\n## A\n\na1\n\nN\n\n## B\n\nb1\n\nb2\n\nb3\n",
+            theirs: "# P\n\n## B\n\nb1\n\nb2\n\nb3\n\n## A\n\na1\n",
+            text: "# P\n\n## B\n\nb1\n\nb2\n\nb3\n\n## A\n\na1\n\nN\n",
+            choices: &[],
+        },
+        Case {
+            name: "added by the agent to a section the user moved",
+            base: "# P\n\n## A\n\na1\n\n## B\n\nb1\n\nb2\n\nb3\n",
+            ours: "# P\n\n## B\n\nb1\n\nb2\n\nb3\n\n## A\n\na1\n",
+            theirs: "# P\n\n## A\n\na1\n\nN\n\n## B\n\nb1\n\nb2\n\nb3\n",
+            text: "# P\n\n## B\n\nb1\n\nb2\n\nb3\n\n## A\n\na1\n\nN\n",
+            choices: &[],
+        },
+        Case {
+            name: "added by the user to a section the agent deleted",
+            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nOne.\n\n# B\n\nTwo.\n\nMine.\n",
+            theirs: "# A\n\nOne.\n",
+            text: "# A\n\nOne.\n\n# B\n\nMine.\n",
+            choices: &[("# B", "-")],
+        },
+        Case {
+            name: "nearly the same added by both at the same place",
+            base: "- buy bread\n",
+            ours: "- buy bread\n- ask bob about the budget\n",
+            theirs: "- buy bread\n- Ask Bob about the budget first.\n",
+            text: "- buy bread\n- ask bob about the budget\n",
+            choices: &[(
+                "- ask bob about the budget",
+                "- Ask Bob about the budget first.",
+            )],
+        },
+        Case {
+            name: "moved by the user to another section, changed by the agent",
+            base: "# A\n\nAlpha is one.\n\nEnd.\n\n# B\n\nTwo.\n",
+            ours: "# A\n\nEnd.\n\n# B\n\nTwo.\n\nAlpha is one.\n",
+            theirs: "# A\n\nAlpha is one, its.\n\nEnd.\n\n# B\n\nTwo.\n",
+            text: "# A\n\nEnd.\n\n# B\n\nTwo.\n\nAlpha is one.\n",
+            choices: &[("Alpha is one.", "Alpha is one, its.")],
         },
         Case {
             name: "line ends of another system",
@@ -1760,6 +1827,30 @@ mod tests {
             choices: &[],
         },
         Exchange {
+            name: "added to a deleted section, taken one by one, they come back in order",
+            first: "# A\n\nOne.\n\n# B\n\nTwo.\n",
+            steps: &[
+                Corrects("# A\n\nOne.\n"),
+                Hands("# A\n\nOne.\n\n# B\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n"),
+                Takes(2),
+                Takes(1),
+                Takes(3),
+            ],
+            text: "# A\n\nOne.\n\nThree.\n\nFour.\n\nFive.\n",
+            choices: &[],
+        },
+        Exchange {
+            name: "handed again, the same words under each title stay",
+            first: "# Risks\n\nTo write.\n\n# Costs\n\nTo write.\n",
+            steps: &[
+                Corrects("# Risks\n\nNone.\n\n# Costs\n\nTo write.\n"),
+                Hands("# Risks\n\nTo write.\n\n# Costs\n\nNone.\n"),
+                Hands("# Risks\n\nTo write.\n\n# Costs\n\nNone.\n\nDone.\n"),
+            ],
+            text: "# Risks\n\nNone.\n\n# Costs\n\nNone.\n\nDone.\n",
+            choices: &[],
+        },
+        Exchange {
             name: "from another client of the user's, the other words are theirs",
             first: "One is here.\n\nTwo is here.\n",
             steps: &[
@@ -1911,6 +2002,141 @@ mod tests {
             "{} wrong:\n{}",
             wrong.len(),
             wrong[..wrong.len().min(6)].join("\n\n")
+        );
+    }
+
+    /// What `who` may do to a text of sections, one thing each, with words the other may write
+    /// too: the same short answers, the same titles.
+    fn done_with_the_same_words(text: &[&str], who: &str) -> Vec<Vec<String>> {
+        let own: Vec<String> = text.iter().map(|passage| (*passage).to_owned()).collect();
+        let titles: Vec<usize> = (1..own.len())
+            .filter(|i| own[*i].starts_with('#'))
+            .collect();
+        let mut all = Vec::new();
+        for i in 1..own.len() {
+            for added in [
+                vec!["None.".to_owned()],
+                vec!["Done.".to_owned()],
+                vec![format!("Something {who} thought of.")],
+                vec!["### Tests".to_owned(), format!("Frames for {who}.")],
+            ] {
+                let mut more = own.clone();
+                more.splice(i + 1..i + 1, added);
+                all.push(more);
+            }
+            if titles.contains(&i) {
+                continue;
+            }
+            for changed in ["None.", "TBD", &format!("{} as {who} says.", own[i])] {
+                let mut other = own.clone();
+                other[i] = changed.to_owned();
+                all.push(other);
+            }
+            let mut without = own.clone();
+            let gone = without.remove(i);
+            all.push(without.clone());
+            without.push(gone);
+            all.push(without);
+        }
+        for (at, start) in titles.iter().enumerate() {
+            let end = titles.get(at + 1).copied().unwrap_or(own.len());
+            let mut without = own.clone();
+            let section: Vec<String> = without.drain(*start..end).collect();
+            all.push(without.clone());
+            without.extend(section);
+            all.push(without);
+        }
+        all
+    }
+
+    /// Each passage of `text` that is no title, after the titles it is under.
+    fn titled(text: &str) -> Vec<(String, String)> {
+        let mut over: Vec<(usize, String)> = Vec::new();
+        let mut found = Vec::new();
+        for passage in split(text) {
+            if passage.kind == Kind::Heading {
+                over.retain(|(depth, _)| *depth < passage.depth);
+                over.push((passage.depth, passage.key));
+            } else {
+                let under: Vec<&str> = over.iter().map(|(_, title)| title.as_str()).collect();
+                found.push((under.join(" > "), passage.key));
+            }
+        }
+        found
+    }
+
+    /// Whatever each writes, with the same words or not: each passage of the result is under the
+    /// titles it had in the text of one of them, no more often than they wrote it there, and what
+    /// each wrote is under the titles it wrote it under, or left to choose.
+    #[test]
+    fn each_passage_is_under_the_title_it_was_written_under() {
+        let base = [
+            "# Plan",
+            "## Risks",
+            "Alpha is one here",
+            "None.",
+            "## Costs",
+            "To write.",
+            "Beta is two here",
+            "## Time",
+            "None.",
+        ];
+        let whole = |text: &[String]| format!("{}\n", text.join("\n\n"));
+        let first = whole(&base.map(str::to_owned));
+        let was = titled(&first);
+        let mut wrong = Vec::new();
+        for ours in done_with_the_same_words(&base, "the user") {
+            let mut agents = done_with_the_same_words(&base, "the agent");
+            let theirs: Vec<&str> = ours.iter().map(String::as_str).collect();
+            agents.extend(done_with_the_same_words(&theirs, "the agent"));
+            let ours = whole(&ours);
+            for theirs in agents {
+                let theirs = whole(&theirs);
+                let start = Both {
+                    handed: first.clone(),
+                    text: first.clone(),
+                    choices: Vec::new(),
+                    numbered: 0,
+                };
+                let both = start.corrected(&first, &ours).handed(&theirs);
+                let (mine, other, out) = (titled(&ours), titled(&theirs), titled(&both.text));
+                let count = |list: &[(String, String)], one: &(String, String)| {
+                    list.iter().filter(|passage| *passage == one).count()
+                };
+                let misplaced = out
+                    .iter()
+                    .any(|one| count(&out, one) > count(&mine, one).max(count(&other, one)));
+                let left = |one: &(String, String)| {
+                    both.choices.iter().any(|choice| {
+                        choice
+                            .other
+                            .as_deref()
+                            .is_some_and(|other| split(other).iter().any(|p| p.key == one.1))
+                    })
+                };
+                let wrote = |list: &[(String, String)], one: &(String, String)| {
+                    count(list, one) > count(&was, one)
+                };
+                let lost = mine
+                    .iter()
+                    .any(|one| wrote(&mine, one) && count(&out, one) < 1)
+                    || other
+                        .iter()
+                        .any(|one| wrote(&other, one) && count(&out, one) < 1 && !left(one));
+                let again = both.handed(&theirs) != both;
+                if misplaced || lost || again {
+                    wrong.push(format!(
+                        "misplaced {misplaced} lost {lost} again {again}\nuser: {ours:?}\n\
+                         agent: {theirs:?}\n{both:#?}"
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong[..wrong.len().min(8)].join("\n\n")
         );
     }
 }
