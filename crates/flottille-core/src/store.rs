@@ -2085,8 +2085,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         at     INTEGER NOT NULL,
         PRIMARY KEY (source, name)
     ) STRICT;
+    -- The signals of other machines heard, by their id: one sent again is heard once.
+    CREATE TABLE signal_ids (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id  TEXT NOT NULL UNIQUE
+    ) STRICT;
     -- A routine that wakes its bot in the bot's own conversation rather than start a session.
     ALTER TABLE routines ADD COLUMN wakes_bot INTEGER NOT NULL DEFAULT 0;
+    -- A run the user asked for now, which is not counted among those of its events.
+    ALTER TABLE routine_runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
 ];

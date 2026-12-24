@@ -20,7 +20,7 @@ use flottille_core::secrets;
 use flottille_core::store::{earlier, now_ms};
 use flottille_link::{
     FOLLOW_NAME_LIMIT, FollowList, LightFollow, LinkError, MOST_FOLLOWS, MachineMessage, Message,
-    PublicKey, SIGNAL_DATA_LIMIT, Signal, names_a_signal,
+    PublicKey, SIGNAL_DATA_LIMIT, Signal, json_line, names_a_signal,
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -32,8 +32,8 @@ use crate::link::Remote;
 use crate::projects::Failure;
 use crate::routines::{self, events};
 
-/// The signals of one source heard in a minute, and those of every source together: past them, one
-/// is only counted, and the next that is heard says how many were not.
+/// The signals of one source heard in a minute, and those of every source together: past them, they
+/// are counted, and told by the next that is heard or when the minute ends.
 const A_MINUTE: u64 = 60;
 const A_MINUTE_ALL: u64 = 300;
 const MINUTE_MS: u64 = 60_000;
@@ -47,60 +47,136 @@ const SENTENCE_CHARS: usize = 300;
 /// The most signals a description names, and the most fields of each.
 const DESCRIBED: usize = 20;
 
-/// What came lately, to bound it.
+/// What came lately, to bound it: in memory alone, so that a program that says too much writes
+/// nothing.
 struct Lately {
     /// Each source's minute: when it began, and how many came.
     minutes: BTreeMap<String, (u64, u64)>,
-    /// How many of a signal were not heard, until the next that is says it.
-    lost: BTreeMap<(String, String), u64>,
-    /// The signals of other machines heard, the oldest first.
+    /// The signals past the bound, by their source and name.
+    over: BTreeMap<(String, String), Over>,
+    /// The signals of other machines being heard or just heard, the oldest first.
     ids: VecDeque<String>,
+}
+
+/// The signals of one kind past the bound: told when the next one is heard, or when the minute
+/// ends (`check`).
+struct Over {
+    count: u64,
+    /// When the minute they came in ends.
+    until: u64,
+    last: Signal,
+    /// The other machine the last was said on.
+    from: Option<String>,
 }
 
 static LATELY: crate::locks::Lock<Lately> = crate::locks::Lock::named(
     "LATELY",
     Lately {
         minutes: BTreeMap::new(),
-        lost: BTreeMap::new(),
+        over: BTreeMap::new(),
         ids: VecDeque::new(),
     },
 );
 
-/// Whether one more signal is heard now: it then says how many before it were not.
-fn admitted(signal: &mut Signal, now: u64) -> bool {
-    let mut lately = LATELY.lock().unwrap();
-    lately
-        .minutes
-        .retain(|_, (since, _)| now.saturating_sub(*since) < MINUTE_MS);
-    let all: u64 = lately.minutes.values().map(|(_, came)| came).sum();
-    let of_it = lately.minutes.get(&signal.source).map_or(0, |(_, n)| *n);
-    let key = (signal.source.clone(), signal.name.clone());
-    if of_it >= A_MINUTE || all >= A_MINUTE_ALL {
-        if lately.lost.len() < A_MINUTE_ALL as usize || lately.lost.contains_key(&key) {
-            *lately.lost.entry(key).or_default() += 1;
+impl Lately {
+    /// Whether one more signal of `source` is heard now; it is counted when it is.
+    fn has_room(&mut self, source: &str, now: u64) -> bool {
+        self.minutes
+            .retain(|_, (since, _)| now.saturating_sub(*since) < MINUTE_MS);
+        let all: u64 = self.minutes.values().map(|(_, came)| came).sum();
+        let of_it = self.minutes.get(source).map_or(0, |(_, came)| *came);
+        if of_it >= A_MINUTE || all >= A_MINUTE_ALL {
+            return false;
         }
-        return false;
+        self.minutes.entry(source.to_owned()).or_insert((now, 0)).1 += 1;
+        true
     }
-    lately
-        .minutes
-        .entry(signal.source.clone())
-        .or_insert((now, 0))
-        .1 += 1;
-    signal.earlier += lately.lost.remove(&key).unwrap_or(0);
-    true
+
+    /// Whether the signal is heard now, saying how many before it were not; else it is counted,
+    /// and the last of them kept.
+    fn admits(&mut self, signal: &mut Signal, from: Option<&str>, now: u64) -> bool {
+        let key = (signal.source.clone(), signal.name.clone());
+        if self.has_room(&signal.source, now) {
+            signal.earlier += self.over.remove(&key).map_or(0, |over| over.count);
+            return true;
+        }
+        let count = signal.earlier + 1;
+        let kinds = self.over.len();
+        let since = self.minutes.get(&signal.source).map_or(now, |(at, _)| *at);
+        match self.over.get_mut(&key) {
+            Some(over) => {
+                over.count += count;
+                over.last = signal.clone();
+                over.from = from.map(str::to_owned);
+            }
+            None if kinds < A_MINUTE_ALL as usize => {
+                let over = Over {
+                    count,
+                    until: since + MINUTE_MS,
+                    last: signal.clone(),
+                    from: from.map(str::to_owned),
+                };
+                self.over.insert(key, over);
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// The last signal of each kind past the bound whose minute ended, which says how many it
+    /// stands for, and where it was said.
+    fn ended(&mut self, now: u64) -> Vec<(Signal, Option<String>)> {
+        let over: Vec<(String, String)> = self
+            .over
+            .iter()
+            .filter(|(_, over)| over.until <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut ended = Vec::new();
+        for key in over {
+            if self.has_room(&key.0, now)
+                && let Some(mut over) = self.over.remove(&key)
+            {
+                over.last.earlier = over.count - 1;
+                ended.push((over.last, over.from));
+            }
+        }
+        ended
+    }
 }
 
-/// Whether the signal `id` of another machine was heard already; it is from now on.
-fn heard_already(id: &str) -> bool {
-    let mut lately = LATELY.lock().unwrap();
-    if lately.ids.iter().any(|heard| heard == id) {
-        return true;
+/// From the sweep: what a program said past the bound is told once its minute ends.
+pub fn check(daemon: &Arc<Daemon>) {
+    let ended = LATELY.lock().unwrap().ended(now_ms());
+    for (signal, from) in ended {
+        let daemon = daemon.clone();
+        tokio::spawn(async move {
+            let told = match from {
+                Some(from) => hear(&daemon, &signal, Some(&from)).map(|_| ()),
+                None => pass_on(&daemon, signal).await.map(|_| ()),
+            };
+            if let Err(error) = told {
+                eprintln!("flottille daemon: a signal could not be kept: {error}");
+            }
+        });
     }
-    lately.ids.push_back(id.to_owned());
-    if lately.ids.len() > HEARD_IDS {
-        lately.ids.pop_front();
+}
+
+/// Whether the signal `id` of another machine was heard already, or is being heard.
+fn heard_already(daemon: &Daemon, id: &str) -> bool {
+    {
+        let mut lately = LATELY.lock().unwrap();
+        if lately.ids.iter().any(|heard| heard == id) {
+            return true;
+        }
+        lately.ids.push_back(id.to_owned());
+        if lately.ids.len() > HEARD_IDS {
+            lately.ids.pop_front();
+        }
     }
-    false
+    daemon
+        .read(|store| store.signal_id_heard(id))
+        .unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -153,22 +229,30 @@ async fn say(daemon: &Arc<Daemon>, asked: Say) -> Result<Value, Failure> {
         json!({"signal": {"source": signal.source, "name": signal.name},
             "followed": followed, "counted": counted})
     };
-    if !admitted(&mut signal, now_ms()) {
-        count(daemon, &signal);
-        return Ok(answer(Vec::new(), true, &signal));
+    let said = signal.clone();
+    if !LATELY.lock().unwrap().admits(&mut signal, None, now_ms()) {
+        return Ok(answer(Vec::new(), true, &said));
     }
+    let followed = pass_on(daemon, signal)
+        .await
+        .map_err(|error| unavailable(error.to_string()))?;
+    Ok(answer(followed, false, &said))
+}
+
+/// A signal of a program of this machine, heard here and on the user's other machines: what it
+/// says and what its program says of itself are masked before either.
+async fn pass_on(daemon: &Arc<Daemon>, mut signal: Signal) -> flottille_core::Result<Vec<Value>> {
     let (paths, source) = (daemon.paths.clone(), signal.source.clone());
-    signal.about = crate::timings::spawn_blocking(move || described(&paths, &source))
+    let about = crate::timings::spawn_blocking(move || described(&paths, &source))
         .await
         .ok()
         .flatten();
-    let mut followed = hear(daemon, &signal, None).map_err(|e| unavailable(e.to_string()))?;
+    let known = secrets::Secrets::new(&std::env::vars_os().collect(), &[]);
+    signal.data = masked(&signal.data, &known);
+    signal.about = about.map(|about| masked(&about, &known));
+    let mut followed = hear(daemon, &signal, None)?;
     followed.extend(elsewhere(daemon, &signal).await);
-    Ok(answer(followed, false, &signal))
-}
-
-fn count(daemon: &Daemon, signal: &Signal) {
-    let _ = daemon.read(|store| store.count_signal(&signal.source, &signal.name));
+    Ok(followed)
 }
 
 /// A signal said on the machine of `peer`, heard here by the same code as one said here.
@@ -192,14 +276,28 @@ pub(crate) async fn serve(
     let daemon = remote
         .daemon()
         .ok_or_else(|| Refused::Now("the daemon is stopping".to_owned()))?;
-    if heard_already(&signal.id) {
+    if heard_already(&daemon, &signal.id) {
         return Ok(json!({"followed": []}));
     }
-    if !admitted(&mut signal, now_ms()) {
-        count(&daemon, &signal);
-        return Ok(json!({"followed": []}));
-    }
-    let followed = hear(&daemon, &signal, Some(&name)).map_err(|e| e.to_string())?;
+    let id = signal.id.clone();
+    let followed = match LATELY
+        .lock()
+        .unwrap()
+        .admits(&mut signal, Some(&name), now_ms())
+    {
+        true => None,
+        // Told once its minute ends.
+        false => Some(Vec::new()),
+    };
+    let followed = match followed {
+        Some(none) => none,
+        None => hear(&daemon, &signal, Some(&name)).map_err(|error| {
+            LATELY.lock().unwrap().ids.retain(|heard| *heard != id);
+            Refused::Now(error.to_string())
+        })?,
+    };
+    // Remembered once it is held here: a daemon that stops in between hears it again.
+    let _ = daemon.read(|store| store.keep_signal_id(&id));
     Ok(json!({"followed": followed}))
 }
 
@@ -237,10 +335,23 @@ fn hear(
     })?;
     let mut followed = Vec::new();
     for routine in daemon.read(|store| store.routines(None))? {
-        let Some(event) = routine.event.as_ref().filter(|_| !routine.paused) else {
+        let Some(event) = &routine.event else {
             continue;
         };
         if !follows(event, &signal.source, &signal.name) {
+            continue;
+        }
+        let bot = routine
+            .bot
+            .as_deref()
+            .filter(|_| routine.wakes_bot)
+            .and_then(|bot| crate::bot_sessions::bot_named(daemon, bot));
+        let answer = |state: &str, until: Option<u64>| {
+            json!({"routine": routine.name, "bot": bot, "machine": null, "state": state,
+                "until": until})
+        };
+        if routine.paused {
+            followed.push(answer("paused", None));
             continue;
         }
         if signal.earlier > 0 {
@@ -251,14 +362,12 @@ fn hear(
         let until = daemon
             .read(|store| store.routine_held_at(&routine.id))?
             .filter(|at| *at > now_ms() + events::GATHER_MS);
-        followed.push(json!({
-            "routine": routine.name,
-            "bot": routine.bot.as_deref().filter(|_| routine.wakes_bot)
-                .and_then(|bot| crate::bot_sessions::bot_named(daemon, bot)),
-            "machine": null,
-            "state": if until.is_some() { "held" } else { "woken" },
-            "until": until,
-        }));
+        // One that cannot take it now says no hour: it does once it can.
+        let state = match until.is_some() || events::busy(daemon, &routine) {
+            true => "held",
+            false => "woken",
+        };
+        followed.push(answer(state, until));
     }
     if !followed.is_empty() {
         // Those said together are told together: they come once the first has waited a moment.
@@ -298,23 +407,6 @@ fn said(routine: &Routine, signal: &Signal, from: Option<&str>, data: &str) -> S
         "{}{when}{place}){data}",
         line_start(&signal.source, &signal.name)
     )
-}
-
-/// `value` as JSON on one line, each invisible character of its texts written as its escape: the
-/// data is the same, and none of it hides from who reads it.
-fn json_line(value: &Value) -> String {
-    let mut line = String::new();
-    for c in value.to_string().chars() {
-        if c.is_control() || flottille_link::hidden(c) {
-            let mut units = [0; 2];
-            for unit in c.encode_utf16(&mut units) {
-                line.push_str(&format!("\\u{unit:04x}"));
-            }
-        } else {
-            line.push(c);
-        }
-    }
-    line
 }
 
 // The other machines.
@@ -654,15 +746,55 @@ mod tests {
         }
     }
 
+    fn signal(name: &str, data: u64) -> Signal {
+        Signal {
+            id: format!("{name}-{data}"),
+            source: "trainer".into(),
+            name: name.into(),
+            data: json!(data),
+            at: 0,
+            earlier: 0,
+            about: None,
+        }
+    }
+
+    fn lately() -> Lately {
+        Lately {
+            minutes: BTreeMap::new(),
+            over: BTreeMap::new(),
+            ids: VecDeque::new(),
+        }
+    }
+
     #[test]
-    fn invisible_characters_of_the_data_are_escaped_and_the_data_is_the_same() {
-        let data = json!({"a\u{202e}": "b\nc\u{200b}"});
-        let line = json_line(&data);
-        assert!(
-            !line
-                .chars()
-                .any(|c| c.is_control() || flottille_link::hidden(c))
-        );
-        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), data);
+    fn seventy_one_signals_are_counted_seventy_one_times() {
+        let mut lately = lately();
+        let mut told = 0;
+        for n in 0..70 {
+            let mut one = signal("ended", n);
+            if lately.admits(&mut one, None, 0) {
+                told += one.earlier + 1;
+            }
+        }
+        assert_eq!(told, A_MINUTE);
+        let mut next = signal("ended", 70);
+        assert!(lately.admits(&mut next, None, MINUTE_MS));
+        assert_eq!(told + next.earlier + 1, 71);
+        assert!(lately.ended(3 * MINUTE_MS).is_empty(), "told already");
+    }
+
+    #[test]
+    fn the_end_of_a_burst_is_told_when_its_minute_ends() {
+        let mut lately = lately();
+        for n in 0..70 {
+            lately.admits(&mut signal("ended", n), Some("server"), 0);
+        }
+        assert!(lately.ended(MINUTE_MS - 1).is_empty());
+        let ended = lately.ended(MINUTE_MS);
+        assert_eq!(ended.len(), 1);
+        let (last, from) = &ended[0];
+        assert_eq!((last.earlier, &last.data), (9, &json!(69)));
+        assert_eq!(from.as_deref(), Some("server"));
+        assert!(lately.ended(3 * MINUTE_MS).is_empty());
     }
 }

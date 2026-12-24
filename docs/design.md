@@ -799,13 +799,16 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   says who follows it and how often they come, and the agent judges. The routine names the
   `source` and one or several of its signals (`name`), every one when it names none.
   - **Told together.** A signal waits 2 seconds for those said with it, and one that comes sooner
-    than the routine may run again (`at_most_once`, the four runs an hour) is **held** until then
-    rather than let go: the next run is told all of them, within the 20 kept as every event held,
+    than the routine may run again (`at_most_once`, the four runs an hour) is **held** until then,
+    and until the `not_before` of that day, rather than let go: the next run is told all of them, within the 20 kept as every event held,
     and 24,000 characters, the earlier ones counted. Given to a session still open, it counts as
-    a run of the hour.
+    a run of the hour. It is held too while it could reach nobody: the bot's agent failed and is
+    not back, the bot has not taken the last wake (one waits for it at most), or the session of
+    the last run works and takes nothing more.
   - **Bounded.** A name is plain words, 64 characters at most, read without its capitals; the data
-    8,000 characters of JSON. Past 60 signals of a source in a minute, or 300 of all, one is only
-    counted, and the next that is heard says how many were not.
+    8,000 characters of JSON, its invisible characters counted as the escapes they are told as.
+    Past 60 signals of a source in a minute, or 300 of all, they are counted in memory, and the
+    last of them is told with their number when the minute ends, or by the next that is heard.
   - **Data, never the user's words**, and no leave: in the `<routine-event>` block, masked, its
     invisible characters written as their escapes. Any process of the user's may say one: it
     grants nothing but a wake the user decided. It never starts the daemon.
@@ -815,16 +818,19 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
     `{"about": "A training app", "read_more": "trainer show <exercise>", "signals":
     {"exercise-ended": {"about": "An exercise ended", "fields": {"score": "out of 100"}}}}`, each
     a sentence of 300 characters at most. It is read when the program says something, as data, and
-    given with its signals; nothing depends on it.
+    given with its signals; nothing depends on it, and the same program said on a machine without
+    the file keeps what is known of it.
   - **On every machine.** A signal said on one machine is heard on each of the user's
-    (`docs/remote.md`, "What a machine may send"), with what the program says of itself, and kept
-    for one that follows it and is off: 20 of them at most, the earlier ones counted.
+    (`docs/remote.md`, "What a machine may send"), with what the program says of itself, masked
+    before it leaves, and kept for one that follows it and is off: 20 of them at most, each one
+    dropped counted by one that stays.
 - **Or its bot, in place of a session** (`target` `bot`, #2365): each run of the routine, on a
   schedule or any event, **wakes a bot in its own conversation** (`docs/bots.md`, "Its
   routines"). It has no project, and its mode, its model and what it tells the user are the
   bot's; an event of a forge or the tracker is heard in the projects of the bot's scope this
   machine has. Its history says when it woke the bot and with what (`woke`): there is no session,
-  no result to give and nothing to open.
+  no result to give and nothing to open. A run the bot asks for itself counts in the four an
+  hour, or in its `at_most_once`, and is refused past them; the user's **Run now** does not.
 - **A run missed** while the machine was off runs **once** at the next start of the daemon: the
   last time the schedule names before now, when it was less than 12 hours before (the routine's
   `missed_hours`), never once for each missed day (off from Saturday to Monday 07:30, Monday's

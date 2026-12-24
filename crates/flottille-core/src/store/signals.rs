@@ -10,6 +10,8 @@ use crate::Result;
 /// The most sources kept, and the most signals of each.
 const SOURCES: i64 = 50;
 const SIGNALS: i64 = 20;
+/// The most ids of other machines' signals kept.
+const IDS: i64 = 500;
 
 /// A source as it was heard: what it says of itself, and where it was last said.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,8 +26,8 @@ pub struct HeardSource {
 }
 
 impl Store {
-    /// Keeps a signal heard, `data` its JSON text, `times` how many it stands for; an `about`
-    /// absent forgets what the source said of itself.
+    /// Keeps a signal heard, `data` its JSON text, `times` how many it stands for. An `about`
+    /// absent leaves what the source said of itself: a machine without its file says none.
     #[allow(clippy::too_many_arguments)]
     pub fn hear_signal(
         &mut self,
@@ -40,7 +42,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO signal_sources (source, about, machine, at) VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT (source) DO UPDATE SET about = ?2, machine = ?3, at = ?4",
+             ON CONFLICT (source) DO UPDATE SET about = coalesce(?2, about), machine = ?3, at = ?4",
             params![source, about.map(Value::to_string), machine, at],
         )?;
         transaction.execute(
@@ -62,11 +64,24 @@ impl Store {
         Ok(())
     }
 
-    /// Counts a signal not kept; one never heard is not.
-    pub fn count_signal(&self, source: &str, name: &str) -> Result<()> {
+    /// Whether the signal `id` of another machine was heard.
+    pub fn signal_id_heard(&self, id: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM signal_ids WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The signal `id` of another machine was heard: the last ones are remembered.
+    pub fn keep_signal_id(&self, id: &str) -> Result<()> {
         self.connection.execute(
-            "UPDATE signals SET count = count + 1 WHERE source = ?1 AND name = ?2",
-            params![source, name],
+            "INSERT OR IGNORE INTO signal_ids (id) VALUES (?1)",
+            params![id],
+        )?;
+        self.connection.execute(
+            "DELETE FROM signal_ids WHERE seq <= (SELECT max(seq) FROM signal_ids) - ?1",
+            params![IDS],
         )?;
         Ok(())
     }
@@ -122,5 +137,42 @@ impl Store {
             source.signals = rows.collect::<rusqlite::Result<_>>()?;
         }
         Ok(heard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_said_where_it_has_no_file_keeps_its_description() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("flottille.db")).unwrap();
+        let about = json!({"about": "A training app"});
+        store
+            .hear_signal("trainer", "ended", "1", 1, Some(&about), None, 1)
+            .unwrap();
+        store
+            .hear_signal("trainer", "ended", "2", 3, None, Some("server"), 2)
+            .unwrap();
+        let heard = store.signals_heard().unwrap();
+        assert_eq!(heard[0].about, Some(about));
+        assert_eq!(heard[0].signals[0]["count"], 4);
+        assert_eq!(heard[0].signals[0]["data"], 2);
+    }
+
+    #[test]
+    fn a_signal_of_another_machine_is_known_after_a_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("flottille.db");
+        let store = Store::open(&path).unwrap();
+        for n in 0..=IDS {
+            store.keep_signal_id(&format!("s{n}")).unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(!store.signal_id_heard("s0").unwrap(), "the oldest is gone");
+        assert!(store.signal_id_heard("s1").unwrap());
+        assert!(store.signal_id_heard(&format!("s{IDS}")).unwrap());
     }
 }

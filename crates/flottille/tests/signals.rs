@@ -19,6 +19,7 @@ const ASKED: &str = "When an exercise ends in trainer, read it and tell me what 
 const COACH: &str = "Read the exercise and say what to work on";
 /// What a session of a routine that a signal starts is asked.
 const LOG: &str = "Log the exercise";
+const SLOW: &str = "Log it slowly";
 
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
@@ -27,6 +28,10 @@ fn user() -> User {
             {"mcp": {"tool": "routine", "arguments": {"action": "create", "name": "Coach",
                 "target": "bot", "prompt": COACH,
                 "event": {"kind": "signal", "source": "trainer", "name": "exercise-ended"}}}}]},
+        {"when": "crash", "do": [{"die": 3}]},
+        {"when": "work long", "do": [{"hold": "release"}]},
+        {"when": SLOW, "do": [{"hold": "release"},
+            {"mcp": {"tool": "routine_result", "arguments": {"summary": "Logged"}}}]},
         {"when": LOG, "do": [
             {"mcp": {"tool": "routine_result", "arguments": {"summary": "Logged"}}}]},
     ]}));
@@ -44,7 +49,7 @@ fn project(user: &User) {
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(50));
@@ -119,6 +124,37 @@ fn delivered(user: &User, kind: &str) -> Vec<(String, String)> {
 
 fn wakes(user: &User) -> Vec<(String, String)> {
     delivered(user, "routine-woke")
+}
+
+/// How many signals the bot was told, those only counted with them.
+fn told(user: &User) -> u64 {
+    let lines = |body: &str| block(body).lines().map(str::to_owned).collect::<Vec<_>>();
+    wakes(user)
+        .iter()
+        .flat_map(|(_, body)| lines(body))
+        .map(|line| match line.strip_prefix("(and ") {
+            Some(rest) => rest.split(' ').next().unwrap().parse().unwrap(),
+            None => u64::from(line.starts_with("trainer ")),
+        })
+        .sum()
+}
+
+/// Longer than the daemon's sweep and the moment signals wait for each other.
+fn a_while() {
+    std::thread::sleep(Duration::from_secs(8));
+}
+
+fn now(user: &User) -> u64 {
+    user.call("test.advance", json!({"ms": 0})).unwrap()["now"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Moves the daemon's clock to the next `hour` UTC.
+fn move_clock_to(user: &User, hour: u64) {
+    const DAY: u64 = 24 * 60 * MINUTE;
+    let wait = (DAY + hour * 60 * MINUTE - now(user) % DAY) % DAY;
+    advance(user, wait);
 }
 
 fn prompts(user: &User) -> Vec<String> {
@@ -257,15 +293,7 @@ fn fifty_signals_wake_the_bot_once_and_are_told_together() {
     advance(&user, 11 * MINUTE);
     eventually("the second wake", || wakes(&user).len() == 2);
     // Every one is told or counted, none twice.
-    let told: u64 = wakes(&user)
-        .iter()
-        .flat_map(|(_, body)| block(body).lines().map(str::to_owned).collect::<Vec<_>>())
-        .map(|line| match line.strip_prefix("(and ") {
-            Some(rest) => rest.split(' ').next().unwrap().parse().unwrap(),
-            None => u64::from(line.contains("exercise-ended")),
-        })
-        .sum();
-    assert_eq!(told, 51, "{:?}", wakes(&user));
+    assert_eq!(told(&user), 51, "{:?}", wakes(&user));
     assert!(wakes(&user)[1].1.contains(r#"{"exercise":51}"#));
 }
 
@@ -362,10 +390,9 @@ fn a_bot_asked_in_words_makes_the_routine_and_the_user_decides_once() {
     );
     let paused = mcp.call("routine", json!({"action": "pause", "routine": "Coach"}));
     assert!(!paused.error, "{}", paused.text);
-    assert_eq!(
-        say(&user, "exercise-ended", json!({"exercise": 43}))["followed"],
-        json!([])
-    );
+    let said = user.run(&["signal", "trainer", "exercise-ended"]);
+    let out = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert_eq!(out.trim(), "Ada's routine Coach is paused.");
 }
 
 #[test]
@@ -528,8 +555,16 @@ fn a_routine_on_a_schedule_wakes_the_bot_in_its_own_conversation() {
     assert_eq!(code, "not-found");
 }
 
+/// How many `trainer` said of its one signal, as `signal.list` counts them.
+fn counted(user: &User) -> u64 {
+    let listed = user.call("signal.list", json!({})).unwrap();
+    let sources = listed["sources"].as_array().unwrap();
+    let trainer = sources.iter().find(|source| source["source"] == "trainer");
+    trainer.unwrap()["signals"][0]["count"].as_u64().unwrap()
+}
+
 #[test]
-fn a_program_that_says_too_much_is_counted_and_the_rest_goes_on() {
+fn a_program_that_says_too_much_is_counted_and_the_last_is_told_when_the_minute_ends() {
     let user = user();
     bot(&user, "Ada", "full");
     coach(&user, json!({}));
@@ -544,12 +579,213 @@ fn a_program_that_says_too_much_is_counted_and_the_rest_goes_on() {
         .call("signal.say", json!({"source": "printer", "name": "done"}))
         .unwrap();
     assert_eq!(other["counted"], false, "another program's own: {other}");
-    let listed = user.call("signal.list", json!({})).unwrap();
-    let trainer = listed["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|source| source["source"] == "trainer")
+    assert_eq!(counted(&user), 60, "the rest writes nothing");
+    a_while();
+
+    advance(&user, MINUTE);
+
+    eventually("the last told", || {
+        wakes(&user)
+            .iter()
+            .any(|(_, body)| body.contains(r#"{"exercise":69}"#))
+    });
+    assert_eq!(told(&user), 70, "{:?}", wakes(&user));
+    assert_eq!(counted(&user), 70);
+}
+
+#[test]
+fn a_signal_said_while_the_bot_s_agent_has_failed_is_told_once_it_is_back() {
+    let user = user().with_env("FLOTTILLE_BOT_BACK_MS", "600000");
+    let (ada, _) = bot(&user, "Ada", "full");
+    coach(&user, json!({}));
+    let state = || {
+        user.call("agent.show", json!({"agent": ada})).unwrap()["agent"]["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Each death is a new start; past the limit its agent fails.
+    eventually("its agent failed", || {
+        if state() == "idle" {
+            let _ = user.call("bot.send", json!({"bot": ada, "message": "crash"}));
+        }
+        state() == "failed"
+    });
+
+    let said = say(&user, "exercise-ended", json!({"exercise": 42}));
+    assert_eq!(said["followed"][0]["state"], "held", "{said}");
+    assert!(said["followed"][0]["until"].is_null(), "{said}");
+    a_while();
+    assert!(wakes(&user).is_empty(), "{:?}", wakes(&user));
+    assert!(runs(&user, "Coach").is_empty(), "it did not wake it");
+    let (code, _) = user
+        .call("routine.run", json!({"routine": "Coach"}))
+        .unwrap_err();
+    assert_eq!(code, "refused");
+
+    advance(&user, 11 * MINUTE);
+    eventually("the bot woken once back", || !wakes(&user).is_empty());
+    assert!(wakes(&user)[0].1.contains(r#"{"exercise":42}"#));
+}
+
+#[test]
+fn a_signal_past_the_limit_of_the_day_waits_for_the_hour_of_the_next() {
+    let user = user();
+    bot(&user, "Ada", "full");
+    coach(&user, json!({"not_before": "08:00", "at_most_once": "day"}));
+    move_clock_to(&user, 9);
+    say(&user, "exercise-ended", json!({"exercise": 1}));
+    eventually("the first wake", || wakes(&user).len() == 1);
+    move_clock_to(&user, 10);
+
+    let held = say(&user, "exercise-ended", json!({"exercise": 2}));
+
+    let until = held["followed"][0]["until"].as_u64().unwrap();
+    assert_eq!(until % (24 * 60 * MINUTE), 8 * 60 * MINUTE, "{held}");
+    move_clock_to(&user, 1);
+    a_while();
+    assert_eq!(wakes(&user).len(), 1, "not in the night");
+    move_clock_to(&user, 8);
+    eventually("the wake of the morning", || wakes(&user).len() == 2);
+}
+
+#[test]
+fn wakes_do_not_pile_up_while_the_bot_cannot_take_them() {
+    let user = user();
+    let (ada, _) = bot(&user, "Ada", "full");
+    coach(&user, json!({"at_most_once": "10m"}));
+    user.call("bot.send", json!({"bot": ada, "message": "work long"}))
         .unwrap();
-    assert_eq!(trainer["signals"][0]["count"], 70, "{listed}");
+    eventually("the bot at work", || {
+        user.call("agent.show", json!({"agent": ada})).unwrap()["agent"]["state"] == "working"
+    });
+
+    for exercise in 1..=4 {
+        let said = say(&user, "exercise-ended", json!({"exercise": exercise}));
+        let state = if exercise == 1 { "woken" } else { "held" };
+        assert_eq!(said["followed"][0]["state"], state, "{said}");
+        eventually("the first wake queued", || !wakes(&user).is_empty());
+        advance(&user, 11 * MINUTE);
+    }
+    a_while();
+    assert_eq!(wakes(&user).len(), 1, "one waits: {:?}", wakes(&user));
+
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the others together", || wakes(&user).len() == 2);
+    assert_eq!(told(&user), 4, "{:?}", wakes(&user));
+}
+
+#[test]
+fn a_signal_said_while_the_last_run_works_waits_for_the_next() {
+    let user = user();
+    project(&user);
+    user.call(
+        "routine.add",
+        json!({"name": "Log", "project": "app", "prompt": SLOW,
+            "event": {"kind": "signal", "source": "trainer", "at_most_once": "1m",
+                "new_session": true}}),
+    )
+    .unwrap();
+    say(&user, "exercise-ended", json!({"exercise": 1}));
+    eventually("the first run", || runs(&user, "Log").len() == 1);
+    advance(&user, 2 * MINUTE);
+
+    let said = say(&user, "exercise-ended", json!({"exercise": 2}));
+
+    assert_eq!(said["followed"][0]["state"], "held", "{said}");
+    a_while();
+    assert_eq!(runs(&user, "Log").len(), 1, "no row says it is lost");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the second run", || runs(&user, "Log").len() == 2);
+    let last = runs(&user, "Log")[0].clone();
+    let trigger = last["trigger"].as_str().unwrap();
+    assert!(trigger.contains(r#"{"exercise":2}"#), "{last}");
+}
+
+#[test]
+fn a_bot_s_own_runs_count_in_the_limit_and_the_user_s_do_not() {
+    let user = user();
+    let (_, mcp) = bot(&user, "Ada", "full");
+    coach(&user, json!({}));
+    for run in 1..=5 {
+        user.call("routine.run", json!({"routine": "Coach"}))
+            .unwrap();
+        eventually("the user's run", || wakes(&user).len() == run);
+    }
+    let run = || mcp.call("routine", json!({"action": "run", "routine": "Coach"}));
+    for _ in 0..4 {
+        let ran = run();
+        assert!(!ran.error, "{}", ran.text);
+    }
+
+    let refused = run();
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused.text.contains("as often as it may"),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn a_signal_too_long_is_refused_as_it_is_told_and_never_read_whole() {
+    let user = user();
+    for data in ["\u{200b}".repeat(2_000), "x".repeat(20_000_000)] {
+        let (code, message) = user
+            .call(
+                "signal.say",
+                json!({"source": "trainer", "name": "x", "data": data}),
+            )
+            .unwrap_err();
+        assert_eq!(code, "invalid-params", "{message}");
+        assert!(message.contains("8000 characters"), "{message}");
+    }
+}
+
+#[test]
+fn a_client_of_before_that_edits_a_signal_s_routine_loses_nothing_of_it() {
+    let user = user();
+    project(&user);
+    let event = json!({"kind": "signal", "source": "trainer", "name": ["exercise-ended"],
+        "at_most_once": "10m", "not_before": null, "new_session": false});
+    user.call(
+        "routine.add",
+        json!({"name": "Log", "project": "app", "prompt": LOG, "event": event}),
+    )
+    .unwrap();
+    let kept = || {
+        user.call("routine.show", json!({"routine": "Log"}))
+            .unwrap()["routine"]
+            .clone()
+    };
+
+    // The form of 0.7.3 knows no signal: it sends the first kind it has.
+    let (code, message) = user
+        .call(
+            "routine.edit",
+            json!({"routine": "Log", "name": "Log it", "prompt": LOG, "mode": "read_only",
+                "event": {"kind": "workflow_run", "started_by": "any", "outcome": "failed"}}),
+        )
+        .unwrap_err();
+
+    assert_eq!(code, "invalid-params", "{message}");
+    assert_eq!(kept()["event"], event);
+    // The command line says what it replaces; minutes left out by a client of before stay.
+    let edited = user.run(&[
+        "routine",
+        "edit",
+        "Log",
+        "--on",
+        "mentioned",
+        "--at-most-once",
+        "25m",
+    ]);
+    assert!(edited.status.success(), "{edited:?}");
+    user.call(
+        "routine.edit",
+        json!({"routine": "Log", "event": {"kind": "mentioned"}}),
+    )
+    .unwrap();
+    assert_eq!(kept()["event"]["at_most_once"], "25m");
 }

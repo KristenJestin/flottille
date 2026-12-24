@@ -488,15 +488,42 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                     }
                     let mut params = given();
                     params["routine"] = json!(routine.id);
+                    crate::routines::events::said_whole(&mut params, routine.event.as_ref());
                     answered(routines::edit(daemon, params, Some(&grant.agent)))
                 }
-                "pause" | "resume" | "run" | "remove" => {
+                "run" => {
+                    // What it starts itself counts in what the routine may, so that it is no loop.
+                    if routine.wakes_bot
+                        && let Some(until) = routines::events::free_at(daemon, &routine)
+                    {
+                        return Outcome::Refused(format!(
+                            "refused: {} woke you as often as it may: again at {}",
+                            routine.name,
+                            hour_of(&routine, until)
+                        ));
+                    }
+                    answered(routines::run_now(daemon, &routine, false))
+                }
+                "pause" | "resume" | "remove" => {
                     answered(routines::call(daemon, &format!("routine.{action}"), named))
                 }
                 other => unknown(other),
             }
         }
     }
+}
+
+/// The hour of `at`, in the routine's zone.
+fn hour_of(routine: &Routine, at: u64) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(|at| Timestamp::from_millisecond(at).ok())
+        .map(|at| {
+            at.to_zoned(routines::zone_of(routine))
+                .strftime("%H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 /// The day a run started, in the routine's zone.

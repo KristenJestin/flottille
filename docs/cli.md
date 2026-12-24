@@ -1938,7 +1938,12 @@ Says one fact from a program, which wakes the bots and the routines that follow 
 machine of the user's (`docs/design.md`, "Routines"). Nothing is declared first: the source and the
 name are plain words, the data any JSON, 8,000 characters at most. It answers at once who gets it,
 or that nobody does, which is no failure. It never starts Flottille, as with `--no-start`: when no
-daemon runs it ends with exit code 3, and the program goes on.
+daemon runs it ends with exit code 3, and the program goes on. A linked machine that does not
+answer costs 3 seconds at most: the signal is then kept for it.
+
+A program an agent started, by a run or a service, is refused as any client of an agent's is
+(`docs/protocol.md`): what an agent runs wakes nobody by itself. To try your own app, start it
+from a terminal of yours, or say its signal there by hand.
 
 ```
 $ flottille signal trainer exercise-ended --data '{"exercise": 42, "score": 71}'

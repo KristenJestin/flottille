@@ -91,6 +91,9 @@ struct Add {
 #[serde(deny_unknown_fields)]
 struct Edit {
     routine: String,
+    /// The kind of event this edit knows it replaces, when it is one a client of before does not
+    /// know (`signal`): such a client sends another in its place without the user asking it.
+    replaces: Option<String>,
     name: Option<String>,
     project: Option<String>,
     prompt: Option<String>,
@@ -196,17 +199,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
         }
         "routine.run" => {
             let asked: Named = serde_json::from_value(params)?;
-            let routine = find(daemon, &asked.routine)?;
-            if let Some(last) = running(daemon, &routine) {
-                return Err(Failure::refused(format!(
-                    "the routine {} runs already, in session {}: a routine never runs twice at \
-                     once",
-                    routine.name,
-                    last.session.as_deref().unwrap_or_default()
-                )));
-            }
-            let run = start(daemon, &routine, now_ms(), None).map_err(Failure::refused)?;
-            json!({"run": run.to_json()})
+            run_now(daemon, &find(daemon, &asked.routine)?, true)?
         }
         method => {
             return Err(Failure::new(
@@ -218,6 +211,23 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
     Ok(answer)
 }
 
+/// `routine.run`: a run now, asked by the user (`by_user`) or by an agent.
+pub(crate) fn run_now(
+    daemon: &Arc<Daemon>,
+    routine: &Routine,
+    by_user: bool,
+) -> Result<Value, Failure> {
+    if let Some(last) = running(daemon, routine) {
+        return Err(Failure::refused(format!(
+            "the routine {} runs already, in session {}: a routine never runs twice at once",
+            routine.name,
+            last.session.as_deref().unwrap_or_default()
+        )));
+    }
+    let run = start(daemon, routine, now_ms(), None, by_user).map_err(Failure::refused)?;
+    Ok(json!({"run": run.to_json()}))
+}
+
 /// `routine.edit`: a routine changed, by the user (`edited_by` none, the last agent's edit
 /// still said) or by the agent of that session with the tool `routine`.
 pub(crate) fn edit(
@@ -225,8 +235,11 @@ pub(crate) fn edit(
     params: Value,
     edited_by: Option<&str>,
 ) -> Result<Value, Failure> {
-    let asked: Edit = serde_json::from_value(params)?;
+    let mut asked: Edit = serde_json::from_value(params)?;
     let mut routine = find(daemon, &asked.routine)?;
+    if let (Some(kept), Some(event)) = (&routine.event, &mut asked.event) {
+        unknown_to_before(kept, event, asked.replaces.as_deref())?;
+    }
     let event = trigger(asked.schedule.as_deref(), asked.event.as_ref())?;
     // Another project's events are not this one's: what it saw and held is forgotten.
     let project_moves = asked
@@ -295,6 +308,32 @@ pub(crate) fn edit(
         daemon.read(|store| store.reset_routine_event(&routine.id))?;
     }
     changed(daemon, &routine)
+}
+
+/// What a client of before does not know of the event `kept`, whose edit sends the event whole:
+/// another kind in place of a signal is refused, unless the edit says it replaces one, and minutes
+/// it leaves out stay (a client that knows them says null).
+fn unknown_to_before(
+    kept: &Value,
+    event: &mut Value,
+    replaces: Option<&str>,
+) -> Result<(), Failure> {
+    let signal = events::SIGNAL;
+    if kept["kind"] == signal && event["kind"] != signal && replaces != Some(signal) {
+        return Err(Failure::new(
+            "invalid-params",
+            "this routine runs on what a program says, which this client does not know: nothing \
+             was changed; update it, or use `flottille routine edit`",
+        ));
+    }
+    if let Some(event) = event.as_object_mut()
+        && events::counts_minutes(kept)
+    {
+        event
+            .entry("at_most_once")
+            .or_insert_with(|| kept["at_most_once"].clone());
+    }
+    Ok(())
 }
 
 /// `routine.add`: a new routine, made by the user (`made_by` none) or by the agent of that
@@ -813,9 +852,10 @@ pub(crate) fn start(
     routine: &Routine,
     due: u64,
     trigger: Option<&str>,
+    by_user: bool,
 ) -> Result<Run, String> {
     if routine.wakes_bot {
-        return wake(daemon, routine, due, trigger);
+        return wake(daemon, routine, due, trigger, by_user);
     }
     let mode = run_mode(daemon, routine);
     let run = daemon
@@ -828,6 +868,7 @@ pub(crate) fn start(
                 outcome: routine::RUNNING,
                 why: None,
                 trigger,
+                by_user,
             })
         })
         .map_err(|error| error.to_string())?;
@@ -854,6 +895,37 @@ pub(crate) fn start(
     }
 }
 
+/// Whether the bot of a routine that wakes it can be told something: a delivery to one whose
+/// agent failed is stored nowhere, until it is back (`bots::bring_back`).
+pub(crate) fn bot_takes(daemon: &Daemon, routine: &Routine) -> bool {
+    let bot = routine.bot.as_deref().unwrap_or_default();
+    daemon
+        .read(|store| store.agent(bot))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| !agent.state.is_final())
+}
+
+/// Whether what the routine last woke its bot with still waits for the bot to take it.
+pub(crate) fn wake_waits(daemon: &Daemon, routine: &Routine) -> bool {
+    let last = daemon
+        .read(|store| store.routine_runs(&routine.id, HISTORY))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|run| run.outcome == routine::WOKE);
+    last.and_then(|run| {
+        daemon
+            .read(|store| store.delivery(&wake_id(run.id)))
+            .ok()
+            .flatten()
+    })
+    .is_some_and(|delivery| delivery.state == "queued")
+}
+
+fn wake_id(run: u64) -> String {
+    format!("{WOKE}-{run}")
+}
+
 /// A run of a routine that wakes its bot in the bot's own conversation: no session, no result to
 /// wait for. It is delivered as anything else the bot is told, after its turn when it works.
 fn wake(
@@ -861,11 +933,17 @@ fn wake(
     routine: &Routine,
     due: u64,
     trigger: Option<&str>,
+    by_user: bool,
 ) -> Result<Run, String> {
     let bot = routine.bot.as_deref().unwrap_or_default();
     let name = crate::bots::of_record(daemon, bot)
         .map(|bot| bot.name)
         .ok_or("the bot it wakes is gone")?;
+    if !bot_takes(daemon, routine) {
+        return Err(format!(
+            "{name}'s agent failed: it is back by itself in a moment"
+        ));
+    }
     let mode = mode_of_bot(daemon, routine);
     let run = daemon
         .read(|store| {
@@ -877,21 +955,26 @@ fn wake(
                 outcome: routine::RUNNING,
                 why: None,
                 trigger,
+                by_user,
             })
         })
         .map_err(|error| error.to_string())?;
     let given = trigger.map(|trigger| events::given(daemon, routine, trigger));
-    let sent = deliveries::deliver(
+    deliveries::deliver(
         daemon,
         bot,
         WOKE,
-        Some(format!("{WOKE}-{}", run.id)),
+        Some(wake_id(run.id)),
         &told_bot(routine, given.as_deref()),
         approval::BETWEEN_TURNS,
     );
+    // Its agent may have failed in between: nothing was then stored.
+    let sent = daemon
+        .read(|store| store.delivery(&wake_id(run.id)))
+        .is_ok_and(|delivery| delivery.is_some());
     let (outcome, summary, why) = match sent {
-        Some(_) => (routine::WOKE, Some(format!("Woke {name}")), None),
-        None => (routine::FAILED, None, Some("it could not be told")),
+        true => (routine::WOKE, Some(format!("Woke {name}")), None),
+        false => (routine::FAILED, None, Some("it could not be told")),
     };
     let ended = daemon
         .read(|store| store.end_routine_run(run.id, outcome, summary.as_deref(), why, now_ms()))
@@ -1042,6 +1125,10 @@ pub fn check(daemon: &Arc<Daemon>) {
 
 /// The run of `routine` due at `at` comes, `now`.
 fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
+    // Its bot's agent failed: it is due still once the bot is back.
+    if routine.wakes_bot && !bot_takes(daemon, routine) {
+        return;
+    }
     // A spent quota of its provider delays it to the reset, once its wait is known.
     if let Some((until, provider)) = quota_reset(daemon, routine, now) {
         let why = format!("the quota of {provider} is spent: the run waits for its reset");
@@ -1090,6 +1177,7 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
                 outcome: routine::SKIPPED,
                 why: Some(&why),
                 trigger: None,
+                by_user: false,
             })
         });
         if let Ok(skipped) = skipped {
@@ -1109,7 +1197,7 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
             _ => format!("the last run still runs, in session {session}"),
         });
     } else {
-        let _ = start(daemon, routine, at, None);
+        let _ = start(daemon, routine, at, None, false);
     }
 }
 

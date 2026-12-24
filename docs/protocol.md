@@ -4349,7 +4349,10 @@ routine has, or an agent that cannot be chosen.
 `provider`, `model` or `effort` goes back to the default. A new schedule or zone sets the next run
 again. A `schedule` replaces the routine's event, an `event` its schedule (the whole event: its
 fields left out are their defaults), and what the old event saw or held is forgotten; both at once
-are `invalid-params`. Answers `{"routine"}`.
+are `invalid-params`. A client of before knows no signal nor minutes, and sends an event whole
+without them: another kind in place of a `signal` is `invalid-params` unless `"replaces": "signal"`
+says it is meant, and an `at_most_once` in minutes stays when it is left out (null clears it).
+Answers `{"routine"}`.
 
 #### `routine.run`
 
@@ -4399,10 +4402,12 @@ that stays connected says as many as it likes on one connection. Answers at once
 `followed` names each routine that follows it, on every machine of the user's (`machine`, null for
 this one), and the bot it wakes, null for one that starts a session; empty when nobody does, which
 is no failure. `state` is `woken` (it comes now, with those said in the same 2 seconds), `held` (a
-limit of the routine or its `not_before` holds it until `until`), `waits` (its machine is off: it
-is kept for it) or `lost` (too much waits for that machine already). `counted` is true for one past
-60 of its source, or 300 of all, in a minute: it reaches nobody, and the next that does says how
-many did not.
+limit of the routine or its `not_before` holds it until `until`), `until` null when no hour is known: the
+bot's agent failed and is not back, has not taken the last wake, or the last run still works),
+`waits` (its machine is off, or did not answer within 3 seconds: it is kept for it), `paused` (the
+routine is) or `lost` (too much waits for that machine already). `counted` is true for one past
+60 of its source, or 300 of all, in a minute: the last of them is told with their number when the
+minute ends, or by the next heard. A line longer than 128 KB is refused without being read whole.
 
 #### `signal.list`
 

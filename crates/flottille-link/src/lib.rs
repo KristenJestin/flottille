@@ -77,7 +77,7 @@ pub use shared::{
 };
 pub use signals::{
     FOLLOW_NAME_LIMIT, FollowList, LightFollow, MOST_FOLLOWED_NAMES, MOST_FOLLOWS,
-    SIGNAL_DATA_LIMIT, SIGNAL_NAME_LIMIT, Signal, names_a_signal,
+    SIGNAL_DATA_LIMIT, SIGNAL_NAME_LIMIT, Signal, json_line, names_a_signal,
 };
 pub use transport::TlsServer;
 pub use tunnel::TunnelStream;

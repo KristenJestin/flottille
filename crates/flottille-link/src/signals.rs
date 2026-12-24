@@ -47,6 +47,23 @@ pub fn names_a_signal(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
 }
 
+/// `value` as JSON on one line, each invisible character of its texts written as its escape: the
+/// data is the same, and none of it hides from who reads it.
+pub fn json_line(value: &Value) -> String {
+    let mut line = String::new();
+    for c in value.to_string().chars() {
+        if c.is_control() || crate::hidden(c) {
+            let mut units = [0; 2];
+            for unit in c.encode_utf16(&mut units) {
+                line.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
 impl Signal {
     /// Whether it is one to hear: named by plain words, its data bounded.
     pub fn check(&self) -> Result<(), String> {
@@ -58,7 +75,8 @@ impl Signal {
                 ));
             }
         }
-        let long = |value: &Value| value.to_string().chars().count() > SIGNAL_DATA_LIMIT;
+        // As it is told, its invisible characters escaped.
+        let long = |value: &Value| json_line(value).chars().count() > SIGNAL_DATA_LIMIT;
         if long(&self.data) || self.about.as_ref().is_some_and(long) {
             return Err(format!(
                 "a signal's data is {SIGNAL_DATA_LIMIT} characters of JSON at most"
@@ -144,6 +162,17 @@ mod tests {
                 .check()
                 .is_err()
         );
+        // Its invisible characters count as they are told.
+        let hidden = "\u{200b}".repeat(SIGNAL_DATA_LIMIT / 4);
+        assert!(signal(hidden.into()).check().is_err());
+    }
+
+    #[test]
+    fn invisible_characters_of_the_data_are_escaped_and_the_data_is_the_same() {
+        let data = serde_json::json!({"a\u{202e}": "b\nc\u{200b}"});
+        let line = json_line(&data);
+        assert!(!line.chars().any(|c| c.is_control() || crate::hidden(c)));
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), data);
     }
 
     #[test]

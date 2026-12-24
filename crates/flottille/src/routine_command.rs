@@ -289,7 +289,14 @@ pub fn run(paths: &Paths, action: RoutineAction) -> Result<()> {
                 }
             }
             fields.into_params(&mut params)?;
-            let edited = client()?.request("routine.edit", Value::Object(params))?;
+            let mut client = client()?;
+            let mut params = Value::Object(params);
+            if params["event"].is_object() {
+                let kept = client.request("routine.show", json!({"routine": params["routine"]}))?;
+                let kept = &kept["routine"]["event"];
+                crate::routines::events::said_whole(&mut params, Some(kept));
+            }
+            let edited = client.request("routine.edit", params)?;
             say(json, &edited, || line(&edited["routine"]));
         }
         RoutineAction::Run { name, json } => {
