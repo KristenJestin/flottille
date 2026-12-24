@@ -717,6 +717,13 @@ state, for a few seconds (3.4 s and 3.8 s in the window). Two of one bot are thi
 It is a moment and not a state: no answer says it, and a client that reads it late (its `at`) plays
 nothing.
 
+### `bot.tidying`
+
+`{"bot", "agent", "tidying", "holds"}` (`agent` the bot's id): the bot starts to tidy its memory, or
+no longer does (`docs/bots.md`, "Its compaction"), and `holds`, whether what the user writes waits
+for it. Said when one changes, by the bot's machine alone. Its composer says it; its state and its
+face do not change. `tidying` of `agent.tree` says the same.
+
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
@@ -1275,6 +1282,18 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 | `used` | The tokens of the context in use when it started, as the last `agent.usage` said: Flottille compacts by itself again only past this size plus a tenth of the window. |
 | `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces; a bot's memory-first turn ended otherwise than well, wrote no checkpoint, or its process died. |
 | `source` | `bot` for a bot's compaction (`quiet`, never shown); `agent` for a handoff; absent for the compactor's. |
+
+#### `agent.compaction_cut`
+
+What the user wrote to a bot cut its memory-first turn (`docs/bots.md`, "Its compaction"): it starts
+again once they are quiet. `quiet`, never shown.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `delivery` | The message that asked for the turn. |
+| `used` | The tokens of the context in use when it started. |
+| `source` | `bot`. |
 
 #### `agent.plan`, `agent.usage`, `agent.mode_changed`, `agent.options_changed`
 

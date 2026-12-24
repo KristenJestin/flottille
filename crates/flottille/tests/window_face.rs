@@ -257,12 +257,12 @@ fn an_offline_face_is_at_rest_after_its_change(cx: &mut TestAppContext) {
 fn a_face_at_rest_asks_for_frames_only_while_it_moves(cx: &mut TestAppContext) {
     let (_desktop, _, cx) = faced(Expression::Awake, false, cx);
     // Two minutes: it blinks and lives, and rests most of the time (a third of it in the
-    // prototype), drawn at most every other step while it moves.
+    // prototype), its acts drawn at every other tick, its blinks at each.
     let steps = 7500;
     let built = watch(steps, || seen("face-builds").unwrap_or(0.0), cx);
     let drawn = built.iter().filter(|(drew, _)| *drew).count();
     assert!(drawn > steps / 20, "it lives: {drawn} of {steps}");
-    assert!(drawn < steps / 4, "and rests: {drawn} of {steps}");
+    assert!(drawn < steps / 8, "and rests: {drawn} of {steps}");
     // A frame drawn is of a move: few build the same drawing again (where a move starts).
     let moved = built_steps(&built).len();
     assert!(

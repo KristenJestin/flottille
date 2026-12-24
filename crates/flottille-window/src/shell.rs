@@ -1266,6 +1266,7 @@ impl Shell {
         // The daemon sends the desktop a notification only while nobody looks, and tells the
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
+        crate::text_scope::begin(window, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
@@ -10153,6 +10154,8 @@ impl Render for Shell {
         div()
             .id("shell")
             .track_focus(&self.focus)
+            // Wherever a text selection ends (`text_scope.rs`).
+            .capture_any_mouse_up(|_, _, cx| crate::text_scope::release(cx))
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);

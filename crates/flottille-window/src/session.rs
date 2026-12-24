@@ -96,7 +96,9 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
-use flottille_protocol::words::{forwarded, judged, sentences, source as source_line};
+use flottille_protocol::words::{
+    READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
+};
 use gpui_design_system::drawer::Closed;
 
 /// Width of the session page's right rail.
@@ -4060,6 +4062,13 @@ impl SessionPage {
             .any(|a| a.parent.as_deref() == Some(&self.shown))
     }
 
+    /// Whether a message written to the bot now waits for it to have tidied its memory.
+    fn holds_for_memory(&self) -> bool {
+        self.tree
+            .iter()
+            .any(|agent| agent.parent.is_none() && agent.tidying == Some(true))
+    }
+
     /// What the root does, for the line above the composer: read from its conversation, which is
     /// the shown one only while the root is shown.
     fn note_activity(&self, cx: &mut Context<Self>) {
@@ -4209,6 +4218,11 @@ impl SessionPage {
             let images = root.images;
             let queued = root.queued.clone();
             self.queued.update(cx, |list, cx| list.set(queued, cx));
+            let tidying = root.tidying;
+            self.queued
+                .update(cx, |list, cx| list.set_tidying(tidying == Some(true), cx));
+            self.conversation
+                .update(cx, |view, cx| view.set_tidying(tidying == Some(true), cx));
             let compacting = root.compacting;
             self.queued
                 .update(cx, |list, cx| list.set_compacting(compacting, cx));
@@ -4226,6 +4240,7 @@ impl SessionPage {
                 reply.set_quota(quota, cx);
                 reply.set_images(images);
                 reply.set_stayed(stayed, cx);
+                reply.set_tidying(tidying.is_some(), cx);
                 reply.set_running(running, cx)
             });
         }
@@ -6163,6 +6178,14 @@ impl ConversationView {
     /// The list's first item after the rows: the first message being sent.
     fn pending_item(&self) -> usize {
         self.item_of(self.segments.len())
+    }
+
+    /// Whether the messages being sent wait for the bot to have tidied its memory. One recorded
+    /// keeps what it said while its line folds away.
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        for shown in &self.pending {
+            shown.row.update(cx, |row, cx| row.set_tidying(tidying, cx));
+        }
     }
 
     /// Follows the messages being sent: the ones drawn in the conversation (not `queued`) enter
@@ -8816,6 +8839,8 @@ struct Sent {
     sending: Motion,
     /// Its machine is off: why, which the line says in place of `Sending…`.
     waits: Option<String>,
+    /// The bot tidies its memory and reads it right after, which the line says then.
+    tidying: bool,
     sending_height: Rc<Cell<Pixels>>,
     /// 1 while refused: its reason, Retry and Edit.
     failed: Motion,
@@ -8933,6 +8958,7 @@ impl Row {
                 ink: Motion::settled(0.0),
                 sending: Motion::settled(if pending.refused.is_some() { 0.0 } else { 1.0 }),
                 waits: pending.accepted.as_ref().and_then(|a| a.waits.clone()),
+                tidying: page.holds_for_memory(),
                 sending_height: Rc::default(),
                 failed: Motion::settled(if pending.refused.is_some() { 1.0 } else { 0.0 }),
                 failed_height: Rc::default(),
@@ -8962,6 +8988,16 @@ impl Row {
             && sent.waits != waits
         {
             sent.waits = waits;
+            cx.notify();
+        }
+    }
+
+    /// The bot tidies its memory, and reads the message being sent right after; or no longer.
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        if let Some(sent) = self.sent.as_mut()
+            && sent.tidying != tidying
+        {
+            sent.tidying = tidying;
             cx.notify();
         }
     }
@@ -9035,11 +9071,11 @@ impl Row {
             }
         };
         // Its machine off, it waits on this one: the line says it, as a waiting message does.
-        let said = SharedString::from(
-            sent.waits
-                .as_deref()
-                .map_or_else(|| SENDING.to_owned(), crate::queued::waits_for_machine),
-        );
+        let said = SharedString::from(match sent.waits.as_deref() {
+            Some(why) => crate::queued::waits_for_machine(why),
+            None if sent.tidying => READ_ONCE_TIDIED.to_owned(),
+            None => SENDING.to_owned(),
+        });
         let sending = div().pt(space::XS).flex().justify_end().child(changing(
             pending_part(key, "sending-said"),
             said,
@@ -9916,7 +9952,7 @@ fn markdown_view(
 ) -> impl IntoElement {
     text_region(id)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            TextSelection::activate_scope(scope, window, cx)
+            crate::text_scope::press(scope, window, cx)
         })
         .flex()
         .flex_col()
@@ -10025,9 +10061,9 @@ impl Render for MarkdownPiece {
                 ..Default::default()
             });
         }
-        div()
+        let text = div()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                TextSelection::activate_scope(scope, window, cx)
+                crate::text_scope::press(scope, window, cx)
             })
             .child({
                 let mut view = TextView::new(&self.state)
@@ -10069,8 +10105,12 @@ impl Render for MarkdownPiece {
                     }
                     None => view,
                 }
-            })
-            .text_selection_scope(scope)
+            });
+        // In its scope only while a text of another message is being selected (`text_scope.rs`).
+        match crate::text_scope::scoped(scope, cx) {
+            true => text.text_selection_scope(scope).into_any_element(),
+            false => text.into_any_element(),
+        }
     }
 }
 
@@ -16657,6 +16697,8 @@ pub struct Reply {
     sending: bool,
     /// The root runs a turn: the composer offers to interrupt it.
     running: bool,
+    /// The bot tidies its memory: the bar says it, with nothing to interrupt.
+    tidying: bool,
     /// An interruption was asked and not answered yet.
     interrupting: bool,
     /// The root's prompt cache expired (`agent.cache_expired`): the composer offers Compact
@@ -16792,6 +16834,7 @@ impl Reply {
             focused: false,
             sending: false,
             running: false,
+            tidying: false,
             interrupting: false,
             pending: Vec::new(),
             next_pending: 0,
@@ -17090,12 +17133,22 @@ impl Reply {
         self.attached.is_scaling()
     }
 
-    /// The line above the field: what the root does while a turn runs, else why its last turn
+    /// The line above the field: what the root does while a turn runs, that a bot tidies its
+    /// memory, else why its last turn
     /// failed while its session stayed.
     pub fn status(&self) -> Option<String> {
         match self.running {
             true => self.activity.as_ref().map(Activity::line),
+            false if self.tidying => Some(TIDIES_MEMORY.to_owned()),
             false => self.stayed.clone(),
+        }
+    }
+
+    fn set_tidying(&mut self, tidying: bool, cx: &mut Context<Self>) {
+        if self.tidying != tidying {
+            self.tidying = tidying;
+            self.sync_status(cx);
+            cx.notify();
         }
     }
 
@@ -18451,6 +18504,7 @@ mod tests {
             tools_reload: false,
             extensions: serde_json::Value::Null,
             compacting: false,
+            tidying: None,
             quota: None,
             led_by: None,
             lasting: false,

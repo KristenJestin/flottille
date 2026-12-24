@@ -750,6 +750,18 @@ impl Life {
             || self.tired.running(t)
     }
 
+    /// Whether what moves at `t` is only an act of a bot at rest: a slow one (a look aside, a
+    /// breath), of which fewer frames are drawn. A blink and a change are quick.
+    pub(crate) fn at_ease(&self, t: f64) -> bool {
+        matches!(self.state, Expression::Awake | Expression::Asleep)
+            && t >= self.busy_till
+            && !self.blink.running(t)
+            && !self.head.running(t)
+            && !self.colour.running(t)
+            && !self.mouth.running(t)
+            && !self.done.running(t)
+    }
+
     /// When the next event of a face at rest is due (a blink, an act or the next move of one, a
     /// glance, the end of a reaction), if it has one. With reduced motion only a reaction ends.
     pub(crate) fn next_event(&self, t: f64, still: bool) -> Option<f64> {
