@@ -200,13 +200,12 @@ fun facePicture(look: FaceLook, expression: String, side: Int): ImageBitmap {
  */
 @Composable
 fun StillFace(look: FaceLook, side: Dp, modifier: Modifier = Modifier) {
-    val px = with(LocalDensity.current) { side.toPx() }
-    val painted = remember(look, px) {
-        Painted(px).also { painted ->
+    val painted = remember(look, side) {
+        Painted().also { painted ->
             FaceLife("still", "awake", look).tick(side.value, 0.0, still = true, has = 0).drawing?.let(painted::set)
         }
     }
-    Canvas(modifier.sized(side)) { drawIntoCanvas(painted::on) }
+    Canvas(modifier.sized(side)) { drawIntoCanvas { painted.on(it, size.minDimension) } }
 }
 
 /** The size a picture is tuned for, in dp: the largest. */
