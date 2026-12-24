@@ -886,19 +886,21 @@ pub enum Command {
         act: RunAct,
     },
     /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
-    /// dialog's question `ask`.
+    /// block `block`, which waits for the answer `ask`.
     CheckLine {
         session: String,
         agent: String,
         line: String,
+        block: String,
         ask: u64,
     },
-    /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140), as the
-    /// dialog's question `ask` was answered.
+    /// Runs the block `block` of the conversation of `agent` for the user (`run.start`, #2140), as
+    /// it was `read`.
     RunLine {
         session: String,
         agent: String,
         line: String,
+        block: String,
         ask: u64,
         read: Box<crate::run_line::LineRead>,
     },
@@ -5069,11 +5071,22 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             agent,
             line,
+            block,
             ask,
         } => {
-            let params = json!({"agent": agent, "line": line});
+            let params = json!({"agent": agent, "line": line, "block": block});
             let read = connected(connect)
-                .and_then(|mut conn| conn.ask_within_coded("run.check", params, bounds.quick))
+                .and_then(|mut conn| {
+                    let read = conn.ask_within_coded("run.check", params, bounds.quick)?;
+                    match read {
+                        // An older machine knows no `block`: it is asked as it was then.
+                        Err(refused) if refused.code == "invalid-params" => {
+                            let params = json!({"agent": agent, "line": line});
+                            conn.ask_within_coded("run.check", params, bounds.quick)
+                        }
+                        read => Ok(read),
+                    }
+                })
                 .and_then(crate::run_line::checked);
             Outcome::LineChecked { session, ask, read }
         }
@@ -5081,10 +5094,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             agent,
             line,
+            block,
             ask,
             read,
         } => {
-            let params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            let mut params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            if !read.older {
+                params["block"] = block.into();
+            }
             let answer = connected(connect)
                 .and_then(|mut conn| conn.ask_within_coded("run.start", params, bounds.quick));
             let started = crate::run_line::started(answer);

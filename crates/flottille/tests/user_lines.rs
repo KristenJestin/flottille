@@ -108,9 +108,12 @@ fn start(user: &User, agent: &str, line: &str) -> Result<Value, (String, String)
 fn start_as(user: &User, agent: &str, line: &str, read: &Value) -> Result<Value, (String, String)> {
     let mut confirmed = json!({"words": read["words"], "folder": read["folder"],
         "machine": read["machine"]});
-    // As the window sends it: only for several.
+    // As the window sends them: only what an older machine is never asked.
     if read["commands"].as_array().is_some_and(|c| c.len() > 1) {
         confirmed["commands"] = read["commands"].clone();
+    }
+    if read["shell"].is_string() {
+        confirmed["shell"] = read["shell"].clone();
     }
     user.call(
         "run.start",
@@ -217,26 +220,6 @@ fn a_line_the_user_runs_is_in_their_desktop_session_with_no_card() {
     );
     let asked = user.call("approval.list", json!({})).unwrap();
     assert_eq!(asked["requests"], json!([]), "{asked}");
-}
-
-#[test]
-fn a_line_with_shell_syntax_is_refused_and_nothing_runs() {
-    let user = user();
-    let (agent, ..) = session(&user);
-
-    for line in [
-        "./xdg-open a | cat",
-        "./xdg-open a || ./xdg-open b",
-        "./xdg-open a; ./xdg-open b",
-        "./xdg-open $HOME",
-        "sh -c './xdg-open a | cat'",
-        "",
-    ] {
-        let (code, why) = start(&user, &agent, line).unwrap_err();
-        assert_eq!(code, "refused", "{line:?}: {why}");
-    }
-    let listed = user.call("run.list", json!({"ended": true})).unwrap();
-    assert_eq!(listed["commands"], json!([]));
 }
 
 #[test]
@@ -413,9 +396,11 @@ fn every_refusal_is_known_before_the_run_in_the_user_s_words() {
     let user = user();
     let (agent, ..) = session(&user);
     for (line, said) in [
-        ("sh -c './xdg-open a | cat'", "gives a shell a command"),
         ("./xdg-open [masked]", "a secret"),
-        ("./xdg-open a | cat", "“|”"),
+        ("./xdg-open [masked] | cat", "a secret"),
+        ("./xdg-open 'a", "never closed"),
+        ("", "no command"),
+        ("ls | flottille daemon stop", "a command of Flottille's own"),
         (
             "./xdg-open a\nno-such-program-here",
             "no program no-such-program-here",
@@ -690,23 +675,226 @@ fn a_folder_that_is_not_there_runs_nothing_and_says_so() {
 }
 
 #[test]
-fn a_pipe_in_one_line_refuses_the_whole_block() {
+fn a_block_with_a_pipe_runs_in_a_shell_on_the_user_s_click() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    std::fs::create_dir_all(workspace.join("api")).unwrap();
+    std::fs::write(workspace.join("api/items.txt"), "b\na\nc\n").unwrap();
+    let api = workspace.join("api").canonicalize().unwrap();
+    let block = "cd api\n# the two first\nsort items.txt | head -n 2 > first.txt\n\
+                 for x in $(cat first.txt); do echo \"item $x in $WAYLAND_DISPLAY\"; done\npwd";
+
+    let read = checked(&user, &agent, block);
+
+    assert_eq!(read["refused"], Value::Null, "{read}");
+    assert_eq!(read["commands"], json!([]), "{read}");
+    assert_eq!(read["words"], json!([]), "an older window runs none of it");
+    let text = block.strip_prefix("cd api\n").unwrap();
+    assert_eq!(read["shell"], text, "whole, as written");
+    let folder = read["folder"].as_str().unwrap();
+    assert!(folder.ends_with("/api"), "{read}");
+    let run = ended(&user, &agent, block);
+    assert_eq!(
+        run["output"],
+        format!(
+            "item a in {DISPLAY}\nitem b in {DISPLAY}\n{}",
+            api.display()
+        )
+    );
+    assert_eq!(run["exit_code"], 0, "{run}");
+    assert_eq!(run["line"], text, "{run}");
+    assert_eq!(run["folder"], api.to_str().unwrap(), "{run}");
+    // Told of its end as of any run of the user's.
+    let id = run["run"].as_str().unwrap();
+    prompted(&user, &["The user ran `", &format!("(run {id})")]);
+    // Run again from its drawer, it is given to a shell again.
+    let again = user.call("run.restart", json!({"run": id})).unwrap();
+    let again = again["run"]["run"].as_str().unwrap().to_owned();
+    eventually("its end", || output(&user, &again)["state"] == "exited");
+    assert_eq!(output(&user, &again)["output"], run["output"]);
+}
+
+#[test]
+fn a_shell_stops_a_block_at_the_first_command_that_fails() {
     let user = user();
     let (agent, _, workspace) = session(&user);
 
-    for block in [
-        "touch made\nls | wc -l",
-        "touch made && ls | wc -l",
-        "ls | wc -l\ntouch made",
-    ] {
+    let run = ended(&user, &agent, "echo one | cat\nfalse\ntouch never");
+
+    assert_eq!(run["exit_code"], 1, "{run}");
+    assert_eq!(run["output"], "one", "{run}");
+    assert!(!workspace.join("never").exists());
+    // Not at a part of a pipe that the next one closes.
+    let run = ended(&user, &agent, "yes | head -n 1\necho two");
+    assert_eq!(run["output"], "y\ntwo", "{run}");
+}
+
+#[test]
+fn a_block_with_hidden_characters_is_refused_with_or_without_a_shell() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+
+    for block in ["touch made\u{202e}", "touch made\u{200b} | cat"] {
         let why = refused(&user, &agent, block);
-        assert!(why.contains("“|”"), "{block:?}: {why}");
-        assert_eq!(checked(&user, &agent, block)["commands"], json!([]));
+        assert!(why.contains("does not show"), "{block:?}: {why}");
+        assert_eq!(checked(&user, &agent, block)["shell"], Value::Null);
     }
 
-    assert!(!workspace.join("made").exists());
     let listed = user.call("run.list", json!({"ended": true})).unwrap();
     assert_eq!(listed["commands"], json!([]));
+    let made = std::fs::read_dir(&workspace).unwrap().any(|entry| {
+        let name = entry.unwrap().file_name();
+        name.to_string_lossy().starts_with("made")
+    });
+    assert!(!made, "nothing ran");
+}
+
+#[test]
+fn only_the_text_the_check_read_is_given_to_a_shell() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    let block = "touch made | cat";
+    let read = checked(&user, &agent, block);
+
+    for other in [json!("touch made | wc"), Value::Null] {
+        let mut confirmed = read.clone();
+        confirmed["shell"] = other;
+        let (code, _) = start_as(&user, &agent, block, &confirmed).unwrap_err();
+        assert_eq!(code, "changed");
+    }
+    // A shell said of a block that needs none starts nothing either.
+    let mut confirmed = checked(&user, &agent, "touch made");
+    confirmed["shell"] = json!("touch made");
+    let (code, _) = start_as(&user, &agent, "touch made", &confirmed).unwrap_err();
+    assert_eq!(code, "changed");
+    assert!(!workspace.join("made").exists());
+}
+
+/// The way a shell runs the user's block is the user's client alone: `run.start`, on a connection
+/// no agent started (`daemon.rs`) or signed by the device of a member. An agent has its tools, and
+/// none of them leads there.
+#[test]
+fn no_call_of_an_agent_starts_a_shell_this_way() {
+    // The daemon's refusal by the client's ancestry is what is tested: the run's private mount
+    // namespace, which hides the daemon's socket before that, is left out.
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_env("FLOTTILLE_TEST_NO_USER_NAMESPACES", "1");
+    let (agent, mcp, workspace) = session(&user);
+    let block = "echo a | tee made";
+    let read = checked(&user, &agent, block);
+    assert_eq!(read["shell"], block, "the user's own click would run it");
+
+    // Its process speaks to the socket as the window does, with what the window would send.
+    let confirmed = json!({"words": [], "folder": read["folder"], "machine": read["machine"],
+        "shell": block});
+    let asked = [
+        json!({"id": "1", "method": "run.check", "params": {"agent": agent, "line": block}}),
+        json!({"id": "2", "method": "run.start",
+            "params": {"agent": agent, "line": block, "read": confirmed}}),
+    ];
+    std::fs::write(
+        workspace.join("asks.py"),
+        format!(
+            "import socket\ns = socket.socket(socket.AF_UNIX)\ns.connect({:?})\n\
+             s.settimeout(10)\nf = s.makefile('r')\nfor line in {:?}:\n    \
+             s.sendall(line.encode() + b'\\n')\n    print(f.readline(), flush=True)\n",
+            user.path("runtime/flottille/daemon.sock")
+                .display()
+                .to_string(),
+            asked.iter().map(Value::to_string).collect::<Vec<_>>(),
+        ),
+    )
+    .unwrap();
+    let answer = mcp.call("run", json!({"line": "python3 asks.py"}));
+    let said = "refused: this client was started by an agent";
+    assert_eq!(answer.text.matches(said).count(), 2, "{}", answer.text);
+
+    // Its tools: none has the method's name, and `run` takes no shell.
+    for tool in ["run.start", "run.check", "run_start"] {
+        let called = mcp.call(
+            tool,
+            json!({"agent": agent, "line": block, "read": confirmed}),
+        );
+        assert!(called.error, "{tool}: {}", called.text);
+    }
+    for args in [
+        json!({"line": block}),
+        json!({"line": block, "by_user": true}),
+        json!({"line": block, "read": confirmed}),
+        json!({"line": "ls", "shell": block}),
+    ] {
+        let called = mcp.call("run", args.clone());
+        assert!(called.error, "{args}: {}", called.text);
+    }
+
+    assert!(!workspace.join("made").exists(), "nothing ran");
+    let listed = user.call("run.list", json!({"ended": true})).unwrap();
+    let by_user = |run: &&Value| run["by_user"] == true;
+    let commands = listed["commands"].as_array().unwrap();
+    assert_eq!(commands.iter().filter(by_user).count(), 0, "{listed}");
+}
+
+#[test]
+fn an_agent_s_run_with_a_pipe_is_refused_and_says_the_user_can_run_it() {
+    let user = user();
+    let (_, mcp, workspace) = session(&user);
+
+    let called = mcp.call("run", json!({"line": "echo a | tee made"}));
+
+    assert!(called.error, "{}", called.text);
+    assert!(
+        called.text.contains("runs a command without a shell")
+            && called.text.contains("The user can run it")
+            && called.text.contains("marked `sh`"),
+        "{}",
+        called.text
+    );
+    assert!(!workspace.join("made").exists());
+}
+
+#[test]
+fn a_block_finds_its_last_run_again_after_a_restart() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    let ask = |block: &str| {
+        user.call(
+            "run.check",
+            json!({"agent": agent, "line": "echo one\necho two", "block": block}),
+        )
+        .unwrap()
+    };
+    assert_eq!(ask("12:0")["last"], Value::Null);
+    let read = ask("12:0");
+    let confirmed = json!({"words": [], "folder": read["folder"], "machine": read["machine"],
+        "commands": read["commands"]});
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let started = user
+            .call(
+                "run.start",
+                json!({"agent": agent, "line": "echo one\necho two", "read": confirmed,
+                    "block": "12:0"}),
+            )
+            .unwrap();
+        let id = started["run"]["run"].as_str().unwrap().to_owned();
+        eventually("its end", || output(&user, &id)["state"] == "exited");
+        ids.push(id);
+    }
+    // Dismissed from the Runs, it is still the block's.
+    user.call("run.dismiss", json!({"run": ids[1]})).unwrap();
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    let last = ask("12:0")["last"].clone();
+    assert_eq!(last["run"], ids[1].as_str(), "the last of its runs: {last}");
+    assert_eq!(last["block"], "12:0", "{last}");
+    assert_eq!(last["begun"], 2, "both commands started: {last}");
+    assert_eq!(
+        last["tail"],
+        json!(["$ echo one", "one", "$ echo two", "two"])
+    );
+    assert_eq!(ask("12:1")["last"], Value::Null, "another block's");
 }
 
 #[test]

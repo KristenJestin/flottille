@@ -2368,22 +2368,32 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
 - **Run on a shell block** (#2140, #2445): a fenced block of an agent's message whose language is a shell
-  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
-  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
-  run and not only the text: the program and each argument on a row of its own, as the machine it
-  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
-  out; the machine and the folder, always; that the agent sees its output; and, when the command is
-  higher than the dialog, that it goes on below. A block of several commands (a new line or `&&`
-  between two) lists them all, numbered, each with its folder when a `cd` changed it, and one click
-  is the go for the whole; a `cd` is no command of the list but the folder of those after it. It is
-  one row in the Runs and one drawer, each command above its output. **Run** is focused, Escape cancels. What cannot run
-  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
-  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
-  update it, also for a block of several commands or a `cd` when it knows one command only. Confirmed, it is a run of the agent of the
-  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
-  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
-  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
-  on the machine of the session, which is not the screen in hand;
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Copy, then Run** at its right, two icons with
+  their tooltips. There is no dialog: the commands are read in the message, and one click is the go
+  for the whole block. Run's tooltip says where: `Run in ~/work/app/apps/api`, `Run on server, in …`
+  when it is not this machine. It is asked of the machine of the conversation once, when the reply
+  has ended (a command still arriving may be cut) and the block is drawn (`run.check`). What cannot
+  run has its Run dimmed, with the reason in the tooltip (a folder that is not there, a character
+  that does not show, a machine whose Flottille is older); it is asked again when the pointer comes
+  back to it.
+  - **The result is in the block.** A foot unfolds under the code: a spinner, `2 of 3 · <the
+    command> · 1.2s`, and what it writes under it as it comes, its last 20 lines, at a bounded
+    height that scrolls and follows its end; a click on the line folds it. It ends as `Done · 3
+    commands · 0.4s`, `Failed · <the command> · exit 1 · …` or `Stopped · …` (a quiet square). With
+    no output it is its line alone. While it runs, Run is Stop and the commands not started are
+    dimmed; they stay so after a failure or a stop. Then it is Run again.
+  - **A block finds its last run again**, folded, after the page is left, the window closed or the
+    daemon restarted, in another window too: the daemon keeps the block's name with the run.
+  - When the place changed between what Run said and the click, nothing runs and the foot says so;
+    Run then says the new place.
+  - It is a run of the conversation's agent, on its machine, started by the user (`docs/tools.md`,
+    "Tasks and runs"): a row in the Runs and a drawer, whole. Its end is a toast only when its block
+    is not in sight.
+  - Copy, Run and the foot are stops of the Tab key; the foot is a button that says whether it is
+    open.
+  - One written in a quote, or on the line of its list item's marker, has Copy alone. So has every
+    block on the phone: the command would act on the machine of the session, which is not the screen
+    in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's

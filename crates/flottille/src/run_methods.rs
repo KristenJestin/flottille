@@ -65,6 +65,8 @@ struct Name {
 struct Line {
     agent: String,
     line: String,
+    /// The client's own name for the block, to find its last run again.
+    block: Option<String>,
 }
 
 /// The same, with what `run.check` answered and the user confirmed.
@@ -74,6 +76,8 @@ struct Start {
     agent: String,
     line: String,
     read: runs::Confirmed,
+    /// Kept with the run, for `run.check` to give it back.
+    block: Option<String>,
 }
 
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
@@ -82,12 +86,13 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
         "run.check" => {
-            let Line { agent, line } = serde_json::from_value(params)?;
-            check(&daemon, &agent, &line)
+            let Line { agent, line, block } = serde_json::from_value(params)?;
+            check(&daemon, &agent, &line, block.as_deref())
         }
         "run.start" => {
-            let Start { agent, line, read } = serde_json::from_value(params)?;
-            let run = runs::run_line_for_user(&daemon, &agent, &line, &read)
+            let asked: Start = serde_json::from_value(params)?;
+            let block = (asked.line.as_str(), asked.block.as_deref());
+            let run = runs::run_line_for_user(&daemon, &asked.agent, block, &asked.read)
                 .await
                 .map_err(|not| match not {
                     runs::NotStarted::Changed => Failure::new(
@@ -256,8 +261,9 @@ fn answer(mut commands: Vec<Value>) -> Value {
 }
 
 fn shown(daemon: &Daemon, found: Vec<Found>) -> Result<Vec<Value>, Failure> {
-    let (agents, stopped_by) = daemon.read(|store| {
+    let (agents, stopped_by, blocks) = daemon.read(|store| {
         let mut agents: HashMap<String, Option<Agent>> = HashMap::new();
+        let mut blocks = HashMap::new();
         let mut stopped_by = HashMap::new();
         for (run, ..) in &found {
             let mut id = run.agent.clone();
@@ -273,11 +279,14 @@ fn shown(daemon: &Daemon, found: Vec<Found>) -> Result<Vec<Value>, Failure> {
                     .and_then(|agent| agent.parent_here())
                     .map(str::to_owned);
             }
+            if run.by_user {
+                blocks.insert(run.id.clone(), store.run_block(&run.id)?);
+            }
             if run.state != RunState::Running {
                 stopped_by.insert(run.id.clone(), store.run_stopped_by(&run.id)?);
             }
         }
-        Ok((agents, stopped_by))
+        Ok((agents, stopped_by, blocks))
     })?;
     let root_of = |agent: &str| {
         let mut id = agent;
@@ -303,7 +312,9 @@ fn shown(daemon: &Daemon, found: Vec<Found>) -> Result<Vec<Value>, Failure> {
                 .filter(|id| !id.contains('@'))
                 .and_then(|id| agents.get(id)?.as_ref());
             let stopped = stopped_by.get(&run.id).cloned().flatten();
-            let mut shown = run_json_by(&run, runs::stopped_by_stored(&run, stopped.as_deref()));
+            let block = blocks.get(&run.id).cloned().unwrap_or((None, 1));
+            let by = runs::stopped_by_stored(&run, stopped.as_deref());
+            let mut shown = run_json_by(&run, by, block);
             shown["root"] = run.agent.as_deref().map(root_of).into();
             shown["project"] = run.project.clone().into();
             shown["workspace"] = workspace_of(agent, &run).into();
@@ -343,27 +354,45 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 
 /// What a block of a message would run, where, and why it would not: read by the very code that
 /// starts it.
-fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
+fn check(daemon: &Daemon, agent: &str, line: &str, block: Option<&str>) -> Answer {
     let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
-    let commands: Vec<Value> = read
-        .commands
+    // A shell is no command of the block's: its text is said instead.
+    let read_commands: &[runs::UserCommand] = match read.shell {
+        Some(_) => &[],
+        None => &read.commands[..],
+    };
+    let commands: Vec<Value> = read_commands
         .iter()
         .map(|command| json!({"words": command.words, "folder": read.shown(&command.folder)}))
         .collect();
-    // A window that knows one command only reads `words`: never the first of several.
-    let words = match &read.commands[..] {
+    // A window that knows one command only reads `words`: never the first of several, nor a shell.
+    let words = match read_commands {
         [one] => &one.words[..],
         _ => &[],
     };
     let in_place = read.in_place();
+    let last = match block {
+        Some(block) => daemon.read(|store| store.last_run_of_block(agent, block))?,
+        None => None,
+    };
+    let last = last.map(|run| {
+        // One that runs says what it wrote so far, as `run.list` does.
+        let output = runs::view(daemon, &run.id).map_or(run.output.clone(), |view| view.output);
+        let mut shown = run_json(daemon, &run);
+        shown["last_line"] = last_line(&output).into();
+        shown["tail"] = tail_lines(end_of(&output, TAIL_CHARS)).into();
+        shown
+    });
     Ok(json!({
         "words": words,
         "commands": commands,
+        "shell": read.shell,
         "folder": read.shown(&read.folder),
         "project": Some(&read.place.project).filter(|name| in_place && !name.is_empty()),
         "workspace": read.place.workspace.as_ref().filter(|_| in_place),
         "machine": read.machine,
         "refused": read.refused,
+        "last": last,
     }))
 }
 
@@ -415,11 +444,21 @@ fn not_found(id: &str) -> Failure {
 
 /// A run as the clients read it, without its output.
 fn run_json(daemon: &Daemon, run: &Run) -> Value {
-    run_json_by(run, runs::stopped_by(daemon, run))
+    let block = daemon.read(|store| store.run_block(&run.id));
+    run_json_by(
+        run,
+        runs::stopped_by(daemon, run),
+        block.unwrap_or((None, 1)),
+    )
 }
 
-/// A run as the run methods give it, `stopped_by` read already.
-fn run_json_by(run: &Run, stopped_by: Option<&'static str>) -> Value {
+/// A run as the run methods give it, `stopped_by`, its block and how many of its commands were
+/// started read already.
+fn run_json_by(
+    run: &Run,
+    stopped_by: Option<&'static str>,
+    (block, begun): (Option<String>, usize),
+) -> Value {
     json!({
         "run": run.id,
         "agent": run.agent,
@@ -427,6 +466,8 @@ fn run_json_by(run: &Run, stopped_by: Option<&'static str>) -> Value {
         "name": run.name,
         "line": run.line,
         "by_user": run.by_user,
+        "block": block,
+        "begun": begun,
         "folder": run.folder,
         "state": run.state.as_str(),
         "exit_code": run.exit_code,

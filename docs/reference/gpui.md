@@ -527,8 +527,9 @@ scrolled to.
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button. A shell block of an agent's
-  reply has Run before Copy (#2140, #2445, `run_line.rs`): only a piece holding one has the padding of two
-  buttons.
+  reply is a Markdown piece of its own (#2445, `run_block.rs`, `cut`), out of the list it is in too,
+  so that its foot unfolds under it on the same ground: Copy, then Run, and the commands not started
+  dimmed by the piece's highlighter.
 - A reply's fenced code block whose info string names a known language is coloured (#1806,
   `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
   The view asks for a block's colours where it draws it, on the main thread, and reuses them

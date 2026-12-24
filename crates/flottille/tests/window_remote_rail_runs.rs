@@ -120,7 +120,10 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
     let talk: Vec<Value> = (0..300)
         .flat_map(|at| [json!({"say": format!("line {at}. ")}), json!({"wait": 50})])
         .collect();
-    server.fake_script(json!({"turns": [{"when": "keep talking", "do": talk}]}));
+    // What the led session answers its brief: a command for the user.
+    let block = "Look:\n\n```sh\necho from the message\n```\n";
+    server.fake_script(json!({"turns": [{"when": "keep talking", "do": talk},
+        {"when": "Write the docs.", "do": [{"say": block}]}]}));
     let server = server.with_judge(json!([
         {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
     ]));
@@ -433,25 +436,25 @@ fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppCon
         })
     });
 
-    page.update_in(cx, |page, window, cx| {
-        page.ask_run_line("echo from the message".into(), window, cx)
-    });
+    // Its reply's shell block, read on server and run there.
+    let run = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            (0..200)
+                .map(|at| format!("run-code-{at}"))
+                .find(|id| window.try_find(id.clone()).is_some())
+        })
+    };
     until(&shell, cx, "what it would run, read on server", |cx| {
-        drawn(cx, "run-line-place")
+        run(cx)
+            .and_then(|run| label(cx, &run))
+            .is_some_and(|said| said.starts_with("Run on server, in /"))
     });
     settle(cx);
-    let place = label(cx, "run-line-place").unwrap();
-    assert!(place.starts_with("On server, in "), "{place}");
-    assert!(place.contains(" of app (/"), "{place}");
-    cx.update(|window, cx| window.click("run-line-action", cx));
-    // A success leaves after a few seconds: looked at first.
-    until(&shell, cx, "its end said in a toast", |cx| {
-        shell.read_with(cx, |shell, cx| {
-            let toasts = shell.toasts().read(cx);
-            toasts
-                .toasts()
-                .any(|toast| toast.title() == "The command ended")
-        })
+    let run = run(cx).unwrap();
+    cx.update(|window, cx| window.click(run.clone(), cx));
+    until(&shell, cx, "its result under the block", |cx| {
+        label(cx, &run.replace("run-code", "run-foot"))
+            .is_some_and(|said| said.starts_with("Done · "))
     });
 
     let ran = || {

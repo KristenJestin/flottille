@@ -1,8 +1,8 @@
-//! The scenarios of #2140: a shell block of an agent's message has Run beside Copy; a click asks
-//! first, in the confirmation dialog, with the command whole and where it runs; confirmed, it is a
-//! run of the conversation's agent, marked as the user's in the Runs, and its end is a toast. On
-//! GPUI's test platform in front of a real daemon whose agents are the fake ACP agent, with
-//! throwaway users. No window opens on a screen.
+//! The scenarios of #2140 and #2445: a shell block of an agent's message has Copy, then Run, whose
+//! tooltip says where it runs or why it does not; one click runs it, as a run of the conversation's
+//! agent marked as the user's in the Runs, and its result unfolds under the block, which finds it
+//! again later. On GPUI's test platform in front of a real daemon whose agents are the fake ACP
+//! agent, with throwaway users. No window opens on a screen.
 
 use crate::common;
 
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-/// A command, a block of another language, and a command that needs a shell.
+/// A command, a block of another language, and one that needs a shell.
 const REPLY: &str = "Open it:\n\n```sh\necho opened proto.html\n```\n\nIt is:\n\n\
     ```rust\nfn main() {}\n```\n\nOr count:\n\n```bash\nls | wc -l\n```\n\nThat is all.";
 const LINE: &str = "echo opened proto.html";
@@ -157,44 +157,50 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     })
 }
 
-fn drawn(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
-    let id = id.into();
-    cx.update(|window, _| window.try_find(id).is_some())
-}
-
 fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update(|window, cx| window.click(id, cx));
     settle(shell, cx);
 }
 
-/// Clicks the Run of the shell block `at`, and waits for what its machine says it would run.
-fn ask(shell: &Entity<Shell>, cx: &mut VisualTestContext, at: usize) {
-    let run = buttons(cx, "run-code")[at].clone();
-    click(shell, cx, run);
+/// The Run of the shell block `nth` once its machine said what it would run, by what it says.
+fn run_said(shell: &Entity<Shell>, cx: &mut VisualTestContext, nth: usize) -> String {
     until(shell, cx, "what it would run", |cx| {
-        drawn(cx, "run-line-place")
+        let run = buttons(cx, "run-code").get(nth).cloned();
+        run.and_then(|run| label(cx, run))
+            .is_some_and(|said| said != "Run")
     });
     settle(shell, cx);
+    let run = buttons(cx, "run-code")[nth].clone();
+    label(cx, run).unwrap()
 }
 
-/// The commands the dialog lists, as it says them.
-fn listed_commands(cx: &mut VisualTestContext) -> Vec<String> {
-    (0..9)
-        .map_while(|nth| label(cx, format!("run-line-command-{nth}")))
+/// What the foot of the block `nth` says, its time included: none while it has none.
+fn foot(cx: &mut VisualTestContext, nth: usize) -> Option<String> {
+    let id = buttons(cx, "run-code").get(nth)?.to_string();
+    label(cx, id.replace("run-code", "run-foot"))
+}
+
+/// The lines under the foot of the block `nth`.
+fn written(cx: &mut VisualTestContext, nth: usize) -> Vec<String> {
+    let id = buttons(cx, "run-code")[nth].to_string();
+    let id = id.replace("run-code", "run-foot-line");
+    let (part, at) = id.rsplit_once('-').unwrap();
+    (0..30)
+        .map_while(|line| label(cx, format!("{part}-{line}-{at}")))
         .collect()
 }
 
-/// The dialog on `line`, as a click on a block holding it would open it.
-fn ask_line(shell: &Entity<Shell>, cx: &mut VisualTestContext, line: &str) {
-    let page = page(shell, cx);
-    page.update_in(cx, |page, window, cx| {
-        page.ask_run_line(line.into(), window, cx)
-    });
-    until(shell, cx, "what it would run", |cx| {
-        drawn(cx, "run-line-place")
-    });
-    settle(shell, cx);
+fn click_run(shell: &Entity<Shell>, cx: &mut VisualTestContext, nth: usize) {
+    let run = buttons(cx, "run-code")[nth].clone();
+    click(shell, cx, run);
+}
+
+/// A user whose agent answers with `reply`.
+fn answering(reply: &str) -> User {
+    let user = user();
+    user.fake_script(json!({"turns": [{"when": "show the blocks", "do": [{"say": reply}]}]}));
+    user
 }
 
 fn page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
@@ -222,7 +228,7 @@ fn runs(user: &User) -> Vec<Value> {
 }
 
 #[gpui_kit::test]
-fn a_shell_block_has_run_beside_copy_and_another_block_has_none(cx: &mut TestAppContext) {
+fn a_shell_block_has_copy_then_run_and_another_block_has_copy_alone(cx: &mut TestAppContext) {
     let user = user();
     let agent = session(&user);
     let (_shell, cx) = open(&user, &agent, cx);
@@ -231,62 +237,61 @@ fn a_shell_block_has_run_beside_copy_and_another_block_has_none(cx: &mut TestApp
 
     assert_eq!(copy.len(), 3, "every block has Copy");
     assert_eq!(run.len(), 2, "the two shell blocks alone have Run");
-    assert_eq!(label(cx, run[0].clone()).as_deref(), Some("Run"));
     cx.update(|window, _| {
         let (run, copy) = (
             window.find(run[0].clone()).bounds(),
             window.find(copy[0].clone()).bounds(),
         );
         assert_eq!(run.origin.y, copy.origin.y, "on one line");
-        assert!(run.right() <= copy.left(), "Run before Copy, not over it");
+        assert!(copy.right() <= run.left(), "Run after Copy, not over it");
     });
 }
 
 #[gpui_kit::test]
-fn run_opens_the_dialog_with_the_command_and_where_it_runs(cx: &mut TestAppContext) {
-    let user = user();
+fn one_click_on_run_starts_the_block_and_its_result_unfolds_under_it(cx: &mut TestAppContext) {
+    let user =
+        answering("Do:\n\n```sh\necho one\necho 'two words' && echo three\n```\n\nThat is all.");
     let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-    assert!(!drawn(cx, "run-line-place"));
-
-    ask(&shell, cx, 0);
-
-    // The program and each argument apart, as they are given.
-    for (at, word) in ["echo", "opened", "proto.html"].into_iter().enumerate() {
-        let shown = label(cx, format!("run-line-word-{at}"));
-        assert_eq!(shown.as_deref(), Some(word));
-    }
-    assert!(!drawn(cx, "run-line-word-3"));
-    let place = label(cx, "run-line-place").unwrap();
-    assert!(place.starts_with("On "), "the machine is named: {place}");
-    assert!(place.contains("the workspace w of app (/"), "{place}");
-    assert!(place.contains("The agent sees its output"), "{place}");
-    assert!(!drawn(cx, "run-line-more"), "it is all in sight");
-    assert!(runs(&user).is_empty(), "nothing runs before the answer");
-}
-
-#[gpui_kit::test]
-fn confirming_starts_a_run_of_the_agent_listed_as_the_user_s(cx: &mut TestAppContext) {
-    let user = user();
-    let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-    ask(&shell, cx, 0);
-
-    // Run has the focus: Enter is the answer, once the key is released.
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("enter").unwrap(),
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
     });
-
-    until(&shell, cx, "its end said in a toast", |cx| {
-        toasts(&shell, cx) == ["The command ended"]
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "run-code").len() == 1
     });
+    run_said(&shell, cx, 0);
+    assert_eq!(foot(cx, 0), None, "no foot before it ran");
+    assert!(runs(&user).is_empty(), "nothing runs before the click");
+
+    click_run(&shell, cx, 0);
+
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · 3 commands · "))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        written(cx, 0),
+        [
+            "$ echo one",
+            "one",
+            "$ echo 'two words'",
+            "two words",
+            "$ echo three",
+            "three"
+        ]
+    );
     let listed = runs(&user);
-    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed.len(), 1, "one run for the block: {listed:?}");
     assert_eq!(listed[0]["agent"], agent.as_str());
     assert_eq!(listed[0]["by_user"], true);
-    assert_eq!(listed[0]["line"], LINE);
     assert_eq!(listed[0]["workspace"], "w");
+    assert!(
+        toasts(&shell, cx).is_empty(),
+        "its block says its end: {:?}",
+        toasts(&shell, cx)
+    );
+    // It is in the page's Runs as any other.
     let id = listed[0]["run"].as_str().unwrap().to_owned();
     let page = page(&shell, cx);
     until(&shell, cx, "it is in the page's Runs", |cx| {
@@ -296,47 +301,131 @@ fn confirming_starts_a_run_of_the_agent_listed_as_the_user_s(cx: &mut TestAppCon
                 && list.said_by(&id).as_deref() == Some("you")
         })
     });
-    settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-place"), "the dialog closed");
+    // A click on the line folds what it wrote, another unfolds it.
+    let line = buttons(cx, "run-code")[0]
+        .to_string()
+        .replace("run-code", "run-foot");
+    click(&shell, cx, ElementId::from(line.clone()));
+    assert!(written(cx, 0).is_empty(), "folded");
+    click(&shell, cx, ElementId::from(line));
+    assert_eq!(written(cx, 0).len(), 6, "unfolded");
+    assert!(run_said(&shell, cx, 0).starts_with("Run again in "));
 }
 
 #[gpui_kit::test]
-fn escape_and_cancel_run_nothing(cx: &mut TestAppContext) {
-    let user = user();
+fn run_is_stop_while_it_runs_and_the_foot_says_the_command_under_way(cx: &mut TestAppContext) {
+    let user = answering("Do:\n\n```sh\necho one\nsleep 300\ntouch never\n```\n\nThat is all.");
     let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-    ask(&shell, cx, 0);
-    cx.simulate_keystrokes("escape");
-    settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-place"), "Escape closed it");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "run-code").len() == 1
+    });
+    run_said(&shell, cx, 0);
 
-    ask(&shell, cx, 0);
-    click(&shell, cx, "run-line-cancel");
-    assert!(!drawn(cx, "run-line-place"), "Cancel closed it");
-    assert!(runs(&user).is_empty(), "nothing ran");
+    click_run(&shell, cx, 0);
+
+    until(&shell, cx, "the second command", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("2 of 3 · sleep 300 · "))
+    });
+    let run = buttons(cx, "run-code")[0].clone();
+    assert_eq!(label(cx, run).as_deref(), Some("Stop"));
+
+    click_run(&shell, cx, 0);
+
+    until(&shell, cx, "it stopped", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Stopped · "))
+    });
+    assert_eq!(runs(&user)[0]["state"], "stopped");
+    assert_eq!(runs(&user)[0]["stopped_by"], "user");
 }
 
 #[gpui_kit::test]
-fn a_command_that_needs_a_shell_says_why_and_does_not_run(cx: &mut TestAppContext) {
+fn a_block_that_needs_a_shell_runs_as_one_command(cx: &mut TestAppContext) {
     let user = user();
     let agent = session(&user);
     let (shell, cx) = open(&user, &agent, cx);
+    let said = run_said(&shell, cx, 1);
+    assert!(said.starts_with("Run in "), "{said}");
 
-    ask(&shell, cx, 1);
+    click_run(&shell, cx, 1);
 
-    assert_eq!(label(cx, "run-line-text").as_deref(), Some("ls | wc -l"));
-    let why = label(cx, "run-line-refused").unwrap();
-    assert!(why.contains("without a shell"), "{why}");
-    click(&shell, cx, "run-line-action");
-    assert!(drawn(cx, "run-line-text"), "its button does nothing");
-    cx.simulate_keystrokes("escape");
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 1).is_some_and(|said| said.starts_with("Done · "))
+    });
     settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-text"));
+    assert!(!foot(cx, 1).unwrap().contains("commands"));
+    // README.md and nothing else: what `ls | wc -l` counts.
+    assert_eq!(written(cx, 1).len(), 1);
+    assert_eq!(foot(cx, 0), None, "the other block's is its own");
+}
+
+#[gpui_kit::test]
+fn run_says_the_folder_and_the_machine_and_why_it_cannot(cx: &mut TestAppContext) {
+    let user = answering(
+        "Go:\n\n```sh\ncd ~/app/api\npwd\n```\n\nOr:\n\n```sh\ncd ~/gone\npwd\n```\n\nOr:\n\n\
+         ```sh\necho [masked]\n```\n\nThat is all.",
+    );
+    std::fs::create_dir_all(user.path("home/app/api")).unwrap();
+    let agent = session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "run-code").len() == 3
+    });
+
+    // The machine is said when it is another (`run_line.rs`, `window_remote_rail_runs.rs`).
+    assert_eq!(run_said(&shell, cx, 0), "Run in ~/app/api");
+    let gone = run_said(&shell, cx, 1).replace('\n', " ");
+    assert!(gone.contains("There is no folder"), "{gone}");
+    let masked = run_said(&shell, cx, 2).replace('\n', " ");
+    assert!(masked.contains("It holds a secret"), "{masked}");
+    // Dimmed, it does nothing.
+    click_run(&shell, cx, 1);
+    settle(&shell, cx);
+    assert_eq!(foot(cx, 1), None);
     assert!(runs(&user).is_empty());
 }
 
 #[gpui_kit::test]
-fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut TestAppContext) {
+fn a_block_finds_its_last_run_again_after_a_restart(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    run_said(&shell, cx, 0);
+    click_run(&shell, cx, 0);
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · "))
+    });
+    let said = foot(cx, 0).unwrap();
+
+    // Another window, the daemon started again.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let connect = Arc::new(user.connector());
+    let (again, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    until(&again, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&agent)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&agent), cx));
+
+    until(&again, cx, "the block says its last run", |cx| {
+        foot(cx, 0).is_some()
+    });
+    settle(&again, cx);
+    assert_eq!(foot(cx, 0).unwrap(), said);
+    assert!(written(cx, 0).is_empty(), "its line alone");
+    assert_eq!(foot(cx, 1), None, "the other block never ran");
+}
+
+#[gpui_kit::test]
+fn a_command_of_a_bot_s_message_runs_in_the_home(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     // A bot speaks to the user through `tell` alone.
     user.fake_script(json!({"turns": [{"when": "show the blocks", "do": [
@@ -360,22 +449,18 @@ fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut T
     until(&shell, cx, "the bot's reply", |cx| {
         buttons(cx, "run-code").len() == 2
     });
-    settle(&shell, cx);
+    assert_eq!(run_said(&shell, cx, 0), "Run in ~");
 
-    ask(&shell, cx, 0);
-    let place = label(cx, "run-line-place").unwrap();
-    assert!(place.contains("your home folder (~)"), "{place}");
-    click(&shell, cx, "run-line-action");
+    click_run(&shell, cx, 0);
 
-    let page = page(&shell, cx);
-    until(&shell, cx, "its output in its drawer", |cx| {
-        page.read_with(cx, |page, cx| {
-            let panel = page.command_panel().read(cx);
-            panel.run().is_some() && panel.text().contains("opened proto.html")
-        })
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · "))
     });
+    settle(&shell, cx);
+    assert_eq!(written(cx, 0), ["opened proto.html"]);
     let listed = runs(&user);
     assert_eq!(listed[0]["agent"], bot.as_str(), "{listed:?}");
+    assert_eq!(listed[0]["line"], LINE);
     assert_eq!(
         listed[0]["folder"],
         user.path("home").canonicalize().unwrap().to_str().unwrap()
@@ -383,151 +468,60 @@ fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn the_dialog_shows_the_home_expanded_and_no_comment(cx: &mut TestAppContext) {
-    let user = user();
-    let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-
-    ask_line(&shell, cx, "ls ~/Projects/demo/proto.html # not src");
-
-    let whole = format!("{}/Projects/demo/proto.html", user.path("home").display());
-    assert_eq!(
-        label(cx, "run-line-word-1").as_deref(),
-        Some(whole.as_str())
-    );
-    assert!(!drawn(cx, "run-line-word-2"), "the comment is not run");
-    assert!(!drawn(cx, "run-line-refused"));
-}
-
-#[gpui_kit::test]
-fn a_character_that_does_not_show_and_a_masked_secret_are_said_in_the_dialog(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-    for (line, said) in [
-        ("echo a\u{202e}b", "does not show"),
-        ("echo [masked]", "a secret"),
-        ("sh -c 'ls | wc'", "gives a shell a command"),
-        ("flottille status", "Flottille's own"),
-    ] {
-        ask_line(&shell, cx, line);
-        let why = label(cx, "run-line-refused").unwrap_or_default();
-        assert!(why.contains(said), "{line:?}: {why}");
-        click(&shell, cx, "run-line-action");
-        assert!(drawn(cx, "run-line-refused"), "its button does nothing");
-        cx.simulate_keystrokes("escape");
-        settle(&shell, cx);
-    }
-    assert!(runs(&user).is_empty());
-}
-
-#[gpui_kit::test]
-fn a_command_higher_than_the_dialog_says_there_is_more_below(cx: &mut TestAppContext) {
-    let user = user();
-    let agent = session(&user);
-    let (shell, cx) = open(&user, &agent, cx);
-    let line = format!("echo {}", vec!["argument"; 40].join(" "));
-
-    ask_line(&shell, cx, &line);
-
-    let more = label(cx, "run-line-more").unwrap_or_default();
-    assert!(more.contains("goes on below"), "{more}");
-}
-
-#[gpui_kit::test]
-fn a_place_that_changed_before_run_is_read_again_and_nothing_runs(cx: &mut TestAppContext) {
+fn a_place_that_changed_before_run_starts_nothing_and_the_foot_says_so(cx: &mut TestAppContext) {
     let user = user();
     let agent = session(&user);
     let (url, authorization) = server_of(&user, 0);
     let mcp = Mcp::initialize(&url, &authorization);
     let (shell, cx) = open(&user, &agent, cx);
-    ask(&shell, cx, 0);
-    let place = label(cx, "run-line-place").unwrap();
-    assert!(place.contains("the workspace w of app"), "{place}");
-    assert!(!drawn(cx, "run-line-changed"));
+    let before = run_said(&shell, cx, 0);
     user.call("agent.mode", json!({"agent": agent, "mode": "full"}))
         .unwrap();
     let removed = mcp.call("workspace", json!({"action": "remove"}));
     assert!(!removed.error, "{}", removed.text);
 
-    click(&shell, cx, "run-line-action");
+    click_run(&shell, cx, 0);
 
-    until(&shell, cx, "the dialog asks again", |cx| {
-        drawn(cx, "run-line-changed")
-            && label(cx, "run-line-place")
-                .is_some_and(|place| place.contains("in the folder of app"))
+    until(&shell, cx, "the foot says it", |cx| {
+        foot(cx, 0).is_some_and(|said| said.contains("where it runs has changed"))
     });
-    let said = label(cx, "run-line-changed").unwrap();
-    assert!(
-        said.contains("The place changed since you read it"),
-        "{said}"
-    );
     assert!(runs(&user).is_empty(), "nothing ran");
-    settle(&shell, cx);
-    // What is read now runs once confirmed.
-    click(&shell, cx, "run-line-action");
-    until(&shell, cx, "it ran", |_| runs(&user).len() == 1);
+    // Read again, Run says where it runs now, and runs there.
+    until(&shell, cx, "Run says the new place", |cx| {
+        let run = buttons(cx, "run-code")[0].clone();
+        label(cx, run).is_some_and(|said| said != before && said != "Run")
+    });
+    click_run(&shell, cx, 0);
+    until(&shell, cx, "it ran", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · "))
+    });
     assert_eq!(runs(&user)[0]["workspace"], Value::Null);
 }
 
-/// #2445: a block of several commands, with a `cd` before them and one between two.
 #[gpui_kit::test]
-fn the_dialog_lists_every_command_with_its_folder(cx: &mut TestAppContext) {
+fn the_keys_reach_copy_run_and_the_foot(cx: &mut TestAppContext) {
     let user = user();
     let agent = session(&user);
-    for folder in ["home/app/api", "home/app/web"] {
-        std::fs::create_dir_all(user.path(folder)).unwrap();
-    }
     let (shell, cx) = open(&user, &agent, cx);
-    let block = "cd ~/app/api\necho one\necho 'two words' && cd ../web\npwd";
-
-    ask_line(&shell, cx, block);
-
-    let place = label(cx, "run-line-place").unwrap();
-    assert!(place.contains("in the folder ~/app/api."), "{place}");
-    assert!(
-        place.contains("the first that fails stops the rest"),
-        "{place}"
-    );
-    assert_eq!(
-        listed_commands(cx),
-        ["Command 1", "Command 2", "Command 3, in ~/app/web"]
-    );
-    for (id, word) in [
-        ("run-line-word-0", "echo"),
-        ("run-line-word-1", "one"),
-        ("run-line-1-word-0", "echo"),
-        ("run-line-1-word-1", "two words"),
-        ("run-line-2-word-0", "pwd"),
-    ] {
-        assert_eq!(label(cx, id).as_deref(), Some(word), "{id}");
-    }
-    assert!(runs(&user).is_empty(), "nothing runs before the answer");
-
-    click(&shell, cx, "run-line-action");
-
-    until(&shell, cx, "the three ran", |_| {
-        runs(&user)
-            .first()
-            .is_some_and(|run| run["state"] == "exited")
+    run_said(&shell, cx, 0);
+    let ring = format!("{}-focus-ring", buttons(cx, "run-code")[0]);
+    // Tab goes from one stop to the next until Run has the focus, and says so.
+    let reached = (0..80).any(|_| {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+        settle(&shell, cx);
+        gpui_design_system::seen::seen(ring.clone()).is_some_and(|shown| shown > 0.)
     });
-    let ran = runs(&user);
-    assert_eq!(ran.len(), 1, "one run for the block: {ran:?}");
-    assert_eq!(ran[0]["exit_code"], 0, "{ran:?}");
-    let web = user.path("home/app/web").canonicalize().unwrap();
-    assert_eq!(ran[0]["last_line"], web.to_str().unwrap(), "{ran:?}");
+    assert!(reached, "Run is a stop of the Tab key");
 
-    // One command is said as it was, its folder in the sentence alone.
-    ask_line(&shell, cx, "cd ~/app/api\npwd");
-    until(&shell, cx, "one command and its folder", |cx| {
-        label(cx, "run-line-place")
-            .is_some_and(|place| place.contains("in the folder ~/app/api. It runs as you."))
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
     });
-    settle(&shell, cx);
-    assert!(listed_commands(cx).is_empty());
-    assert_eq!(label(cx, "run-line-word-0").as_deref(), Some("pwd"));
+
+    until(&shell, cx, "how it ended", |cx| {
+        foot(cx, 0).is_some_and(|said| said.starts_with("Done · "))
+    });
 }
 
 /// #2445: whatever asked for it, a block is one row of the Runs and one drawer.
