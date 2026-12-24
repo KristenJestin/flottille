@@ -10,7 +10,9 @@
 //! A message sent from the composer while the root works shows here at once, being sent, and
 //! becomes the waiting one in its place once the daemon put it in the queue.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_design_system::{
@@ -18,8 +20,9 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, StyledImage as _, TestSupportExt as _, WeakEntity, Window,
+    canvas, div, px,
 };
 
 use crate::a11y::Told as _;
@@ -87,6 +90,12 @@ pub struct QueuedMessages {
     /// The waiting messages drawn already as the ones being sent, most of them in the conversation
     /// (#2439).
     drawn_as_sent: HashSet<String>,
+    /// The messages and the answers the root read, by delivery, as its events say it: the
+    /// conversation draws them, whatever an older read of the tree still lists (#2439).
+    read: HashSet<String>,
+    /// How high each bubble was last drawn: the room of one read folds away without its words, which
+    /// the conversation draws already.
+    heights: HashMap<String, Rc<Cell<Pixels>>>,
     /// The keys of what is drawn here, in the order it came: nothing moves above another.
     order: Vec<String>,
 }
@@ -115,6 +124,8 @@ impl QueuedMessages {
             at_once: false,
             tidying: false,
             drawn_as_sent: HashSet::new(),
+            read: HashSet::new(),
+            heights: HashMap::new(),
             order: Vec::new(),
         }
     }
@@ -144,14 +155,43 @@ impl QueuedMessages {
             .count()
     }
 
+    /// The root was given the deliveries `ids`: the frame that draws them in the conversation is the
+    /// one they leave this list in.
+    pub fn read(&mut self, ids: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        self.read.extend(ids);
+        cx.notify();
+    }
+
+    /// The deliveries `ids` were given back by a turn that failed: they wait again.
+    pub fn given_back(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.read.retain(|read| !ids.contains(read));
+        cx.notify();
+    }
+
+    fn is_read(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Waiting(message) => self.read.contains(&message.delivery),
+            Entry::Sending(pending) => {
+                self.read.contains(&pending.delivery)
+                    || pending
+                        .accepted
+                        .as_ref()
+                        .is_some_and(|accepted| self.read.contains(&accepted.delivery))
+            }
+            Entry::Answers(given) => given
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| self.read.contains(delivery)),
+        }
+    }
+
     /// Whether something is drawn here: what is sent now goes after it.
     pub fn holds_any(&self) -> bool {
         !self.answers.is_empty()
             || self.pending.iter().any(|p| p.refused.is_none())
-            || self
-                .messages
-                .iter()
-                .any(|m| !self.drawn_as_sent.contains(&m.delivery))
+            || self.messages.iter().any(|m| {
+                !self.drawn_as_sent.contains(&m.delivery) && !self.read.contains(&m.delivery)
+            })
     }
 
     /// The waiting messages drawn already as the ones being sent.
@@ -349,6 +389,7 @@ impl Render for QueuedMessages {
                     .iter()
                     .map(|p| (sending_key(p.key), Entry::Sending(p.clone()))),
             )
+            .filter(|(_, entry)| !self.is_read(entry))
             .collect();
         self.order
             .retain(|key| entries.iter().any(|(shown, _)| shown == key));
@@ -365,9 +406,21 @@ impl Render for QueuedMessages {
             .rows()
             .map(|row| (row.key.to_owned(), row.value.clone(), row.placement))
             .collect();
+        self.heights
+            .retain(|key, _| listed.iter().any(|(shown, ..)| shown == key));
         let items: Vec<AnyElement> = listed
             .into_iter()
             .map(|(key, entry, placement)| {
+                let height = self.heights.entry(key.clone()).or_default().clone();
+                // Read: the conversation has its words, only its room is left to fold away.
+                if placement.gone && self.is_read(&entry) {
+                    return Item::new(
+                        ElementId::Name(format!("queued-item-{key}").into()),
+                        placement,
+                        div().h(height.get()),
+                    )
+                    .into_any_element();
+                }
                 let (text, commands, quotes) = match &entry {
                     Entry::Waiting(m) => (m.text.clone(), m.commands.clone(), m.quotes.clone()),
                     Entry::Sending(p) => (p.text.clone(), Vec::new(), p.quotes.clone()),
@@ -689,7 +742,13 @@ impl Render for QueuedMessages {
                     .children(buttons)
                     .test_support();
                 // The gap under it is its own: it folds away with it.
+                let measure = canvas(
+                    move |bounds, _, _| height.set(bounds.size.height),
+                    |_, _, _, _| {},
+                );
                 let content = div()
+                    .relative()
+                    .child(measure.absolute().size_full())
                     .pb(space::SM)
                     .flex()
                     .flex_col()

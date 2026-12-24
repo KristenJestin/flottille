@@ -598,3 +598,32 @@ fn an_answer_to_a_bot_s_card_is_taken_at_once_and_offers_nothing(cx: &mut TestAp
     assert!(said.iter().all(|s| s == SENDING), "{said:?}");
     assert_eq!(user.received_requests("session/cancel").len(), 1);
 }
+
+#[gpui_kit::test]
+fn a_message_read_is_never_shown_in_both_places(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user);
+    user.call("bot.send", json!({"bot": id, "message": "long job"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    until(&shell, cx, "its long step", |cx| {
+        status(&shell, &id, cx).is_some()
+    });
+
+    let key = sent(&shell, &id, "status", cx);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut after = 0;
+    // Each frame until well after it is read, its bubble's room folded away.
+    while after < 40 {
+        let over = present(cx, queued_id(&format!("pending-{key}")));
+        let read = the_users_message_shows(&page, cx);
+        assert!(!(over && read), "drawn in both places");
+        assert!(over || read, "drawn nowhere");
+        after += usize::from(read);
+        assert!(Instant::now() < deadline, "never read");
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

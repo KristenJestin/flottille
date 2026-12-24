@@ -2134,7 +2134,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   agent finishes its step"; a bot's never waits so, nor the answers of its card: it takes them at once,
   `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
   (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
-  the conversation, where it stays even if the daemon holds it after all,
+  the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and

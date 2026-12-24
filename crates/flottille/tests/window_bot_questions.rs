@@ -41,6 +41,10 @@ fn set_up(user: &User) {
             {"mcp": {"tool": "ask", "arguments": {"question": "Q1: which chart?"}}},
             {"mcp": {"tool": "ask", "arguments": {"question": "Q2: which colour?"}}},
             {"say": "Asked."}]},
+        // A step that lasts until it is cut, and what cuts it.
+        {"when": "long job", "do": [{"hang": true}]},
+        {"when": "status", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Merged."}}}, {"say": "Told."}]},
         // The bot answers the user with `tell` (#2048).
         {"when": "Merge", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Merging."}}}, {"say": "Merging."}]},
@@ -488,4 +492,63 @@ fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut Test
                 .contains("Which format first?")),
         "never on this machine"
     );
+}
+
+/// #2439: one of this machine is `window_bot_no_queue`'s, a session's `window_conversation`'s.
+#[gpui_kit::test]
+fn a_message_read_by_another_machines_bot_is_never_shown_in_both_places(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    set_up(&pc.user);
+    set_up(&server.user);
+    let id = bot(&server.user);
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "long job"}))
+        .unwrap();
+    let (shell, cx) = window_signing(&pc, cx);
+    let row = flottille_window::bots::bot_row_id(&id);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        has(cx, row.clone())
+    });
+    settle(&shell, cx);
+    click(&shell, cx, row);
+    let reply = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        page(shell, cx)?;
+        shell.read_with(cx, |shell, cx| {
+            let page = shell.main().read(cx).session_page()?.read(cx);
+            shell.reply_of(page.id()).cloned()
+        })
+    };
+    until(&shell, cx, "its page, its long step on", |cx| {
+        reply(&shell, cx).is_some_and(|reply| reply.read_with(cx, |r, _| r.is_running()))
+    });
+    let reply = reply(&shell, cx).unwrap();
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("status", window, cx)
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    let key = reply.read_with(cx, |reply, _| reply.pending()[0].key);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut after = 0;
+    while after < 40 {
+        step(&shell, cx);
+        let over = has(
+            cx,
+            flottille_window::queued::queued_id(&format!("pending-{key}")),
+        );
+        let read = blocks(&shell, cx)
+            .iter()
+            .any(|b| matches!(b, Block::Message { text, .. } if text == "status"));
+        assert!(!(over && read), "drawn in both places");
+        assert!(over || read, "drawn nowhere");
+        after += usize::from(read);
+        assert!(Instant::now() < deadline, "never read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

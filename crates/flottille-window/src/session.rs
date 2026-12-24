@@ -1104,12 +1104,10 @@ impl SessionPage {
     }
 
     /// Which of the messages the daemon lists as waiting (`queued`) are drawn already as the ones
-    /// sent from here: those of the conversation, until its record is read and the list is read
-    /// again without them, and those under it the daemon has not answered yet.
+    /// sent from here: those of the conversation, and those under it the daemon has not answered yet.
     fn drawn_as_sent(&self, queued: &[String], cx: &App) -> HashSet<String> {
         let root = self.shown == self.opened.id;
-        let mut drawn: HashSet<String> = self
-            .reply
+        self.reply
             .read(cx)
             .pending()
             .iter()
@@ -1120,23 +1118,28 @@ impl SessionPage {
                 accepted.into_iter().chain([p.delivery.clone()])
             })
             .filter(|delivery| queued.contains(delivery))
+            .collect()
+    }
+
+    /// What the root's events say of what waits: what it was given leaves the list over the composer
+    /// as the conversation draws it, what a turn that failed gave back is there again.
+    fn note_read(&mut self, event: &flottille_protocol::Event, cx: &mut Context<Self>) {
+        let read = match event.name.as_str() {
+            "agent.prompted" => true,
+            "delivery.given_back" => false,
+            _ => return,
+        };
+        let ids: Vec<String> = event.data["deliveries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
             .collect();
-        if root {
-            let model = &self.conversation.read(cx).model;
-            let recorded = |delivery: &str| {
-                (0..model.blocks().len())
-                    .rev()
-                    .any(|at| model.delivery_of(at) == Some(delivery))
-            };
-            let before = self.queued.read(cx).drawn_as_sent();
-            drawn.extend(
-                before
-                    .iter()
-                    .filter(|delivery| queued.contains(delivery) && recorded(delivery))
-                    .cloned(),
-            );
-        }
-        drawn
+        self.queued.update(cx, |queued, cx| match read {
+            true => queued.read(ids, cx),
+            false => queued.given_back(&ids, cx),
+        });
+        self.say_what_waits(cx);
     }
 
     /// Tells the composer whether something waits over it: what is sent next goes after it.
@@ -3283,6 +3286,11 @@ impl SessionPage {
                 for event in &events {
                     self.note_decision(event);
                 }
+                if self.shown == self.opened.id {
+                    for event in &events {
+                        self.note_read(event, cx);
+                    }
+                }
                 // What the root's cache last said, in the latest events.
                 for event in &events {
                     self.cache_news(event, cx);
@@ -3334,6 +3342,7 @@ impl SessionPage {
                 self.note_decision(&event);
                 if self.shown == self.opened.id {
                     self.sending_left(&event, cx);
+                    self.note_read(&event, cx);
                 }
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
