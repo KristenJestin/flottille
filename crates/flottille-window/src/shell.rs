@@ -16,8 +16,8 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
     Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
-    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon,
-    keys_held, open_overlay, palette, presence, presence_of, pressable, space, toast,
+    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, icon, keys_held, open_overlay,
+    palette, presence, presence_of, pressable, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1204,12 +1204,6 @@ impl Shell {
         modals.update(cx, |modals, _| {
             modals.fallback(focus.clone(), window.window_handle())
         });
-        // A dialog opened or closed draws the shell again: the overlays open are said as it is
-        // drawn, and Escape must never reach one that closed from its own field (#1145).
-        cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
-            cx.notify()
-        })
-        .detach();
         let switcher = {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
@@ -10142,8 +10136,6 @@ impl Render for Shell {
             .child(div().flex_1().min_w_0().h_full().child(self.main.clone()))
             .when(side.is_none(), |d| d.child(self.left.clone()));
         let shell = cx.entity().downgrade();
-        // The overlays drawn from here on say they are open: Alt+Left closes the topmost.
-        forget_overlays(cx);
         if self.bell_open {
             let shell = shell.clone();
             open_overlay(
@@ -10155,6 +10147,7 @@ impl Render for Shell {
                         shell.update(cx, |this, cx| this.set_bell(false, cx)).ok();
                     });
                 },
+                window,
                 cx,
             );
         }
@@ -10245,9 +10238,6 @@ impl Render for Shell {
                     if dismiss_top_overlay(window, cx) {
                         // Whatever held the focus in it is going: the next key must still arrive.
                         window.focus(&this.focus, cx);
-                        // The overlays say again which are open as the shell is drawn: one that
-                        // closed must not be dismissed again by the next key.
-                        cx.notify();
                     } else {
                         this.go(way, window, cx);
                     }
