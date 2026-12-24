@@ -1934,7 +1934,8 @@ $ flottille document list
 
 ### `flottille document show <document> [--version <n>] [--json]`
 
-Its text, then each passage you both wrote, by its number, your words and its author's. With
+Its text, then each passage you both wrote, by its number, your words and its author's (or yours,
+written from elsewhere). Its version is said beside the text, on the error output. With
 `--version`, the text of that version. `--json` gives `document.show`'s answer.
 
 ### `flottille document history <document> [--json]`
@@ -1955,11 +1956,11 @@ Makes version `n` its text again, as a new version of yours: none is lost.
 Writes it to the file, as Markdown, on the machine you type it on. A file that is there is left as
 it is without `--force`.
 
-### `flottille document edit <document> (--file <file> [--since <n>] | --take <n> | --keep <n>) [--json]`
+### `flottille document edit <document> (--file <file> --since <n> | --take <n> | --keep <n>) [--json]`
 
 Corrects it. `--file` gives its whole text from now on (`-` reads what is piped in); `--since` says
-the version the file was written from when it is not the last, and what its author wrote since is
-kept. `--take` puts its author's words in place of yours in the passage `show` numbers so, `--keep`
+the version the file was written from, which `show` and `export` say, and what its author wrote
+since is kept. Without it, it is refused, saying the last one. What was masked in it is said. `--take` puts its author's words in place of yours in the passage `show` numbers so, `--keep`
 keeps yours.
 
 ### `flottille document remove <document> [--json]`

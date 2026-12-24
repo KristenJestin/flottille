@@ -82,8 +82,8 @@ pub enum DocumentAction {
         document: String,
         #[command(flatten)]
         with: Correction,
-        /// The version the file was written from, when it is not the last: what its author wrote
-        /// since is kept
+        /// The version the file was written from, as `show` and `export` say it: what its author
+        /// wrote since is kept
         #[arg(long, value_name = "N", requires = "file")]
         since: Option<u64>,
         #[arg(long)]
@@ -138,14 +138,31 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 "document.show",
                 json!({"document": document, "version": version}),
             )?;
+            // Beside the text, never in it: what is printed may go to a file.
+            if !json {
+                eprintln!(
+                    "Version {}. Corrected in a file: `flottille document edit {document} --file \
+                     <file> --since {}`.",
+                    shown["version"], shown["version"]
+                );
+            }
             say(json, &shown, || {
                 let mut text = text(&shown["text"]).trim_end().to_owned();
                 for choice in array(&shown["choices"]) {
                     let words = |key: &str| choice[key].as_str().unwrap_or("(deleted)").to_owned();
                     text.push_str(&format!(
-                        "\n\n[{}] You both wrote here. Yours:\n{}\nIts author's:\n{}",
+                        "\n\n[{}] {}\n{}",
                         choice["id"],
-                        words("mine"),
+                        match choice["by"] == "user" {
+                            true => format!(
+                                "You wrote here twice. Yours:\n{}\nYours, from elsewhere:",
+                                words("mine")
+                            ),
+                            false => format!(
+                                "You both wrote here. Yours:\n{}\nIts author's:",
+                                words("mine")
+                            ),
+                        },
                         words("other")
                     ));
                 }
@@ -202,9 +219,10 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 "file": std::path::absolute(&to).unwrap_or(to)});
             say(json, &written, || {
                 format!(
-                    "Wrote version {} to {}.",
+                    "Wrote version {} to {} (--since {} when you correct it there).",
                     written["version"],
-                    text(&written["file"])
+                    text(&written["file"]),
+                    written["version"]
                 )
             });
         }
@@ -217,14 +235,18 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             let edited = match (with.file, with.take, with.keep) {
                 (Some(file), ..) => {
                     let written = read(&file)?;
-                    let from = match since {
-                        None => None,
-                        Some(version) => {
-                            let asked = json!({"document": document, "version": version});
-                            let shown = client.request("document.show", asked)?;
-                            Some(text(&shown["text"]).to_owned())
-                        }
+                    let Some(since) = since else {
+                        let asked = json!({"document": document});
+                        let last = client.request("document.show", asked)?["version"].clone();
+                        return Err(format!(
+                            "say the version the file was written from: --since {last} for the \
+                             last one"
+                        )
+                        .into());
                     };
+                    let asked = json!({"document": document, "version": since});
+                    let shown = client.request("document.show", asked)?;
+                    let from = text(&shown["text"]);
                     client.request(
                         "document.edit",
                         json!({"document": document, "text": written, "from": from}),
@@ -236,7 +258,16 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                         "take": take.is_some()}),
                 )?,
             };
-            say(json, &edited, || line(&edited["document"]));
+            say(json, &edited, || {
+                let mut said = line(&edited["document"]);
+                if edited["masked"] == true {
+                    said.push_str("\nWhat looked like a secret in it was masked.");
+                }
+                if let Some(over) = edited["over"].as_str() {
+                    said.push_str(&format!("\nWith what you both wrote it {over}."));
+                }
+                said
+            });
         }
         DocumentAction::Remove { document, json } => {
             let removed = client.request("document.remove", json!({"document": document}))?;

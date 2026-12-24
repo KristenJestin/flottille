@@ -24,7 +24,9 @@ fn told(text: &str) -> Value {
 /// A user with a project `app`; their bot answers with `tell`, and `FULL` takes its context past
 /// the size that compacts it.
 fn user() -> User {
-    let user = User::with_fake_agent().with_env("DOCUMENT_SECRET", SECRET);
+    let user = User::with_fake_agent()
+        .with_env("DOCUMENT_SECRET", SECRET)
+        .with_env("FLOTTILLE_BOT_BACK_MS", "500");
     user.fake_script(json!({"turns": [
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
             {"usage": {"used": 25_000, "size": 200_000}}]},
@@ -32,6 +34,7 @@ fn user() -> User {
             {"say": "## Goal\nAnswer the user.\n## Next\nWait for their next message."}]},
         {"when": "FULL", "do": [told("Working."), {"say": "A long piece of work."},
             {"usage": {"used": 150_000, "size": 200_000}}]},
+        {"when": "HOLD", "do": [{"hold": "release"}, told("Held."), {"say": "Answered."}]},
         {"when": "Start here.", "do": [{"say": "Started."}]},
         {"when": "[flottille:user]", "do": [told("Yes."), {"say": "Answered."}]}
     ]}));
@@ -572,4 +575,233 @@ fn after_its_compaction_a_bot_has_the_list_of_its_documents() {
         .unwrap();
     assert!(opened.contains("<documents>"), "{opened}");
     assert!(opened.contains(&id), "{opened}");
+}
+
+#[test]
+fn the_agent_rewrites_what_the_user_corrected_when_it_quotes_it() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    let mine = "# Plan\n\nWe build it on Tuesday.\n\nWe ship it on Thursday.\n\nThen we rest.\n";
+    correct(&user, &id, mine);
+
+    // The text it had, sent whole, writes over nothing: it is told how to go on.
+    let said = refused(
+        &mcp,
+        json!({"action": "change", "document": id, "text": PLAN, "changed": "As before"}),
+    );
+    assert!(said.contains("quote them as passage"), "{said}");
+
+    // "Rewrite the date I corrected", "remove the line I added".
+    let quote = |passage: &str, with: &str| {
+        done(
+            &mcp,
+            json!({"action": "change", "document": id, "passage": passage, "with": with,
+                "changed": "As you asked"}),
+        )
+    };
+    quote("We ship it on Thursday.", "It ships on Thursday, tested.");
+    quote("\n\nThen we rest.", "");
+    assert_eq!(
+        show(&user, &id)["text"],
+        "# Plan\n\nWe build it on Tuesday.\n\nIt ships on Thursday, tested.\n"
+    );
+    assert_eq!(show(&user, &id)["choices"], json!([]));
+
+    // What it did not quote is still the user's, against a text written from memory.
+    change(
+        &mcp,
+        &id,
+        "# The plan\n\nWe build it on Monday.\n\nIt ships on Thursday, tested.\n",
+        "The title",
+    );
+    assert_eq!(
+        show(&user, &id)["text"],
+        "# The plan\n\nWe build it on Tuesday.\n\nIt ships on Thursday, tested.\n"
+    );
+}
+
+#[test]
+fn an_edit_from_a_file_asks_for_the_version_it_was_written_from() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    let (_, said) = run(&user, &["document", "show", &id]);
+    assert!(said.contains("--since 1"), "{said}");
+    let file = user.path("mine.md");
+    std::fs::write(&file, format!("{PLAN}\nThe key is {SECRET}.\n")).unwrap();
+    let args = [
+        "document",
+        "edit",
+        id.as_str(),
+        "--file",
+        file.to_str().unwrap(),
+    ];
+
+    let (ok, said) = run(&user, &args);
+    assert!(!ok && said.contains("--since 1"), "{said}");
+    assert_eq!(show(&user, &id)["text"], PLAN);
+
+    let (ok, said) = run(&user, &[&args[..], &["--since", "1"]].concat());
+    assert!(ok, "{said}");
+    assert!(said.contains("was masked"), "{said}");
+    assert_eq!(
+        show(&user, &id)["text"],
+        format!("{PLAN}\nThe key is [masked].\n")
+    );
+}
+
+#[test]
+fn the_users_own_words_are_never_written_over() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    correct(&user, &id, &mine);
+    // Dropping most of it is a version of its own: what they wrote is in the one before.
+    correct(&user, &id, "# Plan\n");
+    assert_eq!(history(&user, &id).len(), 3);
+    let before = user
+        .call("document.show", json!({"document": id, "version": 2}))
+        .unwrap();
+    assert_eq!(before["text"], mine.as_str());
+
+    // So is taking the agent's words, after a correction as after a version of the agent's.
+    let id = handed(&user, &mcp, PLAN);
+    correct(&user, &id, &mine);
+    change(
+        &mcp,
+        &id,
+        &PLAN.replace("on Friday", "on Saturday"),
+        "The date",
+    );
+    let corrected = mine.replace("on Monday", "on Sunday");
+    correct(&user, &id, &corrected);
+    let (ok, said) = run(&user, &["document", "edit", &id, "--take", "1"]);
+    assert!(ok, "{said}");
+    assert_eq!(history(&user, &id).len(), 5);
+    let before = user
+        .call("document.show", json!({"document": id, "version": 4}))
+        .unwrap();
+    assert_eq!(before["text"], corrected.as_str());
+}
+
+#[test]
+fn a_text_both_made_too_long_is_said_and_the_correction_kept() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let long = format!("{}\n", "word ".repeat(19_990).trim_end());
+    let id = handed(&user, &mcp, &long);
+    let mine = format!("{long}\n{}\n", "A sentence of mine.".repeat(5));
+
+    let edited = correct(&user, &id, &mine);
+    assert_eq!(edited["changed"], true);
+    let over = edited["over"].as_str().unwrap();
+    assert!(over.contains("100000 at most"), "{over}");
+    assert_eq!(show(&user, &id)["text"], mine.as_str());
+
+    let said = change(&mcp, &id, &format!("More.\n\n{long}"), "One more");
+    assert!(said.contains("shorten yours"), "{said}");
+}
+
+/// Kills the last process the fake agent started, and waits until the daemon saw it die.
+fn killed(user: &User) {
+    let pid = user
+        .received()
+        .iter()
+        .rev()
+        .find(|record| record["started"] == true)
+        .and_then(|record| record["pid"].as_i64())
+        .unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+    eventually("the end of the process", || !process.exists());
+}
+
+#[test]
+fn the_corrections_are_read_after_a_process_that_died() {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    correct(&user, &id, &PLAN.replace("on Friday", "on Thursday"));
+
+    // It dies before the message, then in the turn that tells it: it is told, and told again.
+    killed(&user);
+    user.call("bot.send", json!({"bot": bot, "message": "HOLD"}))
+        .unwrap();
+    let told = || -> usize {
+        prompts(&user)
+            .iter()
+            .filter(|prompt| prompt.contains("now: We ship it on Thursday."))
+            .count()
+    };
+    eventually("the corrections", || told() == 1);
+    killed(&user);
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the corrections again", || told() == 2);
+}
+
+#[test]
+fn the_corrections_are_read_after_a_compaction() {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    user.call("bot.send", json!({"bot": bot, "message": "FULL"}))
+        .unwrap();
+    eventually("the compaction", || {
+        prompts(&user)
+            .iter()
+            .any(|prompt| prompt.contains("<checkpoint>"))
+    });
+    correct(&user, &id, &PLAN.replace("on Friday", "on Thursday"));
+
+    user.call("bot.send", json!({"bot": bot, "message": "And now?"}))
+        .unwrap();
+
+    let told = |prompt: &String| prompt.contains("now: We ship it on Thursday.");
+    eventually("the corrections", || prompts(&user).iter().any(told));
+    let prompt = prompts(&user).into_iter().find(told).unwrap();
+    assert!(prompt.contains("And now?"), "{prompt}");
+}
+
+#[test]
+fn the_agent_writes_while_the_user_does_and_both_are_kept() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The user is at 0.\n\nThe agent is at 0.\n");
+    let rounds = 12;
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=rounds {
+                // As the window does: from the text it shows.
+                let from = show(&user, &id)["text"].as_str().unwrap().to_owned();
+                let rest = from.split_once("\n\n").unwrap().1;
+                let text = format!("The user is at {round}.\n\n{rest}");
+                user.call(
+                    "document.edit",
+                    json!({"document": id, "text": text, "from": from}),
+                )
+                .unwrap();
+            }
+        });
+        for round in 1..=rounds {
+            change(
+                &mcp,
+                &id,
+                &format!("The user is at 0.\n\nThe agent is at {round}.\n"),
+                &format!("Round {round}"),
+            );
+        }
+    });
+
+    let shown = show(&user, &id);
+    assert_eq!(
+        shown["text"],
+        format!("The user is at {rounds}.\n\nThe agent is at {rounds}.\n")
+    );
+    assert_eq!(shown["choices"], json!([]));
+    let versions = history(&user, &id);
+    let by_agent = versions.iter().filter(|(_, by, _)| by == "agent").count();
+    assert_eq!(by_agent, rounds + 1, "{versions:?}");
 }

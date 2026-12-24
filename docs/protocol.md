@@ -4389,9 +4389,11 @@ document or a version that is not there.
 
 `{"document", "version"?}`: `{"document", "version", "text", "given", "choices"}`, the last version
 when left out. `given` is the text the agent handed when the merge made another of it, null
-otherwise. `choices`, of the last version alone: `[{"id", "at", "mine", "other"}]`, a passage both
-wrote each: `at` its place among the text's passages, `mine` the user's words, null when they
-deleted it, `other` the agent's, null when it took it out.
+otherwise. `choices`, of the last version alone: `[{"id", "at", "mine", "other", "by"}]`, a passage both
+wrote each: `id` its number, never given twice in a document, `at` its place among the text's
+passages, `mine` the user's words (several passages when they split one), null when they deleted
+it, `other` the other words, null for the passage taken out, `by` whose those are: `agent`, or
+`user` when they come from another client of theirs.
 
 #### `document.history`
 
@@ -4409,13 +4411,15 @@ compared with nothing.
 
 `{"document", "text", "from"?}`: the user's correction, the whole text. `from` is the text it was
 written from: when the document says something else by now, the two are merged and what both wrote
-is left to choose; without it, `text` is what the document says. Answers `{"document", "changed"}`,
-`changed` false when it says that already. `refused` past the bounds of `docs/documents.md`.
+is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
+"masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text
+looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
+when the user's own words are past the bounds of `docs/documents.md`.
 
 #### `document.choose`
 
-`{"document", "choice", "take"}`: `take` true puts the agent's words in place of the user's, as a
-correction of theirs; false keeps theirs. Answers as `document.edit`.
+`{"document", "choice", "take"}`: `take` true puts the other words in place of the user's, as a
+version of theirs; false keeps theirs. Answers `{"document", "changed"}`.
 
 #### `document.restore`
 

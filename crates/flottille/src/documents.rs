@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flottille_core::agent::{Agent, new_id};
-use flottille_core::document::merge::{self, Changed, Choice};
+use flottille_core::document::merge::{self, Both, Changed, Choice};
 use flottille_core::document::{
     self, By, Document, KIND_CHARS, SAID_CHARS, TITLE_CHARS, Text, Version,
 };
@@ -101,24 +101,17 @@ fn write(
     Ok(document)
 }
 
-/// `new` after those still open, each with a number of its own; one about a passage that has one
-/// already takes its place.
-fn with_choices(open: Vec<Choice>, new: Vec<Choice>) -> Vec<Choice> {
-    let last = open.iter().map(|choice| choice.id).max().unwrap_or(0);
-    let mut all: Vec<Choice> = open
-        .into_iter()
-        .filter(|old| {
-            !new.iter()
-                .any(|new| (new.at, &new.mine) == (old.at, &old.mine))
+impl Now {
+    /// The document as both write it, from what its agent handed last.
+    fn both(&self, daemon: &Daemon) -> Result<Both, Failure> {
+        let handed = daemon.read(|store| store.document_handed(&self.document.id))?;
+        Ok(Both {
+            handed: handed.unwrap_or_default(),
+            text: self.text.text.clone(),
+            choices: self.document.choices.clone(),
+            numbered: self.document.numbered,
         })
-        .collect();
-    all.extend(
-        (last + 1..)
-            .zip(new)
-            .map(|(id, choice)| Choice { id, ..choice }),
-    );
-    all.sort_by_key(|choice| (choice.at, choice.id));
-    all
+    }
 }
 
 /// `2 passages changed, 1 added`: what a comparison comes to.
@@ -234,7 +227,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             // Never in place of the user's own last version: what it said would be lost.
             let next = now.document.version.number + 1;
             let said = (next, By::User, format!("Restored version {number}"));
-            corrected(daemon, now, text, Vec::new(), said)
+            let both = now.both(daemon)?;
+            corrected(
+                daemon,
+                now.document,
+                both.corrected(&both.text, &text),
+                said,
+            )
         }
         "document.choose" => choose(daemon, serde_json::from_value(params)?),
         "document.remove" => {
@@ -317,35 +316,38 @@ fn compare(daemon: &Daemon, asked: Compare) -> Result<Value, Failure> {
     Ok(json!({"document": now.document.to_json(), "from": from, "to": to, "changes": changes}))
 }
 
-/// A text of the user's as it is kept: masked as their messages are.
-fn of_user(text: &str) -> Result<String, Failure> {
-    document::checked(&secrets::mask(text, &std::env::vars_os().collect()))
-        .map_err(Failure::refused)
+/// A text of the user's, masked as their messages are.
+fn of_user(text: &str) -> String {
+    merge::normal(&secrets::mask(text, &std::env::vars_os().collect()))
 }
 
 fn edit(daemon: &Daemon, asked: Edit) -> Result<Value, Failure> {
-    let text = of_user(&asked.text)?;
-    let from = asked.from.as_deref().map(of_user).transpose()?;
+    let text = of_user(&asked.text);
+    let masked = text != merge::normal(&asked.text);
+    let from = asked.from.as_deref().map(of_user);
     let _writing = writing();
     let now = found(daemon, &asked.document)?;
+    let both = now.both(daemon)?;
+    let text = document::corrected(&text, &both.text, &both.handed).map_err(Failure::refused)?;
     // Written from what is no longer there: a version of the agent's came meanwhile, or their
     // correction waited for this machine. Merged as the agent's is.
-    let merged = merge::merge(
-        from.as_deref().unwrap_or(&now.text.text),
-        &text,
-        &now.text.text,
-    );
-    if merged.text == now.text.text && merged.choices.is_empty() {
-        return Ok(json!({"document": now.document.to_json(), "changed": false}));
-    }
-    let version = correction(daemon, &now, &merged.text)?;
-    corrected(daemon, now, merged.text, merged.choices, version)
+    let made = both.corrected(from.as_deref().unwrap_or(&both.text), &text);
+    let mut answer = match made == both {
+        true => json!({"document": now.document.to_json(), "changed": false}),
+        false => {
+            let version = correction(daemon, &now, &made.text)?;
+            corrected(daemon, now.document, made, version)?
+        }
+    };
+    answer["masked"] = json!(masked);
+    Ok(answer)
 }
 
-/// The version a correction of the user's is: the one of all those since the agent's last.
+/// The version a correction of the user's is: the one of all those since the agent's last, unless
+/// it drops most of what that one says, whose words are theirs.
 fn correction(daemon: &Daemon, now: &Now, text: &str) -> Result<(u64, By, String), Failure> {
     let last = &now.document.version;
-    if last.by == By::Agent {
+    if last.by == By::Agent || merge::drops_most(&now.text.text, text) {
         let changes = merge::changes(&now.text.text, text);
         return Ok((last.number + 1, By::User, counted(&changes)));
     }
@@ -359,44 +361,43 @@ fn correction(daemon: &Daemon, now: &Now, text: &str) -> Result<(u64, By, String
     Ok((last.number, By::User, said))
 }
 
-/// Keeps what the user made of a document. A choice whose passage they wrote the agent's words in
-/// is settled; the others follow their passage.
+/// Keeps what the user made of a document. `over`: why it is past the bounds, once what both wrote
+/// is in it.
 fn corrected(
     daemon: &Daemon,
-    now: Now,
-    text: String,
-    new: Vec<Choice>,
+    document: Document,
+    made: Both,
     version: (u64, By, String),
 ) -> Result<Value, Failure> {
-    let open = merge::followed(&now.document.choices, &now.text.text, &text);
     let document = Document {
-        choices: with_choices(open, new),
-        ..now.document
+        choices: made.choices,
+        numbered: made.numbered,
+        ..document
     };
-    let text = Text { text, given: None };
+    let over = document::over_bounds(&made.text);
+    let text = Text {
+        text: made.text,
+        given: None,
+    };
     let document = write(daemon, document, version, text, None)?;
-    Ok(json!({"document": document.to_json(), "changed": true}))
+    Ok(json!({"document": document.to_json(), "changed": true, "over": over}))
 }
 
 fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
     let _writing = writing();
     let mut now = found(daemon, &asked.document)?;
-    let at = now
-        .document
-        .choices
-        .iter()
-        .position(|choice| choice.id == asked.choice)
-        .ok_or_else(|| {
-            Failure::new(
-                "not-found",
-                format!(
-                    "the document {} has nothing to choose as {}",
-                    asked.document, asked.choice
-                ),
-            )
-        })?;
-    let choice = now.document.choices.remove(at);
+    let there = |choice: &Choice| choice.id == asked.choice;
+    if !now.document.choices.iter().any(there) {
+        return Err(Failure::new(
+            "not-found",
+            format!(
+                "the document {} has nothing to choose as {}",
+                asked.document, asked.choice
+            ),
+        ));
+    }
     if !asked.take {
+        now.document.choices.retain(|choice| !there(choice));
         daemon.write(|store| {
             store.set_document_choices(&now.document)?;
             Ok((
@@ -406,10 +407,17 @@ fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
         })?;
         return Ok(json!({"document": now.document.to_json(), "changed": false}));
     }
-    let text = merge::taken(&now.text.text, &choice)
+    let made = now
+        .both(daemon)?
+        .took(asked.choice)
         .ok_or_else(|| Failure::refused("the passage it is about is no longer there"))?;
-    let version = correction(daemon, &now, &text)?;
-    corrected(daemon, now, text, Vec::new(), version)
+    // The words it goes over are the user's: they stay in the version before.
+    let version = (
+        now.document.version.number + 1,
+        By::User,
+        "Took the other words of a passage".to_owned(),
+    );
+    corrected(daemon, now.document, made, version)
 }
 
 // The agent's.
@@ -545,6 +553,7 @@ fn hand(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome> {
             characters: 0,
         },
         choices: Vec::new(),
+        numbered: 0,
         created_at: now_ms(),
     };
     let _writing = writing();
@@ -566,26 +575,33 @@ fn author(daemon: &Daemon, agent: &Agent) -> Option<String> {
         .or_else(|| agent.title.clone())
 }
 
-/// The agent's text with `passage` replaced by `with`, looked for in what it wrote last, then in
-/// what the document says now, which it may have read since.
-fn replaced(handed: &str, now: &str, passage: &str, with: &str) -> Result<String, Outcome> {
+/// What a passage quoted in a change makes: found once in what the document says now, it is a
+/// change of that text, the user's words included; else once in what the agent handed last, which
+/// the user wrote over since, a change of that one.
+fn requoted(both: &Both, passage: &str, with: &str) -> Result<Both, Outcome> {
     let passage = passage.replace("\r\n", "\n");
     if passage.trim().is_empty() {
         return Err(invalid("passage is empty: quote the text it replaces"));
     }
-    let mut found = 0;
-    for text in [handed, now] {
-        match text.matches(passage.as_str()).count() {
-            1 => return Ok(text.replacen(passage.as_str(), with, 1)),
-            count => found = found.max(count),
-        }
+    if merge::normal(&passage) == merge::normal(with) {
+        return Err(Outcome::Refused(
+            "refused: with is the passage it replaces: nothing changes. Give as with what goes in \
+             its place"
+                .into(),
+        ));
     }
-    Err(Outcome::Refused(match found {
-        0 => "refused: the document does not hold that passage: read gives its text".into(),
-        count => format!(
-            "refused: the document holds that passage {count} times: quote more of what is around it"
-        ),
-    }))
+    let count = |text: &str| text.matches(passage.as_str()).count();
+    let replaced = |text: &str| merge::normal(&text.replacen(passage.as_str(), with, 1));
+    match (count(&both.text), count(&both.handed)) {
+        (1, _) => Ok(both.quoted(&replaced(&both.text))),
+        (_, 1) => Ok(both.handed(&replaced(&both.handed))),
+        (0, 0) => Err(Outcome::Refused(
+            "refused: the document does not hold that passage: read gives its text".into(),
+        )),
+        (now, _) => Err(Outcome::Refused(format!(
+            "refused: the document holds that passage {now} times: quote more of what is around it"
+        ))),
+    }
 }
 
 fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome> {
@@ -597,14 +613,12 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
     let changed = one_line(grant, "changed", changed, SAID_CHARS)?;
     let _writing = writing();
     let now = own(daemon, grant, call.document.as_deref())?;
-    let handed = daemon
-        .read(|store| store.document_handed(&now.document.id))
-        .map_err(|error| Outcome::Failed(error.to_string()))?
-        .unwrap_or_default();
-    let given = match (&call.text, &call.passage, &call.with) {
-        (Some(text), None, None) => of_agent(grant, text)?,
+    let both = now.both(daemon).map_err(failed)?;
+    let (made, whole) = match (&call.text, &call.passage, &call.with) {
+        (Some(text), None, None) => (both.handed(&of_agent(grant, text)?), true),
         (None, Some(passage), Some(with)) => {
-            of_agent(grant, &replaced(&handed, &now.text.text, passage, with)?)?
+            let with = crate::mcp::masked(with, &grant.place);
+            (requoted(&both, passage, &with)?, false)
         }
         _ => {
             return Err(invalid(
@@ -613,6 +627,8 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
             ));
         }
     };
+    // Its own words are within the bounds, whatever the user's add to them.
+    of_agent(grant, &made.handed)?;
     let mut document = now.document;
     let title = match &call.title {
         Some(title) => one_line(grant, "title", title, TITLE_CHARS)?,
@@ -622,31 +638,38 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
         Some(kind) => one_line(grant, "kind", kind, KIND_CHARS)?,
         None => document.kind.clone(),
     };
-    if given == handed && title == document.title && kind == document.kind {
+    let same = title == document.title && kind == document.kind;
+    if same && made.text == both.text && made.choices == both.choices {
         return Err(Outcome::Refused(
-            "refused: this is the text you handed already: nothing changes".into(),
+            match made.text == made.handed {
+                true => "refused: the document says this already: nothing changes",
+                false => {
+                    "refused: nothing changes: the user corrected this text, and a whole text \
+                     never writes over their words. To change those, as they asked you, quote them \
+                     as passage, as the document says them now (read gives it)"
+                }
+            }
+            .into(),
         ));
     }
     (document.title, document.kind) = (title, kind);
-    let merged = merge::merge(&handed, &now.text.text, &given);
-    let new = merged.choices.len();
-    let open = merge::still_said(&document.choices, &given);
-    let open = merge::followed(&open, &now.text.text, &merged.text);
-    document.choices = with_choices(open, merged.choices);
     // What it was told of already it is not told again; what it was not waits for the user's
     // next message.
     let known = daemon
         .read(|store| store.document_known(&document.id))
         .map_err(|error| Outcome::Failed(error.to_string()))?;
-    let told = known.as_deref() == Some(now.text.text.as_str());
-    let known = match told {
-        true => merged.text.clone(),
-        false => given.clone(),
+    let known = match known.as_deref() == Some(both.text.as_str()) {
+        true => made.text.clone(),
+        false => made.handed.clone(),
     };
-    let differs = merged.text != given;
+    let new = made.numbered - both.numbered;
+    let over = document::over_bounds(&made.text);
+    let differs = made.text != made.handed;
+    document.choices = made.choices;
+    document.numbered = made.numbered;
     let text = Text {
-        given: differs.then_some(given),
-        text: merged.text,
+        given: differs.then_some(made.handed),
+        text: made.text,
     };
     let version = (document.version.number + 1, By::Agent, changed);
     let document = write(daemon, document, version, text, Some(&known)).map_err(failed)?;
@@ -654,15 +677,24 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
         "Document {} \"{}\" is at version {}.",
         document.id, document.title, document.version.number
     );
-    if differs {
+    if differs && whole {
         said.push_str(" The user corrected it: their words stay where they wrote");
         said.push_str(&match new {
             0 => ", yours went in everywhere else.".to_owned(),
-            1 => ", and yours are shown beside theirs in 1 passage you both wrote.".to_owned(),
-            count => {
-                format!(", and yours are shown beside theirs in {count} passages you both wrote.")
-            }
+            new => format!(
+                ", and yours are shown beside theirs, for them to choose, in {} you both wrote. To \
+                 change their words, as they asked you, quote them as passage.",
+                match new {
+                    1 => "1 passage".to_owned(),
+                    new => format!("{new} passages"),
+                }
+            ),
         });
+    }
+    if let Some(over) = over {
+        said.push_str(&format!(
+            " With the user's words it {over}: shorten yours in the next version."
+        ));
     }
     Ok(said)
 }
@@ -725,8 +757,12 @@ fn read_own(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcom
     }
     for choice in &now.document.choices {
         said.push_str(&format!(
-            "\n\nLeft for the user to choose:\n  theirs: {}\n  yours: {}",
+            "\n\nLeft for the user to choose:\n  theirs: {}\n  {}: {}",
             quoted(choice.mine.as_deref()),
+            match choice.by {
+                By::Agent => "yours",
+                By::User => "theirs too, from another device",
+            },
             quoted(choice.other.as_deref())
         ));
     }

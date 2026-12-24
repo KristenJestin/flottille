@@ -24,7 +24,8 @@ Only the user removes one.
 
 - Each the agent hands is a version, with one line that says what it changed.
 - The user's corrections between two of the agent's are **one** version, written again as they go
-  on.
+  on. Their own words are never written over: a correction that drops most of what theirs said, and
+  the other words of a passage taken in place of theirs, are a version each.
 - A version restored is a new one, the user's: what the document said before it is kept.
 - A version of the agent's that was merged keeps two texts: what the document says since, and what
   the agent handed (`given`).
@@ -41,17 +42,33 @@ item numbered again and a table aligned again are not written again.
 | wrote nothing | changed, added, took out or moved a passage | what the agent made of it | |
 | changed, added, deleted or moved a passage | wrote nothing | what the user made of it | |
 | changed it | changed it too | the user's words | the agent's |
+| split it in several | changed it | the user's passages | the agent's, in place of them all |
 | changed it | took it out | the user's words | taking it out |
 | deleted it | changed it | nothing there | the agent's words |
 | moved it | changed it | the agent's words, where the user put it | |
-| added one | added one at the same place | both, the user's first; once when they are the same | |
+| added one | added one at the same place | both, the user's first | |
+| added or changed one | says the same words, anywhere | it once, where the user put it | |
+| deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
+
+Two passages that share no word are never one written again: one deleted, one added.
 
 What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
-the other themselves, or the agent no longer says it. The merge is a pure function of three texts
+the other themselves, or the agent no longer says it. Each has a number, never given to another
+passage of the document. The merge is a pure function of three texts
 (`flottille_core::document::merge`), with a table of cases for tests.
 
 A correction written from a text that is no longer the document's (`document.edit`'s `from`: the
-agent handed a version meanwhile) is merged the same way.
+agent handed a version meanwhile) is merged the same way. When what is there now is the user's own,
+from another client, the words left to choose are said to be theirs, not the agent's (`by`).
+
+**When the user asks the agent to change what they corrected** ("rewrite the part I corrected",
+"remove the line I added", "put back what you had"), the agent quotes, as `passage`, the words the
+document says now: having quoted them, it has read them, and the change is made there, the user's
+words included. What else they wrote is still theirs. A whole text, which may be written from
+memory, never writes over the user's words. (Decided in the review of #2394.)
+
+One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
+text, is two passages, nothing saying that one is the other; quoted, it is one.
 
 ## What the agent reads
 
@@ -69,4 +86,7 @@ Another agent's document is not said to be there.
 
 100,000 characters and 2,000 passages a document, 100 versions: past them the agent's oldest go
 first, the user's only once none of the agent's is left to go, and never the last version nor the
-agent's last. Both texts are masked as a message is before they are kept.
+agent's last. Each has these bounds for their own words: a correction is never refused for the
+length of the agent's text. When what both wrote is past them, the one who writes is told, and the
+agent asked to shorten its own. Both texts are masked as a message is before they are kept; the
+answer of a correction says when something of it was.
