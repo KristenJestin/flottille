@@ -3,9 +3,11 @@
 // page. `face.html` beside it is the prototype of the
 // expressions; this one adds what tells one bot from another: the eyes, what is on the head, the
 // marks and the tempers. `crates/flottille-face` draws them; `face-worn-fixture.js` writes from
-// here the drawings it is held to. Two things differ from the page: what a face wears is stiffer
-// or looser by a generator of its own (`loose`), so that a face plays the acts it always did, and
-// what only the page used (its words, the loading moves it tried) is left out.
+// here the drawings it is held to. Three things differ from the page: what a face wears is stiffer
+// or looser by a generator of its own (`loose`), so that a face plays the acts it always did; a
+// jersey and a neckerchief are cut at the head's outline (`cutAt`), where the page let them pass
+// under the chin of a low head; and what only the page used (its words, the loading moves it tried)
+// is left out.
 "use strict";
 // =============================================================================================
 // Easing and numbers. Every curve the face moves on is one of these, named in TIMING.
@@ -1220,11 +1222,21 @@ function jaw(H, y0, g, inner, n = 2) {
   const w = halfAt(H.pts, y0) + 0.1, edge = []; for (let i = 0; i <= 14; i++) { const u = -1 + i / 7; edge.push([16 + u * w, inner(u)]); }
   return [...out, ...edge];
 }
+/** The y of the head's lower edge at x; no edge there holds nothing. */
+function chinAt(pts, x) {
+  let y = -Infinity;
+  for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; if ((a[0] - x) * (b[0] - x) <= 0 && a[0] !== b[0]) y = Math.max(y, lerp(a[1], b[1], (x - a[0]) / (b[0] - a[0]))); }
+  return y === -Infinity ? Infinity : y;
+}
+/** Not the page's: a cloth is cut at the head's outline. On a low head the page lets it pass under the chin. */
+const cutAt = (H, p) => [p[0], Math.min(p[1], chinAt(H.pts, p[0]))];
 /** The bottom of the head as cloth: all that is under a curve. And a stripe of it, held by the outline. f(u): a y, u from -1 to 1. */
-const cloth = (H, f) => H.pts.map(([x, y]) => { const Y = f((x - 16) / 13); if (y >= Y) return [x, y]; const w = halfAt(H.pts, Math.min(Y, H.base - 0.1)); return [16 + clamp(x - 16, -w, w), Y]; });
+const cloth = (H, f) => H.pts.map(([x, y]) => { const Y = f((x - 16) / 13); if (y >= Y) return [x, y]; const w = halfAt(H.pts, Math.min(Y, H.base - 0.1)); return cutAt(H, [16 + clamp(x - 16, -w, w), Y]); });
 function stripe(H, f, th) {
-  const row = (o) => { let x = 13; for (let i = 0; i < 24 && (f(x / 13) + o > H.base - 0.05 || halfAt(H.pts, f(x / 13) + o) < x); i++) x -= 0.55; return Array.from({ length: 11 }, (_, i) => { const u = -1 + i / 5; return [16 + u * x, f(u * x / 13) + o]; }); };
-  const a = row(0), b = row(th).reverse(); return [a[0], ...a, a[10], b[0], ...b, b[10]];
+  const wide = (o) => { let x = 13; for (let i = 0; i < 24 && (f(x / 13) + o > H.base - 0.05 || halfAt(H.pts, f(x / 13) + o) < x); i++) x -= 0.55; return x; };
+  // Under the chin at every width: as wide as the row over it, and cut.
+  const w = wide(0), low = wide(th), row = (o, x) => Array.from({ length: 11 }, (_, i) => { const u = -1 + i / 5; return cutAt(H, [16 + u * x, f(u * x / 13) + o]); });
+  const a = row(0, w), b = row(th, low > 0 ? low : w).reverse(); return [a[0], ...a, a[10], b[0], ...b, b[10]];
 }
 /** The mouth's outline (24 points: 13 of the top edge from left to right, 11 of the bottom back) said in five numbers. */
 const mouthBox = (p, ink) => { const [a, b, up, lo] = [p[0], p[12], p[6], p[18]], x = (a[0] + b[0]) / 2, y = (up[1] + lo[1]) / 2; return { x, y, top: up[1] - ink, bottom: lo[1] + ink, tilt: Math.atan2(b[1] - a[1], Math.max(1.6, b[0] - a[0])) * 180 / Math.PI, drop: (a[1] + b[1]) / 2 - y }; };

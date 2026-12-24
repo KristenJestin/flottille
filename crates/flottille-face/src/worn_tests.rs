@@ -2,6 +2,7 @@
 //! drawings, written by `face-worn-fixture.js` beside it in `worn.txt`, are drawn again here and
 //! compared, outline by outline.
 
+use super::geometry::edge_distance;
 use super::life::{Drawing, Life, Rgb, seed_of};
 use super::look::{Eyes, Mark, Sailor, Style, Temper, Top};
 use super::model::P;
@@ -726,6 +727,42 @@ fn nothing_worn_leaves_the_box() {
                 is_whole(&life.draw(0.0, true), || {
                     format!("{sailor:?}, {expression:?}, {size:?}")
                 });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cloth_is_cut_at_the_heads_outline_on_every_head_and_in_every_expression() {
+    let own = Sailor::ALL.map(|sailor| sailor.look().head);
+    for mark in [Mark::Jersey, Mark::Neckerchief] {
+        for head in Head::ALL.into_iter().chain(own) {
+            for expression in Expression::ALL {
+                for size in [FaceSize::Small, FaceSize::Row] {
+                    let mut life = Life::new(3, expression, head, TEAL, size);
+                    life.set_mouth(true, 0.0, true);
+                    let style = Style {
+                        mark,
+                        ..Style::default()
+                    };
+                    life.set_style(style, 0.0, true);
+                    for frame in 0..40 {
+                        let d = life.draw(f64::from(frame) / 3.0, false);
+                        // The two ends of a neckerchief hang free, under its knot.
+                        let cloths = match mark {
+                            Mark::Neckerchief => &d.over[..1],
+                            _ => &d.over[..],
+                        };
+                        for p in cloths.iter().flat_map(|cloth| &cloth.points) {
+                            let (inside, _) = edge_distance(&d.head, *p);
+                            assert!(
+                                inside > -0.2,
+                                "{mark:?} on a {head:?}, {expression:?}, {size:?}: {p:?} is \
+                                 {inside:.2} out of it"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

@@ -60,7 +60,7 @@ function face(look, px, expression, seed) {
 }
 function still(look, px, expression) { const [f, line] = face(look, px, expression, "still"); out.push(`w ${line} still`); note(f.build(0, true)); }
 
-out.push("# What tells one bot from another, as the prototype draws it: written by", "# `node docs/research/face-worn-fixture.js`, which says what each line holds.");
+out.push("# What tells one bot from another, as the prototype draws it: written by", "# `node docs/research/face-worn-fixture.js`, which says what each line holds. A jersey and a neckerchief", "# are cut at the head's outline, where the validated page let them pass under the chin of a low head.");
 // Each value on two heads: at rest at 128 px, then small, on another head, in another colour and another expression.
 const heads = Object.keys(HEAD_DEFS).filter((v) => !HEAD_DEFS[v].own).slice(1), colours = Object.keys(PALETTE), said = ["asleep", "asking", "unread", "error", "busy", "done", "blocked", "waiting", "offline", "loading"];
 let k = 0;

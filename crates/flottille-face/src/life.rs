@@ -419,6 +419,11 @@ impl Shape {
         self.crossed(0, x).fold(f64::INFINITY, f64::min)
     }
 
+    /// The y of its lower edge at `x`, if it has one there.
+    pub(crate) fn chin_at(&self, x: f64) -> Option<f64> {
+        self.crossed(0, x).reduce(f64::max)
+    }
+
     /// Its half width at `y`.
     pub(crate) fn half_at(&self, y: f64) -> f64 {
         self.crossed(1, y).fold(0.0, |w, x| w.max((x - 16.0).abs()))

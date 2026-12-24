@@ -94,6 +94,12 @@ fn jaw(
     points
 }
 
+/// A point of a cloth, cut at the head's outline: never under the chin, however low the head and the
+/// mouth. The prototype's page let it pass there on a low head; this is the maintainer's correction.
+fn cut(head: &Shape, [x, y]: P) -> P {
+    [x, head.chin_at(x).map_or(y, |chin| y.min(chin))]
+}
+
 /// The bottom of the head as cloth: all of it that is under the curve `edge`, a y by u.
 fn cloth(head: &Shape, edge: impl Fn(f64) -> f64) -> Vec<P> {
     let under = |&[x, y]: &P| {
@@ -102,14 +108,14 @@ fn cloth(head: &Shape, edge: impl Fn(f64) -> f64) -> Vec<P> {
             return [x, y];
         }
         let w = head.half_at(line.min(head.base - 0.1));
-        [16.0 + held(x - 16.0, -w, w), line]
+        cut(head, [16.0 + held(x - 16.0, -w, w), line])
     };
     head.points.iter().map(under).collect()
 }
 
 /// A stripe of that cloth, `thick`, held by the outline.
 fn stripe(head: &Shape, edge: impl Fn(f64) -> f64, thick: f64) -> Vec<P> {
-    let row = |lower: f64| -> Vec<P> {
+    let wide = |lower: f64| {
         let mut w = 13.0;
         for _ in 0..24 {
             let y = edge(w / 13.0) + lower;
@@ -118,13 +124,19 @@ fn stripe(head: &Shape, edge: impl Fn(f64) -> f64, thick: f64) -> Vec<P> {
             }
             w -= 0.55;
         }
+        w
+    };
+    let row = |lower: f64, w: f64| -> Vec<P> {
         let across = (0..=10).map(|i| {
             let u = -1.0 + f64::from(i) / 5.0;
-            [16.0 + u * w, edge(u * w / 13.0) + lower]
+            cut(head, [16.0 + u * w, edge(u * w / 13.0) + lower])
         });
         across.collect()
     };
-    let (over, mut under) = (row(0.0), row(thick));
+    let (w, low) = (wide(0.0), wide(thick));
+    let over = row(0.0, w);
+    // Under the chin at every width: as wide as the row over it, and cut.
+    let mut under = row(thick, if low > 0.0 { low } else { w });
     under.reverse();
     // Its four corners are sharp.
     let mut points = Vec::with_capacity(26);
