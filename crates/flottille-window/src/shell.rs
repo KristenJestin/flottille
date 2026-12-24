@@ -1270,6 +1270,7 @@ impl Shell {
         // The daemon sends the desktop a notification only while nobody looks, and tells the
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
+        crate::text_scope::begin(window, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
@@ -8590,6 +8591,9 @@ impl Shell {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(timings) = crate::timings::of(cx) {
+            timings.frames();
+        }
         let now = now_ms();
         for row in self.sessions.values() {
             if row.read(cx).ago_changes(now) {
@@ -10090,6 +10094,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
         // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
@@ -10156,6 +10161,8 @@ impl Render for Shell {
         div()
             .id("shell")
             .track_focus(&self.focus)
+            // Wherever a text selection ends (`text_scope.rs`).
+            .capture_any_mouse_up(|_, _, cx| crate::text_scope::release(cx))
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);
@@ -10170,11 +10177,10 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
+            .on_scroll(cx.listener(|this, _, window, cx| {
+                crate::sight::scrolled(cx);
+                this.tell_presence(window.is_window_active(), true)
+            }))
             .size_full()
             .relative()
             .bg(p.bg)

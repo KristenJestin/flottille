@@ -31,7 +31,9 @@ pub fn machine_session_mark_id(id: &str) -> ElementId {
     ElementId::Name(format!("machine-session-mark-{id}").into())
 }
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
@@ -175,6 +177,8 @@ pub struct ProjectPage {
     repositories: Vec<String>,
     branches: Vec<(String, Option<String>)>,
     blocks: Vec<Entity<PlaceBlock>>,
+    /// Where each block was last drawn, and whether it asks something: kept here as `places` is.
+    sights: Vec<(crate::sight::Placed, Rc<Cell<bool>>)>,
     /// The place of each block, kept here: reading a block while drawing the page would draw the
     /// page again each time the block changes.
     places: Vec<Place>,
@@ -279,6 +283,7 @@ impl ProjectPage {
             repositories: Vec::new(),
             branches: Vec::new(),
             blocks: Vec::new(),
+            sights: Vec::new(),
             places: Vec::new(),
             place_rows: gpui_design_system::Listing::default(),
             machine_blocks: HashMap::new(),
@@ -577,6 +582,9 @@ impl ProjectPage {
             }
             blocks.push(block);
         }
+        self.sights = (blocks.iter())
+            .map(|block| (block.read(cx).placed(), block.read(cx).asks()))
+            .collect();
         self.blocks = blocks;
         let machines: Vec<String> = data.machines.iter().map(|m| m.machine.clone()).collect();
         changed |= self.machines != machines;
@@ -722,6 +730,7 @@ impl ProjectPage {
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         // A "leads" link moves the page to a place over `PANEL`.
         if let Some(motion) = self.scrolling {
             let now = cx.background_executor().now();
@@ -883,7 +892,7 @@ impl Render for ProjectPage {
                     .rows()
                     .filter_map(|row| {
                         let at = self.places.iter().position(|p| p == row.value)?;
-                        Some((row.key.to_owned(), self.blocks[at].clone(), row.placement))
+                        Some((row.key.to_owned(), at, row.placement))
                     })
                     .collect();
                 div()
@@ -891,7 +900,17 @@ impl Render for ProjectPage {
                     .flex()
                     .flex_col()
                     .gap(space::SM)
-                    .children(blocks.into_iter().map(|(key, block, placement)| {
+                    // Those out of sight are not built: a project may have a hundred workspaces.
+                    .children(blocks.into_iter().map(|(key, at, placement)| {
+                        let (placed, asks) = self.sights[at].clone();
+                        let again = self.blocks[at].downgrade();
+                        let id = ElementId::Name(format!("place-sight-{key}").into());
+                        let block = crate::sight::in_sight(id, self.blocks[at].clone())
+                            .placed(placed)
+                            .asks(asks)
+                            .returns(move |cx| {
+                                again.update(cx, |block, _| block.returns()).ok();
+                            });
                         gpui_design_system::Item::new(
                             ElementId::Name(format!("place-item-{key}").into()),
                             placement,

@@ -115,15 +115,15 @@ internal fun faceExpression(said: String, listening: Boolean = false): Expressio
 
 /**
  * A bot's avatar: its face when its look is one, else its picture or its colour; a new look
- * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read. [place]
- * names where it is, so that its two faces do not move together.
+ * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read. Its
+ * faces, wherever they are, are one life.
  */
 @Composable
-internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, place: String = "row", listening: Boolean = false) {
+internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, listening: Boolean = false) {
     Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
         if (isFace) {
             Face(
-                id = "bot-$place-face-${bot.machine}-${bot.bot}",
+                id = "bot-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
                 colour = faceShadeOf(bot.faceColour),
                 expression = faceExpression(bot.expression, listening),

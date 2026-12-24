@@ -208,6 +208,11 @@ pub fn face(
         .mouth(*mouth)
         .since(bot.unread_since)
         .reaction(reaction_of(bot, cx))
+        .life(format!(
+            "{}/{}",
+            bot.machine.as_deref().unwrap_or_default(),
+            bot.id
+        ))
         .view(window, cx);
     Some(face)
 }
@@ -893,6 +898,7 @@ fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App)
 impl Render for BotsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         let entries = self.entries();
