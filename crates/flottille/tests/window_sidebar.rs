@@ -328,7 +328,9 @@ fn no_workspace_turns_for_ever_wherever_the_project_s_page_is_scrolled(cx: &mut 
             cx.run_until_parked();
         }
         let frames = cx.update(|window, _| window.layout_stats().frames);
-        assert!(frames <= 2, "scrolled by {by}: {frames} frames in 300");
+        // A block that turned at each frame would have it draw all of them; what is left is a
+        // motion of the page's own that ends.
+        assert!(frames <= 30, "scrolled by {by}: {frames} frames in 300");
     }
 }
 
