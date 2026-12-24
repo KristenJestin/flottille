@@ -1296,7 +1296,6 @@ fn a_setup_edited_while_a_launch_from_another_machine_is_held_asks_again() {
     let (_root, mcp) = pc.root("ask");
     let number = held_launch(&pc, &server, &mcp, "Edited setup");
     let card = server.requests()[0]["says"].to_string();
-    assert!(card.contains("first-ran"), "{card}");
 
     server.register(&format!("[[setup]]\n{second_step}\n"));
     server
@@ -1304,6 +1303,9 @@ fn a_setup_edited_while_a_launch_from_another_machine_is_held_asks_again() {
         .call("approval.approve", json!({"number": number}))
         .unwrap();
 
+    a_while();
+    assert!(!second.exists(), "a step ran that no card said");
+    assert!(card.contains("first-ran"), "{card}");
     let again = server.user.asked_again(number);
     let says = again["says"].to_string();
     assert!(says.contains("second-ran"), "{again}");
@@ -1314,8 +1316,7 @@ fn a_setup_edited_while_a_launch_from_another_machine_is_held_asks_again() {
             .contains("what its setup runs changed since the user allowed it"),
         "{again}"
     );
-    a_while();
-    assert!(!first.exists() && !second.exists(), "a step ran");
+    assert!(!first.exists(), "the step the card said ran, edited since");
     assert_eq!(server.requests().len(), 1);
 
     // Allowed as it is now, it runs.
@@ -1361,7 +1362,11 @@ fn the_card_of_a_launch_says_each_reason_once() {
     // The server has no such project: the launch brings its settings, and plays its setup.
     let (_hub, pc, server) = pc_and_server(server_user(None), None);
     pc.register("[[setup]]\nrun = \"git push --force origin main\"\n");
-    pc.wait_for_offer("server", 12);
+    eventually("server offering its agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
     let (_root, mcp) = pc.root("ask");
 
     held_launch(&pc, &server, &mcp, "Its own setup");

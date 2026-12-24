@@ -1600,7 +1600,7 @@ async fn asked_again(
     let (project, asked) = project_and_ask(daemon, launch)?;
     let from = crate::across::key_of(&launch.machine)
         .ok_or_else(|| "the machine that sent it is not known".to_owned())?;
-    let remote = crate::link::remote_of(daemon)?;
+    let remote = crate::link::remote_of(daemon).map_err(|failure| failure.message)?;
     let names = crate::timings::spawn_blocking(move || names(&remote, &from))
         .await
         .map_err(|_| "the member list could not be read".to_owned())??;

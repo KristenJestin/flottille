@@ -2656,7 +2656,7 @@ async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<
     match call.action.as_str() {
         "remove" => removal_says(daemon, grant, &call).await.map(Card::from),
         "rename_branch" => rename_says(daemon, grant, &call).await.map(Card::from),
-        "create" => creation_card(daemon, grant, &project, &call).await,
+        "create" => creation_card(daemon, &project, &call).await,
         "prepare" => prepare_card(daemon, grant, &call).await,
         _ => workspace_says(daemon, grant, &project, &call).map(Card::from),
     }
@@ -2665,7 +2665,6 @@ async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<
 /// The card of `workspace` `create`: the workspace, with the ticket it is linked to.
 async fn creation_card(
     daemon: &Daemon,
-    grant: &Grant,
     project: &Project,
     call: &WorkspaceCall,
 ) -> Result<Card, Outcome> {
