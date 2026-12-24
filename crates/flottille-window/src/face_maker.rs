@@ -593,7 +593,7 @@ impl FamilyView {
                     .absolute()
                     .left(px(-10.))
                     .right(px(-10.))
-                    .bottom(px(-9. - 3. * (1.0 - shown)))
+                    .bottom(px(-8. - 3. * (1.0 - shown)))
                     .opacity(shown)
                     .flex()
                     .justify_center()
@@ -651,7 +651,7 @@ impl FamilyView {
         let by = |was: usize, is: usize, gap| (was as f32 - is as f32) * (tile + f32::from(gap));
         (
             by(was % columns, is % columns, space::XS) * left,
-            by(was / columns, is / columns, space::MD) * left,
+            by(was / columns, is / columns, space::SM) * left,
         )
     }
 }
@@ -712,11 +712,8 @@ impl Render for FamilyView {
             .flex()
             .flex_wrap()
             .gap_x(space::XS)
-            // A hat's word is under it.
-            .gap_y(match family {
-                Family::Top => space::MD,
-                _ => space::XS,
-            })
+            // Room for a hat's word, which hangs under it, and the same in every grid.
+            .gap_y(space::SM)
             .children(tiles)
             .test_support();
         // Any colour, after the palette's.
@@ -771,10 +768,18 @@ impl Render for FamilyView {
         // The kit's field brings the grid in sight as the Tab key comes to it.
         div()
             .relative()
-            .child(Field::new(id("family"), family.title(), control).trailing(
-                // On a line of words, as the field sets what trails its label.
-                div().flex().items_center().child("\u{200b}").child(padlock),
-            ))
+            .child(
+                Field::new(id("family"), family.title(), control).trailing(
+                    // On a line of the title's, as the field sets what trails its label.
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.5))
+                        .line_height(px(LINE))
+                        .child("\u{200b}")
+                        .child(padlock),
+                ),
+            )
             .child(name)
     }
 }

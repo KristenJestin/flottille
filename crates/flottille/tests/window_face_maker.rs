@@ -639,6 +639,39 @@ fn the_grids_cost_no_frame_at_rest_and_nothing_once_closed(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_name_chosen_stands_on_its_title_s_line_and_every_grid_has_the_same_gaps(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_on_a_face(&shell, cx);
+    let mut gaps = Vec::new();
+    for family in Family::ALL {
+        let id = |part: &str| format!("new-bot-face-{}-{part}", family.key());
+        let title = bounds(cx, &id("family-label")).expect("its title");
+        let name = bounds(cx, &id("said")).expect("the name of what is chosen");
+        assert!(
+            (f32::from(title.bottom()) - f32::from(name.bottom())).abs() < 0.5,
+            "{}: {title:?} and {name:?}",
+            family.key()
+        );
+        let mut tops: Vec<f32> = Vec::new();
+        for (option, _) in family.options() {
+            let top = f32::from(bounds(cx, &id(option)).expect("an option").top());
+            if tops.last() != Some(&top) {
+                tops.push(top);
+            }
+        }
+        gaps.extend(tops.windows(2).map(|rows| rows[1] - rows[0]));
+    }
+    assert!(gaps.len() > 4, "{gaps:?}");
+    assert!(
+        gaps.iter().all(|gap| (gap - gaps[0]).abs() < 0.5),
+        "{gaps:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn the_grids_stay_inside_a_small_window_and_a_tall_one(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
