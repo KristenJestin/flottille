@@ -53,12 +53,14 @@ pub struct Routine {
     pub bot: Option<String>,
     /// The id of the bot that owns it.
     pub bot_id: Option<String>,
+    /// It wakes that bot in the bot's own conversation: it is in no project, and has no page.
+    pub wakes_bot: bool,
 }
 
 /// The event a routine runs on: its kind, and the fields of its kind (`docs/protocol.md`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
-    /// `workflow_run`, `review_requested`, `mentioned` or `assigned`.
+    /// `workflow_run`, `review_requested`, `mentioned`, `assigned` or `signal`.
     pub kind: String,
     pub repository: Option<String>,
     pub workflow: Option<String>,
@@ -71,7 +73,10 @@ pub struct Event {
     pub ticket_type: Option<String>,
     /// `HH:MM`.
     pub not_before: Option<String>,
-    /// `day` or `hour`.
+    /// The program whose signals it runs on, and which of them: every one when none.
+    pub source: Option<String>,
+    pub signals: Vec<String>,
+    /// `day`, `hour` or a number of minutes, `10m`.
     pub at_most_once: Option<String>,
     pub new_session: bool,
 }
@@ -150,6 +155,13 @@ impl Event {
             outcome: text(&value["outcome"]).unwrap_or_else(|| "any".into()),
             tracker_project: text(&value["tracker_project"]),
             ticket_type: text(&value["type"]),
+            source: text(&value["source"]),
+            signals: value["name"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(text)
+                .collect(),
             not_before: text(&value["not_before"]),
             at_most_once: text(&value["at_most_once"]),
             new_session: value["new_session"] == true,
@@ -180,10 +192,14 @@ impl Event {
                 set("tracker_project", &self.tracker_project);
                 set("type", &self.ticket_type);
             }
+            "signal" => set("source", &self.source),
             _ => {}
         }
         set("not_before", &self.not_before);
         set("at_most_once", &self.at_most_once);
+        if self.kind == "signal" && !self.signals.is_empty() {
+            event.insert("name".into(), self.signals.clone().into());
+        }
         if self.new_session {
             event.insert("new_session".into(), true.into());
         }
@@ -209,6 +225,13 @@ impl Event {
                 .into_iter()
                 .flatten()
                 .collect(),
+            "signal" => {
+                let source = self.source.clone().unwrap_or_default();
+                match self.signals.is_empty() {
+                    true => vec![source],
+                    false => vec![format!("{source}: {}", self.signals.join(" or "))],
+                }
+            }
             _ => Vec::new(),
         };
         let what = match (self.kind.as_str(), self.outcome.as_str()) {
@@ -217,6 +240,7 @@ impl Event {
             ("review_requested", _) => "A review is asked of you",
             ("mentioned", _) => "You are mentioned",
             ("assigned", _) => "A ticket is assigned to you",
+            ("signal", _) => "A program says something",
             _ => "An event",
         };
         let mut line = what.to_owned();
@@ -227,7 +251,7 @@ impl Event {
             line.push_str(&format!(", not before {hour}"));
         }
         if let Some(per) = &self.at_most_once {
-            line.push_str(&format!(", at most once a {per}"));
+            line.push_str(&format!(", at most once {}", once_said(per)));
         }
         line
     }
@@ -280,6 +304,14 @@ impl Event {
                     within(&self.tracker_project)
                 )
             }
+            "signal" => format!(
+                "{} says {}",
+                self.source.as_deref().unwrap_or("a program"),
+                match self.signals.is_empty() {
+                    true => "anything".to_owned(),
+                    false => self.signals.join(" or "),
+                }
+            ),
             _ => "an event happens".into(),
         };
         let mut line = format!("Runs when {what}");
@@ -287,12 +319,19 @@ impl Event {
             line.push_str(&format!(", not before {hour}"));
         }
         if let Some(per) = &self.at_most_once {
-            line.push_str(&format!(
-                ", at most once a{} {per}",
-                if per == "hour" { "n" } else { "" }
-            ));
+            line.push_str(&format!(", at most once {}", once_said(per)));
         }
         line
+    }
+}
+
+/// How often an `at_most_once` lets the routine run: `a day`, `an hour`, `every 10 minutes`.
+fn once_said(per: &str) -> String {
+    match per.strip_suffix('m') {
+        Some("1") => "a minute".into(),
+        Some(minutes) => format!("every {minutes} minutes"),
+        None if per == "hour" => "an hour".into(),
+        None => format!("a {per}"),
     }
 }
 
@@ -442,6 +481,7 @@ impl Routine {
                 .as_str()
                 .map(|id| plain(&value["bot"]["name"]).unwrap_or_else(|| format!("bot {id}"))),
             bot_id: value["bot"]["id"].as_str().map(str::to_owned),
+            wakes_bot: value["target"] == "bot",
         })
     }
 
@@ -658,6 +698,14 @@ mod tests {
             ..Event::default()
         };
         assert_eq!(review.to_json(), json!({"kind": "review_requested"}));
+        let signal = json!({"kind": "signal", "source": "trainer", "name": ["ended", "left"],
+            "at_most_once": "10m"});
+        let event = Event::of(&signal).unwrap();
+        assert_eq!(event.to_json(), signal);
+        assert_eq!(
+            event.said(),
+            "A program says something (trainer: ended or left), at most once every 10 minutes"
+        );
     }
 
     #[test]

@@ -1787,7 +1787,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   message). A routine is made and edited in the kit's dialog, from its project's tab and in it
   (the title says the project, `New routine in app`; no field moves a routine to another
   project, which `routine edit --project` does for scripts): name, prompt; the agent, model and
-  effort side by side; the trigger (a schedule, or an event and the fields of its kind), with
+  effort side by side; the trigger (a schedule, or an event and the fields of its kind: for a
+  signal, the program and what it says, the ones heard named under each), with
   one line under it that says what it gives as it is typed (`Runs every weekday at 08:00
   (Europe/Paris) · next: Mon 14 Dec 08:00`, the next run read by the daemon's own schedule code;
   `Runs when nightly.yml fails on dev, not before 08:00, at most once a day`; or why a value

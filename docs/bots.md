@@ -587,7 +587,8 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   the user itself (`tell`): the routine takes no `mode`, `rings`, `provider`, `model` nor
   `effort`. The bot makes it with `routine`, which is the user's to decide, once, in every mode;
   or the user does (`flottille routine add … --bot Ada`). It reads the programs heard with
-  `routine` `signals`. Such a routine goes with its bot: nobody is left to wake.
+  `routine` `signals`. In the window it is a row of the bot's settings, with when it last woke it;
+  it is in no project, so the row opens no page. Such a routine goes with its bot: nobody is left to wake.
 - **Removing the bot leaves its other routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
 
@@ -1036,7 +1037,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
-  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  not moved for 3 days`, `woken · «Coach»` (a routine that wakes it in this conversation), and `routine · PR digest`
+  with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
 - **While its machine is off**, the badge of its machine's mark says so in its header, and its

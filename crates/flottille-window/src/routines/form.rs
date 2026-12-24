@@ -27,11 +27,12 @@ use crate::extensions::Then as Extension;
 use crate::project::input_frame;
 use crate::project_settings::styled_input;
 
-const KINDS: [(&str, &str); 4] = [
+const KINDS: [(&str, &str); 5] = [
     ("workflow_run", "A workflow run ends"),
     ("review_requested", "A review is asked of you"),
     ("mentioned", "You are mentioned in the tracker"),
     ("assigned", "A ticket is assigned to you"),
+    ("signal", "A program says something"),
 ];
 
 const STARTED_BY: [(&str, &str); 4] = [
@@ -43,11 +44,9 @@ const STARTED_BY: [(&str, &str); 4] = [
 
 const OUTCOMES: [(&str, &str); 2] = [("failed", "It failed"), ("any", "Whatever it ends in")];
 
-const AT_MOST_ONCE: [(&str, &str); 3] = [
-    ("", "As often as it happens"),
-    ("day", "A day"),
-    ("hour", "An hour"),
-];
+/// How often it may run at most; a routine edited that counts other minutes adds its own
+/// (`RoutineForm::once`).
+const AT_MOST_ONCE: [&str; 4] = ["", "day", "hour", "10m"];
 
 const MODES: [&str; 3] = ["read_only", "ask", "auto"];
 /// What the form's choices of where the result rings are, in their order.
@@ -76,6 +75,8 @@ struct Texts {
     tracker_project: Entity<InputState>,
     ticket_type: Entity<InputState>,
     not_before: Entity<InputState>,
+    source: Entity<InputState>,
+    signals: Entity<InputState>,
 }
 
 pub struct RoutineForm {
@@ -98,7 +99,12 @@ pub struct RoutineForm {
     kind: usize,
     started_by: usize,
     outcome: usize,
-    at_most_once: usize,
+    /// One of `once`.
+    at_most_once: String,
+    /// The minutes of the routine edited, when `AT_MOST_ONCE` has not them.
+    own_minutes: Option<String>,
+    /// The programs Flottille heard, each with its signals (`signal.list`).
+    heard: Vec<(String, Vec<String>)>,
     new_session: bool,
     mode: usize,
     rings: usize,
@@ -122,7 +128,9 @@ impl RoutineForm {
             kind: 0,
             started_by: 0,
             outcome: 0,
-            at_most_once: 0,
+            at_most_once: String::new(),
+            own_minutes: None,
+            heard: Vec::new(),
             new_session: false,
             mode: 0,
             rings: 0,
@@ -143,6 +151,8 @@ impl RoutineForm {
             tracker_project: line("ABC", window, cx),
             ticket_type: line("any when empty", window, cx),
             not_before: line("08:00", window, cx),
+            source: line("trainer", window, cx),
+            signals: line("exercise-ended, any when empty", window, cx),
         };
         let prompt = cx.new(|cx| {
             let mut field = TextareaState::new(window, cx)
@@ -161,6 +171,8 @@ impl RoutineForm {
             &texts.tracker_project,
             &texts.ticket_type,
             &texts.not_before,
+            &texts.source,
+            &texts.signals,
         ] {
             subscriptions.push(cx.subscribe(input, |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -229,12 +241,25 @@ impl RoutineForm {
         self.kind = 0;
         self.started_by = 0;
         self.outcome = 0;
-        self.at_most_once = 0;
+        self.at_most_once = String::new();
+        self.own_minutes = None;
         self.new_session = false;
         self.mode = 0;
         self.rings = 0;
         self.saving = false;
         self.open = true;
+        // What programs said, which the form tells under its fields.
+        perform_later(
+            &self.shell,
+            Command::Ask {
+                method: "signal.list".to_owned(),
+                params: serde_json::json!({}),
+                then: Extension::Routines(Then::Heard {
+                    project: self.project.clone(),
+                }),
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -277,12 +302,14 @@ impl RoutineForm {
                 .iter()
                 .position(|(k, _)| *k == event.outcome)
                 .unwrap_or(0);
-            self.at_most_once = AT_MOST_ONCE
-                .iter()
-                .position(|(k, _)| Some(*k) == event.at_most_once.as_deref().or(Some("")))
-                .unwrap_or(0);
+            self.at_most_once = event.at_most_once.clone().unwrap_or_default();
+            self.own_minutes = Some(self.at_most_once.clone())
+                .filter(|once| !AT_MOST_ONCE.contains(&once.as_str()));
             self.new_session = event.new_session;
+            let signals = Some(event.signals.join(", "));
             let texts = [
+                (&self.f().texts.source, &event.source),
+                (&self.f().texts.signals, &signals),
                 (&self.f().texts.repository, &event.repository),
                 (&self.f().texts.workflow, &event.workflow),
                 (&self.f().texts.branch, &event.branch),
@@ -302,7 +329,7 @@ impl RoutineForm {
         cx.notify();
     }
 
-    fn text_fields(&self) -> [Entity<InputState>; 6] {
+    fn text_fields(&self) -> [Entity<InputState>; 8] {
         [
             self.f().texts.repository.clone(),
             self.f().texts.workflow.clone(),
@@ -310,12 +337,49 @@ impl RoutineForm {
             self.f().texts.tracker_project.clone(),
             self.f().texts.ticket_type.clone(),
             self.f().texts.not_before.clone(),
+            self.f().texts.source.clone(),
+            self.f().texts.signals.clone(),
         ]
     }
 
     /// The zone of the daemon's machine, as its last `routine.list` said it.
     pub fn machine_zone(&mut self, zone: Option<String>) {
         self.machine_zone = zone;
+    }
+
+    pub fn source_field(&self) -> &Entity<InputState> {
+        &self.f().texts.source
+    }
+
+    pub fn signals_field(&self) -> &Entity<InputState> {
+        &self.f().texts.signals
+    }
+
+    /// The programs Flottille heard, as `signal.list` answers them.
+    pub fn set_heard(&mut self, listed: &Value, cx: &mut Context<Self>) {
+        let named = |value: &Value, key: &str| value[key].as_str().map(str::to_owned);
+        self.heard = listed["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| {
+                let signals = source["signals"].as_array().into_iter().flatten();
+                Some((
+                    named(source, "source")?,
+                    signals.filter_map(|signal| named(signal, "name")).collect(),
+                ))
+            })
+            .collect();
+        cx.notify();
+    }
+
+    /// The choices of how often it may run, with the routine's own when it is another.
+    fn once(&self) -> Vec<String> {
+        AT_MOST_ONCE
+            .iter()
+            .map(|once| (*once).to_owned())
+            .chain(self.own_minutes.clone())
+            .collect()
     }
 
     /// The daemon kept the routine: the form closes.
@@ -356,9 +420,14 @@ impl RoutineForm {
             tracker_project: Self::text(&self.f().texts.tracker_project, cx),
             ticket_type: Self::text(&self.f().texts.ticket_type, cx),
             not_before: Self::text(&self.f().texts.not_before, cx),
-            at_most_once: Some(AT_MOST_ONCE[self.at_most_once].0)
-                .filter(|per| !per.is_empty())
-                .map(str::to_owned),
+            source: Self::text(&self.f().texts.source, cx),
+            signals: Self::typed(&self.f().texts.signals, cx)
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            at_most_once: Some(self.at_most_once.clone()).filter(|per| !per.is_empty()),
             new_session: self.new_session,
         }
     }
@@ -376,12 +445,17 @@ impl RoutineForm {
         not_an_hour(&typed).map(|why| format!("Not before: {why}"))
     }
 
+    /// Whether it runs on a signal and names no program yet.
+    fn source_missing(&self, cx: &Context<Self>) -> bool {
+        KINDS[self.kind].0 == "signal" && Self::typed(&self.f().texts.source, cx).is_empty()
+    }
+
     fn ready(&self, cx: &Context<Self>) -> bool {
         let named = !Self::typed(&self.f().name, cx).is_empty();
         let prompt = !self.f().prompt.read(cx).value().trim().is_empty();
         let when = match self.trigger {
             Trigger::Schedule => self.hour_problem(cx).is_none(),
-            Trigger::Event => self.not_before_problem(cx).is_none(),
+            Trigger::Event => self.not_before_problem(cx).is_none() && !self.source_missing(cx),
         };
         named && prompt && when && !self.saving
     }
@@ -496,6 +570,38 @@ impl RoutineForm {
         let workflow = kind == "workflow_run";
         let repository = matches!(kind, "workflow_run" | "review_requested");
         let tracker = matches!(kind, "mentioned" | "assigned");
+        let signal = kind == "signal";
+        // What was heard is named under each field: the program as it says its name.
+        let typed = Self::typed(&self.f().texts.source, cx).to_lowercase();
+        let programs: Vec<&str> = self.heard.iter().map(|(name, _)| name.as_str()).collect();
+        let source_hint = match programs.is_empty() {
+            true => "The name the program says with flottille signal.".to_owned(),
+            false => format!("Heard: {}.", programs.join(", ")),
+        };
+        let heard = self
+            .heard
+            .iter()
+            .find(|(name, _)| *name == typed)
+            .map(|(_, signals)| signals.join(", "))
+            .filter(|signals| !signals.is_empty());
+        let signals_hint = match heard {
+            Some(heard) => format!("Heard: {heard}. A comma between several."),
+            None => "A comma between several.".to_owned(),
+        };
+        let source = Field::new(
+            "routine-event-source",
+            "Program",
+            input_frame("routine-event-source-box", &self.f().texts.source, cx),
+        )
+        .hint(source_hint);
+        let signals = Self::text_field(
+            "routine-event-signals",
+            "What it says",
+            &self.f().texts.signals,
+            None,
+            cx,
+        )
+        .hint(signals_hint);
         let kinds = Field::new(
             "routine-event-kind-field",
             "Starts when",
@@ -525,18 +631,37 @@ impl RoutineForm {
                 |this, at| this.outcome = at,
             ),
         );
-        let once = Field::new(
-            "routine-event-at-most-once-field",
-            "At most once a",
-            Self::choice(
-                "routine-event-at-most-once",
-                &AT_MOST_ONCE,
-                self.at_most_once,
-                cx,
-                |this, at| this.at_most_once = at,
-            ),
-        )
-        .optional();
+        let choices = self.once();
+        let once = {
+            let this = cx.entity().downgrade();
+            let chosen = choices.iter().position(|once| *once == self.at_most_once);
+            let titled = choices.clone().into_iter().map(|once| {
+                let title = match once.as_str() {
+                    "" => "As often as it happens".to_owned(),
+                    "day" => "A day".to_owned(),
+                    "hour" => "An hour".to_owned(),
+                    minutes => match minutes.trim_end_matches('m') {
+                        "1" => "A minute".to_owned(),
+                        minutes => format!("{minutes} minutes"),
+                    },
+                };
+                SelectOption::new(once, title)
+            });
+            Select::new("routine-event-at-most-once", titled, chosen.unwrap_or(0)).on_choose(
+                move |at, _, cx| {
+                    let Some(once) = choices.get(at).cloned() else {
+                        return;
+                    };
+                    this.update(cx, |this, cx| {
+                        this.at_most_once = once;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        };
+        let once =
+            Field::new("routine-event-at-most-once-field", "At most once in", once).optional();
         let this = cx.entity().downgrade();
         let new_session = Switch::new(
             "routine-event-new-session",
@@ -556,6 +681,8 @@ impl RoutineForm {
         };
         stack(space::MD)
             .child(spaced(space::MD, kinds))
+            .child(block("routine-event-source-block", signal, source))
+            .child(block("routine-event-signals-block", signal, signals))
             .child(block(
                 "routine-event-repository-block",
                 repository,
@@ -656,6 +783,7 @@ impl RoutineForm {
         match self.trigger {
             Trigger::Event => match self.not_before_problem(cx) {
                 Some(why) => (why, true),
+                None if self.source_missing(cx) => ("A program is needed.".into(), true),
                 None => (self.event(cx).runs_when(), false),
             },
             Trigger::Schedule => match hour_of(&Self::typed(&self.f().hour, cx)) {
@@ -731,7 +859,7 @@ impl Render for RoutineForm {
                 .choice(
                     "event",
                     "On an event",
-                    "When something happens that Flottille watches.",
+                    "When something happens that Flottille watches, or a program says it.",
                 )
                 .chosen(usize::from(self.trigger == Trigger::Event))
                 .on_choose(move |at, _, cx| {

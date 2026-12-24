@@ -969,6 +969,120 @@ fn the_form_saves_a_routine_the_daemon_keeps(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_form_makes_a_routine_of_what_a_program_says(cx: &mut TestAppContext) {
+    let user = user();
+    user.call(
+        "signal.say",
+        json!({"source": "trainer", "name": "exercise-ended"}),
+    )
+    .unwrap();
+    let (shell, cx) = open_form(&user, cx);
+    let form = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .unwrap()
+            .read(cx)
+            .routines()
+            .read(cx)
+            .form()
+            .clone()
+    });
+    click(cx, "routine-trigger-choice-event");
+    until(&shell, cx, "the event's kind shows", |cx| {
+        present(cx, "routine-event-kind")
+    });
+    assert!(!present(cx, "routine-event-source-box"));
+    click(cx, "routine-event-kind");
+    click(cx, "routine-event-kind-signal");
+    until(&shell, cx, "the signal's fields show", |cx| {
+        present(cx, "routine-event-source-box") && !present(cx, "routine-event-workflow-box")
+    });
+    // The programs heard are named under the field; one is needed.
+    until(&shell, cx, "the programs heard", |cx| {
+        label(cx, "routine-event-source-hint").as_deref() == Some("Heard: trainer.")
+    });
+    assert_eq!(
+        label(cx, "routine-summary").as_deref(),
+        Some("A program is needed.")
+    );
+    cx.update(|window, cx| {
+        form.update(cx, |form, cx| {
+            for (field, text) in [
+                (form.name_field().clone(), "Log"),
+                (form.source_field().clone(), "trainer"),
+                (
+                    form.signals_field().clone(),
+                    "exercise-ended, exercise-left",
+                ),
+            ] {
+                field.update(cx, |f, cx| f.set_value(text, window, cx));
+            }
+            form.prompt_field()
+                .clone()
+                .update(cx, |f, cx| f.set_value(LIST_REVIEWS, window, cx));
+        })
+    });
+    settle(cx);
+    click(cx, "routine-event-at-most-once");
+    click(cx, "routine-event-at-most-once-10m");
+    settle(cx);
+    let said = "Runs when trainer says exercise-ended or exercise-left, at most once every 10 \
+                minutes";
+    assert_eq!(label(cx, "routine-summary").as_deref(), Some(said));
+
+    click(cx, "routine-save");
+    until(&shell, cx, "the form closes", |cx| {
+        !present(cx, "routine-form")
+    });
+    let kept = user
+        .call("routine.show", json!({"routine": "Log"}))
+        .unwrap()["routine"]
+        .clone();
+    assert_eq!(kept["event"]["source"], "trainer", "{kept}");
+    assert_eq!(
+        kept["event"]["name"],
+        json!(["exercise-ended", "exercise-left"]),
+        "{kept}"
+    );
+    assert_eq!(kept["event"]["at_most_once"], "10m", "{kept}");
+}
+
+#[gpui_kit::test]
+fn a_routine_of_other_minutes_keeps_them_when_it_is_edited(cx: &mut TestAppContext) {
+    let user = user();
+    add(
+        &user,
+        "Log",
+        LIST_REVIEWS,
+        json!({"schedule": null, "event": {"kind": "signal", "source": "trainer",
+            "at_most_once": "25m"}}),
+    );
+
+    let (shell, cx) = open_routine(&user, "Log", cx);
+    click(cx, "routine-more");
+    click(cx, "routine-edit");
+    until(&shell, cx, "the form opens", |cx| {
+        present(cx, "routine-form")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "routine-summary").as_deref(),
+        Some("Runs when trainer says anything, at most once every 25 minutes")
+    );
+    click(cx, "routine-save");
+    until(&shell, cx, "the form closes", |cx| {
+        !present(cx, "routine-form")
+    });
+    let kept = user
+        .call("routine.show", json!({"routine": "Log"}))
+        .unwrap()["routine"]
+        .clone();
+    assert_eq!(kept["event"]["at_most_once"], "25m", "{kept}");
+    assert_eq!(kept["event"]["source"], "trainer", "{kept}");
+}
+
+#[gpui_kit::test]
 fn removing_a_routine_is_asked_once_in_the_dialog_of_the_window(cx: &mut TestAppContext) {
     let user = user();
     add(&user, "Nightly", NIGHTLY, json!({}));

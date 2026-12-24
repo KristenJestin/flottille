@@ -2842,15 +2842,19 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
         let (project, id) = (routine.project.clone(), routine.id.clone());
         let row = ListRow::new(ElementId::Name(row_id.into()), routine.name.clone())
             .line(routine.trigger())
-            .trailing(meta)
-            .on_click(move |_, window, cx| {
+            .trailing(meta);
+        // One that wakes the bot is in no project, whose tab would show its page.
+        let row = match routine.wakes_bot {
+            true => row,
+            false => row.on_click(move |_, window, cx| {
                 closes.update(cx, |this, cx| this.close(cx)).ok();
                 shell
                     .update(cx, |shell, cx| {
                         shell.open_routine(&project, &id, window, cx)
                     })
                     .ok();
-            });
+            }),
+        };
         card = card.item(
             ElementId::Name(format!("bot-routine-item-{}", routine.name).into()),
             placement,

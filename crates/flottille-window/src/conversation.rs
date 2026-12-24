@@ -2934,6 +2934,11 @@ impl Conversation {
                 let days = rest.split(':').next()?;
                 return Some(format!("{} has not moved for {days}", quoted(title)));
             }
+            ROUTINE_WOKE => {
+                let rest = first.strip_prefix("Your routine \"")?;
+                let (name, _) = rest.rsplit_once("\" woke you")?;
+                return Some(format!("woken · {}", quoted(name)));
+            }
             _ => return None,
         };
         Some(format!("woken · {name} {what}"))
@@ -2946,6 +2951,10 @@ const TURN_ENDED: &str = "session-turn-ended";
 
 /// The kind of the delivery that wakes a bot with its routine's result (`routines::RAN`).
 const ROUTINE_RAN: &str = "routine-ran";
+
+/// The kind of the delivery by which a routine wakes a bot in its own conversation
+/// (`routines::WOKE`).
+const ROUTINE_WOKE: &str = "routine-woke";
 
 /// The kind of the delivery that wakes a bot about a task that has not moved
 /// (`bot_tasks::STALE`).
@@ -3774,6 +3783,11 @@ mod tests {
                 "session-turn-ended",
                 format!("Session \"Fix the login\" (agent 4567890abcde of server) ended a turn: it reported.{runs}"),
                 "woken · «Fix the login» reported",
+            ),
+            (
+                "routine-woke",
+                "Your routine \"Coach\" woke you. What it asks of you:\n\nRead it.".into(),
+                "woken · «Coach»",
             ),
             (
                 "child-failed",
