@@ -1524,3 +1524,296 @@ fn the_memory_first_turn_lists_the_agents_that_wait_for_the_bot() {
     assert!(asked.contains("Find the CSV writer"), "{asked}");
     assert!(asked.contains("waiting for its parent's answer"), "{asked}");
 }
+
+// The user comes first (#2436): the memory-first turn waits until they are quiet, and what they
+// write during it cuts it, unless the bot's context nearly fills its window.
+
+/// A user whose bot waits for the user to be quiet for three minutes before it compacts, by the
+/// clock the test moves, and whose memory-first turn files its notebook, then waits for the test.
+fn patient() -> User {
+    let files = json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}},
+        {"hold": "release"},
+        {"say": WRITTEN}
+    ]);
+    patient_with(files)
+}
+
+fn patient_with(memory: Value) -> User {
+    user_with_env(
+        memory,
+        "",
+        &[
+            ("FLOTTILLE_TEST_CLOCK", "1"),
+            ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+        ],
+    )
+}
+
+/// How many times the bot was asked for its memory-first turn.
+fn times_asked(user: &User) -> usize {
+    prompts(user)
+        .iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .count()
+}
+
+/// What `agent.tree` says of the bot tidying its memory.
+fn tidying(user: &User, bot: &str) -> Value {
+    user.call("agent.tree", json!({"agent": bot})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"]["id"] == bot)
+        .unwrap()["agent"]["tidying"]
+        .clone()
+}
+
+/// The bot at rest past its ceiling after `turn`, in its memory-first turn, its notebook filed.
+fn filing(user: &User, id: &str, turn: &str) {
+    worked(user, id, turn);
+    advance(user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(user));
+    eventually("its notebook filed", || {
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"] == "Next: merge #12."
+    });
+}
+
+#[test]
+fn a_message_during_the_memory_turn_of_a_bot_is_taken_at_once() {
+    let user = patient();
+    let id = bot(&user);
+    let watch = user.watch(&[]);
+    filing(&user, &id, "FULL");
+    assert_eq!(tidying(&user, &id), json!({"holds": false}));
+
+    // Its memory-first turn would last until the test lets it end.
+    let sent = user
+        .call("bot.send", json!({"bot": id, "message": "again"}))
+        .unwrap();
+    assert!(sent["waits_for"].is_null(), "{sent}");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+
+    assert_eq!(user.received_requests("session/cancel").len(), 1);
+    assert_eq!(sessions_opened(&user), 1, "in the conversation it has");
+    let last = prompts(&user).pop().unwrap();
+    assert!(
+        last.contains("again") && !last.contains(MEMORY_FIRST) && !last.contains("<checkpoint>"),
+        "{last}"
+    );
+    assert_eq!(tidying(&user, &id), Value::Null);
+    assert!(compacted_at(&user, &id).is_null());
+    // What it filed is kept, and nothing of the turn shows.
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        "Next: merge #12."
+    );
+    let text = serde_json::to_string(&shown(&user, &id)).unwrap();
+    for hidden in [MEMORY_FIRST, "Next: merge #12.", "agent.compaction"] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    // Its clients were told when it began and when it was over.
+    let said = watch.until(|e| e["name"] == "bot.tidying" && e["data"]["tidying"] == false);
+    let began = said.iter().find(|e| e["name"] == "bot.tidying").unwrap();
+    assert_eq!(
+        began["data"],
+        json!({"bot": id, "agent": id, "tidying": true, "holds": false})
+    );
+}
+
+#[test]
+fn an_answer_during_the_memory_turn_is_taken_at_once() {
+    let user = patient();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "QUESTION");
+    eventually("its question", || !open(&user, &id).is_empty());
+    eventually("the turn's end", || turns_ended(&user, &id) == 2);
+    advance(&user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(&user));
+    let seq = open(&user, &id)[0]["seq"].as_u64().unwrap();
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": seq, "answers": [{"text": "The date column."}]}),
+    )
+    .unwrap();
+
+    eventually("the answer read", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("The date column."))
+    });
+    assert_eq!(sessions_opened(&user), 1);
+    assert!(compacted_at(&user, &id).is_null());
+}
+
+#[test]
+fn a_memory_turn_that_was_cut_starts_again_at_rest_and_files_nothing_twice() {
+    let user = patient();
+    let mut script = script(json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}},
+        {"hold": "release"}
+    ]));
+    // Told what it filed, it only writes its checkpoint.
+    script["turns"].as_array_mut().unwrap().insert(
+        1,
+        json!({"when": "You began this already", "do": [{"say": WRITTEN}]}),
+    );
+    user.fake_script(script);
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+
+    // Not while the user may write again, then once they are quiet, though its context did not
+    // grow.
+    advance(&user, 2 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(times_asked(&user), 1);
+    advance(&user, 2 * MINUTE);
+    compacted(&user, &id);
+
+    assert_eq!(times_asked(&user), 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    let filed = second
+        .split_once("<filed>")
+        .and_then(|(_, rest)| rest.split_once("</filed>"))
+        .map(|(filed, _)| filed)
+        .unwrap_or_else(|| panic!("{second}"));
+    assert!(
+        filed.contains("notebook") && filed.contains("Next: merge #12."),
+        "{filed}"
+    );
+    assert_eq!(sessions_opened(&user), 2);
+}
+
+#[test]
+fn the_memory_turn_waits_until_the_user_has_been_quiet() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    worked(&user, &id, "FULL");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user), "as its answer ended");
+    advance(&user, 2 * MINUTE);
+    send(&user, &id, "again");
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+    // Two minutes after they wrote again, four after its long turn.
+    advance(&user, 2 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user), "the user had just written");
+
+    advance(&user, 2 * MINUTE);
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_bot_near_its_window_compacts_and_the_message_says_what_it_waits_for() {
+    let user = patient();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    // 180,000 tokens of 200,000: at once, with no quiet time.
+    send(&user, &id, "MORE");
+    eventually("its memory-first turn", || asked_to_remember(&user));
+    assert_eq!(tidying(&user, &id), json!({"holds": true}));
+
+    let sent = user
+        .call("bot.send", json!({"bot": id, "message": "again"}))
+        .unwrap();
+    assert_eq!(sent["waits_for"], "memory", "{sent}");
+    let sent = user.run(&["bot", "send", &id, "and the tests"]);
+    let said = String::from_utf8_lossy(&sent.stdout).into_owned();
+    assert!(
+        said.contains("Tidying its memory, reads this right after"),
+        "{said}"
+    );
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(user.received_requests("session/cancel").is_empty());
+    assert!(!prompts(&user).iter().any(|p| p.contains("and the tests")));
+
+    release(&user);
+    compacted(&user, &id);
+    eventually("both read", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("again") && p.contains("and the tests"))
+    });
+    eventually("its memory tidied", || tidying(&user, &id).is_null());
+}
+
+#[test]
+fn a_bot_written_to_without_pause_compacts_before_its_window_is_full() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    talked_to(&user, &id);
+    // 150,000 tokens of 200,000, and the user goes on: it waits.
+    for turn in ["FULL", "again"] {
+        send(&user, &id, turn);
+    }
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    assert!(!asked_to_remember(&user));
+
+    // 190,000: the user's next message, which cuts its turn, finds it nearly full.
+    send(&user, &id, "HOLD");
+    eventually("its long turn", || {
+        shown(&user, &id)
+            .iter()
+            .any(|e| e["name"] == "agent.usage" && e["data"]["used"].as_u64() == Some(190_000))
+    });
+    send(&user, &id, "and the tests");
+    compacted(&user, &id);
+    assert_eq!(times_asked(&user), 1);
+    assert_eq!(sessions_opened(&user), 2);
+    eventually("the message read", || {
+        prompts(&user).iter().any(|p| p.contains("and the tests"))
+    });
+}
+
+#[test]
+fn a_message_as_the_process_of_a_memory_turn_starts_is_read_alone_with_the_notebook() {
+    let user = user_with_env(
+        json!([{"hold": "release"}, {"say": WRITTEN}]),
+        "",
+        &[
+            ("FLOTTILLE_TEST_CLOCK", "1"),
+            ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+            ("FLOTTILLE_IDLE_RELEASE_MS", "300"),
+        ],
+    );
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the zebra review."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    send(&user, &id, "FULL");
+    eventually("the turn's end", || turns_ended(&user, &id) == 2);
+    eventually("its release", || {
+        shown(&user, &id)
+            .iter()
+            .any(|event| event["name"] == "agent.released")
+    });
+
+    // Written as its process starts for its memory-first turn: before that turn or during it, the
+    // bot answers without waiting for its end.
+    advance(&user, 4 * MINUTE);
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    let read = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains("again"))
+        .unwrap();
+    assert!(!read.contains(MEMORY_FIRST), "{read}");
+    assert!(
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("Waiting for the zebra review.")),
+        "the notebook was lost"
+    );
+    assert_eq!(sessions_opened(&user), 1);
+}

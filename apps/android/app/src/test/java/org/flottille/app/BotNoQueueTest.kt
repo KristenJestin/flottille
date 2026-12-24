@@ -100,6 +100,31 @@ class BotNoQueueTest {
     }
 
     @Test
+    fun the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        val phone = start(ada, working = false)
+        val resting = page(listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it.")), working = false)
+        val status = hasAnyAncestor(hasTestTag("composer-status"))
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(
+            conversation = resting.copy(tidying = "Tidying its memory…", waits = "Tidying its memory, reads this right after"),
+        )
+        rule.waitForIdle()
+        rule.onNode(hasText("Tidying its memory…") and status).assertIsDisplayed()
+        rule.onNodeWithTag("stop").assertDoesNotExist()
+        assertEquals("Awake", face())
+
+        send("Status?")
+        rule.onNode(hasText("Tidying its memory, reads this right after") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
+        rule.onNodeWithText("Sending…").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(conversation = resting)
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+        rule.onNode(hasText("Sending…") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
+    }
+
+    @Test
     fun the_bot_s_face_listens_as_soon_as_a_message_is_taken() {
         val phone = start(ada, working = false)
         assertEquals("Awake", face())

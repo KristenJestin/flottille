@@ -888,6 +888,9 @@ pub struct Live {
     /// The bots in a turn of their compaction's, which nobody sees: what they say and do is kept
     /// and marked `quiet`.
     quiet: crate::locks::Lock<HashSet<String>>,
+    /// The bots that tidy their memory, as clients are told, and whether what the user writes
+    /// waits for it (`bot::tidying`).
+    tidying: crate::locks::Lock<HashMap<String, bool>>,
     /// The bots that compact as the daemon stops, once picked (`bot::picked_at_stop`).
     at_stop: crate::locks::Lock<Option<Vec<String>>>,
 }
@@ -1495,6 +1498,7 @@ pub fn handoff_failed(daemon: &Daemon, agent: &str, reason: &str) -> Option<Comp
 /// `CUT_MAX` at most) of an agent that writes its own handoff is cut, and its handoff asked once
 /// it ended.
 pub fn reported(daemon: &Arc<Daemon>, agent: &str, used: u64, size: Option<u64>) {
+    bot::grew(daemon, agent, used, size);
     if daemon
         .compactions
         .phases

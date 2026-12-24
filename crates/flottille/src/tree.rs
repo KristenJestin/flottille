@@ -4100,6 +4100,11 @@ pub(crate) fn summary_known(
         // Flottille's compaction of it runs (`docs/design.md` §5.8): the compactor at work, or the
         // agent writing its handoff.
         "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
+        // A bot that tidies its memory, which its composer says, and whether what the user writes
+        // waits for it (`docs/bots.md`, "Its compaction"); `null` otherwise.
+        "tidying": crate::compaction::bot::tidying(daemon, &agent.id)
+            .filter(|_| !agent.state.is_final())
+            .map(|holds| json!({"holds": holds})),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said

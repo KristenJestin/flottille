@@ -1219,8 +1219,11 @@ pub(crate) fn matters(event: &Event) -> bool {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
         // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`), and which
-        // are hidden is no part of the read.
-        Some("bot") => !matches!(name, "bot.state" | "bot.reaction" | "bot.hidden_changed"),
+        // are hidden is no part of the read. That it tidies its memory is said on its page alone.
+        Some("bot") => !matches!(
+            name,
+            "bot.state" | "bot.reaction" | "bot.hidden_changed" | "bot.tidying"
+        ),
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: what its project's routines hold.

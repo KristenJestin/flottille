@@ -90,7 +90,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   middle of a turn is taken at once: the step under way is cut, as a session's Send now cuts it,
   and the message enters now, ahead of what else waits (#2118). It is never queued: no Send now,
   Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
-  the bot read it, and the bot's face listens (the expression of a turn), on its
+  the bot read it (`Tidying its memory, reads this right after` while it waits for that, "Its
+  compaction"), and the bot's face listens (the expression of a turn), on its
   row as on its page, from the moment it is sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
@@ -643,14 +644,15 @@ memory.
 
 ## Its compaction
 
-A bot lives for months, and its compaction is invisible: the user almost never sees it, and
+A bot lives for months, and its compaction is no part of its conversation: the user is told that
+it tidies its memory while it does, never waits for it unless it cannot wait itself, and
 nothing they said nor anything that waits is lost in it (`docs/research/bot.md`, "Compaction,
 invisible"). It is Flottille's own for a bot, whatever the compaction model and **Summary
 written by** say (`docs/design.md` §5.8): the bot writes its checkpoint itself, and none of a
 session's ways of compacting applies to it (no compactor, no handoff, no cut turn, no **Compact a
 session resumed after its cache expired**).
 
-- **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
+- **When**: at rest, once the user is quiet, while its cache is warm, never in a turn: once its
   context passes **its ceiling** (with **Automatic** on), or the threshold or the maximum size of
   §5.8 when one is smaller, and grew past
   where its session started and its last failed compaction, with nothing waiting for it. A
@@ -658,9 +660,30 @@ session resumed after its cache expired**).
   new session waits on them, their cards and notifications still open, the answer its next prompt
   as before ("Its questions"). There is no compaction by hand: its page
   has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
+- **It waits for a quiet moment** (#2436): **3 minutes** (`QUIET`, `compaction/bot.rs`) since the last
+  word either way, what the user wrote or answered and what the bot told or asked them: they are
+  reading it, and may write again. A message of another bot or a session's report is no word of the
+  user's. The sweep looks again while it is at rest.
+- **The user comes first** (#2436): a message of theirs, or an answer to a question, that comes
+  while the bot files its memory, from any machine or the phone, is taken at once: that turn is cut,
+  its message taken back if it was not read yet, and the bot answers in the conversation it has, that
+  message its next prompt alone. It is no failure: the compaction starts again once the user is
+  quiet, whatever its context grew. What was filed is kept, and the next memory-first message lists
+  it (`<filed>`, read from the calls the cut turn made) and says not to file it again. A quiet
+  `agent.compaction_cut` keeps the cut.
+- **Nearly full, it does not wait**: once its context passed **85 %** of its model's window (200k
+  while the window is not known) and is due, it compacts as its turn ends, quiet or not, whatever
+  waits for it, and its memory-first turn is not cut. So a bot written to without pause compacts
+  before its window is full. What the user writes then, or while the new session starts, waits for
+  it and says so: `Tidying its memory, reads this right after`, in place of `Sending…`.
+- **It is seen while it happens**: from the start of its memory-first turn to the end of its new
+  session's first one, its composer says `Tidying its memory…` where it says `Thinking…` in a turn,
+  fading in and out as it does, with no Stop beside it: writing is enough. Its face and its row do
+  not change. The daemon says it as data, `tidying` of `agent.tree` and the event `bot.tidying`, and
+  whether a message waits for it (`holds`); a client of before 0.7.4 shows nothing of it.
 - **Before its cache goes cold**, a bot whose context is **worth it** compacts the same way,
   memory first, so that its next turn does not read its whole context again at full price:
-  - at rest, nothing waiting for it, the **margin** of §5.8 before its cache expires (the moment a
+  - at rest, the user quiet, nothing waiting for it, the **margin** of §5.8 before its cache expires (the moment a
     session would, with **Automatic** on, whatever **Compact before the cache expires** says),
     never once it expired;
   - **when the daemon stops** (`flottille daemon stop`, the machine shutting down, a restart to
@@ -717,7 +740,7 @@ session resumed after its cache expired**).
 - **The exact earlier text stays searchable**: the whole conversation is kept in the store, and
   the bot's `history {action: search, words, since?, until?}` (`docs/tools.md`, "The tree's
   tools") gives the passages that hold every word, masked, framed as data.
-- **Nothing is shown**: the memory-first turn, the new session's first turn when it takes nothing
+- **Its conversation shows nothing of it**: the memory-first turn, the new session's first turn when it takes nothing
   but what the compaction gives it again, and the compaction's events are `quiet`
   (`docs/events.md`): kept, never streamed nor in `agent.show`, and the bot reads at rest
   meanwhile (`bot.list`, and `idle`, not compacting, in `agent.tree`). **`bot.show` says when it was last compacted** (`compacted_at`).

@@ -619,14 +619,21 @@ pub fn ring(daemon: &Arc<Daemon>, agent: &str) {
     if found.state.is_final() {
         return;
     }
-    if found.state == AgentState::Working {
+    let remembering = crate::compaction::bot::remembering(daemon, agent);
+    if found.state == AgentState::Working || remembering {
         let queued = daemon
             .read(|store| store.deliveries(agent, "queued"))
             .unwrap_or_default();
+        // The user comes before a bot's memory (#2436): what they wrote is its next prompt.
+        if crate::compaction::bot::gives_way(daemon, agent, &queued) {
+            return;
+        }
         for delivery in &queued {
             match delivery.urgency.as_str() {
+                _ if found.state != AgentState::Working => {}
                 approval::URGENT => daemon.notes.pin(agent, delivery),
-                approval::REDIRECT => agents::cancel(daemon, agent),
+                // A memory-first turn that did not give way is not cut: it reads this after.
+                approval::REDIRECT if !remembering => agents::cancel(daemon, agent),
                 _ => {}
             }
         }
@@ -725,8 +732,9 @@ fn discard_pasted(paths: &Paths, agent: &str, text: &str) {
 /// How a message of the user's to `agent` is delivered: between its turns, as a session's waits
 /// for its step to end; a bot's in a step is taken at once, the step cut as Send now cuts it
 /// (#2118, `docs/bots.md`). Never in a turn judged in another bot's stricter mode: what that bot
-/// asked would go on in the user's turn, in the bot's own mode. Never while it files its memory or hands its conversation over, which
-/// a cut would undo: the message waits for that, read first after it.
+/// asked would go on in the user's turn, in the bot's own mode. Never while it hands its
+/// conversation over, which a cut would undo: the message waits for that, read first after it. A
+/// bot that files its memory gives way to it when it can (`ring`).
 pub fn user_urgency(daemon: &Daemon, agent: &Agent) -> &'static str {
     let at_once = agent.state == AgentState::Working
         && crate::bots::is_bot(daemon, &agent.id)
@@ -873,6 +881,15 @@ fn take(
         .ok()?;
     // A reminder whose request was answered meanwhile is not read.
     let mut queued = crate::unanswered::drop_overtaken(daemon, agent, queued);
+    // Nor a memory-first message no longer asked: the user wrote first, or the daemon was stopped.
+    queued.retain(|delivery| {
+        let given_up = crate::compaction::bot::given_up(daemon, agent, [&delivery.id]);
+        if given_up {
+            let kind = crate::compaction::bot::KIND;
+            let _ = daemon.write(|store| store.withdraw_of(agent, &delivery.id, kind));
+        }
+        !given_up
+    });
     if queued.is_empty() {
         return None;
     }
