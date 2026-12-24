@@ -4976,6 +4976,7 @@ impl SessionPage {
 impl Render for SessionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         // The selection Quote stood by went (a click elsewhere, a copy that cleared it): so does
         // Quote, once the press that cleared it is released.
         if self.quote_at.is_some() && !self.quote_held && !TextSelection::has_selection(window, cx)
@@ -8505,6 +8506,7 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         self.told = Default::default();
         let _frame = crate::timings::frame("conversation", cx);
         if crate::timings::on(cx) && self.is_read(cx) {
@@ -10096,6 +10098,7 @@ impl MarkdownPiece {
 impl Render for MarkdownPiece {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let scope = self.scope;
         // The scope is set where the view paints: a piece drawn again alone paints without its
         // row around it.
@@ -10464,6 +10467,7 @@ pub fn command_chips(text: &str, names: &[String]) -> Vec<std::ops::Range<usize>
 impl Render for Row {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let drawn = self.drawn(window, cx);
         // Only a row that was shown from a quote keeps a light, which fades in and away.
         if !self.ever_lit {
@@ -13914,6 +13918,7 @@ impl BotSection<'_> {
 impl Render for SessionRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         // The sessions and children this tree started on other machines. A child among them that
@@ -18161,6 +18166,7 @@ impl Render for Reply {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = fade("reply-focus", self.focused, HOVER, window, cx);
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let p = palette(cx);
         let can_send = (self.has_text || !self.attached.is_empty() || !self.quotes.is_empty())
             && !self.sending;
