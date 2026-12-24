@@ -440,10 +440,11 @@ impl<'a> Matching<'a> {
                 }
             }
         }
+        self.adopt_elsewhere();
     }
 
     /// A title taken out alone leaves what it held to the one before: the same passages, all of
-    /// them, whatever their words.
+    /// them, one at least that its words tell.
     fn titles_alone(&mut self) {
         let (from, into) = (self.from, self.into);
         for i in 0..from.list.len() {
@@ -467,7 +468,8 @@ impl<'a> Matching<'a> {
                 .map(|j| &into.list[*j])
                 .collect();
             let held: Vec<&Passage> = from.children[i].iter().map(|k| &from.list[*k]).collect();
-            if common(&held, &there).len() == held.len() {
+            let telling = held.iter().any(|passage| words(passage).len() >= TELLING);
+            if telling && common(&held, &there).len() == held.len() {
                 self.held(i, holder);
             }
         }
@@ -510,12 +512,12 @@ impl<'a> Matching<'a> {
             let former: Vec<usize> = a[at..x]
                 .iter()
                 .copied()
-                .filter(|i| self.found.to[*i].is_none())
+                .filter(|i| self.found.to[*i].is_none() && !self.is_elsewhere(*i))
                 .collect();
             let new: Vec<usize> = b[other..y]
                 .iter()
                 .copied()
-                .filter(|j| self.free(*j))
+                .filter(|j| self.free(*j) && !self.is_the_users(*j) && !self.was_elsewhere(*j))
                 .collect();
             for (i, j) in rewritten(from, &former, into, &new) {
                 self.link(i, j, false);
@@ -583,27 +585,143 @@ impl<'a> Matching<'a> {
         let Some(there) = there else {
             return;
         };
+        let theirs = |w: &usize| {
+            !mine.rest.contains_key(w)
+                && match mine.of[*w] {
+                    None => true,
+                    Some(i) => !mine.same[i] && self.found.to[i].is_none(),
+                }
+        };
+        let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for w in ours.children[there].iter().filter(|w| theirs(w)) {
+            let title = ours.title(*w);
+            for t in b {
+                let same = ours.list[*w].key == self.into.list[*t].key;
+                if !same || !self.free(*t) || seen.contains(t) {
+                    continue;
+                }
+                if !title {
+                    seen.insert(*t);
+                    pairs.push((0, *w, *t));
+                    break;
+                }
+                // Of several titles that say the same, the one with the most of the same under.
+                let alike = shared(&ours.all_words(*w), &self.into.all_words(*t));
+                pairs.push((alike, *w, *t));
+            }
+        }
+        pairs.sort_by_key(|(alike, ..)| std::cmp::Reverse(*alike));
         let mut taken: BTreeSet<usize> = BTreeSet::new();
-        for t in b {
-            if !self.free(*t) {
+        for (_, w, t) in pairs {
+            if taken.contains(&w) || !self.free(t) {
                 continue;
             }
-            let theirs = ours.children[there].iter().copied().find(|w| {
-                !taken.contains(w)
-                    && ours.list[*w].key == self.into.list[*t].key
-                    && !mine.rest.contains_key(w)
-                    && match mine.of[*w] {
-                        None => true,
-                        Some(i) => !mine.same[i] && self.found.to[i].is_none(),
-                    }
-            });
-            let Some(w) = theirs else {
-                continue;
-            };
             taken.insert(w);
             match mine.of[w] {
-                Some(i) => self.link(i, *t, false),
-                None => self.adopted(w, *t),
+                Some(i) => self.link(i, t, false),
+                None => self.adopted(w, t),
+            }
+        }
+    }
+
+    /// Whether the passage `i` of the former text is, by its words, in the new one under another
+    /// title: moved, never another one written again.
+    fn is_elsewhere(&self, i: usize) -> bool {
+        let key = &self.from.list[i].key;
+        !self.from.title(i)
+            && words(&self.from.list[i]).len() >= TELLING
+            && (0..self.into.list.len()).any(|j| self.into.list[j].key == *key && self.free(j))
+    }
+
+    /// The reverse: whether the passage `j` of the new text was in the former one elsewhere.
+    fn was_elsewhere(&self, j: usize) -> bool {
+        let key = &self.into.list[j].key;
+        !self.into.title(j)
+            && words(&self.into.list[j]).len() >= TELLING
+            && (0..self.from.list.len())
+                .any(|i| self.from.list[i].key == *key && self.found.to[i].is_none())
+    }
+
+    /// Whether the title `j` of the agent's is one the user added, with what they wrote under it.
+    fn is_the_users(&self, j: usize) -> bool {
+        let Some(written) = self.written.as_ref().filter(|_| self.into.title(j)) else {
+            return false;
+        };
+        let (ours, mine) = (written.ours, written.mine);
+        (0..ours.list.len()).any(|w| {
+            mine.of[w].is_none() && ours.list[w].key == self.into.list[j].key && self.alike(w, j)
+        })
+    }
+
+    /// Whether most of the user's `w`, with what it holds, is the agent's `t`.
+    fn alike(&self, w: usize, t: usize) -> bool {
+        let Some(written) = &self.written else {
+            return false;
+        };
+        let (all, there) = (written.ours.all_words(w), self.into.all_words(t));
+        all.len() >= TELLING && shared(&all, &there) * 2 >= all.len() + there.len()
+    }
+
+    /// Whether the user's `w` and the agent's `t` follow, or come before, the same passage.
+    fn beside_the_same(&self, w: usize, t: usize) -> bool {
+        let Some(written) = &self.written else {
+            return false;
+        };
+        let same = |w: Option<usize>, t: Option<usize>| {
+            let (Some(w), Some(t)) = (w, t) else {
+                return false;
+            };
+            let of = |known: Option<&Option<usize>>| known.copied().flatten();
+            let was = of(written.mine.of.get(w));
+            (was.is_some() && was == of(self.found.of.get(t)))
+                || written.adopted.get(&t).is_some_and(|known| *known == w)
+        };
+        same(w.checked_sub(1), t.checked_sub(1)) || same(Some(w + 1), Some(t + 1))
+    }
+
+    /// What the user wrote that the agent has under another title: one of the same words, or any
+    /// when it moved it there. It did when it no longer says what they wrote over, when it took
+    /// out the title they wrote it under, or when what is beside it is the same.
+    fn adopt_elsewhere(&mut self) {
+        let Some(written) = &self.written else {
+            return;
+        };
+        let (ours, mine) = (written.ours, written.mine);
+        for (i, to) in mine.to.iter().enumerate() {
+            let Some(w) = to.filter(|_| !mine.same[i] && self.found.to[i].is_none()) else {
+                continue;
+            };
+            let found = (0..self.into.list.len()).find(|t| {
+                self.free(*t) && self.into.list[*t].key == ours.list[w].key && self.alike(w, *t)
+            });
+            if let Some(t) = found {
+                self.link(i, t, false);
+            }
+        }
+        for w in 0..ours.list.len() {
+            let known = self
+                .written
+                .as_ref()
+                .is_some_and(|written| written.adopted.values().any(|known| *known == w));
+            if known || mine.of[w].is_some() || mine.rest.contains_key(&w) {
+                continue;
+            }
+            let mut title = ours.parent[w];
+            while title != ours.root() && !ours.title(title) {
+                title = ours.parent[title];
+            }
+            let taken_out =
+                title != ours.root() && mine.of[title].is_some_and(|i| self.found.to[i].is_none());
+            let under = ours.under(w);
+            let found = (0..self.into.list.len()).find(|t| {
+                self.free(*t)
+                    && self.into.list[*t].key == ours.list[w].key
+                    && ((!ours.title(w) && !under.is_empty() && self.into.under(*t) == under)
+                        || ((taken_out || self.beside_the_same(w, *t)) && self.alike(w, *t)))
+            });
+            if let Some(t) = found {
+                self.adopted(w, t);
             }
         }
     }
@@ -1163,7 +1281,11 @@ impl<'a> Merging<'a> {
         let placed = |k: &usize| {
             let n = of[*k];
             let there = |p: usize| p == self.root() || self.alive[p];
-            (self.alive[n] && self.holders(&self.nodes[n]).into_iter().any(there)).then_some(n)
+            // A title goes its own way: nothing goes beside it.
+            (self.alive[n]
+                && !tree.title(*k)
+                && self.holders(&self.nodes[n]).into_iter().any(there))
+            .then_some(n)
         };
         let position = list.iter().position(|k| *k == at)?;
         let before = list[..position].iter().rev().find_map(placed);
@@ -2066,10 +2188,10 @@ mod tests {
         },
         Case {
             name: "added to a section whose title alone the user deleted",
-            base: "# A\n\nOne.\n\n# B\n\nTwo.\n",
-            ours: "# A\n\nOne.\n\nTwo.\n",
-            theirs: "# A\n\nOne.\n\n# B\n\nTwo.\n\nThree.\n",
-            text: "# A\n\nOne.\n\nTwo.\n\nThree.\n",
+            base: "# A\n\nOne.\n\n# B\n\nTwo is here.\n",
+            ours: "# A\n\nOne.\n\nTwo is here.\n",
+            theirs: "# A\n\nOne.\n\n# B\n\nTwo is here.\n\nThree.\n",
+            text: "# A\n\nOne.\n\nTwo is here.\n\nThree.\n",
             choices: &[],
         },
         Case {
@@ -2165,6 +2287,30 @@ mod tests {
             theirs: "# A\n\nOne.\n",
             text: "# A\n\nOne.\n\n# B\n\nMine.\n",
             choices: &[("# B", "-")],
+        },
+        Case {
+            name: "two under one title, each answered by one with the same words",
+            base: "# Risks\n\nTo write.\n\nTo decide.\n",
+            ours: "# Risks\n\nWrite none.\n\nTo decide.\n",
+            theirs: "# Risks\n\nTo write.\n\nWrite none.\n",
+            text: "# Risks\n\nWrite none.\n\nWrite none.\n",
+            choices: &[],
+        },
+        Case {
+            name: "corrected by the user, put under a new title by the agent",
+            base: "# Risks\n\nAlpha is one here.\n",
+            ours: "# Risks\n\nAlpha is mine now here.\n",
+            theirs: "# Risks\n\n## First\n\nAlpha is mine now here.\n",
+            text: "# Risks\n\nAlpha is mine now here.\n\n## First\n",
+            choices: &[],
+        },
+        Case {
+            name: "added by the user, with a new title after it by the agent",
+            base: "# Risks\n\nAlpha is one here.\n",
+            ours: "# Risks\n\nAlpha is one here.\n\nBeta is not known yet.\n",
+            theirs: "# Risks\n\nAlpha is one here, its.\n\nBeta is not known yet.\n\n## Later\n",
+            text: "# Risks\n\nAlpha is one here, its.\n\nBeta is not known yet.\n\n## Later\n",
+            choices: &[],
         },
         Case {
             name: "nearly the same added by both at the same place",
@@ -2764,7 +2910,18 @@ mod tests {
         let first = whole(&base.map(str::to_owned));
         let was = titled(&first);
         let mut wrong = Vec::new();
-        for ours in done_with_the_same_words(&base, "the user") {
+        let mut users = done_with_the_same_words(&base, "the user");
+        // And some of the texts two things make.
+        let twice: Vec<Vec<String>> = users
+            .iter()
+            .flat_map(|once| {
+                let once: Vec<&str> = once.iter().map(String::as_str).collect();
+                done_with_the_same_words(&once, "the user, later")
+            })
+            .step_by(97)
+            .collect();
+        users.extend(twice);
+        for ours in users {
             let mut agents = done_with_the_same_words(&base, "the agent");
             let theirs: Vec<&str> = ours.iter().map(String::as_str).collect();
             agents.extend(done_with_the_same_words(&theirs, "the agent"));
@@ -2782,9 +2939,19 @@ mod tests {
                 let count = |list: &[(String, String)], one: &(String, String)| {
                     list.iter().filter(|passage| *passage == one).count()
                 };
-                let misplaced = out
-                    .iter()
-                    .any(|one| count(&out, one) > count(&mine, one).max(count(&other, one)));
+                // What the user wrote over and the agent still says: the same words from both are
+                // then two (`Matching::adopt`).
+                let still_said = |title: &String| {
+                    was.iter().any(|one| {
+                        one.0 == *title
+                            && count(&mine, one) < count(&was, one)
+                            && count(&other, one) >= count(&was, one)
+                    })
+                };
+                let misplaced = out.iter().any(|one| {
+                    let most = count(&mine, one).max(count(&other, one));
+                    count(&out, one) > most + usize::from(still_said(&one.0))
+                });
                 let left = |one: &(String, String)| {
                     both.choices.iter().any(|choice| {
                         choice
@@ -2796,20 +2963,27 @@ mod tests {
                 let wrote = |list: &[(String, String)], one: &(String, String)| {
                     count(list, one) > count(&was, one)
                 };
-                // One only moved goes when the other took it out, and stays where the user put it
-                // when both moved it: never a short answer, which is written anywhere.
+                // One only moved goes when the other took it out, and one both put under a title of
+                // their own is under one of the two: never a short answer, written anywhere.
                 let taken_out = |list: &[(String, String)], one: &(String, String)| {
                     let has = |list: &[(String, String)]| list.iter().any(|(_, key)| *key == one.1);
                     let telling = one.1.split_whitespace().count() >= TELLING;
-                    has(&was) && (!has(list) || (telling && has(&out)))
+                    (has(&was) && !has(list)) || (telling && has(&out))
+                };
+                // One under a title the other took out is under another.
+                let title_out = |text: &str, one: &(String, String)| {
+                    let list = split(text);
+                    let titles: Vec<&str> = list.iter().map(|p| p.key.as_str()).collect();
+                    one.0.split(" > ").any(|title| !titles.contains(&title))
+                        && out.iter().any(|(_, key)| *key == one.1)
                 };
                 let lost = mine
                     .iter()
-                    .filter(|one| !taken_out(&other, one))
+                    .filter(|one| !taken_out(&other, one) && !title_out(&theirs, one))
                     .any(|one| wrote(&mine, one) && count(&out, one) < 1)
                     || other
                         .iter()
-                        .filter(|one| !taken_out(&mine, one))
+                        .filter(|one| !taken_out(&mine, one) && !title_out(&both.text, one))
                         .any(|one| wrote(&other, one) && count(&out, one) < 1 && !left(one));
                 let again = both.handed(&theirs) != both;
                 if misplaced || lost || again {
