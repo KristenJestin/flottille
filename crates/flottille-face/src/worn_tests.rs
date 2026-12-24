@@ -140,9 +140,12 @@ fn is(line: &str, drawn: &Drawn) -> Result<(), String> {
             outline_is(&words[2..], points)
         }
         ("mouth", Drawn::Mouth(ours)) => near(&[1, 2, 3, 4].map(number), ours, 0.03),
-        // The prototype fits a glint to a curve of three points a piece, the crate of four: a
-        // sixteenth of a unit apart at the most, on an eye its lid cuts low.
-        ("glint", Drawn::Glint(ours)) => near(&[1, 2, 3, 4].map(number), ours, 0.07),
+        // The prototype fits a glint to a curve of three points a piece, the crate of four: on an eye
+        // its lid cuts low, it is pushed to a place up to a tenth of a unit away.
+        ("glint", Drawn::Glint(ours)) => {
+            near(&[1, 2].map(number), &ours[..2], 0.1)?;
+            near(&[3, 4].map(number), &ours[2..], 0.03)
+        }
         _ => Err("another thing".to_owned()),
     }
 }
