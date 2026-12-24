@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.delay
@@ -109,6 +110,7 @@ fun NeedsYouScreen(
 ) {
     val readOnly = view.role == "viewer"
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     // What the machine refused as gone stays on its card until it folds.
     val refused = remember { mutableStateMapOf<String, Pair<Waiting, String>>() }
     val folded = remember { mutableStateListOf<String>() }
@@ -217,7 +219,12 @@ fun NeedsYouScreen(
                                         readOnly = readOnly,
                                         answering = off,
                                         refusal = refused[item.key]?.second,
-                                        onAnswer = { replies -> answer(item) { phone.answerAsk(item.machine, item.agent, item.ask.asked, replies) } },
+                                        onAnswer = { replies ->
+                                            answer(item) {
+                                                phone.answerAsk(item.machine, item.agent, item.ask.asked, replies)
+                                                Drafts(context).answered(item.ask)
+                                            }
+                                        },
                                     )
                                 }
                             }

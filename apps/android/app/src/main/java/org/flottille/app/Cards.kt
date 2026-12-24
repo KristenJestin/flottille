@@ -346,6 +346,11 @@ fun AskCard(
             ask.questions.indices.forEach { at -> drafts[Drafts.answer(ask, at)].let { add(Pick(other = it.isNotEmpty(), words = it)) } }
         }
     }
+    // The words of an answer that is an option's instead are not kept.
+    fun put(at: Int, pick: Pick) {
+        picks[at] = pick
+        drafts[Drafts.answer(ask, at)] = if (pick.other || ask.questions[at].options.isEmpty()) pick.words else ""
+    }
     var index by rememberSaveable(ask.asked) { mutableIntStateOf(0) }
     val answered = ask.questions.indices.count { picks.getOrNull(it)?.answered(ask.questions[it]) == true }
     val complete = answered == ask.questions.size
@@ -407,7 +412,7 @@ fun AskCard(
                             } else {
                                 setOf(option.label)
                             }
-                            picks[shown] = pick.copy(choices = chosen, other = pick.other && question.multiple)
+                            put(shown, pick.copy(choices = chosen, other = pick.other && question.multiple))
                             if (!question.multiple) index = next(shown)
                         },
                     )
@@ -420,7 +425,7 @@ fun AskCard(
                         several = question.multiple,
                         tag = "other:$shown",
                         onClick = {
-                            picks[shown] = pick.copy(other = !pick.other, choices = if (question.multiple) pick.choices else emptySet())
+                            put(shown, pick.copy(other = !pick.other, choices = if (question.multiple) pick.choices else emptySet()))
                         },
                     )
                 }
@@ -434,10 +439,7 @@ fun AskCard(
                     Field(
                         "Your answer",
                         pick.words,
-                        {
-                            picks[shown] = pick.copy(words = it)
-                            drafts[Drafts.answer(ask, shown)] = it
-                        },
+                        { put(shown, pick.copy(words = it)) },
                         tag = "ask-words",
                         singleLine = false,
                         maxLines = 8,

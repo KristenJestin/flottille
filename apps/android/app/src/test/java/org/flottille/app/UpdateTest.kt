@@ -159,6 +159,20 @@ class UpdateTest {
     }
 
     @Test
+    fun a_hidden_beta_does_not_silence_a_release_below_it() {
+        fake.listing = listing(release("0.7.6-beta.1"))
+        val model = fake.model().apply { inFront() }
+        assertEquals("0.7.6-beta.1", model.offered())
+        model.hide()
+        model.follow(betas = false)
+        assertEquals(UpdateState.UpToDate, model.state)
+        fake.now += LOOK_EVERY_MS
+        fake.listing = listing(release("0.7.6-beta.1"), release("0.7.5"))
+        model.inFront()
+        assertEquals("0.7.5", model.offered())
+    }
+
+    @Test
     fun a_key_the_installed_one_handed_over_to_is_accepted() {
         val installed = identity(CODE)
         val other = setOf("9c1d")

@@ -22,6 +22,9 @@ class Drafts(context: Context, private val now: () -> Long = System::currentTime
     operator fun set(key: String, words: String) =
         prefs.edit().apply { if (words.isEmpty()) remove(key) else putString(key, "${now()}\n$words") }.apply()
 
+    /** The answer to [ask] is sent: nothing written of it stays. */
+    fun answered(ask: Ask) = ask.questions.indices.forEach { this[answer(ask, it)] = "" }
+
     /** The phone left its hub: nothing of its conversations stays. */
     fun clear() = prefs.edit().clear().apply()
 

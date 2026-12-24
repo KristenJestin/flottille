@@ -107,8 +107,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** How many times Android said the network changed. */
     var networkChanges = 0
 
+    /** The methods no answer came of. */
+    val unanswered = mutableSetOf<String>()
+
     private fun refuse(method: String) {
-        refusals[method]?.let { throw PhoneException(it, gone = method in gone) }
+        refusals[method]?.let { throw PhoneException(it, gone = method in gone, unanswered = method in unanswered) }
     }
 
     override val view: PhoneView get() = state.value
@@ -159,8 +162,8 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         quotes: List<Quote>,
         seen: List<Long>,
     ) {
-        refuse("send")
         sending?.await()
+        refuse("send")
         sent += Sent(machine, agent, text, pictures, quotes, seen)
     }
 

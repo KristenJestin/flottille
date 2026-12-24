@@ -350,13 +350,17 @@ fn a_version_the_code_cannot_hold_fails_the_build() {
 
 #[test]
 fn an_apk_signed_with_another_key_is_never_published() {
-    // The print of the certificate every published APK carries. A phone installs no update of
-    // another key, and one that is out can only be uninstalled, its pairing with it.
-    let print = "2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed";
+    // The print of the first key's certificate, which every published APK carries. A phone installs
+    // no update of another key but one this key handed over to: a new print comes with the history,
+    // given to the signing and checked in what it signed (docs/releases.md, "The version").
+    let first = "2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed";
     let sign = job(".github/workflows/ci.yml", "android-sign");
     let signing = step(&sign, "Sign the APK");
     assert!(
-        signing.contains(&format!("CERTIFICATE_SHA256: {print}")),
+        signing.contains(&format!("CERTIFICATE_SHA256: {first}"))
+            || (signing.contains("--lineage")
+                && signing.contains("lineage --in")
+                && signing.contains(first)),
         "{signing}"
     );
     let check = signing

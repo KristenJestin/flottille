@@ -113,7 +113,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -579,6 +581,7 @@ fun SessionPage(
                             scope.launch {
                                 try {
                                     phone.answerAsk(ask.machine, ask.agent, ask.asked, replies)
+                                    Drafts(context).answered(ask)
                                 } catch (refused: PhoneException) {
                                     if (refused.gone) {
                                         // Answered already or gone: said on its card, which then folds.
@@ -1635,6 +1638,9 @@ private fun SendingMessages(sending: List<Sending>) {
     }
 }
 
+/** Where a message is sent: leaving its page, or turning the phone, stops none on its way. */
+private val sends = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
 /** What a message sent to a bot says until the bot read it, as the window's. */
 internal const val SENDING = "Sending…"
 
@@ -1690,7 +1696,7 @@ private fun Composer(
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
         val seen = inSight()
-        scope.launch {
+        sends.launch {
             try {
                 if (toBot) {
                     phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
@@ -1702,8 +1708,9 @@ private fun Composer(
                 attached.removeAll(going)
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
-                drafts[draft] = text
-                onToast(refused.why)
+                // The page may have been left, and opened again with something else written since.
+                if (drafts[draft].isEmpty()) drafts[draft] = text
+                onToast(if (refused.unanswered) "${refused.why}. It may have been sent: look at the conversation first." else refused.why)
             } finally {
                 sending = false
             }

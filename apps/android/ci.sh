@@ -79,6 +79,9 @@ app=$android/app/build/outputs/apk/debug/app-debug.apk
 "$apksigner" rotate --out "$out/lineage" --old-signer "${debug[@]}" --new-signer "${other[@]}"
 "$apksigner" sign --v4-signing-enabled false --lineage "$out/lineage" --rotation-min-sdk-version 31 \
   "${debug[@]}" --next-signer "${other[@]}" --out "$out/rotated.apk" "$app"
+# What a release of a new key is to be checked with (docs/releases.md, "The version"): its history.
+[ "$("$apksigner" lineage --in "$out/rotated.apk" --print-certs | grep -c "certificate SHA-256 digest")" = 2 ] ||
+  { echo "the APK of a key handed over to does not say its history"; exit 1; }
 for signed in foreign rotated; do
   "$adb" push "$out/$signed.apk" "/data/local/tmp/$signed.apk" >/dev/null
   "$adb" shell chmod 644 "/data/local/tmp/$signed.apk"
@@ -86,7 +89,7 @@ done
 failed=false
 for runner in org.flottille.core.test org.flottille.app.test; do
   set +e
-  timeout 600 "$adb" shell am instrument -w -r \
+  timeout 600 "$adb" shell am instrument -w -r -e ci true \
     -e foreign /data/local/tmp/foreign.apk -e rotated /data/local/tmp/rotated.apk "$runner/androidx.test.runner.AndroidJUnitRunner" \
     >"$out/instrument-$runner.txt" 2>&1
   set -e

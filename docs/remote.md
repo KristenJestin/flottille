@@ -2012,7 +2012,7 @@ library, and nothing of the core.
 - **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
   settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
   an answer to a question; not the pictures, nor the quotes. A message's go as Send is tapped, and
-  come back only if the machine refuses it; what was left for a month goes, and all of it when the
+  come back only if the machine refuses it or does not answer, the page left meanwhile too; what was left for a month goes, and all of it when the
   phone leaves its hub. A message to a machine that is off is still refused, never queued.
 - **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
   (`flottille-<version>.apk`), GitHub's hosts and the key (or one it handed over to), all in `Published`. Changing one leaves every phone

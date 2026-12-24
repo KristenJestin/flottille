@@ -600,7 +600,7 @@ class UpdateModel(
 
     /** Offers what was found, unless the user hid it or its file was refused. */
     private fun offer(found: Release?) {
-        val shown = found?.takeIf { it.version > installed && memory.hidden.let { hidden -> hidden == null || it.version > hidden } }
+        val shown = found?.takeIf { it.version > installed && it.version != memory.hidden }
         state = if (shown == null) UpdateState.Quiet else UpdateState.Offered(shown)
     }
 

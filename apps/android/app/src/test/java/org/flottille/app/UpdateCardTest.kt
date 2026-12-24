@@ -27,6 +27,7 @@ import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import org.flottille.core.Ask
+import org.flottille.core.AskOption
 import org.flottille.core.AskQuestion
 import org.flottille.core.Conversation
 import org.flottille.core.ListedProject
@@ -239,6 +240,45 @@ class UpdateCardTest {
         rule.onNodeWithTag("page-back").performClick()
         session()
         composer("and the tests")
+    }
+
+    @Test
+    fun a_message_refused_once_its_page_is_left_is_put_back() {
+        val phone = start(updates = null)
+        val going = CompletableDeferred<Unit>()
+        phone.sending = going
+        phone.refusals["send"] = "the link to laptop ended"
+        phone.unanswered += "send"
+        session()
+        rule.onNodeWithTag("composer").performTextInput("and the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.onNodeWithTag("page-back").performClick()
+        rule.runOnIdle { going.complete(Unit) }
+        rule.waitForIdle()
+        rule.onNodeWithText("the link to laptop ended. It may have been sent: look at the conversation first.").assertIsDisplayed()
+        session()
+        composer("and the tests")
+    }
+
+    @Test
+    fun an_answer_s_words_go_when_an_option_is_picked_and_once_it_is_sent() {
+        val named = Ask("laptop", "a1", 7, "Which name?", listOf(AskQuestion("Which name?", listOf(AskOption("Harbour", "")), false)))
+        val free = Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", emptyList(), false)))
+        val phone = start(updates = null)
+        phone.state.value = phone.state.value.copy(asks = listOf(named))
+        rule.onNodeWithTag("other:0").performClick()
+        rule.onNodeWithTag("ask-words").performTextInput("Quay")
+        assertEquals("Quay", Drafts(context)[Drafts.answer(named, 0)])
+        rule.onNodeWithTag("option:0:Harbour").performClick()
+        assertEquals("", Drafts(context)[Drafts.answer(named, 0)])
+
+        phone.state.value = phone.state.value.copy(asks = listOf(free))
+        rule.waitForIdle()
+        rule.onNodeWithTag("ask-words").performTextInput("It is shorter")
+        assertEquals("It is shorter", Drafts(context)[Drafts.answer(free, 0)])
+        rule.onNodeWithTag("ask-answer").performClick()
+        rule.waitForIdle()
+        assertEquals("", Drafts(context)[Drafts.answer(free, 0)])
     }
 
     @Test

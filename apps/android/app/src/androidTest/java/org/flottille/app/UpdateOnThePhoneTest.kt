@@ -61,9 +61,10 @@ class UpdateOnThePhoneTest {
         val installed = packages.installed()!!
         val (foreign, rotated) = listOf("foreign", "rotated").map { name ->
             val path = arguments.getString(name)
-            assumeTrue("ci.sh signs it", path != null)
+            // Skipped by hand, never on CI: what it proves is proved nowhere else.
+            assumeTrue("ci.sh signs it", path != null || arguments.getString("ci") != null)
             // A version above the installed one's: the key alone decides.
-            packages.archive(File(path!!))!!.let { it.copy(versionCode = it.versionCode + 1) }
+            packages.archive(File(checkNotNull(path) { "ci.sh gave no $name APK" }))!!.let { it.copy(versionCode = it.versionCode + 1) }
         }
         assertEquals(installed.packageName, foreign.packageName)
         assertEquals(NOT_FLOTTILLE, refusal(foreign, installed))
