@@ -88,9 +88,29 @@ fn refused(dir: &Path, files: bool) -> bool {
     })
 }
 
+/// Where a folder asked through a link really was the last time it answered: its mount is looked up
+/// by that, since following the link while it is silent would wait as it does.
+static LED: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
+
+/// `dir` answered, and is really at `at`.
+fn led_to(dir: &Path, at: PathBuf) {
+    let mut led = LED.lock().unwrap_or_else(PoisonError::into_inner);
+    let led = led.get_or_insert_default();
+    match at == dir {
+        true => led.remove(dir),
+        false => led.insert(dir.to_owned(), at),
+    };
+}
+
 /// The mount `dir` is in, by its number, which another mount in its place does not have. Read from
-/// the kernel's list, never from the folder; none where there is no such list.
+/// the kernel's list, never from the folder; none where there is no such list. A folder that never
+/// answered is looked up as it is written.
 fn mount_of(dir: &Path) -> Option<u64> {
+    let led = {
+        let led = LED.lock().unwrap_or_else(PoisonError::into_inner);
+        led.as_ref().and_then(|led| led.get(dir).cloned())
+    };
+    let dir = led.as_deref().unwrap_or(dir);
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     mounts
         .lines()
@@ -168,10 +188,13 @@ async fn asked<T: Send + 'static>(
     if refused(dir, files) {
         return Err(unanswered());
     }
-    let mut reading = crate::timings::spawn_blocking(read);
+    let of = dir.to_owned();
+    let mut reading = crate::timings::spawn_blocking(move || (read(), real(&of)));
     if let Ok(read) = tokio::time::timeout(limit, &mut reading).await {
+        let (read, at) = read.map_err(|error| error.to_string())?;
+        led_to(dir, at);
         answers_again(dir, false);
-        return read.map_err(|error| error.to_string());
+        return Ok(read);
     }
     let mount = mount_of(dir);
     silences(|silences| {
@@ -611,6 +634,34 @@ pub(super) fn small(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_reached_through_a_link_is_asked_again_when_the_mount_it_leads_to_is_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().canonicalize().unwrap().join("work");
+        // `/proc` is a mount of its own, as a network folder is.
+        std::os::unix::fs::symlink("/proc", &link).unwrap();
+        let of_the_link = mount_of(&link);
+        assert_ne!(of_the_link, mount_of(Path::new("/proc")));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(answers(&link)).unwrap();
+        let silent = |mount| Silence {
+            silent: true,
+            asked: Instant::now(),
+            mount,
+            stuck: MOST_STUCK,
+        };
+
+        // The same mount: it holds all the threads it may.
+        let there = mount_of(Path::new("/proc"));
+        silences(|silences| silences.insert(link.clone(), silent(there)));
+        assert!(refused(&link, false));
+        // It was another: the link's own mount, where nothing changed, says nothing of it.
+        silences(|silences| silences.insert(link.clone(), silent(of_the_link)));
+        assert!(!refused(&link, false));
+        silences(|silences| silences.remove(&link));
+    }
 
     #[test]
     fn a_silent_folder_is_asked_again_once_a_minute_while_few_threads_are_stuck_there() {
