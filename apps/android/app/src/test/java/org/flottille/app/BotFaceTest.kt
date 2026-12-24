@@ -1,5 +1,6 @@
 package org.flottille.app
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
@@ -11,14 +12,17 @@ import androidx.compose.ui.test.performClick
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.face.FaceExpressionKey
-import org.flottille.app.face.FaceMouthKey
+import org.flottille.app.face.FaceLookKey
+import org.flottille.app.face.LocalFaceTicks
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,8 +41,11 @@ class BotFaceTest {
 
     private val now = Instant.parse("2026-12-18T10:00:00Z").toEpochMilli()
 
-    private val ada = Bot("server", "b1", "Ada", state = "at_rest", faceHead = "dome", faceColour = "teal")
+    private val ada = Bot("server", "b1", "Ada", state = "at_rest", face = FaceLook("dome", "teal"))
     private val bea = Bot("server", "b2", "Bea", colour = "#4f8cf7", state = "at_rest")
+
+    /** How many ticks the faces asked for. */
+    private var ticks = 0
 
     private fun start(bots: List<Bot>): FakePhone {
         val phone = FakePhone(
@@ -49,12 +56,16 @@ class BotFaceTest {
                 bots = bots,
             ),
         )
-        phone.pages["b1"] = Conversation(
-            "server", "b1", "Ada", "ask", false, child = false, ended = false, more = false,
-            entries = listOf(Entry(1, "user", "Ship the export")), children = emptyList(), bot = true, tasksRead = true,
-        )
+        for (bot in listOf("b1" to "Ada", "b2" to "Bea")) {
+            phone.pages[bot.first] = Conversation(
+                "server", bot.first, bot.second, "ask", false, child = false, ended = false, more = false,
+                entries = listOf(Entry(1, "user", "Ship the export")), children = emptyList(), bot = true, tasksRead = true,
+            )
+        }
         rule.setContent {
-            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
+            CompositionLocalProvider(LocalFaceTicks provides { ticks += 1 }) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
+            }
         }
         rule.waitForIdle()
         rule.onNodeWithTag("tab:sessions").performClick()
@@ -77,7 +88,7 @@ class BotFaceTest {
     @Test
     fun a_bot_with_a_face_shows_it_in_its_row_and_on_its_page() {
         start(listOf(ada, bea))
-        face("Awake")
+        face("awake")
         // A bot of another look keeps its avatar.
         rule.onNodeWithTag("bot-face:b2", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithTag("bot-avatar:b2", useUnmergedTree = true).assertIsDisplayed()
@@ -85,27 +96,27 @@ class BotFaceTest {
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("page-title").assertIsDisplayed()
-        face("Awake", where = "top-bar")
+        face("awake", where = "top-bar")
     }
 
     @Test
     fun its_face_is_the_expression_its_machine_says() {
         val phone = start(listOf(ada))
-        face("Awake")
+        face("awake")
         for ((bot, said) in listOf(
-            ada.copy(state = "working", expression = "busy") to "Busy",
+            ada.copy(state = "working", expression = "busy") to "busy",
             // A machine of before 0.7.4 says it of a turn that thinks.
-            ada.copy(state = "working", expression = "thinking") to "Busy",
-            ada.copy(expression = "waiting") to "Waiting",
-            ada.copy(expression = "unread", unreadSince = 5) to "Unread",
-            ada.copy(expression = "asleep") to "Asleep",
-            ada.copy(expression = "error") to "Error",
-            ada.copy(expression = "blocked") to "Blocked",
-            ada.copy(expression = "loading") to "Loading",
-            ada.copy(state = "working", waiting = 1, expression = "asking") to "Asking",
-            ada.copy(state = "offline", expression = "offline") to "Offline",
-            ada.copy(expression = "unknown") to "Loading",
-            ada.copy(state = "at_rest", expression = "awake") to "Awake",
+            ada.copy(state = "working", expression = "thinking") to "busy",
+            ada.copy(expression = "waiting") to "waiting",
+            ada.copy(expression = "unread", unreadSince = 5) to "unread",
+            ada.copy(expression = "asleep") to "asleep",
+            ada.copy(expression = "error") to "error",
+            ada.copy(expression = "blocked") to "blocked",
+            ada.copy(expression = "loading") to "loading",
+            ada.copy(state = "working", waiting = 1, expression = "asking") to "asking",
+            ada.copy(state = "offline", expression = "offline") to "offline",
+            ada.copy(expression = "unknown") to "loading",
+            ada.copy(state = "at_rest", expression = "awake") to "awake",
         )) {
             phone.state.value = phone.state.value.copy(bots = listOf(bot))
             rule.waitForIdle()
@@ -115,20 +126,20 @@ class BotFaceTest {
         // On its page too.
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
-        face("Awake", where = "top-bar")
+        face("awake", where = "top-bar")
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", expression = "busy")))
         rule.waitForIdle()
-        face("Busy", where = "top-bar")
+        face("busy", where = "top-bar")
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(expression = "waiting")))
         rule.waitForIdle()
-        face("Waiting", where = "top-bar")
+        face("waiting", where = "top-bar")
     }
 
     @Test
     fun a_face_with_a_mouth_shows_it_and_a_new_look_turns_it_off() {
-        val phone = start(listOf(ada.copy(faceMouth = true)))
+        val phone = start(listOf(ada.copy(face = FaceLook("dome", "teal", mouth = true))))
         fun mouth() = rule.onNode(hasTestTag("bot-face:b1") and hasAnyAncestor(hasTestTag("bot:server:b1")), useUnmergedTree = true)
-            .fetchSemanticsNode().config.getOrNull(FaceMouthKey)
+            .fetchSemanticsNode().config.getOrNull(FaceLookKey)?.mouth
         assertEquals(true, mouth())
         phone.state.value = phone.state.value.copy(bots = listOf(ada))
         rule.waitForIdle()
@@ -139,11 +150,43 @@ class BotFaceTest {
     fun a_new_look_draws_its_face_or_its_avatar_again() {
         val phone = start(listOf(bea))
         rule.onNodeWithTag("bot-face:b2", useUnmergedTree = true).assertDoesNotExist()
-        phone.state.value = phone.state.value.copy(bots = listOf(bea.copy(colour = "", faceHead = "cloud", faceColour = "purple")))
+        phone.state.value = phone.state.value.copy(bots = listOf(bea.copy(colour = "", face = FaceLook("cloud", "purple"))))
         rule.waitForIdle()
         rule.onNodeWithTag("bot-face:b2", useUnmergedTree = true).assertIsDisplayed()
         phone.state.value = phone.state.value.copy(bots = listOf(bea))
         rule.waitForIdle()
         rule.onNodeWithTag("bot-face:b2", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun a_bot_wears_the_same_on_the_phone_and_in_the_window() {
+        // As its machine says it, for a bot of each machine: in its row, on its page and in its settings.
+        val cat = FaceLook("cloud", "purple", true, "lashes", "cat", "freckles", "shy")
+        val cook = FaceLook("tv", "#12ab34", true, "sleepy", "cook", "moustache", "grumpy")
+        start(listOf(ada.copy(face = cat), Bot("laptop", "b9", "Cleo", face = cook)))
+        fun worn(bot: String, where: String) =
+            rule.onNode(hasTestTag("bot-face:$bot") and hasAnyAncestor(hasTestTag(where)), useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().config.getOrNull(FaceLookKey)
+        assertEquals(cat, worn("b1", "bot:server:b1"))
+        assertEquals(cook, worn("b9", "bot:laptop:b9"))
+        rule.onNodeWithTag("bot:server:b1").performClick()
+        rule.waitForIdle()
+        assertEquals(cat, worn("b1", "top-bar"))
+    }
+
+    @Test
+    fun a_face_on_a_page_behind_another_asks_for_nothing() {
+        // Ada talks to herself in the list; the page that opens over it is of a bot with no face.
+        rule.mainClock.autoAdvance = false
+        start(listOf(ada.copy(state = "working", expression = "busy"), bea))
+        fun asks(): Int {
+            rule.mainClock.advanceTimeBy(1_000)
+            val before = ticks
+            rule.mainClock.advanceTimeBy(5_000)
+            return ticks - before
+        }
+        assertTrue("in sight: ${asks()}", asks() > 60)
+        rule.onNodeWithTag("bot:server:b2").performClick()
+        assertEquals("behind Bea's page", 0, asks())
     }
 }

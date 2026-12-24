@@ -26,10 +26,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.flottille.app.face.Head
 import org.flottille.app.face.facePicture
-import org.flottille.app.face.faceShadeOf
 import org.flottille.core.Bot
+import org.flottille.core.FaceLife
 import org.flottille.core.Notice
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
@@ -202,7 +201,7 @@ class Notices(private val context: Context) {
             if (key in done || key in drawn) return@forEach
             drawn[key] = notice
             manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = null))
-            botOf(notice, view)?.takeIf { it.picture && it.faceHead.isEmpty() }?.let { picture(notice, it) }
+            botOf(notice, view)?.takeIf { it.picture && it.face == null }?.let { picture(notice, it) }
         }
     }
 
@@ -289,9 +288,8 @@ class Notices(private val context: Context) {
     /** The face of the bot it is of, as it is now, or its picture once it was read. */
     private fun faceOf(notice: Notice, view: PhoneView): Bitmap? {
         val bot = botOf(notice, view) ?: return null
-        if (bot.faceHead.isEmpty()) return pictures[key(notice.machine, notice.notification)]
-        val face = facePicture(Head.of(bot.faceHead), faceShadeOf(bot.faceColour), faceExpression(bot.expression), bot.faceMouth, FACE_SIDE)
-        return face.asAndroidBitmap()
+        val look = bot.face ?: return pictures[key(notice.machine, notice.notification)]
+        return facePicture(look, FaceLife.expression(bot.expression), FACE_SIDE).asAndroidBitmap()
     }
 
     /**

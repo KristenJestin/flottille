@@ -71,12 +71,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
-import org.flottille.app.face.FaceSize
-import org.flottille.app.face.Head
-import org.flottille.app.face.Reaction
-import org.flottille.app.face.faceShadeOf
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -87,6 +82,8 @@ import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Bot
 import org.flottille.core.Entry
+import org.flottille.core.FaceLife
+import org.flottille.core.FaceLook
 import org.flottille.core.FileLink
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
@@ -106,35 +103,25 @@ private fun lookColour(colour: String): Color? =
     colour.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
 /**
- * What a bot's face shows: the expression its machine says (`expression` of a bot, `docs/bots.md`,
- * "Its face"), the one answer of every client, while a message the user sent waits to be read: a bot at
- * rest listens with the expression of a turn, busy, from the moment it is sent, as the window's (#2118).
- */
-internal fun faceExpression(said: String, listening: Boolean = false): Expression =
-    if (listening && said in listOf("awake", "asleep", "unread", "waiting")) Expression.Busy else Expression.of(said)
-
-/**
  * A bot's avatar: its face when its look is one, else its picture or its colour; a new look
  * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read. Its
  * faces, wherever they are, are one life.
  */
 @Composable
 internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, listening: Boolean = false) {
-    Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
+    Crossfade(bot.face != null, modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
         if (isFace) {
+            // The face leaving keeps its look.
+            var look by remember { mutableStateOf(bot.face ?: FaceLook()) }
+            bot.face?.let { look = it }
             Face(
                 id = "bot-face-${bot.machine}-${bot.bot}",
-                head = Head.of(bot.faceHead),
-                colour = faceShadeOf(bot.faceColour),
-                expression = faceExpression(bot.expression, listening),
-                modifier = Modifier.testTag("bot-face:${bot.bot}"),
-                size = FaceSize.of(size.value),
+                look = look,
+                expression = FaceLife.expression(bot.expression, listening),
                 side = size,
-                mouth = bot.faceMouth,
+                modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 since = bot.unreadSince,
-                reaction = bot.reaction?.let { Reaction(it.error, it.nth) },
-                // Its row and its page's header say the state in words: said once.
-                label = false,
+                reaction = bot.reaction,
             )
         } else {
             PlainAvatar(phone, bot, size)
