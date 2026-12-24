@@ -88,8 +88,7 @@ struct Set {
     name: Option<String>,
     #[serde(default)]
     role: Option<String>,
-    #[serde(default)]
-    look: Option<Look>,
+    look: Option<Value>,
     #[serde(default)]
     picture: Option<String>,
     #[serde(default)]
@@ -110,9 +109,21 @@ struct Set {
     default: Option<bool>,
 }
 
+/// Whether a test build answers as one of before, which knows nothing of what a face wears.
+fn of_before() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_PLAIN_FACES").is_some()
+}
+
 /// Answers a `bot.*` request.
-pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
+pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answer {
     let daemon = &daemon;
+    if of_before()
+        && let Some(face) = params
+            .pointer_mut("/look/face")
+            .and_then(Value::as_object_mut)
+    {
+        face.retain(|key, _| ["head", "colour", "mouth"].contains(&key.as_str()));
+    }
     match method {
         "bot.create" => {
             let made = create(daemon, serde_json::from_value(params)?)?;
@@ -156,6 +167,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 shown["picture"] = base64::engine::general_purpose::STANDARD
                     .encode(picture)
                     .into();
+            }
+            // What its face wears or wore, for a form that gives it one again. That it is said, null
+            // or not, tells that a part of a face can be set here.
+            if !of_before() {
+                shown["worn"] = json!(daemon.read(|store| store.bot_worn(&bot.id))?);
             }
             Ok(json!({"bot": shown}))
         }
@@ -685,32 +701,69 @@ pub fn settle(daemon: &Arc<Daemon>) {
     }
 }
 
-/// Whether each bot of before is given a face of its own (`docs/bots.md`, "Its look"): off until
-/// the window lets the user change it (#2429).
-const OWN_FACES: bool = false;
-
-/// Gives each bot whose face has no temper its eyes, its temper and the hat of its role, once: they
-/// are written, so it has a temper at the next start. A test build gives them while
-/// `FLOTTILLE_TEST_OWN_FACES` is set.
+/// Gives each bot of before whose look is a face its eyes, its temper and the hat of its role, once
+/// (`docs/bots.md`, "Its look"): the store keeps that it was. A face whose look lost what it wore (a
+/// former build ran meanwhile) gets that back instead.
 pub fn give_own_faces(daemon: &Daemon) {
-    let tested = cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_OWN_FACES").is_some();
-    if !(OWN_FACES || tested) {
-        return;
+    // Read and written at once: a change that comes meanwhile is not written over.
+    let given = daemon.write(|store| {
+        let mut given = Vec::new();
+        for mut bot in store.bots()? {
+            if bot.look.style() != FaceStyle::default() {
+                continue;
+            }
+            let look = match store.bot_worn(&bot.id)? {
+                Some(worn) => bot.look.clone().with_style(worn),
+                None => match crate::looks::of_its_own(&bot) {
+                    Some(look) => look,
+                    None => continue,
+                },
+            };
+            if look != bot.look {
+                bot.look = look;
+                store.update_bot(&bot, None)?;
+                given.push(bot);
+            }
+        }
+        Ok((given, None::<flottille_core::protocol::Event>))
+    });
+    match given {
+        Ok(given) => given.iter().for_each(|bot| updated(daemon, Some(bot))),
+        Err(error) => eprintln!("flottille daemon: the bots' own faces: {error}"),
     }
-    for mut bot in daemon.read(|store| store.bots()).unwrap_or_default() {
-        let Some(look) = crate::looks::of_its_own(&bot) else {
-            continue;
+}
+
+/// The look asked of `bot`, which may say a part of a face alone: with its head and its colour both
+/// it is a whole one (no mouth said is none), else what is missing is as the bot has it, and so is
+/// a mouth said null.
+fn look_asked(mut look: Value, bot: &Bot) -> Result<Look, Failure> {
+    if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+        && !(face.contains_key("head")
+            && face.contains_key("colour")
+            && face.get("mouth") != Some(&Value::Null))
+    {
+        let Look::Face {
+            head,
+            colour,
+            mouth,
+            ..
+        } = &bot.look
+        else {
+            return Err(Failure::new(
+                "invalid-params",
+                "it has no face to change a part of: say its head and its colour too",
+            ));
         };
-        bot.look = look;
-        let written = daemon.write(|store| {
-            store.update_bot(&bot, None)?;
-            Ok(((), None::<flottille_core::protocol::Event>))
-        });
-        match written {
-            Ok(()) => updated(daemon, Some(&bot)),
-            Err(error) => eprintln!("flottille daemon: the face of bot {}: {error}", bot.id),
+        face.retain(|_, said| !said.is_null());
+        for (key, had) in [
+            ("head", json!(head)),
+            ("colour", json!(colour)),
+            ("mouth", json!(mouth)),
+        ] {
+            face.entry(key).or_insert(had);
         }
     }
+    Ok(serde_json::from_value(look)?)
 }
 
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
@@ -1810,8 +1863,15 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     let picture = match asked.look {
         Some(look) => {
             // What it does not say of a face is kept: a client of before says a head, a colour and
-            // a mouth alone.
-            let had = bot.look.style();
+            // a mouth alone. A bot that had another look wears again what its face wore.
+            let look = look_asked(look, &bot)?;
+            let had = match bot.look.style() {
+                none if none == FaceStyle::default() => {
+                    let worn = daemon.read(|store| store.bot_worn(&bot.id))?;
+                    worn.unwrap_or_default()
+                }
+                had => had,
+            };
             let picture = look_checked(&look, &had, asked.picture.as_deref())?;
             bot.look = match look {
                 Look::Picture(_) => Look::Picture(true),

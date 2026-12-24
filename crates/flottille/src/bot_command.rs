@@ -279,7 +279,14 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     true => looks_of_others(&mut client()?, &Value::Null)?,
                     false => Vec::new(),
                 };
-                look = Some(worn.look(look.as_ref(), &Value::Null, &others, &role, chance()?)?);
+                look = Some(worn.look(
+                    look.as_ref(),
+                    &Value::Null,
+                    &Value::Null,
+                    &others,
+                    &role,
+                    chance()?,
+                )?);
             }
             let look = look.unwrap_or_else(|| json!({"colour": "#6366f1"}));
             let mut params = json!({"name": name, "look": look, "role": role});
@@ -349,7 +356,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 };
                 let role = params.get("role").unwrap_or(&bot["role"]);
                 let role = role.as_str().unwrap_or_default();
-                look = Some(worn.look(look.as_ref(), &bot["look"], &others, role, chance()?)?);
+                let (had, wore) = (&bot["look"], &bot["worn"]);
+                look = Some(worn.look(look.as_ref(), had, wore, &others, role, chance()?)?);
             }
             if let Some(look) = look {
                 params.insert("look".into(), look);

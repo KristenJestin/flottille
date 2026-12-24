@@ -105,6 +105,24 @@ impl Head {
             Self::Dandy => "dandy",
         }
     }
+
+    /// What the user reads for it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Squircle => "Squircle",
+            Self::Dome => "Dome",
+            Self::Pill => "Pill",
+            Self::Circle => "Circle",
+            Self::Hexagon => "Soft hexagon",
+            Self::Tv => "TV",
+            Self::Bean => "Bean",
+            Self::Egg => "Egg",
+            Self::Eared => "Capsule with ears",
+            Self::Cloud => "Cloud",
+            // Nobody is offered it: it has no words.
+            Self::Deckhand | Self::SeaDog | Self::Dandy => self.name(),
+        }
+    }
 }
 
 /// What a face says.

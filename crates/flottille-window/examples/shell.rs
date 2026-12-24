@@ -3,7 +3,7 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
@@ -20,7 +20,8 @@
 //! left tree, `--open-run` opens the detail of the open session's first run whose line holds the text, in its drawer,
 //! `--details` unfolds the details of the first request waiting in the rail, `--remove-request` opens
 //! the confirmation of the removal it asks and `--show-request` reads it whole, `--bot-rail` unfolds the
-//! first task with a session in a bot's rail, `--workspace-menu` opens the
+//! first task with a session in a bot's rail, `--new-bot` opens New bot on a face, its role written, and
+//! `--bot-settings` the settings of a bot, `--workspace-menu` opens the
 //! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--section` chooses the n-th tab of the project's settings or of Settings, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
 //! `$XDG_RUNTIME_DIR/flottille/daemon.sock`; it is not started.
 
@@ -45,6 +46,7 @@ fn main() {
     let (mut end, mut ended) = (false, false);
     let (mut remove_request, mut show_request) = (false, false);
     let (mut details, mut workspace_menu, mut bot_rail) = (false, false, false);
+    let (mut new_bot, mut bot_settings) = (None::<String>, None::<String>);
     let mut open_run = None::<String>;
     let (mut edit_task, mut edit_setup, mut run_task) = (None, None, None);
     let (mut items_tab, mut item) = (false, None::<String>);
@@ -107,6 +109,8 @@ fn main() {
             "--remove-request" => remove_request = true,
             "--show-request" => show_request = true,
             "--bot-rail" => bot_rail = true,
+            "--new-bot" => new_bot = Some(args.next().expect("a role")),
+            "--bot-settings" => bot_settings = Some(args.next().expect("a bot")),
             "--workspace-menu" => workspace_menu = true,
             "--open-run" => open_run = Some(args.next().expect("the text of a run's line")),
             "--size" => {
@@ -204,6 +208,31 @@ fn main() {
                     })
                 })
                 .ok();
+            // New bot on a face, or a bot's settings, once the bots are read.
+            if new_bot.is_some() || bot_settings.is_some() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                window
+                    .update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| {
+                            if let Some(name) = &bot_settings {
+                                let bots = shell.bots_section().read(cx).bots();
+                                let bot = bots.iter().find(|bot| &bot.name == name);
+                                if let Some(id) = bot.map(|bot| bot.id.clone()) {
+                                    shell.open_bot_settings(&id, window, cx);
+                                }
+                            }
+                            if let Some(role) = &new_bot {
+                                shell.new_bot(window, cx);
+                                shell.new_bot_dialog().clone().update(cx, |dialog, cx| {
+                                    dialog.make_a_face(role, window, cx);
+                                });
+                            }
+                        });
+                    })
+                    .ok();
+            }
             // A section of the project's settings, once the page is drawn and has read them.
             if add_command
                 || add_skill
