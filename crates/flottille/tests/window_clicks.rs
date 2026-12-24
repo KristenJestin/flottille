@@ -359,6 +359,15 @@ fn present(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.update(|window, _| window.try_find(id.to_owned()).is_some())
 }
 
+/// Whether a click can reach it: a tab that arrives unfolds from no width.
+fn reachable(cx: &mut VisualTestContext, id: &str) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find(id.to_owned())
+            .is_some_and(|found| found.visible())
+    })
+}
+
 fn click(cx: &mut VisualTestContext, id: &str) {
     cx.update(|window, cx| window.click(id.to_owned(), cx));
     quiet(cx);
@@ -385,9 +394,9 @@ fn go_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: &Start) {
     });
     quiet(cx);
     if let Some(tab) = &start.tab {
-        if !present(cx, tab) {
+        if !reachable(cx, tab) {
             until(shell, cx, &format!("{tab} shows on {start:?}"), |cx| {
-                present(cx, tab)
+                reachable(cx, tab)
             });
         }
         click(cx, tab);
@@ -493,9 +502,9 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
         for id in ids {
             go_to(&shell, cx, start);
             // A page that is drawn in as it opens gives its elements a frame or two later.
-            if !present(cx, &id) {
+            if !reachable(cx, &id) {
                 until(&shell, cx, &format!("{id} is back on {start:?}"), |cx| {
-                    present(cx, &id)
+                    reachable(cx, &id)
                 });
             }
             click(cx, &id);
