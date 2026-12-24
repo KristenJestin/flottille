@@ -529,3 +529,42 @@ fn the_dialog_lists_every_command_with_its_folder(cx: &mut TestAppContext) {
     assert!(listed_commands(cx).is_empty());
     assert_eq!(label(cx, "run-line-word-0").as_deref(), Some("pwd"));
 }
+
+/// #2445: whatever asked for it, a block is one row of the Runs and one drawer.
+#[gpui_kit::test]
+fn a_run_of_several_commands_is_one_row_and_one_drawer(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let block = "echo one\necho 'two words' && echo three";
+    let read = user
+        .call("run.check", json!({"agent": agent, "line": block}))
+        .unwrap();
+    let confirmed = json!({"words": read["words"], "folder": read["folder"],
+        "machine": read["machine"], "commands": read["commands"]});
+    let started = user
+        .call(
+            "run.start",
+            json!({"agent": agent, "line": block, "read": confirmed}),
+        )
+        .unwrap();
+    let id = started["run"]["run"].as_str().unwrap().to_owned();
+    let (shell, cx) = open(&user, &agent, cx);
+    let page = page(&shell, cx);
+
+    until(&shell, cx, "its row", |cx| {
+        page.read_with(cx, |page, cx| {
+            let rows = page.commands(cx).read(cx).rows();
+            rows.iter().filter(|row| row.by_user).count() == 1 && rows.iter().any(|r| r.run == id)
+        })
+    });
+    page.update(cx, |page, cx| page.open_command(&id, cx));
+
+    let whole = "$ echo one\none\n$ echo 'two words'\ntwo words\n$ echo three\nthree";
+    until(&shell, cx, "each command above its output", |cx| {
+        page.read_with(cx, |page, cx| page.command_panel().read(cx).text() == whole)
+    });
+    assert_eq!(
+        label(cx, "run-drawer-line").as_deref(),
+        Some("echo one && echo 'two words' && echo three")
+    );
+}
