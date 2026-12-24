@@ -444,7 +444,8 @@ the agent, in the store (`session_files`), so it holds across restarts; the text
 - never read, and the file exists: `refused: X exists and this session has not read it: read it
   with fs_read first`;
 - changed since: `refused: X changed since this session read it; read it again before writing.
-  What changed:` and the lines that differ (at most 20, each cut, masked), or a sentence saying
+  What changed:` and the lines that differ (at most 20, each cut, masked of the secrets of when it
+  was read and of now: one the user replaced is one still), or a sentence saying
   the version read is no longer kept;
 - removed since: nothing is left to protect, so `fs_write` makes the file and says so: `made X
   (N bytes); the file this session knew there had been removed`. One that someone else made there
@@ -630,7 +631,8 @@ pending requests.
   and inside a longer line never inside a word),
   standard output and error together, masked when shown and when stored: the values of the
   daemon's variables named like secrets, every value of the `KEY=VALUE` lines of the place's
-  `.env` and `.env.*` files (at its top and each repository's), private keys
+  `.env` and `.env.*` files (at its top and each repository's), those a
+  diff of such a file shows of before, and those `git show <revision>:.env` prints, private keys
   (the rest of one whose header the cut left out too, when its end line is there to say so:
   base64 alone is kept), URL passwords,
   tokens shaped like the usual providers', and the string value of a quoted key whose name ends,

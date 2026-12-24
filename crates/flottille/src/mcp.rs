@@ -4293,7 +4293,11 @@ async fn played_through(
         true => {
             let _turn = daemon.mcp.arrives(&grant.agent).await;
             match Masks::read(&grant.place).await {
-                Ok(now) => (outcome, now.and(masks)),
+                Ok(now) => {
+                    let masks = now.and(masks);
+                    daemon.mcp.kept.mark(&grant.agent, &masks.values);
+                    (outcome, masks)
+                }
                 Err(why) => (unsaid(outcome, &why), masks),
             }
         }
@@ -5462,6 +5466,8 @@ pub async fn performed(
             .await
         }
     };
+    // What it kept of a file it read, allowed: its place was read a moment before.
+    daemon.mcp.kept.mark(&grant.agent, &masks.values);
     // A long result is masked whole before it is cut, off the runtime's thread.
     let (outcome, cut) = match outcome {
         Outcome::Done(text) if !reads_a_result && crate::results::is_cut(daemon, grant, &text) => {

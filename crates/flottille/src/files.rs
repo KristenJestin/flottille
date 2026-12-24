@@ -15,6 +15,7 @@ use std::sync::{Condvar, Mutex};
 
 use flottille_core::glob;
 use flottille_core::paths::Paths;
+use flottille_core::secrets;
 use flottille_core::secrets::Secrets;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -74,10 +75,32 @@ struct Shown {
     epoch: u64,
 }
 
+/// The text of a file as a session last knew it, for the diff of a later refusal.
+#[derive(Clone)]
+struct Text {
+    text: String,
+    /// Where the secrets of the agent's place stood in it as the call that kept it ended
+    /// ([`Kept::mark`]), never the secrets themselves: one replaced since is no more among those the
+    /// place holds. None until then: what changed in it is not shown.
+    secrets: Option<Vec<std::ops::Range<usize>>>,
+}
+
+impl Text {
+    /// The secrets it held then, `secret_file` when all its values are.
+    fn held(&self, secret_file: bool) -> Option<Vec<String>> {
+        let at = |at: &std::ops::Range<usize>| self.text.get(at.clone()).map(str::to_owned);
+        let mut held: Vec<String> = self.secrets.as_ref()?.iter().filter_map(at).collect();
+        if secret_file {
+            held.extend(secrets::file_values(&self.text));
+        }
+        Some(held)
+    }
+}
+
 /// The texts of the files each agent read, for the diffs of the refusals: the last ones only.
 #[derive(Default)]
 pub struct Kept {
-    texts: Mutex<HashMap<String, VecDeque<(PathBuf, String)>>>,
+    texts: Mutex<HashMap<String, VecDeque<(PathBuf, Text)>>>,
     /// The files being written, by real path: `fs_write` and `fs_edit` check and write one as a
     /// single step, whoever the agent.
     writing: Mutex<HashSet<PathBuf>>,
@@ -199,6 +222,10 @@ impl Kept {
         let files = texts.entry(agent.to_owned()).or_default();
         files.retain(|(kept, _)| kept != path);
         if let Some(text) = text {
+            let text = Text {
+                text,
+                secrets: None,
+            };
             files.push_back((path.to_owned(), text));
             if files.len() > KEPT_FILES {
                 files.pop_front();
@@ -214,7 +241,24 @@ impl Kept {
         }
     }
 
-    fn text(&self, agent: &str, path: &Path) -> Option<String> {
+    /// A call of `agent` ended, its place holding the secrets `values`: where they stand in the texts
+    /// kept since the last one.
+    pub fn mark(&self, agent: &str, values: &[String]) {
+        let mut texts = self.texts.lock().unwrap();
+        let files = texts.get_mut(agent).into_iter().flatten();
+        for (_, kept) in files.filter(|(_, kept)| kept.secrets.is_none()) {
+            let stands = |value: &String| {
+                let at = kept
+                    .text
+                    .find(value.as_str())
+                    .filter(|_| !value.is_empty())?;
+                Some(at..at + value.len())
+            };
+            kept.secrets = Some(values.iter().filter_map(stands).collect());
+        }
+    }
+
+    fn text(&self, agent: &str, path: &Path) -> Option<Text> {
         let texts = self.texts.lock().unwrap();
         texts
             .get(agent)?
@@ -1577,7 +1621,7 @@ fn fresh_against(
     place: &Place,
     path: &Resolved,
     known: Option<String>,
-    kept: Option<String>,
+    kept: Option<Text>,
 ) -> Result<Found, Outcome> {
     let file = match open_regular(&path.path) {
         Ok(file) => Some(file),
@@ -1599,9 +1643,18 @@ fn fresh_against(
             let after = file
                 .seek(SeekFrom::Start(0))
                 .and_then(|_| std::io::read_to_string(&mut file));
+            // A value replaced since is a secret still: those the file and its place held then
+            // mask what is shown, with those of now.
+            let secret = path.path.file_name().and_then(|name| name.to_str());
+            let secret = secret.is_some_and(secrets::secret_file);
+            let kept = kept.and_then(|kept| Some((kept.held(secret)?, kept.text)));
             let what = match (kept, after) {
-                (Some(before), Ok(after)) if sha256(before.as_bytes()) == known => {
-                    diff(&before, &after, |lines| crate::mcp::masked(lines, place))
+                (Some((mut held, before)), Ok(after)) if sha256(before.as_bytes()) == known => {
+                    held.extend(place.secret_values());
+                    let env = std::env::vars_os().collect();
+                    diff(&before, &after, |lines| {
+                        secrets::mask_also(lines, &env, &held)
+                    })
                 }
                 _ => "the version it read is no longer kept, so what changed cannot be shown"
                     .to_owned(),
@@ -2010,7 +2063,10 @@ mod tests {
             &scene.place,
             &path,
             Some(sha256(read.as_bytes())),
-            Some(read),
+            Some(Text {
+                text: read,
+                secrets: Some(Vec::new()),
+            }),
         )
         .unwrap_err();
         changed_refusal(refusal, "fresh");
