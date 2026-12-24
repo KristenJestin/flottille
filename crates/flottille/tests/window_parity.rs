@@ -15,7 +15,8 @@ pub enum Place {
     Window(&'static [&'static str]),
     /// It has no place in the window, and why.
     Script(&'static str),
-    /// Its place comes with the next step of the issue of that number, the screen being validated.
+    /// Its place comes with the next step of the issue of that number, the screen being validated:
+    /// refused once that issue is closed.
     Coming(u32),
 }
 
@@ -379,6 +380,7 @@ fn every_cli_command_has_its_place_in_the_window() {
     );
 
     let sources = window_sources();
+    let closed = std::env::var("FLOTTILLE_CLOSED_ISSUES").unwrap_or_default();
     for (name, place) in COMMANDS {
         match place {
             Place::Window(methods) => {
@@ -393,7 +395,13 @@ fn every_cli_command_has_its_place_in_the_window() {
                     );
                 }
             }
-            Place::Coming(issue) => assert!(*issue > 0, "{name}: no issue brings its place"),
+            // CI says which are closed (`tools/closed-issues.sh`); a run by hand does not know.
+            Place::Coming(issue) => assert!(
+                !closed
+                    .split_whitespace()
+                    .any(|number| number == issue.to_string()),
+                "{name}: #{issue} is closed and was to bring its place in the window"
+            ),
             Place::Script(why) => assert!(
                 why.len() > 12,
                 "{name}: a script-only command says why, in a sentence"

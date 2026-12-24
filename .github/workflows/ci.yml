@@ -455,6 +455,11 @@ jobs:
       # The real programs the sandbox's test runs (`real_programs`): the runner has all but pnpm.
       - name: Have pnpm
         run: sudo npm install --global pnpm@10
+      # What `window_parity` refuses: a place in the window that waits for a closed issue.
+      - name: Closed issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "FLOTTILLE_CLOSED_ISSUES=$(tools/closed-issues.sh)" >> "$GITHUB_ENV"
       - run: mkdir -p "$GITHUB_WORKSPACE/target/tmp"
       - run: cargo nextest run --archive-file "$RUNNER_TEMP/archive/tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --workspace-remap . --profile ci --partition count:${{ matrix.partition }}/12
       # Whatever the tests said: the flaky ones are seen (job summary `Flaky tests`), and kept for
@@ -673,6 +678,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
+      # What `window_parity` refuses: a place in the window that waits for a closed issue.
+      - name: Closed issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "FLOTTILLE_CLOSED_ISSUES=$(tools/closed-issues.sh)" >> "$GITHUB_ENV"
       - run: cargo nextest run --locked --profile ci $GUARDS
 
   # nextest does not run doc tests: this job does, once, beside the partitions. It builds the

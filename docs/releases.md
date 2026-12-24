@@ -234,7 +234,8 @@ about five minutes, not twenty.
   `flottille` has no library: the unit tests of its binary are the guards' (below), and no other
   binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the files
   and the description, nothing else. A pull request that touches no test and no such source runs `check` alone.
-  Beside them, **the guards** (`guards`) run on every pull request the Rust suite runs for,
+  Beside them, **the guards** (`guards`; `window_parity` among them, told by `tools/closed-issues.sh`
+  which issues a command's place in the window waits for are closed) run on every pull request the Rust suite runs for,
   whatever it changes: the tests that hold a rule over the whole repository, which no pull
   request's files select (the unit tests of the `flottille` binary, every command's section of
   `docs/cli.md` among them, `window_parity`, and the window's `window_rules`). When a `.rs` file
