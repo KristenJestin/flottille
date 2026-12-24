@@ -1,8 +1,8 @@
 //! A face's look by its names (`docs/bots.md`, "Its look"): the one the command line makes of its
 //! flags or of "Surprise me", and the one a bot of before is given once.
 
-use flottille_core::bot::{Bot, FACE_FAMILIES, FaceStyle, Look as Kept};
-use flottille_face::{Head, Locked, Look, PALETTE, Style, Surprise, Top, hat_of, seed_of};
+use flottille_core::bot::{Bot, FaceStyle, Look as Kept, face_families};
+use flottille_face::{Head, Locked, Look, PALETTE, Style, Surprise, Temper, Top, hat_of, seed_of};
 use serde_json::{Map, Value, json};
 
 // The flags of `bot create` and `bot set` that say what a face has beside its head, its colour and
@@ -80,6 +80,11 @@ impl Worn {
                  face:<head>:<colour> or --surprise"
                     .to_owned(),
             );
+        }
+        // A face given now is a whole one: only a bot of before has no temper.
+        if had["face"].is_null() {
+            face.entry("temper")
+                .or_insert_with(|| Temper::default().name().into());
         }
         Ok(json!({ "face": face }))
     }
@@ -160,18 +165,18 @@ fn drawn(face: &Value) -> Option<Look> {
 
 /// Every family of a face and its names, as `bot looks --json` says them.
 pub fn families() -> Value {
-    FACE_FAMILIES
-        .iter()
-        .map(|(family, names)| ((*family).to_owned(), json!(names)))
+    face_families()
+        .into_iter()
+        .map(|(family, names)| (family.to_owned(), json!(names)))
         .collect::<Map<_, _>>()
         .into()
 }
 
 /// The same, a line a family.
 pub fn families_text() -> String {
-    FACE_FAMILIES
-        .iter()
-        .map(|(family, names)| match *family {
+    face_families()
+        .into_iter()
+        .map(|(family, names)| match family {
             "colour" => format!("{family}: {} or any #rrggbb", names.join(", ")),
             _ => format!("{family}: {}", names.join(", ")),
         })
@@ -180,8 +185,8 @@ pub fn families_text() -> String {
 }
 
 /// The face of its own a bot of before is given (`docs/bots.md`, "Its look"): its eyes and its
-/// temper drawn from its id, the hat of its role; its head, its colour, its mouth and whatever it
-/// has of the rest kept. `None` for a face that has a temper, and for any other look.
+/// temper drawn from its id, the hat of its role; its head, its colour and its mouth
+/// kept. `None` for a face that has a temper, and for any other look.
 pub fn of_its_own(bot: &Bot) -> Option<Kept> {
     let style = bot.look.style();
     if style.temper.is_some() {
@@ -189,13 +194,11 @@ pub fn of_its_own(bot: &Bot) -> Option<Kept> {
     }
     let look = serde_json::to_value(&bot.look).ok()?;
     let mut base = drawn(&look["face"])?;
-    if style.top.is_none() {
-        base.style.top = hat_of(&bot.role).unwrap_or(Top::None);
-    }
+    base.style.top = hat_of(&bot.role).unwrap_or(Top::None);
     let locked = Locked {
         head: true,
         colour: true,
-        eyes: style.eyes.is_some(),
+        eyes: false,
         top: true,
         mark: true,
         temper: false,
@@ -261,7 +264,7 @@ mod tests {
             let look = worn().look(None, &Value::Null, &[], "", seed).unwrap();
             let kept: Kept = serde_json::from_value(look.clone()).unwrap();
             assert_eq!(kept.refusal(), None, "{look}");
-            for (family, _) in FACE_FAMILIES {
+            for (family, _) in face_families() {
                 assert!(look["face"][family].is_string(), "{family}: {look}");
             }
         }

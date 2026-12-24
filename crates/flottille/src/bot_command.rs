@@ -269,8 +269,11 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         } => {
             let role = role.unwrap_or_default();
             let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
-            if !worn.is_empty() {
-                let others = looks_of_others(&mut client()?, &Value::Null)?;
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client()?, &Value::Null)?,
+                    false => Vec::new(),
+                };
                 look = Some(worn.look(look.as_ref(), &Value::Null, &others, &role, chance()?)?);
             }
             let look = look.unwrap_or_else(|| json!({"colour": "#6366f1"}));
@@ -332,10 +335,13 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 }
             }
             let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
-            if !worn.is_empty() {
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
                 let mut client = client()?;
                 let bot = client.request("bot.show", json!({"bot": bot}))?["bot"].take();
-                let others = looks_of_others(&mut client, &bot["id"])?;
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client, &bot["id"])?,
+                    false => Vec::new(),
+                };
                 let role = params.get("role").unwrap_or(&bot["role"]);
                 let role = role.as_str().unwrap_or_default();
                 look = Some(worn.look(look.as_ref(), &bot["look"], &others, role, chance()?)?);

@@ -4113,7 +4113,7 @@ result:
   machine is off: it comes back by itself).
 - `appearance`: the look as another program draws it, its kind first and nothing left to a
   default: `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`mouth` `true` or
-  `false`; `round` eyes and `none` for a face that says nothing of them, `temper` `null`),
+  `false`; a plain face's names for one that says nothing of the rest),
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine

@@ -508,7 +508,10 @@ fn a_face_look_is_the_same_on_another_machine() {
         ],
     ));
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    let face = |head: &str, colour: &str| json!({"face": {"head": head, "colour": colour}});
+    let face = |head: &str, colour: &str| {
+        json!({"face": {"head": head, "colour": colour, "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
+    };
     assert_eq!(listed(&server, &id).unwrap()["look"], face("egg", "orange"));
     eventually("the pc lists the server's bot with its face", || {
         listed(&pc, &id).is_some_and(|bot| bot["look"] == face("egg", "orange"))
@@ -784,12 +787,12 @@ fn a_bot_of_another_machine_has_its_appearance_in_the_list() {
         (
             json!({"face": {"head": "dome", "colour": "teal", "mouth": true}}),
             json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
-                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
         ),
         (
             json!({"face": {"head": "cloud", "colour": "#1a1a2e"}}),
             json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
         ),
         (
             json!({"icon": {"name": "terminal", "colour": "blue"}}),
@@ -833,7 +836,7 @@ fn a_bot_of_a_machine_that_is_off_has_its_appearance() {
     assert_eq!(
         off["appearance"],
         json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"}),
         "{off}"
     );
     assert_eq!(off["expression"], "offline", "{off}");

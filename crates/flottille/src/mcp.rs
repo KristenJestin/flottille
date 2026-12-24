@@ -1038,13 +1038,10 @@ const SERVED: [Definition; 44] = [
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth; and, each by its name, \"eyes\": {}; \"top\", on its head: {}; \"mark\": {}; \"temper\": {}), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
-                    flottille_core::bot::FACE_HEADS.join(", "),
-                    flottille_core::bot::FACE_COLOURS.join(", "),
-                    flottille_core::bot::FACE_EYES.join(", "),
-                    flottille_core::bot::FACE_TOPS.join(", "),
-                    flottille_core::bot::FACE_MARKS.join(", "),
-                    flottille_core::bot::FACE_TEMPERS.join(", ")
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}}, {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}. A face takes, each by its name: {}; its colour may be \"#rrggbb\", \"top\" is what is on its head, \"mouth\": true gives it a mouth.",
+                    flottille_core::bot::face_families()
+                        .map(|(family, names)| format!("\"{family}\" ({})", names.join(", ")))
+                        .join("; ")
                 )},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},
                 "machine": {"type": "string", "description": "Another machine to create it on, as project machines names it."}

@@ -2,6 +2,7 @@
 //! settings are a row of `bots`; its agent process runs as every agent's does, on a record of its
 //! own in `agents` that shares its id and is in no project's tree.
 
+use flottille_face::{Eyes, Mark, Temper, Top};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::GateMode;
@@ -74,84 +75,21 @@ pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
 
-/// The eyes a face may have, by the names of `flottille-face`, which a look keeps (a test of that
-/// crate holds each of these lists to its own).
-pub const FACE_EYES: [&str; 12] = [
-    "round", "tall", "dots", "glossy", "close", "apart", "sleepy", "almond", "square", "lashes",
-    "iris", "odd",
-];
-
-/// What a face may have on its head: nothing, something of its own, then the hats.
-pub const FACE_TOPS: [&str; 35] = [
-    "none",
-    "cat",
-    "bear",
-    "rabbit",
-    "floppy",
-    "antenna",
-    "sprout",
-    "leaves",
-    "flower",
-    "fringe",
-    "mohawk",
-    "bun",
-    "cap",
-    "mushroom",
-    "musician",
-    "builder",
-    "cook",
-    "painter",
-    "gardener",
-    "scientist",
-    "student",
-    "detective",
-    "captain",
-    "pilot",
-    "astronaut",
-    "doctor",
-    "athlete",
-    "banker",
-    "shopkeeper",
-    "reporter",
-    "knight",
-    "wizard",
-    "jester",
-    "pirate",
-    "royal",
-];
-
-/// The marks a face may have.
-pub const FACE_MARKS: [&str; 16] = [
-    "none",
-    "patch",
-    "mask",
-    "chin",
-    "half",
-    "muzzle",
-    "glasses",
-    "square",
-    "cheeks",
-    "freckles",
-    "paint",
-    "stripes",
-    "spot",
-    "brows",
-    "moustache",
-    "whiskers",
-];
-
-/// The tempers a face may have.
-pub const FACE_TEMPERS: [&str; 6] = ["calm", "lively", "dreamy", "shy", "proud", "grumpy"];
-
-/// Every family of a face's look and its names, by the key a look keeps it under.
-pub const FACE_FAMILIES: [(&str, &[&str]); 6] = [
-    ("head", &FACE_HEADS),
-    ("colour", &FACE_COLOURS),
-    ("eyes", &FACE_EYES),
-    ("top", &FACE_TOPS),
-    ("mark", &FACE_MARKS),
-    ("temper", &FACE_TEMPERS),
-];
+/// Every family of a face's look with its names, by the key a look keeps it under: those of
+/// `flottille-face`, the one place that names them.
+pub fn face_families() -> [(&'static str, Vec<&'static str>); 6] {
+    fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
+        all.iter().map(|value| name(*value)).collect()
+    }
+    [
+        ("head", FACE_HEADS.to_vec()),
+        ("colour", FACE_COLOURS.to_vec()),
+        ("eyes", names(Eyes::ALL, Eyes::name)),
+        ("top", names(Top::ALL, Top::name)),
+        ("mark", names(Mark::ALL, Mark::name)),
+        ("temper", names(Temper::ALL, Temper::name)),
+    ]
+}
 
 /// The expressions a face shows, by the name the window and its clients give them.
 pub const FACE_EXPRESSIONS: [&str; 11] = [
@@ -264,9 +202,8 @@ pub enum Look {
 }
 
 /// What tells a face from another beside its head, its colour and its mouth (`docs/bots.md`, "Its
-/// look"): one of [`FACE_EYES`], [`FACE_TOPS`], [`FACE_MARKS`] and [`FACE_TEMPERS`], or a name of a
-/// later version, which is kept and draws nothing. `None` is what no one chose: a client of before
-/// says none of them.
+/// look"): each a name of [`face_families`], or one of a later version, which is kept and draws
+/// nothing. A face has the four of them, or none when its bot is one of before.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaceStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,8 +217,8 @@ pub struct FaceStyle {
 }
 
 impl FaceStyle {
-    /// It, with what it does not say as `had` says it. Once anything of it is chosen, its eyes, its
-    /// top and its mark are all said, `none` too: what is missing is what nobody chose.
+    /// It, with what it does not say as `had` says it. Once anything of it is said, all four are, a
+    /// plain face's for what is left: only a bot of before says none.
     pub fn over(self, had: &FaceStyle) -> FaceStyle {
         let style = FaceStyle {
             eyes: self.eyes.or_else(|| had.eyes.clone()),
@@ -292,30 +229,38 @@ impl FaceStyle {
         if style == FaceStyle::default() {
             return style;
         }
+        let plain = FaceStyle::plain();
         FaceStyle {
-            eyes: style.eyes.or_else(|| Some("round".to_owned())),
-            top: style.top.or_else(|| Some("none".to_owned())),
-            mark: style.mark.or_else(|| Some("none".to_owned())),
-            temper: style.temper,
+            eyes: style.eyes.or(plain.eyes),
+            top: style.top.or(plain.top),
+            mark: style.mark.or(plain.mark),
+            temper: style.temper.or(plain.temper),
+        }
+    }
+
+    /// A plain face's, all said.
+    pub fn plain() -> FaceStyle {
+        FaceStyle {
+            eyes: Some(Eyes::default().name().to_owned()),
+            top: Some(Top::default().name().to_owned()),
+            mark: Some(Mark::default().name().to_owned()),
+            temper: Some(Temper::default().name().to_owned()),
         }
     }
 
     /// What is wrong with a name of it that `had` does not hold already, when something is.
     fn refusal(&self, had: &FaceStyle) -> Option<String> {
-        [
-            ("eyes", &FACE_EYES[..], &self.eyes, &had.eyes),
-            ("top", &FACE_TOPS[..], &self.top, &had.top),
-            ("mark", &FACE_MARKS[..], &self.mark, &had.mark),
-            ("temper", &FACE_TEMPERS[..], &self.temper, &had.temper),
-        ]
-        .into_iter()
-        .filter(|(_, _, said, had)| said != had)
-        .find_map(|(family, names, said, _)| {
-            let said = said.as_deref().filter(|said| !names.contains(said))?;
-            Some(format!(
-                "a face's {family}: one of {}, not {said}",
-                names.join(", ")
-            ))
+        face_families().into_iter().find_map(|(family, names)| {
+            let (said, had) = match family {
+                "eyes" => (&self.eyes, &had.eyes),
+                "top" => (&self.top, &had.top),
+                "mark" => (&self.mark, &had.mark),
+                "temper" => (&self.temper, &had.temper),
+                _ => return None,
+            };
+            let said = said.as_deref()?;
+            (!names.contains(&said) && had.as_deref() != Some(said))
+                .then(|| format!("a face's {family}: one of {}, not {said}", names.join(", ")))
         })
     }
 }
@@ -370,8 +315,8 @@ pub fn is_hex(colour: &str) -> bool {
 
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
-    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper` null
-    /// for a face with none), `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
+    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}`,
+    /// `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
     /// before it had one), `{"kind": "colour", "colour"}`, or `{"kind": "picture"}`.
     pub fn appearance(&self) -> serde_json::Value {
         use serde_json::json;
@@ -386,13 +331,14 @@ impl Look {
                 colour,
                 mouth,
                 style,
-            } => json!({
-                "kind": "face", "head": head, "colour": colour, "mouth": mouth,
-                "eyes": style.eyes.as_deref().unwrap_or("round"),
-                "top": style.top.as_deref().unwrap_or("none"),
-                "mark": style.mark.as_deref().unwrap_or("none"),
-                "temper": style.temper,
-            }),
+            } => {
+                let style = style.clone().over(&FaceStyle::plain());
+                json!({
+                    "kind": "face", "head": head, "colour": colour, "mouth": mouth,
+                    "eyes": style.eyes, "top": style.top, "mark": style.mark,
+                    "temper": style.temper,
+                })
+            }
         }
     }
 
@@ -850,7 +796,7 @@ mod tests {
         assert_eq!(
             face.appearance(),
             json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
-                "eyes": "round", "top": "none", "mark": "none", "temper": null})
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
         );
         assert_eq!(Look::Picture(true).appearance(), json!({"kind": "picture"}));
         assert_eq!(
@@ -1067,10 +1013,7 @@ mod tests {
             bare.clone().over(&had),
             worn("iris", "none", "freckles", Some("shy"))
         );
-        assert_eq!(
-            bare.over(&FaceStyle::default()),
-            worn("round", "none", "none", None)
-        );
+        assert_eq!(bare.over(&FaceStyle::default()), FaceStyle::plain());
     }
 
     #[test]

@@ -719,18 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn the_names_a_look_keeps_are_the_faces() {
-        fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
-            all.iter().map(|value| name(*value)).collect()
-        }
-        use flottille_core::bot::{FACE_EYES, FACE_MARKS, FACE_TEMPERS, FACE_TOPS};
-        assert_eq!(names(Eyes::ALL, Eyes::name), FACE_EYES);
-        assert_eq!(names(Top::ALL, Top::name), FACE_TOPS);
-        assert_eq!(names(Mark::ALL, Mark::name), FACE_MARKS);
-        assert_eq!(names(Temper::ALL, Temper::name), FACE_TEMPERS);
-    }
-
-    #[test]
     fn a_name_of_a_later_version_draws_nothing_in_its_place() {
         let style = Style::named(
             Some("iris"),

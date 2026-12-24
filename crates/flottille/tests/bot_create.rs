@@ -411,7 +411,16 @@ fn a_bot_creates_a_bot_with_a_face() {
     assert!(said.contains("\"face\""), "{said}");
 
     passed(&mcp.call("bot_create", nova(json!({"look": face}))));
-    assert_eq!(named(&user, "Nova").unwrap()["look"], face);
+    let mut whole = face;
+    for (family, name) in [
+        ("eyes", "round"),
+        ("top", "none"),
+        ("mark", "none"),
+        ("temper", "calm"),
+    ] {
+        whole["face"][family] = name.into();
+    }
+    assert_eq!(named(&user, "Nova").unwrap()["look"], whole);
 
     // A face the window cannot draw is refused, saying what it takes.
     let answer = mcp.call(

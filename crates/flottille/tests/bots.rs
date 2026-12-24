@@ -587,7 +587,8 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
     let made: Value = serde_json::from_slice(&made.stdout).unwrap();
     assert_eq!(
         made["bot"]["look"],
-        json!({"face": {"head": "dome", "colour": "teal"}})
+        json!({"face": {"head": "dome", "colour": "teal", "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
     );
 
     let set = user.run(&["bot", "set", "Ada", "--look", "face:cloud:purple"]);
@@ -599,11 +600,13 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
     let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
     assert_eq!(
         shown["bot"]["look"],
-        json!({"face": {"head": "cloud", "colour": "purple"}})
+        json!({"face": {"head": "cloud", "colour": "purple", "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
     );
     assert_eq!(
         listed(&user)[0]["look"],
-        json!({"face": {"head": "cloud", "colour": "purple"}}),
+        json!({"face": {"head": "cloud", "colour": "purple", "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}}),
         "the list says it as the bot does"
     );
 
@@ -629,7 +632,8 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
     let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
     assert_eq!(
         shown["bot"]["look"],
-        json!({"face": {"head": "cloud", "colour": "purple"}})
+        json!({"face": {"head": "cloud", "colour": "purple", "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
     );
 }
 
@@ -653,7 +657,8 @@ fn bot_set_look_gives_a_face_any_hex_colour_from_the_cli_and_the_daemon() {
     let made: Value = serde_json::from_slice(&made.stdout).unwrap();
     assert_eq!(
         made["bot"]["look"],
-        json!({"face": {"head": "egg", "colour": "#12ab34"}})
+        json!({"face": {"head": "egg", "colour": "#12ab34", "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
     );
     user.call(
         "bot.set",
@@ -663,7 +668,8 @@ fn bot_set_look_gives_a_face_any_hex_colour_from_the_cli_and_the_daemon() {
     let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
     assert_eq!(
         shown["bot"]["look"],
-        json!({"face": {"head": "dome", "colour": "#a0c4ff", "mouth": true}})
+        json!({"face": {"head": "dome", "colour": "#a0c4ff", "mouth": true, "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
     );
     for refused in ["face:egg:#12ab3", "face:egg:pink"] {
         let set = user.run(&["bot", "set", "Ada", "--look", refused]);

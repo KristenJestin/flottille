@@ -961,8 +961,7 @@ eyes rise or sink by one unit.
 (`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
 things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
 and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
-look"). A face that says none of them has round eyes, nothing worn and no temper, and is drawn as it
-always was.
+look"). A face that says none of them has round eyes and nothing worn, and is drawn as it always was.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
   those that look at the user.
@@ -1002,13 +1001,14 @@ With the system's animations off it is a still, and it stops when they are turne
 ## Its look
 
 The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
-store and in the protocol, by the names `flottille bot looks` lists (`flottille_core::bot::FACE_FAMILIES`,
-held to the model's by a test). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
+store and in the protocol, by the names `flottille bot looks` lists (those of
+`flottille-face`, written nowhere else). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
 `--mark`, `--temper`, or `--surprise` with what `--keep` names), and `bot_create` takes them. The
 window draws them and does not choose them yet (#2429).
 
-- **`none` is written**: once any of the four is chosen, the eyes, the top and the mark are all said.
-  A key that is missing is what nobody chose.
+- **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
+  the command line or by a bot says all four, and so does one of which any is chosen. A face that
+  says none of them is a bot's of before, or one made in the window, which does not choose them yet.
 - **What a look does not say, the bot keeps**: a client of before that saves another head says a
   head, a colour and a mouth alone, and loses nothing of the rest. The mouth is the exception: left
   out it is none, as that client says it.
@@ -1019,7 +1019,7 @@ window draws them and does not choose them yet (#2429).
   the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone.
 - **A bot of before gets a face of its own once**: a face with no temper is given its eyes and its
   temper, drawn from its id, and the hat of its role, at the start of its daemon; its head, its
-  colour, its mouth and whatever it has of the rest are kept. They are written then, so never again.
+  colour and its mouth are kept. They are written then, so never again.
   A look that is no face is left alone. **Off** until the window lets the user change it
   (`OWN_FACES`, `crates/flottille/src/bots.rs`; #2429).
 

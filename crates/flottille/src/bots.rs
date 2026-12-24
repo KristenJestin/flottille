@@ -2501,6 +2501,9 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
                 .into(),
         );
     }
+    // A whole face: only a bot of before has no temper.
+    let style = look.style().over(&FaceStyle::plain());
+    let look = look.with_style(style);
     let params = json!({
         "name": asked.name,
         "look": look,
