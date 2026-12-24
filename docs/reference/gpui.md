@@ -17,7 +17,7 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   dependency of `flottille-window` (and of `flottille`'s window tests) pinned to one of its tags,
   never a path: Flottille holds no component of its own beside the window's few (`state.rs`,
   `steps.rs`, `tree.rs`) and the one that is Flottille's alone, the bot's face (`face/`, its
-  expressions on the prototype's own curves and frame and timer loop, its head and colour
+  expressions on the prototype's own curves and the window's clock, its head and colour
   changes on the kit's motion; `AGENTS.md`, "The components live in the kit"). **Adding or changing a component** is a pull request in the kit, with
   its scenarios in the kit's `tests/` and its rules (its `AGENTS.md`); each push of its branch
   publishes an alpha tag (`vX.Y.Z-alpha.<branch>.N`), its merge into the kit's `main` a beta
@@ -71,6 +71,13 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What moves for long goes on the window's clock** (`clock.rs`, `clock::draw_at`), never on
+  `request_animation_frame` nor a timer of its own. A frame costs the same whatever moved in it
+  (GPUI Fast goes over the whole window's records, so more with a long conversation), and a frame
+  asked at each refresh is 165 of them a second on a fast screen: a bot's face at rest took most
+  of a core (#2426). The clock draws all that wait for a tick in one frame, thirty a second at
+  most, fifteen without the focus; what is no longer drawn asks for no more. A motion that ends
+  within `COVER` keeps the screen's rate.
 - An animation requested in the same view as a list makes the list lose its scroll layer: split
   them.
 - A **text input** (`gpui_kit::component::input`) notifies its state on every caret blink: render

@@ -68,7 +68,8 @@ class FaceComposeTest {
         advance(0.2)
         val (lists, rows, drawn) = Triple(list, row, drawings.size)
         advance(3.0)
-        assertTrue("the face drew its frames: ${drawings.size - drawn}", drawings.size - drawn > 100)
+        // A face that talks to itself moves nearly all the time: thirty a second at most (#2426).
+        assertTrue("the face drew its frames: ${drawings.size - drawn}", drawings.size - drawn in 60..91)
         assertEquals("the list was not composed again", lists, list)
         assertEquals("the row was not composed again", rows, row)
     }
@@ -117,7 +118,7 @@ class FaceComposeTest {
             }
         }
         advance(1.0)
-        assertTrue("it lives", drawings.size > 30)
+        assertTrue("it lives", drawings.size > 15)
 
         // Turned off while it lives: it stops, on its expression at rest.
         scale.scaleFactor = 0f

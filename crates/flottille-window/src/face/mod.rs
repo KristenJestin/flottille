@@ -9,12 +9,12 @@
 //! state by its expression and its moves alone: nothing is drawn beside it nor on it.
 //!
 //! A face lives by acts (`acts.rs`): short scores drawn by chance from its seed, which is its id,
-//! with nothing moving between two of them. It asks for frames only while something moves, and a
-//! timer wakes it for its next event (a blink, an act); one out of sight, or in a window
-//! nobody sees, asks for none. A list of
-//! faces in one view is drawn again whenever one of them moves: a face whose pose did not change
-//! keeps its built drawing, and only paints it. With reduced motion, the expressions are stills,
-//! and a change jumps to the next, as everything in the window does.
+//! with nothing moving between two of them. It is drawn again on the window's clock (`clock.rs`),
+//! which all the faces of the window share: at each tick while something moves, then at the one of
+//! its next event (a blink, an act); one out of sight, or in a window nobody sees, asks for none.
+//! A list of faces in one view is drawn again whenever one of them moves: a face whose pose did
+//! not change keeps its built drawing, and only paints it. With reduced motion, the expressions
+//! are stills, and a change jumps to the next, as everything in the window does.
 //!
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
 //! outline grown with round joins, a glint fitted to what the lids leave of its eye.
@@ -37,10 +37,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ElementId, Entity, Hsla, InteractiveElement,
     IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba, Styled,
-    Subscription, Task, TestSupportExt, Window, canvas, div, point, px,
+    Subscription, TestSupportExt, Window, canvas, div, point, px,
 };
 
 use crate::a11y::Told as _;
+use crate::clock;
 use life::{Drawing, Life, Rgb, Sketch, seed_of};
 use model::EYE_INK;
 
@@ -301,12 +302,12 @@ impl Face {
         self
     }
 
-    /// The face as a view of its own, kept under its id: what it moves (a frame, the timer of a
-    /// blink) redraws it alone. GPUI marks the views around a view it notifies dirty, and draws
-    /// such a view, notified for nothing of its own, again from its last frame with the face
-    /// built in its place (`gpui-fast`'s `splice`): the page around a face that lives is not
+    /// The face as a view of its own, kept under its id: what it moves (a tick of
+    /// the window's clock) redraws it alone. GPUI marks the views around a view it notifies dirty,
+    /// and draws such a view, notified for nothing of its own, again from its last frame with the
+    /// face built in its place (`gpui-fast`'s `splice`): the page around a face that lives is not
     /// built again while it does. A face drawn as an element instead asks the view it is drawn in
-    /// for each frame, and the whole of that view is built again.
+    /// for each tick, and the whole of that view is built again.
     pub fn view(self, window: &mut Window, cx: &mut App) -> AnyElement {
         self.entity(window, cx).into_any_element()
     }
@@ -372,8 +373,6 @@ struct FaceState {
     builds: u32,
     /// Draws it again when its window is seen again: it asks for nothing meanwhile.
     _seen: Subscription,
-    /// The timer that wakes it for its next event, and when it is due.
-    wake: Option<(f64, Task<()>)>,
 }
 
 fn rgb_of(colour: Hsla) -> Rgb {
@@ -429,11 +428,10 @@ impl RenderOnce for Face {
                         }
                     })
                 },
-                wake: None,
             }
         });
 
-        let (drawing, t, moving, next) = state.update(cx, |face, _| {
+        let (drawing, due) = state.update(cx, |face, _| {
             let t = now.saturating_duration_since(face.epoch).as_secs_f64();
             if face.life.size() != size {
                 face.life = Life::new(face.seed, expression, head, rgb, size);
@@ -500,13 +498,14 @@ impl RenderOnce for Face {
                 },
             );
             let moving = !reduce && face.life.moving(t);
-            let next = (!moving).then(|| face.life.next_event(t, reduce)).flatten();
-            face.due = if moving {
-                t
-            } else {
-                next.unwrap_or(f64::INFINITY)
+            let next = match moving {
+                true => Some(t),
+                false => face.life.next_event(t, reduce),
             };
-            (drawing, t, moving, next)
+            face.due = next.unwrap_or(f64::INFINITY);
+            // Whole nanoseconds, rounded up: never drawn just before what it is drawn for.
+            let due = next.map(|at| face.epoch + Duration::from_nanos((at * 1e9).ceil() as u64));
+            (drawing, due)
         });
 
         let alpha = f64::from(self.colour.a);
@@ -521,10 +520,20 @@ impl RenderOnce for Face {
                     move |bounds, window, cx| {
                         let seen =
                             window.is_visible() && window.content_mask().bounds.intersects(&bounds);
-                        if moving && seen {
-                            window.request_animation_frame();
+                        match due.filter(|_| seen) {
+                            Some(due) => {
+                                let view = window.current_view();
+                                clock::draw_at(
+                                    state.downgrade(),
+                                    view,
+                                    due,
+                                    clock::EACH,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            None => clock::forget(state.entity_id(), window, cx),
                         }
-                        wake_for_event(&state, next.filter(|_| seen), t, window, cx);
                     },
                     move |bounds, (), window, _| {
                         paint(bounds, &drawing, alpha, window);
@@ -538,48 +547,6 @@ impl RenderOnce for Face {
 
 /// How long after it was due a face is seen again to have been out of sight.
 const AWAY: f64 = 1.0;
-
-/// A face at rest draws no frame: a timer redraws it when its next event (a blink, an act) is
-/// due. A timer that has fired is forgotten, so a face it woke before its event (a rounding early) sets another, and nothing depends on the timer being exact.
-fn wake_for_event(
-    state: &gpui_kit::Entity<FaceState>,
-    next: Option<f64>,
-    t: f64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(at) = next else {
-        state.update(cx, |face, _| face.wake = None);
-        return;
-    };
-    if state
-        .read(cx)
-        .wake
-        .as_ref()
-        .is_some_and(|(due, _)| *due == at)
-    {
-        return;
-    }
-    let view = window.current_view();
-    let face = state.downgrade();
-    // Whole nanoseconds, rounded up: never a timer of nothing that would wake the face at once.
-    let delay = Duration::from_nanos(((at - t) * 1e9).ceil().max(1.0) as u64);
-    let task = window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(delay).await;
-        cx.update(|_, cx| {
-            // This very task: detached, not dropped, which would cancel it as it runs.
-            face.update(cx, |face, _| {
-                if let Some((_, task)) = face.wake.take() {
-                    task.detach();
-                }
-            })
-            .ok();
-            cx.notify(view);
-        })
-        .ok();
-    });
-    state.update(cx, |face, _| face.wake = Some((at, task)));
-}
 
 fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut Window) {
     let alpha = drawing.alpha * opacity;
