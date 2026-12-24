@@ -61,10 +61,11 @@ fn is_users(kind: &str) -> bool {
     matches!(kind, "" | "user" | "brief")
 }
 
-/// How many pictures a delivery's text says it holds: the daemon marks each one, from 1.
-fn marked(body: &str) -> usize {
+/// How many pictures a delivery's text says it holds: the daemon marks each one, from 1. Past
+/// `most`, those of the event, it is only said to be more.
+fn marked(body: &str, most: usize) -> usize {
     let found = markers(body);
-    (1..)
+    (1..=most + 1)
         .take_while(|number| found.iter().any(|marker| marker.number == *number))
         .count()
 }
@@ -109,14 +110,19 @@ pub fn by_section(data: &Value) -> Vec<Vec<String>> {
     ]
     .into_iter()
     .find(|named| {
-        let count: usize = named.iter().map(|at| marked(&found[*at].1)).sum();
+        let count: usize = named
+            .iter()
+            .map(|at| marked(&found[*at].1, names.len()))
+            .sum();
         count == names.len()
     });
+    let most = names.len();
     let mut names = names.into_iter();
-    for &at in named.as_ref().unwrap_or(&users) {
-        held[at] = names.by_ref().take(marked(&found[at].1)).collect();
+    for at in named.unwrap_or_default() {
+        held[at] = names.by_ref().take(marked(&found[at].1, most)).collect();
     }
-    // Pictures no marker says (a message of before the markers) are the user's last message's.
+    // When the markers do not count them (a message of before the markers, one that quotes a
+    // marker, a file that was missing), they are the user's last message's.
     if let Some(&last) = users.last() {
         held[last].extend(names);
     }
@@ -178,5 +184,22 @@ mod tests {
             "images": ["a.png"],
         });
         assert_eq!(by_section(&data), [vec!["a.png"], vec![]]);
+    }
+
+    #[test]
+    fn pictures_the_markers_do_not_count_are_the_users_last_message_s() {
+        // The first message only quotes a marker.
+        let data = json!({
+            "text": "[flottille:user]\nwhat is [Image 1: a.png]?\n\n\
+                [flottille:user]\nlook [Image 1: b.png]",
+            "images": ["b-0.png"],
+        });
+        assert_eq!(by_section(&data), [vec![], vec!["b-0.png"]]);
+        // More markers than pictures: a file was missing.
+        let data = json!({
+            "text": "[flottille:user]\nboth [Image 1: a.png] [Image 2: b.png]",
+            "images": ["b-0.png"],
+        });
+        assert_eq!(by_section(&data), [["b-0.png"]]);
     }
 }
