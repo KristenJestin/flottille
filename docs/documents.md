@@ -40,7 +40,9 @@ item numbered again and a table aligned again are not written again.
 The passages are read as a tree: a title holds what is under it, an item what is indented under
 it, a table's head its rows. A passage is the same one in two texts when it is under the same title
 in both; under another, only when it has three words at least and says the same, for `None.` is
-written under many. Each goes in what holds it, wherever that one went: what one adds to a section
+written under many. A title put over lines, or taken out from over them, changes nothing of them:
+they are matched by what stood there, whatever their length, when all of them are there. A table is
+known by its rows too, whatever its columns are called. Each goes in what holds it, wherever that one went: what one adds to a section
 the other moved goes with the section.
 
 | The user | The agent | The document says | Left to choose |
@@ -51,11 +53,11 @@ the other moved goes with the section.
 | split it in several | changed it | the user's passages | the agent's, in place of them all |
 | changed it | took it out | the user's words | taking it out |
 | deleted it | changed it | nothing there | the agent's words |
-| moved it under the same title | changed it | the agent's words, where the user put it | |
-| moved it under another title | changed it | the user's passage | the agent's words |
+| moved it | changed it | the agent's words, where the user put it | |
+| changed it | moved it, or put a title over it | the user's words, where the agent has it | |
 | added one | added one at the same place | both, the user's first | |
 | added one | added one at the same place that says nearly the same (four words of five) | the user's | the agent's |
-| added or changed one | says the same words under the same title | it once, where the user put it | |
+| added or changed one | says the same words under the same title, or anywhere with three words or more | it once, where the agent has it | |
 | wrote in a section | took the section out | its title, with what the user wrote | taking the title out |
 | deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
 
