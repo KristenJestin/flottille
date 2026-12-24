@@ -2375,10 +2375,15 @@ async fn services_of(
         .ok()
         .and_then(|project| project.tasks.get(name).map(|task| task.needs.to_vec()))
         .unwrap_or_default();
-    crate::services::start_held(daemon, &needs, services)
-        .await
-        .map(|_| ())
-        .map_err(|why| format!("task {name} cannot run: {why}"))
+    crate::services::start_held(
+        daemon,
+        &needs,
+        services,
+        "prepare the workspace again to start it as it is now",
+    )
+    .await
+    .map(|_| ())
+    .map_err(|why| format!("task {name} cannot run: {why}"))
 }
 
 /// Does one step: done, skipped, or its failure.

@@ -1444,10 +1444,23 @@ fn a_restart_of_a_task_that_changed_says_its_new_line_and_runs_it_once_asked_aga
             })
         })
     });
+    // A click at once is no answer of who read it: it is refused too.
+    cx.update(|window, cx| window.click("run-drawer-restart", cx));
+    until(&shell, cx, "the second click answered", |cx| {
+        panel.read_with(cx, |panel, _| !panel.restarting())
+    });
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.run().map(str::to_owned)),
         Some(run.clone())
     );
+    assert!(
+        !commands(&page, cx)
+            .iter()
+            .any(|row| row.line == "./server.sh again"),
+        "two immediate clicks ran the new line"
+    );
+    settle(cx);
+    advance(cx, Duration::from_millis(1100));
     settle(cx);
 
     cx.update(|window, cx| window.click("run-drawer-restart", cx));

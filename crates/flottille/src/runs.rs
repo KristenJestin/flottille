@@ -1120,7 +1120,7 @@ pub async fn run(
     }
     keep_params(daemon, &id, &params);
     if let Some(now) = &now {
-        keep_allowed(daemon, &id, &crate::services::allowed(now, &[]));
+        keep_allowed(daemon, &id, place, &crate::services::allowed(now, &[]));
     }
     crate::mcp::started_run(&id);
     if serve {
@@ -1298,7 +1298,7 @@ pub async fn run_for_user(
         false,
     )?;
     keep_params(daemon, &id, params);
-    keep_allowed(daemon, &id, &allowed);
+    keep_allowed(daemon, &id, &place, &allowed);
     Ok(id)
 }
 
@@ -1605,8 +1605,10 @@ fn keep_params(daemon: &Daemon, id: &str, params: &Map<String, Value>) {
     }
 }
 
-/// What a run of a task was allowed to run (`services::allowed`), which a restart compares.
-fn keep_allowed(daemon: &Daemon, id: &str, allowed: &[String]) {
+/// What a run of a task was allowed to run (`services::allowed`) in `place`, which a restart
+/// compares.
+fn keep_allowed(daemon: &Daemon, id: &str, place: &Place, allowed: &[String]) {
+    let allowed = [allowed, &crate::services::variables(place)].concat();
     let kept = daemon.write(|store| {
         store
             .set_run_allowed(id, &json!(allowed).to_string())
@@ -3141,11 +3143,21 @@ fn allowed_again(
     if same || matches!(asked, Again::User { read: Some(quoted) } if quoted == read) {
         return Ok(allowed);
     }
-    let says =
-        std::iter::once(said).chain(crate::services::needs_said(daemon, &task.service.needs));
+    let mut says = vec![said];
+    if !before.is_empty() {
+        let now = crate::services::variables(place);
+        let changed = crate::services::variables_changed(&before, &now);
+        if !changed.is_empty() {
+            says.push(format!(
+                "Variables of its place changed: {}",
+                changed.join(", ")
+            ));
+        }
+    }
+    says.extend(crate::services::needs_said(daemon, &task.service.needs));
     Err(NotRestarted::Changed {
         what: crate::actions::names("run", &json!({"task": task.name})),
-        says: says.map(|said| line_masked(&said, values)).collect(),
+        says: says.iter().map(|said| line_masked(said, values)).collect(),
         read,
     })
 }
@@ -3327,7 +3339,7 @@ async fn restart(
         None => Vec::new(),
     };
     // Run again is a run: what the task needs is started first.
-    crate::services::start_held(daemon, &needs, &allowed)
+    crate::services::start_held(daemon, &needs, &allowed, "restart it again")
         .await
         .map_err(|why| {
             format!(
@@ -3472,7 +3484,7 @@ async fn restart(
     }
     keep_params(daemon, &id, &params);
     if task.is_some() {
-        keep_allowed(daemon, &id, &allowed);
+        keep_allowed(daemon, &id, &place, &allowed);
     }
     if let Some(agent) = &owner
         && !matches!(asked, Again::Start)
@@ -3510,8 +3522,8 @@ async fn restart(
 }
 
 /// The agent of a run that `by` asked to restart, and whose task changed since it was allowed, is
-/// told so: nobody read what it runs now, so the run goes on as it was started.
-fn tell_not_restarted(daemon: &Arc<Daemon>, run: &Run, by: &str, what: &str) {
+/// told so, once for what it runs now (`read`): nobody read it, so the run goes on as it was started.
+fn tell_not_restarted(daemon: &Arc<Daemon>, run: &Run, by: &str, what: &str, read: &str) {
     let owner = run
         .agent
         .as_ref()
@@ -3533,7 +3545,7 @@ fn tell_not_restarted(daemon: &Arc<Daemon>, run: &Run, by: &str, what: &str) {
         daemon,
         &owner.id,
         "command-ended",
-        Some(format!("command-not-restarted-{}-{}", run.id, now_ms())),
+        Some(format!("command-not-restarted-{}-{read}", run.id)),
         &body,
         approval::URGENT,
     );
@@ -3586,8 +3598,8 @@ pub(crate) async fn restart_served(
         for run in here {
             said.push(match restart(daemon, &run, Again::Task(by)).await {
                 Ok((new, _)) => format!("Restarted {name} (run {}), as {by} asks", new.id),
-                Err(NotRestarted::Changed { what, .. }) => {
-                    tell_not_restarted(daemon, &run, by, &what);
+                Err(NotRestarted::Changed { what, read, .. }) => {
+                    tell_not_restarted(daemon, &run, by, &what, &read);
                     format!(
                         "{name} (run {}) was not restarted: {what} changed since it was allowed. \
                          It goes on as it was started",
@@ -4799,6 +4811,11 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
         if run.project.is_empty() && run.agent.is_none() {
             continue;
         }
+        let owner = run
+            .agent
+            .as_ref()
+            .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten())
+            .filter(|agent| !matches!(agent.state, AgentState::Ended | AgentState::Failed));
         let again = match &run.name {
             Some(name) => match projects::load_project(&daemon, &run.project) {
                 Ok(project) => match project.tasks.get(name) {
@@ -4807,6 +4824,9 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
                             .await
                             .map(|(new, _)| new.id)
                             .map_err(|not| match not {
+                                NotRestarted::Changed { .. } if owner.is_none() => {
+                                    format!("{not}. Restart it to read and run it as it is now")
+                                }
                                 NotRestarted::Changed { .. } => format!(
                                     "{not}. To run it as it is now: run {}",
                                     run_again(&daemon, &run)
@@ -4821,17 +4841,23 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
             },
             None => None,
         };
-        let owner = run
-            .agent
-            .as_ref()
-            .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten())
-            .filter(|agent| !matches!(agent.state, AgentState::Ended | AgentState::Failed));
         let Some(owner) = owner else {
             if let Some(Err(why)) = &again {
                 eprintln!(
                     "flottille daemon: run {} was not started again: {why}",
                     run.id
                 );
+                // No agent to tell: the user reads it where the run is listed.
+                let said = secrets::mask(why, &std::env::vars_os().collect());
+                let said = format!("\nflottille: not started again: {said}\n");
+                let kept = daemon.write(|store| {
+                    store
+                        .add_run_output(&run.id, &said)
+                        .map(|()| ((), None::<flottille_core::protocol::Event>))
+                });
+                if let Err(error) = kept {
+                    eprintln!("flottille daemon: run {}: {error}", run.id);
+                }
             }
             continue;
         };

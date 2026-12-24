@@ -2121,7 +2121,7 @@ pub struct ProjectTasks {
     /// The run, or the setup step, whose output is open.
     watching: Option<Watch>,
     /// The run whose restart was refused since its task changed, and what the next one quotes.
-    restart_read: Option<(String, String)>,
+    restart_read: Option<crate::runs::ChangedRestart>,
     /// Reads the runs again each second while one runs or its output is open.
     ticker: Option<Task<()>>,
     _commands: Subscription,
@@ -2381,25 +2381,28 @@ impl ProjectTasks {
     }
 
     pub fn stop_command(&mut self, run: &str, cx: &mut Context<Self>) {
-        self.answer_run(run, RunAct::Stop, cx);
+        self.answer_run(run, RunAct::Stop, false, cx);
     }
 
-    /// The user runs a command again, in the same place: the panel shows the new run once the
+    /// The user runs a command again (`repeated`, by a double-click's second click), in the same place: the panel shows the new run once the
     /// daemon answers.
-    pub fn restart_command(&mut self, run: &str, cx: &mut Context<Self>) {
-        self.answer_run(run, RunAct::Restart, cx);
+    pub fn restart_command(&mut self, run: &str, repeated: bool, cx: &mut Context<Self>) {
+        self.answer_run(run, RunAct::Restart, repeated, cx);
     }
 
-    fn answer_run(&mut self, run: &str, act: RunAct, cx: &mut Context<Self>) {
+    fn answer_run(&mut self, run: &str, act: RunAct, repeated: bool, cx: &mut Context<Self>) {
         let read = match act {
-            RunAct::Restart => self.restart_read.take(),
+            RunAct::Restart => self
+                .restart_read
+                .take()
+                .and_then(|kept| kept.quoted(run, repeated, cx.background_executor().now())),
             _ => None,
         };
         let command = Command::ProjectRun {
             project: self.project.clone(),
             run: run.to_owned(),
             act,
-            read: read.filter(|(of, _)| of == run).map(|(_, read)| read),
+            read,
         };
         perform_later(&self.shell, command, cx);
     }
@@ -2417,7 +2420,11 @@ impl ProjectTasks {
             ..
         } = answer;
         if let Some(read) = read {
-            self.restart_read = Some((run.clone(), read));
+            self.restart_read = Some(crate::runs::ChangedRestart {
+                run: run.clone(),
+                read,
+                at: cx.background_executor().now(),
+            });
         }
         if let Some(why) = refused {
             let title = match act {

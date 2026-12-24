@@ -2388,8 +2388,15 @@ fn a_service_edited_before_a_setup_step_plays_is_not_started() {
 
         let shown = prepared(&user, "one");
         assert_eq!(shown["state"], "failed", "{shown}");
+        let why = match added {
+            true => "the service db was not read when this was allowed",
+            false => "the service db changed since this was allowed",
+        };
+        assert!(shown.to_string().contains(why), "{shown}");
         assert!(
-            shown.to_string().contains("the service db is not what was"),
+            shown
+                .to_string()
+                .contains("prepare the workspace again to start it as it is now"),
             "{shown}"
         );
         assert_eq!(service_runs(&user, "db"), 0);
@@ -2443,6 +2450,12 @@ fn a_service_up_on_the_card_of_a_creation_and_stopped_before_its_step_is_not_sta
 
     let shown = prepared(&user, "one");
     assert_eq!(shown["state"], "failed", "{shown}");
+    assert!(
+        shown
+            .to_string()
+            .contains("the service db ran when this was allowed, and stopped since"),
+        "{shown}"
+    );
     assert_eq!(service_runs(&user, "db"), 0);
 }
 
@@ -2606,4 +2619,64 @@ fn a_restart_whose_service_changed_says_its_new_line_and_one_already_up_compares
     user.call("run.restart", json!({"run": run, "read": read}))
         .unwrap();
     assert_eq!(service_runs(&user, "db"), 1);
+}
+
+#[test]
+fn a_service_edited_while_it_is_up_is_not_started_on_its_new_line_after_a_stop() {
+    let user = User::with_fake_agent();
+    services_file(&user, &listening(&user, "db", 0, &[]));
+    project(&user, &["db"]);
+    sleeping(&user, 301);
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api", "restart_after_stop": true}),
+    )
+    .unwrap();
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    services_file(&user, &listening(&user, "db", 1, &[]));
+    let run = user
+        .call("task.run", json!({"project": "app", "name": "api"}))
+        .unwrap()["run"]
+        .clone();
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // The user has no agent to be told by: the run says it, where they see it.
+    eventually("the run says why", || {
+        let output = user.call("run.output", json!({"run": run})).unwrap();
+        let output = output["output"].to_string();
+        output.contains("flottille: not started again: what the task api runs")
+            && output.contains("Restart it to read and run it as it is now")
+    });
+    assert_eq!(service_runs(&user, "db"), 0);
+}
+
+#[test]
+fn a_restart_after_a_variable_changed_names_it_and_never_its_value() {
+    let user = User::with_fake_agent();
+    project(&user, &[]);
+    sleeping(&user, 301);
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let variables = |target: &str| {
+        let variables = format!("\n[variables]\nTARGET = \"{target}\"\nKEPT = \"same\"\n");
+        std::fs::write(&file, format!("{text}{variables}")).unwrap();
+    };
+    variables("here");
+    let run = user
+        .call("task.run", json!({"project": "app", "name": "api"}))
+        .unwrap()["run"]
+        .clone();
+    variables("elsewhere");
+
+    let refused = error_of(&user, "run.restart", json!({"run": run}));
+
+    assert_eq!(refused["code"], "changed", "{refused}");
+    let said = refused.to_string();
+    assert!(
+        said.contains("Variables of its place changed: TARGET"),
+        "{said}"
+    );
+    assert!(!said.contains("KEPT"), "{said}");
+    assert!(!said.contains("elsewhere"), "{said}");
 }

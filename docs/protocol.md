@@ -3442,7 +3442,8 @@ or when the run is already being restarted (`run R is being restarted`): the com
 it was. A start that fails after the stop (the program cannot be spawned) is refused too, but then
 the command is stopped; its agent is told so. A task whose line, folder, variables or needs are no
 longer those the run was allowed to is refused as `changed`, the run left as it was: the message
-says what the task runs now, and the error's data holds it, `{"says": [...], "read": "<digest>"}`.
+says what the task runs now, and the names of the variables that changed, never their values; the
+error's data holds it, `{"says": [...], "read": "<digest>"}`.
 The same call with that `read` runs it as it was said; edited again meanwhile, it is `changed`
 again. Emits `run.ended` for the first, if it ran, then `run.started` (`docs/events.md`).
 

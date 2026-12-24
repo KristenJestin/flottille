@@ -3737,6 +3737,15 @@ impl Store {
         Ok(allowed.flatten())
     }
 
+    /// Adds `said` to the end of the output of a run that ended.
+    pub fn add_run_output(&mut self, id: &str, said: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET output = output || ?2 WHERE id = ?1 AND state != 'running'",
+            params![id, said],
+        )?;
+        Ok(())
+    }
+
     /// Who stopped the run, when it was stopped.
     pub fn run_stopped_by(&self, id: &str) -> Result<Option<String>> {
         let by = self

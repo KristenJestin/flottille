@@ -567,4 +567,23 @@ fn a_task_edited_since_is_not_run_by_the_restart_of_another() {
     );
     assert!(told.contains("what the task api:dev runs"), "{told}");
     assert!(told.contains(r#"run {"task": "api:dev"}"#), "{told}");
+
+    // Once for each line it takes, not at every success.
+    let count = || {
+        user.received_requests("session/prompt")
+            .iter()
+            .filter(|p| p.to_string().contains("was not restarted, though db-own"))
+            .count()
+    };
+    done(mcp.call("run", json!({"task": "db-own"})));
+    done(mcp.call("run", json!({"task": "db-own"})));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(), 1);
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api:dev", "line": "tools/api again"}),
+    )
+    .unwrap();
+    done(mcp.call("run", json!({"task": "db-own"})));
+    eventually("told of the other line", || count() == 2);
 }

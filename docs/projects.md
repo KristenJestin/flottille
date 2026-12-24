@@ -825,7 +825,8 @@ At its next start, once, the daemon starts again each run of such a task that th
 interrupted (never one that had ended before), as the user's `run.restart` does: in the same
 place, for the same owner, with the same values and `notify`, not judged again (it was judged when
 it first ran), unless what the task runs changed since: it is then told, and not started. A run
-started by a version that did not keep what it was allowed is compared by its line alone. The agent whose run it was is told at once, `command-ended`, urgent: `run <id>:
+started by a version that did not keep what it was allowed is compared by its line alone. A run of
+the user's that could not start again says why at the end of its output. The agent whose run it was is told at once, `command-ended`, urgent: `run <id>:
 api:dev was stopped when Flottille stopped (updated to 0.5.0), at 14:02. It was started again as
 run <new id>…`. A run of a task without the key is not started again, and its agent is told how to
 start it: `… (stopped), at 14:02. Start it again: run {"task": "api:dev", "params": {"mode":
@@ -965,7 +966,8 @@ has no workspace, so its templates fill only `{url}`, in `ready`'s `url` and `li
 - **What starts one later starts it as it was read.** A setup step keeps a digest of the services
   its task needs, taken when the workspace is made or prepared again (`docs/workspaces.md`), and a
   run of a task one of what it was allowed to run (`run.restart`, `docs/protocol.md`): a service
-  edited or added since is not started there. One that is up is not started, and compares nothing.
+  edited or added since is not started there. One that is up is not started, and compares nothing;
+  one edited while it is up counts by the line it was started with.
 - **Its folder** is the home when left out: as for any place, the run's output is masked with the
   `.env` files of its folder, those of the home then.
 
