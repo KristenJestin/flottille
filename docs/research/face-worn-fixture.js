@@ -1,0 +1,77 @@
+// Writes the drawings `crates/flottille-face` is held to (`src/worn.txt`), from the prototype beside
+// this file:
+//   node docs/research/face-worn-fixture.js > crates/flottille-face/src/worn.txt
+//
+// A line `w` is a face: its look, its size, its expression, and when (`still`, or the frames of
+// 1/20 s drawn before it). The lines after it are what is drawn, back to front:
+//   head <x> <y> <roll> <sx> <sy>     how the head is moved
+//   fill <rrggbb> <opacity> <n> <points>   an outline of n points
+//   eye <stroke> <n> <points>
+//   mouth <left> <top> <right> <bottom>    the box it fills, its stroke with it
+//   glint <x> <y> <radius> <opacity>
+// A point `x,y` is the middle of two points of the outline that follow each other, which its smooth
+// curve goes through; an outline of n points, more than eighteen, gives the i n / 8th of them.
+"use strict";
+const fs = require("fs"), path = require("path"), vm = require("vm");
+const source = fs.readFileSync(path.join(__dirname, "face-worn.js"), "utf8");
+const { Face, TOP_ORDER, MARK_ORDER, EYE_ORDER, HEAD_DEFS, TEMPERS, WAYS } = vm.runInNewContext(
+  `${source}\n({ Face, TOP_ORDER, MARK_ORDER, EYE_ORDER, HEAD_DEFS, TEMPERS, WAYS })`, { Math });
+
+const PALETTE = { grey: "#8b8f98", red: "#e5534b", orange: "#f0883e", yellow: "#e3b341", green: "#57ab5a", teal: "#39c5bb", blue: "#4f8cf7", purple: "#a371f7" };
+const STATES = { awake: "n.rest", asleep: "n.doze", busy: "n.busyB", waiting: "n.waitB", unread: "n.newsD2", asking: "asking", error: "n.error", blocked: "n.blocked", loading: "n.loading", offline: "n.offline", done: "n.done" };
+const out = [], n = (v, d = 3) => String(+v.toFixed(d) || 0);
+const seedOf = (name) => { let s = 0x811c9dc5; for (const c of name) s = Math.imul(s ^ c.charCodeAt(0), 0x01000193) >>> 0; return s; };
+const range = (a) => [Math.min(...a), Math.max(...a)];
+
+function points(pts) {
+  const N = pts.length, at = N <= 18 ? pts.map((_, i) => i) : Array.from({ length: 8 }, (_, i) => Math.floor(i * N / 8));
+  return `${N} ` + at.map((i) => { const a = pts[i], b = pts[(i + 1) % N]; return `${n((a[0] + b[0]) / 2, 2)},${n((a[1] + b[1]) / 2, 2)}`; }).join(" ");
+}
+/** The smooth curve through an outline, four points a piece, as the crate flattens it. */
+function smoothed(pts) {
+  const N = pts.length, m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], all = [];
+  pts.forEach((c, i) => { const a = m(pts[(i + N - 1) % N], c), b = m(c, pts[(i + 1) % N]); for (let k = 1; k <= 4; k++) { const t = k / 4, u = 1 - t; all.push([0, 1].map((j) => u * u * a[j] + 2 * u * t * c[j] + t * t * b[j])); } });
+  return all;
+}
+const hex = (rgb) => rgb.startsWith("#") ? rgb.slice(1) : rgb.match(/\d+/g).map((v) => (+v).toString(16).padStart(2, "0")).join("");
+function note(b) {
+  out.push(`head ${[b.x, b.y, b.roll, b.sx, b.sy].map((v) => n(v, 4)).join(" ")}`);
+  // The mouth and the glints never meet: the crate draws the mouth last.
+  const mouth = [];
+  for (const s of b.list) {
+    if (s.slot === "head") continue;
+    if (s.c) { if (s.op > 0.001 && s.r > 0.001) out.push(`glint ${n(s.c[0])} ${n(s.c[1])} ${n(s.r)} ${n(s.op)}`); continue; }
+    const [x0, x1] = range(s.pts.map((p) => p[0])), [y0, y1] = range(s.pts.map((p) => p[1]));
+    if (/^eye/.test(s.slot)) out.push(`eye ${n(s.sw)} ${points(s.pts)}`);
+    else if (s.slot === "mouth") { const c = smoothed(s.pts), [l, r] = range(c.map((p) => p[0])), [t, d] = range(c.map((p) => p[1])), w = s.sw / 2; mouth.push(`mouth ${n(l - w)} ${n(t - w)} ${n(r + w)} ${n(d + w)}`); }
+    // What cannot be seen is not drawn.
+    else if ((s.op ?? 1) > 0.001 && x1 - x0 > 0.01 && y1 - y0 > 0.01) out.push(`fill ${hex(s.fill)} ${n(s.op ?? 1)} ${points(s.pts)}`);
+  }
+  out.push(...mouth);
+}
+function face(look, px, expression, seed) {
+  const l = { head: "squircle", colour: "teal", eyes: "round", top: "none", mark: "none", temper: "none", mouth: true, ...look }, bot = { ...l, colour: PALETTE[l.colour] };
+  return [new Face({ px, seed: seedOf(seed), state: STATES[expression], bot: () => bot }), `head=${l.head} colour=${l.colour} eyes=${l.eyes} top=${l.top} mark=${l.mark} temper=${l.temper} size=${px} expression=${expression} seed=${seed}`];
+}
+function still(look, px, expression) { const [f, line] = face(look, px, expression, "still"); out.push(`w ${line} still`); note(f.build(0, true)); }
+
+out.push("# What tells one bot from another, as the prototype draws it: written by", "# `node docs/research/face-worn-fixture.js`, which says what each line holds.");
+// Each value on two heads: at rest at 128 px, then small, on another head, in another colour and another expression.
+const heads = Object.keys(HEAD_DEFS).slice(1), colours = Object.keys(PALETTE), said = ["asleep", "asking", "unread", "error", "busy", "done", "blocked", "waiting", "offline", "loading"];
+let k = 0;
+for (const [part, all] of [["eyes", EYE_ORDER], ["top", TOP_ORDER], ["mark", MARK_ORDER]]) for (const v of all) {
+  still({ [part]: v }, 128, "awake");
+  still({ [part]: v, head: heads[k % heads.length], colour: colours[k % colours.length] }, k % 2 ? 36 : 22, said[k % said.length]); k++;
+}
+// Each temper at rest and at work, something on its head that trails: within the moves of its first acts.
+const trails = ["rabbit", "floppy", "wizard", "athlete", "antenna", "jester"], eyes = ["square", "almond", "sleepy", "odd", "iris", "lashes"];
+Object.keys(TEMPERS).forEach((temper, i) => ["awake", "busy"].forEach((expression, j) => {
+  const seed = `${temper}-${expression}`, look = { temper, top: trails[(i + j) % 6], eyes: eyes[(i + 2 * j) % 6], mark: j ? "brows" : "none", head: heads[(i + 4 * j) % 9] };
+  const [f, line] = face(look, 36, expression, seed); let acts = 0, last = null, wanted = [];
+  for (let frame = 0; frame < 2400 && acts < 3; frame++) {
+    const b = f.build(frame / 20);
+    if (f.act && f.act !== last) { last = f.act; acts++; const len = f.act.def.len / f.act.speed; wanted = acts < 3 ? [0.2, 0.6].map((q) => frame + Math.round(q * len * 20)) : []; }
+    if (wanted.includes(frame)) { out.push(`w ${line} frame=${frame}`); note(b); }
+  }
+}));
+process.stdout.write(out.join("\n") + "\n");
