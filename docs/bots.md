@@ -915,20 +915,19 @@ points, so each morphs into the next as the eyes do; it moves with the head, a b
 a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
 eyes rise or sink by one unit.
 
-The phone draws the faces of 0.7.3 (`apps/android/app/src/main/java/org/flottille/app/face`, #2027)
-until it follows these: it is held to the fixture of then
-(`apps/android/app/src/test/resources/face-0.7.3.txt`), and shows a bot that waits as busy and a
-message not seen as awake. The window is held to its own fixture
-(`crates/flottille-window/src/face/phone.txt`: every number of the model, the acts three seeds give
-each expression, and the frames of scenarios through each entry beat and life) by `face::phone`; CI
-runs both when either face changes. Another program shows the face too, by its look and expression
-as data, a still the window's code draws (`flottille bot face`), or a port of its own held to the
-fixture of its version, which each release carries (`docs/reference/face.md`). The phone's is still
-in the Bots section's rows (22 dp) and alive on the bot's page (its header, 30 dp), and a screen
-reader hears the state once, in its row's description. A frame of a face draws its own layer again
-and recomposes nothing around it, and it keeps its drawing and its paths while what they are built
-from does not change. With the system's animations off it is a still, and it stops when they are
-turned off while it lives.
+The phone draws the same faces (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
+#2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number
+for number, drawn with Compose on a canvas in a layer of its own. Both are held to one fixture the
+window makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, the acts
+three seeds give each expression, and the frames of scenarios through each entry beat and life), the
+window by `face::phone`, the phone by `FaceFixtureTest`; CI runs both when either face changes.
+Another program shows the face too, by its look and expression as data, a still the window's code
+draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
+release carries (`docs/reference/face.md`). The phone's is in the Bots section's rows (22 dp), on the
+bot's page (its header, 30 dp) and, still, in its notifications; a screen reader hears the state
+once, in its row's description. A frame of a face draws its own layer again and recomposes nothing
+around it, and it keeps its drawing and its paths while what they are built from does not change.
+With the system's animations off it is a still, and it stops when they are turned off while it lives.
 
 ## Machines are one
 

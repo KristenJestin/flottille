@@ -94,13 +94,14 @@ class BotFaceTest {
         face("Awake")
         for ((bot, said) in listOf(
             ada.copy(state = "working", expression = "busy") to "Busy",
-            ada.copy(state = "working", expression = "thinking") to "Thinking",
-            // What the phone has no face of its own for yet: one it knows, never none.
-            ada.copy(state = "at_rest", expression = "waiting") to "Busy",
-            ada.copy(state = "at_rest", expression = "unread") to "Awake",
-            ada.copy(state = "at_rest", expression = "asleep") to "Asleep",
-            ada.copy(state = "at_rest", expression = "error") to "Error",
-            ada.copy(state = "at_rest", expression = "blocked") to "Blocked",
+            // A machine of before 0.7.4 says it of a turn that thinks.
+            ada.copy(state = "working", expression = "thinking") to "Busy",
+            ada.copy(expression = "waiting") to "Waiting",
+            ada.copy(expression = "unread", unreadSince = 5) to "Unread",
+            ada.copy(expression = "asleep") to "Asleep",
+            ada.copy(expression = "error") to "Error",
+            ada.copy(expression = "blocked") to "Blocked",
+            ada.copy(expression = "loading") to "Loading",
             ada.copy(state = "working", waiting = 1, expression = "asking") to "Asking",
             ada.copy(state = "offline", expression = "offline") to "Offline",
             ada.copy(expression = "unknown") to "Loading",
@@ -118,9 +119,9 @@ class BotFaceTest {
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", expression = "busy")))
         rule.waitForIdle()
         face("Busy", where = "top-bar")
-        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", expression = "thinking")))
+        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(expression = "waiting")))
         rule.waitForIdle()
-        face("Thinking", where = "top-bar")
+        face("Waiting", where = "top-bar")
     }
 
     @Test
