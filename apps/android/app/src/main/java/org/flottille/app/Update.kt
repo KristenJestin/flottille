@@ -17,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.app.NotificationCompat
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -864,8 +863,7 @@ object UpToDateNotice {
         // Not allowed to notify, Android draws none.
         manager.notify(
             ID,
-            NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_notification)
+            noticeBuilder(context, CHANNEL)
                 .setContentTitle(TITLE)
                 .setContentText("Version $installed")
                 .setContentIntent(open)
