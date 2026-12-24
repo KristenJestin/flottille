@@ -898,6 +898,7 @@ fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App)
 impl Render for BotsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         let entries = self.entries();

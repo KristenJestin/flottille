@@ -62,6 +62,12 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   timer at a few Hz in a separate view to a continuous `with_animation` loop (340 ms of drawing
   per second against 22).
 - Never notify or write a global during prepaint or paint, nor on every frame.
+- **What follows a row of a list is placed after the list is laid out**, in the same frame: a
+  `canvas` beside the list, in the view that draws it, reads `ListState::bounds_for_item` in its
+  prepaint and prepaints its child there (Quote, #2440). The bounds a row noted when it was
+  painted are not enough: a list that only scrolls moves its rows without painting them again.
+  A row out of sight is no longer drawn, and a text no longer drawn loses its selection, unless
+  the list was given the row's focus handle (`splice_focusable`) and it holds the focus.
 - **An animation that is not the work itself settles.** A running agent's spinner turns as long
   as it runs; a wait's pulse (`PULSE_SPAN`) is three cycles and ends on its still dot, and its
   ticker ends with it (#1036: two pulses ticking at 15 Hz drew a page with a request pending
@@ -71,6 +77,11 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What is out of sight in a long column is not built**: wrap each row in `in_sight`
+  (`sight.rs`), as the sidebar's sessions and a project's workspaces are. A frame costs what the
+  window holds, not what shows of it: GPUI Fast goes over every record kept (views, hit boxes, tab
+  stops, reads) each time anything moves (#2426). A row built again remembers nothing: what it had
+  must not enter as new (`InSight::returns`). A conversation is a list and already does so.
 - **A text's selection scope is written only while a text is being selected** (`text_scope.rs`):
   `.text_selection_scope(..)` writes a global each time it is drawn, which every selectable text
   reads, so one text drawn in a scope has all of them built again on every frame.

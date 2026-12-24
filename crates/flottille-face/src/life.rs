@@ -742,10 +742,20 @@ impl Life {
             || self.tired.running(t)
     }
 
-    /// Whether what moves at `t` is only an act of a bot at rest: a slow one (a look aside, a
-    /// breath), of which fewer frames are drawn. A blink and a change are quick.
+    /// Whether what moves at `t` is only an act of an expression that lasts, at rest or stuck: a
+    /// slow one (a look aside, a breath), of which fewer frames are drawn. A blink, a change, what
+    /// a bot at work does and the start of an unread message are quick, and so is asking's glance.
     pub fn at_ease(&self, t: f64) -> bool {
-        matches!(self.state, Expression::Awake | Expression::Asleep)
+        let lasts = match self.state {
+            Expression::Awake
+            | Expression::Asleep
+            | Expression::Waiting
+            | Expression::Blocked
+            | Expression::Error => true,
+            Expression::Unread => self.is_tired(t),
+            _ => false,
+        };
+        lasts
             && t >= self.busy_till
             && !self.blink.running(t)
             && !self.head.running(t)
@@ -1547,6 +1557,40 @@ mod tests {
         assert_eq!(glints(FaceSize::Row), 2, "and at 36 px");
         assert_eq!(glints(FaceSize::Medium), 4, "two in each eye from 40 px");
         assert_eq!(glints(FaceSize::Large), 4);
+    }
+
+    #[test]
+    fn what_lasts_is_at_ease_and_what_is_quick_is_not() {
+        // How much of what moves, over two minutes, is at ease.
+        let eased = |state, since: f64| {
+            let mut life = Life::new(5, Expression::Offline, Head::Dome, TEAL, FaceSize::Row);
+            life.say(state, since, 0.0, false);
+            let (mut moving, mut eased) = (0, 0);
+            for k in 0..3600 {
+                let t = f64::from(k) / 30.0;
+                life.sketch(t, false);
+                if life.moving(t) {
+                    moving += 1;
+                    eased += i32::from(life.at_ease(t));
+                }
+            }
+            f64::from(eased) / f64::from(moving.max(1))
+        };
+        for state in [
+            Expression::Awake,
+            Expression::Asleep,
+            Expression::Waiting,
+            Expression::Blocked,
+            Expression::Error,
+        ] {
+            assert!(eased(state, 0.0) > 0.5, "{state:?}: {}", eased(state, 0.0));
+        }
+        let tired = eased(Expression::Unread, -TIRED_AFTER);
+        assert!(tired > 0.5, "unread, tired: {tired}");
+        for state in [Expression::Busy, Expression::Asking, Expression::Loading] {
+            assert_eq!(eased(state, 0.0), 0.0, "{state:?}");
+        }
+        assert_eq!(eased(Expression::Unread, 0.0), 0.0, "unread, just come");
     }
 
     #[test]

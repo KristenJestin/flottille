@@ -20,6 +20,7 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,6 +98,51 @@ class BotNoQueueTest {
         rule.waitForIdle()
         rule.onNodeWithTag("sending:0").assertDoesNotExist()
         rule.onNodeWithText("Sending…").assertDoesNotExist()
+    }
+
+    @Test
+    fun messages_sent_stay_in_the_order_they_were_sent() {
+        val phone = start(ada.copy(state = "working"), working = true)
+        send("And the tests")
+        send("And the docs")
+        val top = { tag: String -> rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top }
+        assertTrue(top("sending:0") < top("sending:1"))
+
+        // The first is read: the second stays, being sent.
+        val before = listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it."), Entry(3, "user", "And the tests"))
+        phone.state.value = phone.state.value.copy(conversation = page(before, working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:0").assertDoesNotExist()
+        rule.onNodeWithTag("sending:1").assertIsDisplayed()
+
+        phone.state.value = phone.state.value.copy(conversation = page(before + Entry(4, "user", "And the docs"), working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:1").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        val phone = start(ada, working = false)
+        val resting = page(listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it.")), working = false)
+        val status = hasAnyAncestor(hasTestTag("composer-status"))
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(
+            conversation = resting.copy(tidying = "Tidying its memory…", waits = "Tidying its memory, reads this right after"),
+        )
+        rule.waitForIdle()
+        rule.onNode(hasText("Tidying its memory…") and status).assertIsDisplayed()
+        rule.onNodeWithTag("stop").assertDoesNotExist()
+        assertEquals("Awake", face())
+
+        send("Status?")
+        rule.onNode(hasText("Tidying its memory, reads this right after") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
+        rule.onNodeWithText("Sending…").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(conversation = resting)
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+        rule.onNode(hasText("Sending…") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
     }
 
     @Test
