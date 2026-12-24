@@ -889,8 +889,9 @@ of no bot (New bot's heads, a look's preview) has a life of its own.
 
 The faces of a window are drawn on one clock (`clock.rs`), with the spinner, the pulsing dot and a
 running thought's time: at most thirty frames a second whatever the screen, fifteen while the
-window has not the focus, one frame for all those that move at a tick. The phone's faces keep to
-the same thirty.
+window has not the focus, one frame for all those that move at a tick. The acts of a bot at rest
+(awake or asleep) are slow, and drawn at every other tick, its blinks at each (`AT_EASE` in
+`face/mod.rs`). The phone's faces keep to the same thirty.
 Between two acts and two blinks a face draws no frame, off it draws none at all, and one out of
 sight (scrolled past, under an edge) asks for none, nor does one in a window nobody sees, as far as
 the desktop says it (minimised, on another workspace or behind another window: Wayland's `suspended`
