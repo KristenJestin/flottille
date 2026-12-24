@@ -15,7 +15,7 @@ use flottille_window::document_page::{self as page, block_id, title_row_id, vers
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -350,7 +350,7 @@ fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
     change(&mcp, &id, &second, "The third incident.");
     let third = second.replace("2. Write the notes.\n", "");
     change(&mcp, &id, &third, "No notes this time.");
-    let (shell, cx) = window(&user, 1700., cx);
+    let (shell, cx) = window(&user, 1760., cx);
     on_its_page(&shell, cx, &id, 3);
     opened(&shell, cx, &id, 3);
     assert_eq!(
@@ -566,7 +566,7 @@ fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
         }
     }
     let id = handed(&user, &mcp, "A long plan", "plan", &long);
-    let (shell, cx) = window(&user, 1700., cx);
+    let (shell, cx) = window(&user, 1760., cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
@@ -577,6 +577,8 @@ fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
     assert_eq!(lines(&shell, cx).len(), 362);
     let first = made(&shell, cx);
     assert!(first < 120, "{first} blocks made of 362");
+
+    assert!(present(cx, block_id(0)), "it opens at its start");
 
     // Part 2 is near: the text glides there.
     let at = 2 + 2 * 6;
@@ -596,7 +598,7 @@ fn a_version_handed_while_it_is_read_keeps_the_place(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
-    let (shell, cx) = window(&user, 1700., cx);
+    let (shell, cx) = window(&user, 1760., cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 

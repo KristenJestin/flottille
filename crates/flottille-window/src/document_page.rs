@@ -11,22 +11,23 @@ use flottille_core::document::reading::{self, Block, Body, Change, Compared, Mar
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL, RISE};
 use gpui_design_system::{
-    Button, Icon, Select, SelectOption, Skeleton, Toast, Type as _, changed, fade, icon,
+    Button, Icon, Select, SelectOption, Skeleton, Toast, Type as _, changed, fade, hoverable, icon,
     open_overlay, palette, presence, selectable, space, text_region, tipped_when_cut, toast,
 };
 use gpui_kit::base::TextSelectionScopeId;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Task,
-    TestSupportExt as _, WeakEntity, Window, div, list, px, relative,
+    Image, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled,
+    StyledText, Task, TestSupportExt as _, WeakEntity, Window, div, list, px, relative,
 };
 use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::{Actions, Command};
 use crate::documents::{Document, DocumentList, LIT, Showing, Version, ago, panel_toggle};
+use crate::model::Bot;
 use crate::session::{MarkdownPiece, SessionPage};
 
 /// The window this wide holds the conversation and the document; a narrower one, the document.
@@ -76,6 +77,9 @@ pub(crate) fn width_in(room: f32, beside: bool) -> f32 {
         false => room,
     }
 }
+
+/// Two versions compared: from the first kept, or another, to one after it.
+type Pair = (Option<u64>, u64);
 
 /// What an answer is for: the session whose page asked, and what it asked of its document.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,8 +139,8 @@ struct Shown {
     titles: Vec<(usize, u8, SharedString)>,
     list: ListState,
     /// The versions compared, and those last compared, which the bar still says as it folds.
-    compared: Option<(Option<u64>, u64)>,
-    bar: (Option<u64>, u64),
+    compared: Option<Pair>,
+    bar: Pair,
     /// What it was opened on, until its versions are read.
     wanted: Showing,
     /// How many times what is read was swapped for something else.
@@ -170,8 +174,9 @@ pub struct DocumentPage {
     /// late.
     reads: u64,
     compares: u64,
-    /// The bot's name; none on a session's page.
-    bot: Option<SharedString>,
+    /// The bot whose page it is, and its picture; none on a session's page.
+    bot: Option<Bot>,
+    picture: Option<Arc<Image>>,
     /// It stands beside the conversation, and how wide it is.
     beside: bool,
     width: f32,
@@ -202,6 +207,7 @@ impl DocumentPage {
             reads: 0,
             compares: 0,
             bot: None,
+            picture: None,
             beside: true,
             width: 0.,
             side: None,
@@ -222,7 +228,7 @@ impl DocumentPage {
     }
 
     /// The two versions compared.
-    pub fn compared(&self) -> Option<(Option<u64>, u64)> {
+    pub fn compared(&self) -> Option<Pair> {
         self.shown.as_ref()?.compared
     }
 
@@ -277,10 +283,11 @@ impl DocumentPage {
             .count()
     }
 
-    pub fn set_bot(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.bot.as_ref().is_none_or(|bot| bot != name) {
-            self.bot = Some(name.to_owned().into());
-            self.list.update(cx, |list, cx| list.set_bot(name, cx));
+    pub fn set_bot(&mut self, bot: &Bot, picture: Option<Arc<Image>>, cx: &mut Context<Self>) {
+        if self.bot.as_ref() != Some(bot) {
+            self.list.update(cx, |list, cx| list.set_bot(&bot.name, cx));
+            self.bot = Some(bot.clone());
+            self.picture = picture;
             cx.notify();
         }
     }
@@ -552,7 +559,11 @@ impl DocumentPage {
                 })
             })
             .collect();
-        shown.list.splice(first..old - last, new - last - first);
+        match old {
+            // Put into an empty list, they would leave it scrolled past them.
+            0 => shown.list.reset(new),
+            _ => shown.list.splice(first..old - last, new - last - first),
+        }
         if news {
             shown._unlight = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LIT).await;
@@ -583,13 +594,17 @@ impl DocumentPage {
         match wanted {
             Showing::Text => {}
             Showing::Since(number) if number < last => self.compare(Some(number), last, cx),
-            Showing::Since(number) => self.compare(shown.before(number), number, cx),
+            Showing::Since(number) => {
+                let before = shown.before(number);
+                self.compare(before, number, cx);
+            }
             Showing::Made(number) => {
                 let mut kept = shown.versions.iter().rev();
                 let from = kept
                     .find(|version| version.by_agent && version.number < number)
                     .map(|version| version.number);
-                self.compare(from.or(shown.before(number)), number, cx);
+                let from = from.or(shown.before(number));
+                self.compare(from, number, cx);
             }
         }
     }
@@ -752,7 +767,7 @@ impl DocumentPage {
     fn author(&self, version: &Version) -> SharedString {
         match (version.by_agent, &self.bot) {
             (false, _) => "You".into(),
-            (true, Some(bot)) => bot.clone(),
+            (true, Some(bot)) => bot.name.clone().into(),
             (true, None) => "The agent".into(),
         }
     }
@@ -762,7 +777,7 @@ impl DocumentPage {
         let me = cx.entity().downgrade();
         let shown = self.shown.as_ref();
         // Its title comes once the text's own is scrolled away.
-        let away = shown.is_some_and(|shown| title_is_away(shown));
+        let away = shown.is_some_and(title_is_away);
         let title = shown.map(|shown| shown.title.clone()).unwrap_or_default();
         let named = fade("document-title-shown", away, PANEL, window, cx);
         let heard = fade("document-heard", self.heard, PANEL, window, cx);
@@ -795,31 +810,47 @@ impl DocumentPage {
         };
         let back = (!self.beside).then(|| {
             let page = self.page.clone();
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .child(
-                    Button::quiet(
-                        BACK,
-                        self.bot.clone().unwrap_or_else(|| "Conversation".into()),
-                    )
-                    .leading(Icon::Previous)
-                    .on_click(move |_, _, cx| {
+            let (face, name) = match &self.bot {
+                Some(bot) => {
+                    let picture = self.picture.clone();
+                    let face = crate::bots::avatar(bot, 18., picture, false, window, cx);
+                    (Some(face), SharedString::from(bot.name.clone()))
+                }
+                None => (None, "Conversation".into()),
+            };
+            hoverable(
+                div()
+                    .id(BACK)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .h(px(30.))
+                    .px(space::SM)
+                    .rounded(px(7.))
+                    .text_size(px(13.))
+                    .medium()
+                    .cursor_pointer()
+                    .aria_label(format!("Back to {name}"))
+                    .presses(move |_, _, cx| {
                         page.update(cx, |page, cx| page.close_document(cx)).ok();
-                    }),
-                )
-                // Something was said there since.
-                .child(
-                    div()
-                        .id(BACK_NEW)
-                        .size(px(8. * heard))
-                        .rounded_full()
-                        .bg(p.run)
-                        .opacity(heard)
-                        .when(self.heard, |d| d.reads("Something new was said"))
-                        .test_support(),
-                )
+                    })
+                    .child(icon(Icon::Previous).size(px(14.)).text_color(p.text))
+                    .children(face)
+                    .child(name)
+                    // Something was said there since.
+                    .child(
+                        div()
+                            .id(BACK_NEW)
+                            .size(px(8. * heard))
+                            .rounded_full()
+                            .bg(p.run)
+                            .opacity(heard)
+                            .when(self.heard, |d| d.reads("Something new was said"))
+                            .test_support(),
+                    ),
+                move |d, t| d.bg(p.hover.opacity(t)),
+            )
         });
         let close = self.beside.then(|| {
             let page = self.page.clone();
@@ -873,37 +904,36 @@ impl DocumentPage {
         };
         let (from, to) = shown.bar;
         let now = crate::shell::now_ms();
-        let choice =
-            |id: &'static str,
-             chosen: Option<u64>,
-             among: Vec<&Version>,
-             pick: fn(u64, (Option<u64>, u64)) -> (Option<u64>, u64)| {
-                let options = among.iter().map(|version| {
-                    SelectOption::new(
-                        version.number.to_string(),
-                        format!("Version {}", version.number),
-                    )
-                    .line(format!(
-                        "{}, {}",
-                        self.author(version),
-                        ago(now, version.at)
-                    ))
-                });
-                let at = among
-                    .iter()
-                    .position(|version| Some(version.number) == chosen);
-                let numbers: Vec<u64> = among.iter().map(|version| version.number).collect();
-                let me = cx.entity().downgrade();
-                Select::new(id, options.collect::<Vec<_>>(), at.unwrap_or_default())
-                    .compact()
-                    .on_choose(move |at, _, cx| {
-                        let Some(number) = numbers.get(at).copied() else {
-                            return;
-                        };
-                        let (from, to) = pick(number, (from, to));
-                        me.update(cx, |page, cx| page.compare(from, to, cx)).ok();
-                    })
-            };
+        let choice = |id: &'static str,
+                      chosen: Option<u64>,
+                      among: Vec<&Version>,
+                      pick: fn(u64, Pair) -> Pair| {
+            let options = among.iter().map(|version| {
+                SelectOption::new(
+                    version.number.to_string(),
+                    format!("Version {}", version.number),
+                )
+                .line(format!(
+                    "{}, {}",
+                    self.author(version),
+                    ago(now, version.at)
+                ))
+            });
+            let at = among
+                .iter()
+                .position(|version| Some(version.number) == chosen);
+            let numbers: Vec<u64> = among.iter().map(|version| version.number).collect();
+            let me = cx.entity().downgrade();
+            Select::new(id, options.collect::<Vec<_>>(), at.unwrap_or_default())
+                .compact()
+                .on_choose(move |at, _, cx| {
+                    let Some(number) = numbers.get(at).copied() else {
+                        return;
+                    };
+                    let (from, to) = pick(number, (from, to));
+                    me.update(cx, |page, cx| page.compare(from, to, cx)).ok();
+                })
+        };
         let kept = || shown.versions.iter().rev();
         let befores = kept().filter(|version| version.number < to).collect();
         let afters = kept()
@@ -1228,15 +1258,21 @@ fn marked(runs: &[Run], cx: &App) -> StyledText {
     for (mark, words) in runs {
         let start = text.len();
         text.push_str(words);
-        let (ground, ink) = match mark {
+        let style = match mark {
             Mark::Kept => continue,
-            Mark::Removed => (p.del, Some(p.mute)),
-            Mark::Added => (p.add, None),
-        };
-        let style = HighlightStyle {
-            color: ink,
-            background_color: Some(ground),
-            ..Default::default()
+            Mark::Removed => HighlightStyle {
+                color: Some(p.mute),
+                background_color: Some(p.del),
+                strikethrough: Some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(p.mute),
+                }),
+                ..Default::default()
+            },
+            Mark::Added => HighlightStyle {
+                background_color: Some(p.add),
+                ..Default::default()
+            },
         };
         marks.push((start..text.len(), style));
     }
@@ -1300,7 +1336,9 @@ fn table(rows: &[Vec<Vec<Run>>], cx: &App) -> AnyElement {
                         .min_w_0()
                         .py(space::SM)
                         .pr(space::MD)
-                        .when(column > 0, |d| d.text_right())
+                        // Not by the text's own alignment, which leaves its marks at the left.
+                        .flex()
+                        .when(column > 0, |d| d.justify_end())
                         .child(marked(cell, cx))
                 }))
         }))
@@ -1411,6 +1449,15 @@ impl Render for DocumentPage {
                 .bg(p.side)
                 .border_l_1()
                 .border_color(p.line)
+                .when(over > 0., |d| {
+                    d.shadow(vec![gpui_kit::BoxShadow {
+                        color: p.shadow.opacity(0.4 * side * over),
+                        offset: gpui_kit::point(px(-18.), px(0.)),
+                        blur_radius: px(48.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                })
                 .child(self.side(cx))
                 .test_support()
         });

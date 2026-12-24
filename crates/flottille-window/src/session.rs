@@ -1227,8 +1227,9 @@ impl SessionPage {
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
             let first = self.bot.is_none();
             if let Some(head) = &head {
-                self.documents
-                    .update(cx, |page, cx| page.set_bot(&head.bot.name, cx));
+                self.documents.update(cx, |page, cx| {
+                    page.set_bot(&head.bot, head.picture.clone(), cx)
+                });
             }
             // Its rail is the session's, with its tasks and its agents (#2124).
             if first {
@@ -10150,6 +10151,7 @@ fn document_style(style: TextViewStyle, p: &Palette) -> TextViewStyle {
             gpui_kit::StyleRefinement::default()
                 .bg(clear)
                 .border_0()
+                .border_b_1()
                 .text_size(px(14.)),
         )
         .with_table_head(
