@@ -3377,16 +3377,23 @@ impl acp::Events for Recorder {
             .sum();
         crate::filled::prompted(&self.daemon, &self.agent, text, digest);
         let mut data = json!({"text": text, "deliveries": deliveries});
-        // The pictures of a brief given again are the first message's, which shows them already.
-        let again: Vec<String> = deliveries
-            .iter()
-            .filter(|id| flottille_core::prompt::is_replay(id))
-            .filter_map(|id| self.daemon.read(|store| store.delivery(id)).ok().flatten())
-            .flat_map(|delivery| delivery.images)
-            .collect();
-        let images: Vec<&String> = images.iter().filter(|name| !again.contains(name)).collect();
         if !images.is_empty() {
-            data["images"] = json!(images);
+            // Which delivery each came with. Those of what is only given again (a brief after a
+            // compaction, a turn that was cut) are of the message that shows them already.
+            let of = |id: &String| -> Vec<String> {
+                if flottille_core::prompt::is_replay(id) || crate::cut_turn::takes_up(id) {
+                    return Vec::new();
+                }
+                let delivery = self.daemon.read(|store| store.delivery(id)).ok().flatten();
+                let mut names = delivery.map(|it| it.images).unwrap_or_default();
+                names.retain(|name| images.contains(name));
+                names
+            };
+            let each: Vec<Vec<String>> = deliveries.iter().map(of).collect();
+            if each.iter().any(|names| !names.is_empty()) {
+                data["images"] = json!(each.concat());
+                data["delivery_images"] = json!(each);
+            }
         }
         if !typed.is_null() {
             data["typed"] = typed.clone();
