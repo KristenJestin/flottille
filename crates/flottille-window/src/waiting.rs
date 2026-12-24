@@ -1323,6 +1323,7 @@ impl Waiting {
 impl Render for Waiting {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let at = cx.background_executor().now();
         self.list.sync(
             self.cards

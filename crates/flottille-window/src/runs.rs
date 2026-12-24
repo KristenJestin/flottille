@@ -1314,6 +1314,7 @@ impl CommandList {
 impl Render for CommandList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let arranged = self.arranged();
         let keyed = |rows: &[&CommandRow]| -> Vec<(String, CommandRow)> {
             rows.iter()
@@ -2003,6 +2004,7 @@ impl CommandPanel {
 impl Render for CommandPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
