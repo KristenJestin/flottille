@@ -327,6 +327,10 @@ pub struct ConversationView {
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
+    /// What its composer says while a bot tidies its memory, as the window's; none otherwise.
+    pub tidying: Option<String>,
+    /// What a message sent to the bot says, in place of `Sending…`, while it waits for that.
+    pub waits: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -686,6 +690,12 @@ struct Followed {
     /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
     tasks: BTreeMap<u64, Value>,
     tasks_read: bool,
+    /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
+    /// `bot.tidying`).
+    tidying: Option<bool>,
+    /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
+    /// no longer does.
+    tidying_heard: bool,
 }
 
 impl Followed {
@@ -1117,6 +1127,8 @@ impl View {
             bot: self.is_bot(machine, agent),
             tasks: BTreeMap::new(),
             tasks_read: false,
+            tidying: None,
+            tidying_heard: false,
         });
     }
 
@@ -1310,6 +1322,13 @@ impl View {
                 continue;
             }
             let root = text(&entry["agent"]["id"]);
+            if root == agent
+                && let Some(followed) = &mut self.followed
+                && !followed.tidying_heard
+            {
+                let tidying = &entry["agent"]["tidying"];
+                followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
+            }
             let mut before: HashMap<u64, u64> = HashMap::new();
             self.asks.retain(|(at, asked), ask| {
                 let kept = at != machine || ask.agent != root;
@@ -1438,6 +1457,15 @@ impl View {
                         _ => "idle",
                     }
                     .to_owned();
+                }
+            }
+            "bot.tidying" => {
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && data["bot"].as_str() == Some(followed.agent.as_str())
+                {
+                    followed.tidying = (data["tidying"] == true).then(|| data["holds"] == true);
+                    followed.tidying_heard = true;
                 }
             }
             // A moment: one read late, as the phone catches up, is not played.
@@ -2036,6 +2064,9 @@ impl View {
                     bot: followed.bot,
                     tasks: task_views(&followed.machine, &followed.tasks),
                     tasks_read: followed.tasks_read,
+                    tidying: followed.tidying.map(|_| words::TIDIES_MEMORY.to_owned()),
+                    waits: (followed.tidying == Some(true))
+                        .then(|| words::READ_ONCE_TIDIED.to_owned()),
                 }
             }),
             requests: self
@@ -4891,6 +4922,48 @@ mod tests {
                 "state": "idle"}, "events": events, "more": false}),
         );
         view.state().conversation.unwrap()
+    }
+
+    #[test]
+    fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        use serde_json::json;
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        let said = |view: &View| {
+            let page = view.state().conversation.unwrap();
+            (page.tidying, page.waits, page.working)
+        };
+        let tidies = Some("Tidying its memory…".to_owned());
+        let waits = Some("Tidying its memory, reads this right after".to_owned());
+        // Opened while it does, on a machine that says it.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": false}}}]}),
+        );
+        assert_eq!(said(&view), (tidies.clone(), None, false));
+        let tell = |view: &mut View, tidying: bool, holds: bool| {
+            view.apply(
+                "server",
+                &json!({"name": "bot.tidying", "at": 30, "data": {"bot": "b1", "agent": "b1",
+                    "tidying": tidying, "holds": holds}}),
+            );
+        };
+        tell(&mut view, true, true);
+        assert_eq!(said(&view), (tidies, waits, false));
+        tell(&mut view, false, false);
+        assert_eq!(said(&view), (None, None, false));
+        // A tree its machine gave before that, read late.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": true}}}]}),
+        );
+        assert_eq!(said(&view), (None, None, false));
     }
 
     /// What a bot did in one conversation: each kind of row the window hides or keeps.

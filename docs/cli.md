@@ -1804,7 +1804,8 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 ### `flottille bot send <bot> <message>`
 
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
-its answer, which is its conversation.
+its answer, which is its conversation. When the bot reads it only once it has tidied its memory
+(`docs/bots.md`, "Its compaction"), the command says so.
 
 ### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
 

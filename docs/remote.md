@@ -2189,7 +2189,9 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   unfolds its sessions, each opening its page on its machine; its agents that run, by the name the
   bot gave each), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
-  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send` and says
+  `Tidying its memory…` while the bot does, as the window's (`tidying` of the view state, and `waits`,
+  what a message that waits for it says).
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
