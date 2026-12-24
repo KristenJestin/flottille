@@ -1275,8 +1275,8 @@ pub(crate) fn signals_wait(daemon: &Daemon, machine: &str) -> bool {
 }
 
 /// Keeps `signal` for the machine of key `machine`, named `name`, which follows it and is off, and
-/// sends it once it is back. Past [`MOST_SIGNALS_KEPT`] it takes the place of the oldest of its
-/// kind, which it counts, or else of the oldest of all.
+/// sends it once it is back. Past [`MOST_SIGNALS_KEPT`] an old one gives its place, counted by one
+/// that stays.
 pub(crate) fn keep_signal(
     daemon: &Arc<Daemon>,
     machine: &str,
@@ -1297,15 +1297,34 @@ pub(crate) fn keep_signal(
                 .collect();
             let mut forgotten = Vec::new();
             if waiting.len() >= MOST_SIGNALS_KEPT {
-                let same = waiting.iter().find_map(|(id, said)| {
-                    said.as_ref()
-                        .filter(|said| said.source == signal.source && said.name == signal.name)
-                        .map(|said| (id.clone(), said.earlier + 1))
-                });
-                if let Some((_, earlier)) = &same {
-                    signal.earlier += earlier;
+                // The oldest whose kind comes again after it: the next of its kind counts it. Of
+                // as many kinds as may wait, the oldest, which the new one counts.
+                let kind = |said: &flottille_link::Signal| (said.source.clone(), said.name.clone());
+                let next_of = |at: usize| {
+                    let oldest = kind(waiting[at].1.as_ref()?);
+                    let later = waiting[at + 1..]
+                        .iter()
+                        .find(|(_, said)| said.as_ref().is_some_and(|said| kind(said) == oldest));
+                    match later {
+                        Some((id, Some(said))) => Some((at, Some((id.clone(), said.clone())))),
+                        _ => (kind(&signal) == oldest).then_some((at, None)),
+                    }
+                };
+                let (dropped, counts) = (0..waiting.len()).find_map(next_of).unwrap_or((0, None));
+                let (dropped, said) = &waiting[dropped];
+                let count = said.as_ref().map_or(1, |said| said.earlier + 1);
+                match counts {
+                    Some((id, mut next)) => {
+                        next.earlier += count;
+                        let next = MachineMessage::Signal(Box::new(next));
+                        store.sent_back_outgoing(
+                            &id,
+                            &serde_json::to_value(next).unwrap_or_default(),
+                        )?;
+                    }
+                    None => signal.earlier += count,
                 }
-                forgotten.push(same.map_or_else(|| waiting[0].0.clone(), |(id, _)| id));
+                forgotten.push(dropped.clone());
             } else if store.outgoing(Some(machine))?.len() >= MOST_KEPT {
                 return Ok((
                     Err(format!("{MOST_KEPT} messages wait for {name} already")),

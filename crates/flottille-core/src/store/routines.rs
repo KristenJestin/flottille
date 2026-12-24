@@ -101,6 +101,8 @@ pub struct NewRun<'a> {
     pub outcome: &'a str,
     pub why: Option<&'a str>,
     pub trigger: Option<&'a str>,
+    /// The user asked for it now.
+    pub by_user: bool,
 }
 
 impl Store {
@@ -234,7 +236,7 @@ impl Store {
         Ok(self.connection.query_row(
             &format!(
                 "INSERT INTO routine_runs (routine, due_at, started_at, mode, outcome, why, \
-                 trigger) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING {RUN}"
+                 trigger, by_user) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING {RUN}"
             ),
             params![
                 new.routine,
@@ -243,7 +245,8 @@ impl Store {
                 new.mode,
                 new.outcome,
                 new.why,
-                new.trigger
+                new.trigger,
+                new.by_user
             ],
             run_row,
         )?)
@@ -458,21 +461,16 @@ impl Store {
     }
 
     /// When each of the routine's runs since `since` started its session or woke its bot, the
-    /// oldest first; `delivered` counts too the events given to a session still open.
-    pub fn routine_starts_since(
-        &self,
-        routine: &str,
-        since: u64,
-        delivered: bool,
-    ) -> Result<Vec<u64>> {
+    /// oldest first; `held`, for a routine whose events wait rather than are let go, counts too those
+    /// given to a session still open, and not the runs the user asked for.
+    pub fn routine_starts_since(&self, routine: &str, since: u64, held: bool) -> Result<Vec<u64>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT started_at FROM routine_runs WHERE routine = ?1 AND started_at >= ?2 \
              AND (session IS NOT NULL OR outcome = 'woke' OR (?3 AND why LIKE ?4 || '%')) \
-             ORDER BY started_at",
+             AND NOT (?3 AND by_user) ORDER BY started_at",
         )?;
-        let rows = statement.query_map(params![routine, since, delivered, DELIVERED], |row| {
-            row.get(0)
-        })?;
+        let rows =
+            statement.query_map(params![routine, since, held, DELIVERED], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

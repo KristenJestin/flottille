@@ -57,6 +57,8 @@ const ONCE_MINUTES: u64 = 24 * 60;
 pub const GATHER_MS: u64 = 2_000;
 /// The longest that signals told together are, in characters: the earlier ones are only counted.
 const TOLD_CHARS: usize = 24_000;
+/// How long what could not be told at the last moment waits before it is tried again.
+const AGAIN_MS: u64 = 10_000;
 /// The runs of the repository one read asks for: the newest.
 const RUNS: &str = "50";
 /// The conclusions of a run that failed, in GitHub's words.
@@ -152,6 +154,26 @@ fn minutes_of(once: &str) -> Option<u64> {
         .parse()
         .ok()
         .filter(|minutes| (1..=ONCE_MINUTES).contains(minutes))
+}
+
+/// Makes the edit `params` of a routine whose event is `kept` say what a client of before leaves
+/// out without knowing it (`routine.edit`): the signal it replaces, and no `at_most_once`.
+pub fn said_whole(params: &mut Value, kept: Option<&Value>) {
+    let Some(event) = params.get_mut("event").and_then(Value::as_object_mut) else {
+        return;
+    };
+    event.entry("at_most_once").or_insert(Value::Null);
+    let signal = event.get("kind").is_some_and(|kind| kind == SIGNAL);
+    if !signal && kept.is_some_and(|kept| kept["kind"] == SIGNAL) {
+        params["replaces"] = json!(SIGNAL);
+    }
+}
+
+/// Whether the event's `at_most_once` counts minutes, which a client of before does not know.
+pub fn counts_minutes(event: &Value) -> bool {
+    event["at_most_once"]
+        .as_str()
+        .is_some_and(|once| minutes_of(once).is_some())
 }
 
 /// The name of a source or of a signal, as a program says it.
@@ -653,19 +675,13 @@ pub fn arrive(daemon: &Arc<Daemon>, routine: &Routine, said: &str) {
     }
     let said = secrets::mask(said, &std::env::vars_os().collect());
     let now = now_ms();
-    let at = routine
-        .event
-        .as_ref()
-        .and_then(|event| event["not_before"].as_str())
-        .and_then(|hour| today_at(&super::zone_of(routine), now, hour))
-        .filter(|at| *at > now)
-        .unwrap_or(now);
-    let at = match gathers(routine) {
-        true => at
-            .max(now + GATHER_MS)
-            .max(limited(daemon, routine, now).map_or(0, |limit| limit.until)),
-        false => at,
+    let from = match gathers(routine) {
+        true => limited(daemon, routine, now)
+            .map_or(0, |limit| limit.until)
+            .max(now + GATHER_MS),
+        false => now,
     };
+    let at = not_before(routine, from);
     if daemon
         .read(|store| store.hold_routine_event(&routine.id, at, &said))
         .is_err()
@@ -676,6 +692,16 @@ pub fn arrive(daemon: &Arc<Daemon>, routine: &Routine, said: &str) {
     if at <= now {
         fire_held(daemon);
     }
+}
+
+/// `at`, or the routine's `not_before` of that day when it is later.
+fn not_before(routine: &Routine, at: u64) -> u64 {
+    routine
+        .event
+        .as_ref()
+        .and_then(|event| event["not_before"].as_str())
+        .and_then(|hour| today_at(&super::zone_of(routine), at, hour))
+        .map_or(at, |hour| hour.max(at))
 }
 
 /// Today's `hour` in `zone`, as of `now`.
@@ -698,6 +724,11 @@ pub fn fire_held(daemon: &Arc<Daemon>) {
         return;
     };
     for (id, at) in due {
+        // It stays held, and is looked at again by the next sweep.
+        let routine = daemon.read(|store| store.routine(&id)).ok().flatten();
+        if routine.is_some_and(|routine| busy(daemon, &routine)) {
+            continue;
+        }
         let Ok(Some(said)) = daemon.read(|store| store.take_routine_held(&id, at)) else {
             continue;
         };
@@ -715,6 +746,31 @@ fn gathers(routine: &Routine) -> bool {
         .is_some_and(|event| event["kind"] == SIGNAL)
 }
 
+/// Whether what comes for the routine waits, whatever the hour, to be told together once it can
+/// be: its bot's agent failed and is not back, or has not taken the last wake; or, for a signal,
+/// the session of its last run works and takes nothing more.
+pub fn busy(daemon: &Daemon, routine: &Routine) -> bool {
+    if routine.wakes_bot {
+        return !super::bot_takes(daemon, routine) || super::wake_waits(daemon, routine);
+    }
+    if !gathers(routine) {
+        return false;
+    }
+    let new_session = routine
+        .event
+        .as_ref()
+        .is_some_and(|event| event["new_session"] == true);
+    super::running(daemon, routine).is_some_and(|last| {
+        last.outcome == routine::RUNNING
+            && (last.session.is_none() || new_session || last.mode != routine.mode)
+    })
+}
+
+/// When the routine may run again by its own limits, when it may not now.
+pub fn free_at(daemon: &Daemon, routine: &Routine) -> Option<u64> {
+    limited(daemon, routine, now_ms()).map(|limit| limit.until)
+}
+
 /// Why an event of a routine starts nothing now.
 struct Limit {
     /// When it may again.
@@ -728,10 +784,16 @@ struct Limit {
 fn limited(daemon: &Daemon, routine: &Routine, now: u64) -> Option<Limit> {
     let starts = |since: u64| {
         daemon
-            .read(|store| store.routine_starts_since(&routine.id, since, gathers(routine)))
+            .read(|store| {
+                let held = gathers(routine) || routine.wakes_bot;
+                store.routine_starts_since(&routine.id, since, held)
+            })
             .unwrap_or_default()
     };
-    let once = routine.event.as_ref()?["at_most_once"].as_str();
+    let once = routine
+        .event
+        .as_ref()
+        .and_then(|event| event["at_most_once"].as_str());
     if let Some(minutes) = once.and_then(minutes_of) {
         let wait = minutes * MINUTE_MS;
         let last = *starts(now.saturating_sub(wait) + 1).last()?;
@@ -815,12 +877,21 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
     let lines = said;
     let limit = limited(daemon, routine, now);
     let gathers = gathers(routine);
-    // It ran since they were held: they wait for the next time it may, with what comes until then.
-    if let Some(limit) = limit.as_ref().filter(|_| gathers) {
+    let hold = |until: u64| {
         for line in lines {
-            let _ = daemon.read(|store| store.hold_routine_event(&routine.id, limit.until, line));
+            let _ = daemon.read(|store| store.hold_routine_event(&routine.id, until, line));
         }
         daemon.routine_due.store(0, Ordering::Relaxed);
+    };
+    // It ran since they were held, or they waited past the day: they wait for the next time it
+    // may, with what comes until then.
+    let free = limit
+        .as_ref()
+        .filter(|_| gathers)
+        .map_or(now, |limit| limit.until);
+    let until = not_before(routine, free);
+    if (gathers || routine.wakes_bot) && until > now {
+        hold(until);
         return;
     }
     let said = match gathers {
@@ -838,6 +909,7 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
                 outcome: routine::SKIPPED,
                 why: Some(&why),
                 trigger: Some(&said),
+                by_user: false,
             })
         });
         let skipped = skipped.ok()?;
@@ -848,10 +920,7 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
         let session = last.session.clone().unwrap_or_default();
         // A run whose session is not made yet: what came waits for it.
         if session.is_empty() {
-            for line in lines {
-                let _ = daemon.read(|store| store.hold_routine_event(&routine.id, now, line));
-            }
-            daemon.routine_due.store(0, Ordering::Relaxed);
+            hold(now);
             return;
         }
         // Only a session with the routine's rights now: one started before its mode changed
@@ -878,6 +947,10 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
             );
             return;
         }
+        if last.outcome == routine::RUNNING && gathers {
+            hold(now + AGAIN_MS);
+            return;
+        }
         if last.outcome == routine::RUNNING {
             skip(format!("the last run still runs, in session {session}"));
             return;
@@ -895,7 +968,11 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
         }
         None => {}
     }
-    let _ = super::start(daemon, routine, at, Some(&said));
+    let started = super::start(daemon, routine, at, Some(&said), false);
+    // Its bot's agent failed just now: nothing was told.
+    if started.is_err() && routine.wakes_bot {
+        hold(now + AGAIN_MS);
+    }
 }
 
 /// The most runs a routine of an event starts in an hour, unless its `at_most_once` counts minutes:

@@ -81,7 +81,7 @@ fn text(said: &Value) -> String {
         said["signal"]["name"].as_str().unwrap_or_default()
     );
     if said["counted"] == true {
-        return format!("{signal} is only counted: too many came in this minute.");
+        return format!("{signal} is counted: too many came, the last is told in a minute.");
     }
     let followed = said["followed"].as_array().map_or(&[][..], Vec::as_slice);
     if followed.is_empty() {
@@ -99,6 +99,13 @@ fn text(said: &Value) -> String {
         };
         let machine = machine.unwrap_or("its machine");
         match one["state"].as_str().unwrap_or_default() {
+            "paused" => match one["bot"].as_str() {
+                Some(bot) => format!("{bot}'s routine {routine}{on} is paused."),
+                None => format!("The routine {routine}{on} is paused."),
+            },
+            "held" if one["until"].is_null() => {
+                format!("{who} gets it once it can take it, with what comes until then.")
+            }
             "held" => format!(
                 "{who} gets it at {}, with what comes until then.",
                 when(&one["until"])

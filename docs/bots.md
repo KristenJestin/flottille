@@ -583,7 +583,8 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   "when an exercise ends in trainer, read it and tell me what to work on". It is in no project: a
   bot whose scope has none makes one too. The bot is delivered the routine's instruction, then what
   was said since the last time in a `<routine-event>` block, as data (`routine-woke`), after its
-  turn when it works, its process started when it is at rest. It acts in its own mode and tells
+  turn when it works, its process started when it is at rest; while its agent has failed, or has not taken the last one,
+  what comes is held and told together. It acts in its own mode and tells
   the user itself (`tell`): the routine takes no `mode`, `rings`, `provider`, `model` nor
   `effort`. The bot makes it with `routine`, which is the user's to decide, once, in every mode;
   or the user does (`flottille routine add … --bot Ada`). It reads the programs heard with

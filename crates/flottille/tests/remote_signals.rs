@@ -13,6 +13,20 @@ use serde_json::{Value, json};
 
 const COACH: &str = "Read the exercise and say what to work on";
 
+/// What the server keeps of what the other machines list.
+fn lists(server: &Machine) -> String {
+    let store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare("SELECT list FROM machine_sessions")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n")
+}
+
 /// Ada of pc follows what trainer says; the server knows it once it is told.
 fn followed(pc: &Machine, server: &Machine) {
     bot(pc, "full", json!("all"));
@@ -24,16 +38,7 @@ fn followed(pc: &Machine, server: &Machine) {
         )
         .unwrap();
     eventually("the server told what is followed", || {
-        let store =
-            rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
-        let lists: Vec<String> = store
-            .prepare("SELECT list FROM machine_sessions")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        lists.iter().any(|list| list.contains("trainer"))
+        lists(server).contains("trainer")
     });
 }
 
@@ -122,4 +127,55 @@ fn a_signal_for_a_bot_whose_machine_is_off_waits_for_it() {
             "{prompt}"
         );
     }
+}
+
+#[test]
+fn what_leaves_for_another_machine_is_masked_and_each_one_dropped_is_counted() {
+    let (_hub, pc, server) = machines();
+    followed(&pc, &server);
+    pc.user
+        .call(
+            "routine.edit",
+            json!({"routine": "Coach", "event": {"kind": "signal", "source": "trainer"}}),
+        )
+        .unwrap();
+    // Every signal of it: the server is told before pc goes.
+    eventually("the server told", || {
+        !lists(&server).contains("exercise-ended")
+    });
+    off(&pc);
+    offline(&server, "pc");
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+
+    for n in 0..25 {
+        let said = say(
+            &server,
+            &format!("kind-{}", n % 5),
+            json!({"exercise": n, "token": token}),
+        );
+        assert_eq!(said["followed"][0]["state"], "waits", "{said}");
+    }
+
+    let store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    let waiting: Vec<String> = store
+        .prepare("SELECT message FROM outbox WHERE id LIKE 'signal-%' ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(waiting.len(), 20);
+    assert!(
+        waiting.iter().all(|message| !message.contains("ghp_0123")),
+        "{waiting:#?}"
+    );
+    let counted: u64 = waiting
+        .iter()
+        .map(|message| {
+            let message: Value = serde_json::from_str(message).unwrap();
+            message["signal"]["earlier"].as_u64().unwrap() + 1
+        })
+        .sum();
+    assert_eq!(counted, 25, "{waiting:#?}");
 }

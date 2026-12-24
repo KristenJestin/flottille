@@ -1327,6 +1327,80 @@ async fn write_line(
     Ok(())
 }
 
+/// The longest line of a `signal.say`, in bytes: the longest data, every character of it written
+/// as an escape, and its names.
+const SIGNAL_LINE: usize = 128 * 1024;
+
+/// What a client sent on one line.
+enum Sent {
+    Line(String),
+    /// A signal too long to be one, dropped as it came: its request's id.
+    TooLong(Option<String>),
+}
+
+/// The lines a client sends, read as they come. Any program says a signal: one past
+/// [`SIGNAL_LINE`] is never held whole.
+struct Requests<R> {
+    read: BufReader<R>,
+    line: Vec<u8>,
+    too_long: bool,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> Requests<R> {
+    fn new(read: R) -> Self {
+        Requests {
+            read: BufReader::new(read),
+            line: Vec::new(),
+            too_long: false,
+        }
+    }
+
+    /// The next line, `None` once the client left. What was read of a line is kept when this is
+    /// dropped before its end.
+    async fn next(&mut self) -> std::io::Result<Option<Sent>> {
+        loop {
+            let came = self.read.fill_buf().await?;
+            let left = came.is_empty();
+            let end = came.iter().position(|byte| *byte == b'\n');
+            let used = end.map_or(came.len(), |end| end + 1);
+            if !self.too_long {
+                self.line.extend_from_slice(&came[..used]);
+            }
+            self.read.consume(used);
+            if self.line.len() > SIGNAL_LINE && !self.too_long && self.head().contains(SAY) {
+                self.too_long = true;
+                self.line.truncate(HEAD);
+            }
+            if left && self.line.is_empty() {
+                return Ok(None);
+            }
+            if end.is_some() || left {
+                let too_long = std::mem::take(&mut self.too_long);
+                if too_long {
+                    let id = self
+                        .head()
+                        .split_once("\"id\":\"")
+                        .and_then(|(_, rest)| rest.split_once('"').map(|(id, _)| id.to_owned()));
+                    self.line.clear();
+                    return Ok(Some(Sent::TooLong(id)));
+                }
+                let mut line = String::from_utf8(std::mem::take(&mut self.line))
+                    .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
+                line.truncate(line.trim_end_matches(['\n', '\r']).len());
+                return Ok(Some(Sent::Line(line)));
+            }
+        }
+    }
+
+    /// The start of the line, where a request says its id and its method.
+    fn head(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.line[..self.line.len().min(HEAD)])
+    }
+}
+
+const HEAD: usize = 256;
+const SAY: &str = "\"signal.say\"";
+
 async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let asked_by = ASKED_BY.try_with(Arc::clone).ok();
     // Which client this is, read once timings are recorded (`timings::client_of`).
@@ -1367,7 +1441,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         false
     });
 
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = Requests::new(read);
     let mut stopping = daemon.stopping.subscribe();
     let mut subscriptions = JoinSet::new();
     // The requests carried to a machine: ended with the connection, so that a watch carried does
@@ -1384,7 +1458,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let mut update_hold: Option<crate::updates::Hold> = None;
     let client_left = loop {
         let line = tokio::select! {
-            line = lines.next_line() => line,
+            line = lines.next() => line,
             _ = stopping.wait_for(|stopping| *stopping) => break false,
             _ = watch_dropped.recv() => break true,
             // Nothing can be written to it any more: it stopped reading, or it left.
@@ -1395,7 +1469,18 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             // again after its last event (#2143).
             Some(_) = subscriptions.join_next(), if !subscriptions.is_empty() => break true,
         };
-        let Ok(Some(line)) = line else { break true };
+        let line = match line {
+            Ok(Some(Sent::Line(line))) => line,
+            Ok(Some(Sent::TooLong(id))) => {
+                let why = format!(
+                    "a signal's data is {} characters of JSON at most",
+                    flottille_link::SIGNAL_DATA_LIMIT
+                );
+                let _ = out.send(Message::error(id, "invalid-params", why)).await;
+                continue;
+            }
+            _ => break true,
+        };
         // A request a client signed for a machine it names (`docs/remote.md`, "Requests from
         // another machine's clients"): carried, never served here as it is. Never on a
         // connection serving another machine's client, which carries one request of its own.
