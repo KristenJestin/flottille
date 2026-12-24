@@ -610,6 +610,43 @@ fn a_machine_of_before_is_told_a_face_it_knows() {
 }
 
 #[test]
+fn a_client_of_before_served_over_a_link_is_told_a_face_it_knows() {
+    // The client's build is its link's: here the pc's command line, of 0.7.3, reads the server as a
+    // phone does.
+    let before = agent_user().with_env(
+        "FLOTTILLE_TEST_LINK_HELLO",
+        &json!({"flottille": "0.7.3", "protocols": [flottille_protocol::PROTOCOL]}).to_string(),
+    );
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), telling_user());
+    add_app(&server.user);
+    let id = told_there(&pc, &server);
+
+    // Each answer that says a bot.
+    let shown = json_of(pc.on("server", &["bot", "show", &id, "--json"]));
+    assert_eq!(shown["bot"]["expression"], "awake", "{shown}");
+    assert!(shown["bot"].get("unread_since").is_none(), "{shown}");
+    let bots = json_of(pc.on("server", &["bot", "list", "--json"]));
+    let ada = bots["bots"].as_array().unwrap().iter();
+    let ada = ada.clone().find(|bot| bot["id"] == id.as_str()).unwrap();
+    assert_eq!(ada["expression"], "awake", "{ada}");
+
+    // And its events, from the first.
+    let watch = pc.user.watch(&["--machine", "server", "--after", "0"]);
+    let worked = std::cell::Cell::new(false);
+    let said = watch.until(|event| {
+        let its = event["name"] == "bot.state" && event["data"]["bot"] == id.as_str();
+        worked.set(worked.get() || its && event["data"]["expression"] == "busy");
+        its && worked.get() && event["data"]["state"] == "at_rest"
+    });
+    for event in said.iter().filter(|event| event["name"] == "bot.state") {
+        assert_ne!(event["data"]["expression"], "unread", "{event}");
+        assert!(event["data"].get("unread_since").is_none(), "{event}");
+    }
+    // The server's own clients are told all of it.
+    assert_eq!(listed(&server, &id).unwrap()["expression"], "unread");
+}
+
+#[test]
 fn a_reaction_is_played_on_every_machine() {
     let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
     add_app(&server.user);

@@ -411,17 +411,25 @@ fn failed(daemon: &Daemon, agent: &Agent) -> bool {
     }
 }
 
-/// Whether the bot waits for its usage limit to be over: as its wait for the reset says, or, for a
-/// provider that says no reset (`quota.rs` reads Claude's alone), as its last turn ended.
+/// Whether the bot's last turn ended on its usage limit, and the limit still holds: until the reset
+/// its provider's windows give, else the one the turn said; until it works again when neither says
+/// one.
 fn limited(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.state == AgentState::Idle
-        && match crate::quota::reads(&agent.provider) {
-            true => (daemon.read(|store| store.quota_wait(&agent.id)))
-                .ok()
-                .flatten()
-                .is_some(),
-            false => cut_last(daemon, &agent.id, "agent.provider_limit"),
-        }
+    if agent.state != AgentState::Idle {
+        return false;
+    }
+    let said = match crate::quota::reads(&agent.provider) {
+        // Its wait for the reset, which ends with it.
+        true => match daemon.read(|store| store.quota_wait(&agent.id)) {
+            Ok(Some(wait)) => wait.reset_at,
+            _ => return false,
+        },
+        false if cut_last(daemon, &agent.id, "agent.provider_limit") => None,
+        false => return false,
+    };
+    crate::providers::spent_until(daemon, &agent.provider, agent.account.as_deref())
+        .or(said)
+        .is_none_or(|reset| now_ms() < reset)
 }
 
 fn last_event(daemon: &Daemon, id: &str, name: &str) -> Option<flottille_core::protocol::Event> {
@@ -496,17 +504,20 @@ pub fn starting(daemon: &Daemon, id: &str) {
     }
 }
 
-/// Says the bots that doze since the last sweep: nothing else tells that nothing happens.
-fn doze(daemon: &Daemon) {
+/// Says the bots that doze since the last sweep, and those whose limit is over: nothing else tells
+/// that time passed.
+fn time_passed(daemon: &Daemon) {
     let now = now_ms();
     let due: Vec<String> = {
         let said = daemon.bots.said.lock().unwrap();
         let resting = daemon.bots.resting.lock().unwrap();
+        let shows = |id: &String| said.get(id).map(|said| said.expression);
+        let dozes = |since: u64| now.saturating_sub(since) >= bot::DOZES_AFTER_MS;
         resting
             .iter()
             .filter(|(id, since)| {
-                since.is_some_and(|since| now.saturating_sub(since) >= bot::DOZES_AFTER_MS)
-                    && said.get(*id).is_none_or(|said| said.expression != "asleep")
+                (since.is_some_and(dozes) && shows(id) != Some("asleep"))
+                    || shows(id) == Some("blocked")
             })
             .map(|(id, _)| id.clone())
             .collect()
@@ -2223,7 +2234,7 @@ fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, Shows)>) 
 /// comes back by itself after a while, on its own conversation. Looked at by the sweep, which
 /// already runs: no timer of its own wakes the daemon.
 pub fn bring_back(daemon: &Arc<Daemon>) {
-    doze(daemon);
+    time_passed(daemon);
     let now = now_ms();
     let wait = back_after();
     for bot in daemon.read(|store| store.bots()).unwrap_or_default() {

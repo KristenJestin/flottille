@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
+use flottille_core::store::now_ms;
 use flottille_window::face::Still;
 use serde_json::{Value, json};
 
@@ -32,6 +33,13 @@ fn user() -> User {
         {"when": "spend", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
             failure("limit", "You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+        // Its words say no reset: the windows of its account do.
+        {"when": "drain", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
+            {"update": {"sessionUpdate": "session_info_update", "_meta": {"flottille": {"limits": [
+                {"minutes": 300, "used_percent": 100, "resets_at": now_ms() + 3_600_000},
+                {"minutes": 10_080, "used_percent": 40, "resets_at": now_ms() + 90 * 3_600_000}]}}}},
+            failure("limit", "You've hit your limit · resets whenever")]},
         {"when": "Fail for good.", "do": [], "error": "its session is broken"},
         {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]},
         // A session that hands its work to a sub-agent and rests while it works.
@@ -419,6 +427,78 @@ fn a_long_turn_that_ends_well_is_a_reaction_and_a_short_one_is_none() {
     let said = reactions(&user, &id, Duration::from_secs(2));
     assert_eq!(said.len(), 1, "of the long turn alone: {said:?}");
     assert_eq!(said[0].0, "done");
+}
+
+#[test]
+fn a_command_that_fails_inside_a_call_is_no_reaction_and_one_it_waits_for_is() {
+    let user = user();
+    project(&user);
+    let app = user.path("work/app");
+    for (name, body) in [("nothing", "exit 1"), ("slow", "sleep 2; exit 3")] {
+        let file = app.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&file, mode).unwrap();
+    }
+    let (id, mcp) = face_bot_in(&user, "full");
+    let run = |line: &str| {
+        let args = json!({"line": line, "project": "app", "timeout": 1});
+        mcp.call("run", args).text
+    };
+
+    // As a search that finds nothing: the call's answer says it.
+    let answer = run("./nothing");
+    assert!(answer.contains('1'), "{answer}");
+    let said = reactions(&user, &id, Duration::from_secs(2));
+    assert!(said.is_empty(), "{said:?} for {answer}");
+
+    // Left in the background, its end is waited for.
+    let answer = run("./slow");
+    let watch = user.watch(&["--after", "0"]);
+    let said = watch.until(|event| event["name"] == "bot.reaction");
+    let said = &said.last().unwrap()["data"];
+    assert_eq!(said["reaction"], "error", "{said} for {answer}");
+}
+
+#[test]
+fn a_bot_at_its_limit_is_blocked_until_its_reset() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "spend"}))
+        .unwrap();
+    eventually("blocked", || {
+        sees(&user, &id);
+        expression(&user, &id) == "blocked"
+    });
+    // Its reset, at 1 pm, is within a day.
+    user.call("test.advance", json!({"ms": 25 * 3_600_000_u64}))
+        .unwrap();
+    eventually("no longer blocked past its reset", || {
+        expression(&user, &id) != "blocked"
+    });
+}
+
+#[test]
+fn a_bot_whose_limit_says_no_reset_is_blocked_until_the_one_its_provider_gives() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "drain"}))
+        .unwrap();
+    eventually("blocked", || {
+        sees(&user, &id);
+        expression(&user, &id) == "blocked"
+    });
+    user.call("test.advance", json!({"ms": 30 * 60_000}))
+        .unwrap();
+    assert_eq!(expression(&user, &id), "blocked", "half an hour in");
+    user.call("test.advance", json!({"ms": 40 * 60_000}))
+        .unwrap();
+    // Said with nobody asking.
+    said_until(&user, &id, "blocked", "awake");
 }
 
 #[test]

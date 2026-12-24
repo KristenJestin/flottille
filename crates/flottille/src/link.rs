@@ -390,6 +390,35 @@ fn before(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
     list
 }
 
+/// A line of what is served to a client of a build before 0.7.4 (a phone, another machine's
+/// window): each bot it says, in an answer or an event, has a face that client knows. A bot is
+/// what says `unread_since`.
+fn with_faces_of_before(line: String) -> String {
+    fn change(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(change),
+            Value::Object(fields) => {
+                if fields.remove("unread_since").is_some()
+                    && let Some(Value::String(said)) = fields.get_mut("expression")
+                {
+                    *said = flottille_core::bot::face_expression_before(said).to_owned();
+                }
+                fields.values_mut().for_each(change);
+            }
+            _ => {}
+        }
+    }
+    // Its quotes are escaped in a text: this is a field.
+    if !line.contains("\"unread_since\":") {
+        return line;
+    }
+    let Ok(mut said) = serde_json::from_str(&line) else {
+        return line;
+    };
+    change(&mut said);
+    said.to_string()
+}
+
 /// This build's hello; a test build may make it another's.
 /// The wall clock; in a test build, as far ahead as the file a test names says, in seconds, to
 /// play a suspend.
@@ -3680,6 +3709,7 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
             continue;
         };
         let (remote, from, link) = (remote.clone(), from.clone(), link.clone());
+        let every_face = knows_every_face(&link.theirs().flottille);
         tokio::spawn(async move {
             let mut answer = received.stream();
             let mut lists = remote.lists.subscribe();
@@ -3717,6 +3747,10 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                         }
                     };
                     let Ok(Some(line)) = line else { break };
+                    let line = match every_face {
+                        true => line,
+                        false => with_faces_of_before(line),
+                    };
                     let Some(line) = fitting(line, &method) else {
                         continue;
                     };

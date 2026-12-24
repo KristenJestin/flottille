@@ -190,7 +190,7 @@ pub(crate) fn told(daemon: &Arc<Daemon>, name: &str, said: &BotReaction) -> Resu
 }
 
 /// What an event of the daemon makes a bot react to: its turn that ended after some work, a
-/// session it leads that failed, a command of its own that failed, a merge refused.
+/// session it leads that failed, a merge refused.
 pub(crate) fn heard(daemon: &Arc<Daemon>, event: &Event) {
     let data = &event.data;
     let Some(agent) = data["agent"].as_str() else {
@@ -199,9 +199,6 @@ pub(crate) fn heard(daemon: &Arc<Daemon>, event: &Event) {
     let reacts = match event.name.as_str() {
         "agent.turn_ended" if data["stop_reason"] == "end_turn" => {
             (worked(daemon, agent, event)).then(|| (agent.to_owned(), Reaction::Done))
-        }
-        "run.ended" if data["state"] == "exited" && data["exit_code"] != 0 => {
-            crate::bots::is_bot(daemon, agent).then(|| (agent.to_owned(), Reaction::Error))
         }
         "agent.failed" if crate::tree::root_of(daemon, agent) == agent => bot_over(daemon, agent)
             .filter(|bot| bot != agent)
@@ -218,6 +215,15 @@ pub(crate) fn heard(daemon: &Arc<Daemon>, event: &Event) {
     };
     if let Some((bot, reaction)) = reacts {
         react(daemon, &bot, reaction, format!("event {}", event.seq));
+    }
+}
+
+/// A command `agent` left in the background, whose end it waits to be told, failed: the bot's
+/// own, never one inside a call, whose answer says how it ended (a search that finds nothing
+/// exits with 1 too).
+pub(crate) fn command_failed(daemon: &Arc<Daemon>, agent: &str, run: &str) {
+    if crate::bots::acts_as_bot(daemon, agent) {
+        react(daemon, agent, Reaction::Error, format!("run {run}"));
     }
 }
 

@@ -831,7 +831,7 @@ expression is the first of these that holds:
 | its process starts, or its context is compacted | loading |
 | something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | its turn failed, its process died by itself (until it is back), or its account is signed out, until it works again | error |
-| its usage limit is reached: it waits for the reset, or, for a provider that says none, until it works again | blocked |
+| its usage limit is reached, until the reset its provider gives, else the one its last turn said, else until it works again | blocked |
 | its own turn, whatever it does in it | busy |
 | a message of it the user has not seen: the notification centre's unread `told`, seen on any machine | unread |
 | at rest, a session or an agent it launched works, on this machine or another as that machine's lists say it | waiting |
@@ -850,7 +850,8 @@ show it and compute none. Another machine shows the one the bot's machine says, 
 link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
 its bots are listed with no face, and a window gives theirs by their state and what its bell
 counts of them, as it did. A machine of 0.7.3 or before, which has no face for a bot that waits
-nor for a message not seen, is told busy and awake. Faces kept from a machine are forgotten each
+nor for a message not seen, is told busy and awake, and so is a phone or a window of then served over a
+link. Faces kept from a machine are forgotten each
 time it links again, so that one gone back to an older version shows no face of before; and when a
 machine goes off, the faces of the bots that lead sessions there are said again. A change of the
 face alone is said to the other machines by that message alone, and a window changes that face
@@ -863,7 +864,8 @@ seen came: its face is tired ten minutes after, whenever a window opened.
 - **done**: its turn ended well after a minute of work or more, a pull request it or a session it
   leads follows is merged, or its red checks are green again, a task of it is done;
 - **error**: the checks of such a pull request failed, a merge it or a session it leads asked was
-  refused or failed (a conflict), a session it launched failed, a command of its own failed.
+  refused or failed (a conflict), a session it launched failed, a command it left in the background
+  and waits for failed (never one inside a call: a search that finds nothing exits with 1 too).
 
 The daemon says it in an event of its own (`bot.reaction`), and the bot is asked nothing. Two are
 thirty seconds apart: of those that come sooner, the last is said once they are over. It is no
@@ -883,8 +885,9 @@ All of it comes from one generator, whose seed is the face's id: two bots in one
 together, and the same seed gives the same acts in every port.
 
 Between two acts and two blinks a face draws no frame, off it draws none at all, and one out of
-sight (scrolled past, under an edge) asks for none; a window not shown gets no frame from the
-desktop. Busy and unread move most of the time: that is the drawing. Each face is a view of its own,
+sight (scrolled past, under an edge) asks for none, nor does one in a window nobody sees, as far as
+the desktop says it (minimised, on another workspace or behind another window: Wayland's `suspended`
+state, X11's visibility). Busy and unread move most of the time: that is the drawing. Each face is a view of its own,
 so that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's
 built drawing when its pose did not change. A page with a composer is such a view only while its `/`
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
