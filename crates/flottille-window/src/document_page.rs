@@ -1421,7 +1421,7 @@ fn box_changed(was: Option<bool>, done: Option<bool>, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(3.))
+        .gap(space::XS)
         .child(one(was, p.del))
         .child(one(done, p.add))
         .into_any_element()
