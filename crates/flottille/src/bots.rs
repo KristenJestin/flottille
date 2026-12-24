@@ -2566,9 +2566,11 @@ mod tests {
         // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
         // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
         // `routine`, `notebook` and `bot_create` read on demand, made the
-        // room. A change that grows them past the bound is seen here: weigh what it adds against
+        // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
+        // notebook of up to 8,000 characters no longer written whole at each compaction. A change
+        // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 62_000;
+        const BOUND: usize = 62_200;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

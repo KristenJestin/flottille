@@ -1702,8 +1702,8 @@ const BOT_ON_DEMAND: [(&str, &str); 12] = [
     ),
     (
         "notebook",
-        "Your own working state, for yourself: read it, edit it where it changed, or write it \
-         whole, 8,000 characters at most.",
+        "Your own working state, 8,000 characters at most: read it, edit it where it changed, or \
+         write it whole.",
     ),
     (
         "history",
