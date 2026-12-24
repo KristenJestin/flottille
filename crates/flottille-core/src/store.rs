@@ -2063,6 +2063,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE left_folders ADD COLUMN made TEXT;
 "#,
     ),
+    (
+        "bot_worn",
+        r#"
+    -- What a bot's face wears (`docs/bots.md`, "Its look"), kept beside its look: JSON, the eyes, the
+    -- top, the mark and the temper it last had, `{}` for a face that was chosen without them. It
+    -- outlives another look and a former build, which drops them from `look`. NULL for a bot of
+    -- before, whose face was never chosen nor given.
+    ALTER TABLE bots ADD COLUMN worn TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
