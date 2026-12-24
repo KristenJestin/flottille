@@ -608,8 +608,7 @@ mod tests {
         for text in [session_of(LEAD), session_of(WORKER), bot] {
             let (before, _) = text.split_once(BOUNDARY).unwrap();
             assert!(
-                before.contains("commands for the user to run is marked `sh`")
-                    && before.contains("one command per line"),
+                before.contains("Mark `sh` a block the user is to run: a command a line"),
                 "{before}"
             );
         }
