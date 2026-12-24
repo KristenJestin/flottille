@@ -75,6 +75,44 @@ class FaceComposeTest {
     }
 
     @Test
+    fun the_faces_of_one_bot_do_the_same_at_the_same_moment() {
+        val row = mutableListOf<Drawing>()
+        val page = mutableListOf<Drawing>()
+        var opened by mutableStateOf(false)
+        var expression by mutableStateOf(Expression.Awake)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            Row {
+                CompositionLocalProvider(LocalFaceFrames provides { row += it }) {
+                    Face("bot", Head.Dome, Color(0xFF4F8CF7), expression, size = FaceSize.Small)
+                }
+                if (opened) {
+                    CompositionLocalProvider(LocalFaceFrames provides { page += it }) {
+                        Face("bot", Head.Dome, Color(0xFF4F8CF7), expression, size = FaceSize.Medium)
+                    }
+                }
+            }
+        }
+        advance(12.0)
+        // One that comes into sight joins what the other does.
+        opened = true
+        Snapshot.sendApplyNotifications()
+        advance(0.2)
+        for (state in listOf(Expression.Awake, Expression.Busy)) {
+            expression = state
+            Snapshot.sendApplyNotifications()
+            advance(0.1)
+            row.clear()
+            page.clear()
+            advance(10.0)
+            assertTrue("they live: ${row.size}", row.size > 30)
+            assertEquals("drawn on the same frames", row.size, page.size)
+            // Their blinks do not depend on their sizes.
+            assertEquals(row.map { it.blink }, page.map { it.blink })
+        }
+    }
+
+    @Test
     fun an_offline_face_asks_for_no_frame() {
         rule.mainClock.autoAdvance = false
         rule.setContent {

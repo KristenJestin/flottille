@@ -881,8 +881,11 @@ breath at a time; busy, it talks to itself, phrase after phrase; waiting, it wat
 by; unread, it cannot keep still, in a crescendo that ends on a sigh and starts again, until it is
 tired; error and done each have three starts. An act is drawn by weight, never the last one again
 nor two in turn, a rare one about one time in twelve, each time another way and with other numbers.
-All of it comes from one generator, whose seed is the face's id: two bots in one state do not move
-together, and the same seed gives the same acts in every port.
+All of it comes from one generator, whose seed is the bot, by its machine and its id: two bots in one
+state do not move together, and the same seed gives the same acts in every port. **A bot's faces are
+one life**: in its row, on its page's header, beside its sessions, they do the same at the same
+moment, each at its own size, and one that comes into sight joins what the others are doing. A face
+of no bot (New bot's heads, a look's preview) has a life of its own.
 
 The faces of a window are drawn on one clock (`clock.rs`), with the spinner, the pulsing dot and a
 running thought's time: at most thirty frames a second whatever the screen, fifteen while the

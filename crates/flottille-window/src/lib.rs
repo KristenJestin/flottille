@@ -152,6 +152,7 @@ pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_ki
     // The window's own timings, which its views and its connections record to.
     timings::window(cx);
     clock::init(cx);
+    face::init(cx);
 }
 
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.
