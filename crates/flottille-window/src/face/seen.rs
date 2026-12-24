@@ -28,6 +28,7 @@ pub(crate) struct Notes {
     pub colour: Hsla,
     pub builds: u32,
     pub shape: usize,
+    pub shows: usize,
 }
 
 /// Notes what the face `id` was drawn as.
@@ -40,6 +41,7 @@ pub(crate) fn note_face(id: &ElementId, notes: &Notes) {
     note_colour(&part(id, "head"), notes.colour);
     note(&part(id, "builds"), notes.builds as f32);
     note(&part(id, "shape"), notes.shape as f32);
+    note(&part(id, "shows"), notes.shows as f32);
 }
 
 /// The id of the part `name` of the face `id`: `<id>-<name>` when the id is a name.

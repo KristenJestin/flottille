@@ -6812,6 +6812,7 @@ fn a_changed_rs_file_selects_the_rules_that_read_the_sources() {
     let all = "--bin flottille --test group_daemon --test window_rules --test the_pointer \
 --test the_rule -E !binary(=group_daemon)|test(/^window_parity::/)\
 |test(=protocol::every_method_the_sources_name_is_catalogued)\
+|test(=protocol::no_source_prunes_the_worktrees)\
 |test(=protocol::every_method_has_a_class)\
 |test(=release::every_test_file_is_declared_by_exactly_one_group)\
 |test(=release::every_path_a_group_declares_is_a_file_that_exists)";

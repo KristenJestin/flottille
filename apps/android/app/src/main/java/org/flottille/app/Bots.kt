@@ -75,6 +75,7 @@ import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
 import org.flottille.app.face.FaceSize
 import org.flottille.app.face.Head
+import org.flottille.app.face.Reaction
 import org.flottille.app.face.faceShadeOf
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
@@ -106,37 +107,32 @@ private fun lookColour(colour: String): Color? =
 
 /**
  * What a bot's face shows: the expression its machine says (`expression` of a bot, `docs/bots.md`,
- * "Its face"), the one answer of every client; loading for a name the phone does not know.
+ * "Its face"), the one answer of every client, while a message the user sent waits to be read: a bot at
+ * rest listens with the expression of a turn, busy, from the moment it is sent, as the window's (#2118).
  */
-internal fun faceExpression(said: String): Expression =
-    Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
+internal fun faceExpression(said: String, listening: Boolean = false): Expression =
+    if (listening && said in listOf("awake", "asleep", "unread", "waiting")) Expression.Busy else Expression.of(said)
 
 /**
- * [faceExpression], while a message the user sent waits to be read: a bot awake listens with the
- * expression of a turn, busy, from the moment it is sent, as the window's (#2118).
- */
-internal fun faceExpression(said: String, listening: Boolean): Expression =
-    if (listening && said == "awake") Expression.Busy else faceExpression(said)
-
-/**
- * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
- * in a list's row (it blinks, glances and changes) and [alive] on its page; a new look
- * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read.
+ * A bot's avatar: its face when its look is one, else its picture or its colour; a new look
+ * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read. [place]
+ * names where it is, so that its two faces do not move together.
  */
 @Composable
-internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false, listening: Boolean = false) {
+internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, place: String = "row", listening: Boolean = false) {
     Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
         if (isFace) {
             Face(
-                id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
+                id = "bot-$place-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
                 colour = faceShadeOf(bot.faceColour),
                 expression = faceExpression(bot.expression, listening),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),
                 side = size,
-                alive = alive,
                 mouth = bot.faceMouth,
+                since = bot.unreadSince,
+                reaction = bot.reaction?.let { Reaction(it.error, it.nth) },
                 // Its row and its page's header say the state in words: said once.
                 label = false,
             )

@@ -122,6 +122,7 @@ mod providers;
 mod push_folder;
 mod pushed;
 mod quota;
+mod reactions;
 mod read_commands;
 mod reads;
 mod ready;

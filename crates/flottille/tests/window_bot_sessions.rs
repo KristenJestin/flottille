@@ -303,17 +303,18 @@ fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy(cx: &mut TestAppCo
     };
     until(&shell, cx, "its faces awake", |cx| both(cx, "Awake"));
 
-    // The session it launched works, the bot at rest: its faces are busy, as its row says
-    // working, and as the daemon says it to every client.
+    // The session it launched works, the bot at rest: its faces wait, as the daemon says it to every client.
     user.call(
         "agent.send",
         json!({"agent": session, "message": "Keep at it."}),
     )
     .unwrap();
-    until(&shell, cx, "its faces busy", |cx| both(cx, "Busy"));
+    until(&shell, cx, "its faces waiting", |cx| {
+        both(cx, "Waiting for its sessions")
+    });
     let shown = user.call("bot.show", json!({"bot": bot})).unwrap();
     assert_eq!(shown["bot"]["state"], "at_rest");
-    assert_eq!(shown["bot"]["expression"], "busy");
+    assert_eq!(shown["bot"]["expression"], "waiting");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     until(&shell, cx, "its faces awake again", |cx| both(cx, "Awake"));

@@ -156,7 +156,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             }
             let project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
             // Looked at again, the lock kept until the project is known: one added meanwhile is
-            // there, and no other request sees this one's file before it is said.
+            // there, and no other request sees this one's file before it is said. `FINDING` first,
+            // as everywhere (`pushed::FINDING`).
+            let finding = crate::pushed::finding();
             let mut held = daemon.projects.lock().unwrap();
             announce_edits(daemon, &mut held)?;
             if let Some(there) = held
@@ -176,7 +178,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             let project = load(projects, &project.name)?;
             held.known.insert(project.name.clone(), project.clone());
             // Before anything runs in it: the folder the user named is one runs write.
-            crate::pushed::work_changed(std::slice::from_ref(&project.folder), &[]);
+            let added = std::slice::from_ref(&project.folder);
+            crate::pushed::work_changed_in(&finding, added, &[]);
             emit(
                 daemon,
                 "project.added",
@@ -359,13 +362,17 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
         let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
         // A state not read matches none: the workspace is kept.
         let digest = digest.unwrap_or_default();
-        workspaces.push(json!({
+        let mut said = json!({
             "name": workspace.name,
             "branch": workspace.branch,
             "state": state,
             "losses": losses,
             "digest": digest,
-        }));
+        });
+        if workspaces::waits(&daemon, workspace.id) {
+            said["left"] = json!(workspace.folder);
+        }
+        workspaces.push(said);
     }
     Ok(json!({
         "name": name,
@@ -565,11 +572,17 @@ async fn remove_marked(
         }
         let approved = (!losses.is_empty()).then_some((losses.as_slice(), digest.as_str()));
         match workspaces::remove_with_project(daemon.clone(), &workspace, approved).await {
-            Ok(removed) => done.removed.push(json!({
-                "name": workspace.name,
-                "branch": workspace.branch,
-                "branches": removed["branches"],
-            })),
+            Ok(removed) => {
+                let mut said = json!({
+                    "name": workspace.name,
+                    "branch": workspace.branch,
+                    "branches": removed["branches"],
+                });
+                if !removed["left"].is_null() {
+                    said["left"] = removed["left"].clone();
+                }
+                done.removed.push(said);
+            }
             Err(failure) => failed.push(failure.message),
         }
     }
@@ -2424,6 +2437,83 @@ mod tests {
         assert_eq!(played, 2);
         assert!(refused.unwrap_err().message.contains("changed meanwhile"));
         assert!(!std::fs::read_to_string(&file).unwrap().contains("late"));
+    }
+
+    /// The removal is held between its two locks, by what says the folders still used, while a
+    /// project is added: both are answered, and so is what reads the projects after them.
+    #[test]
+    fn a_project_added_while_another_is_removed_stops_nothing() {
+        use std::sync::mpsc;
+        const LIMIT: Duration = Duration::from_secs(20);
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = dir.path().canonicalize().unwrap().join(name);
+            std::fs::create_dir_all(folder.join(".git")).unwrap();
+            folder
+        };
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let add = |name: &str| json!({"name": name, "folder": folder(name)});
+        let said = |answer: std::result::Result<Value, Failure>| answer.map_err(|why| why.message);
+        said(call(&daemon, "project.add", add("former"))).unwrap();
+
+        // As the daemon says them (`serve`), once the addition had the time to take what it can.
+        let (between, reached) = mpsc::channel();
+        let (go_on, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let working = Arc::downgrade(&daemon);
+        crate::pushed::work_is(Box::new(move || {
+            let Some(daemon) = working.upgrade() else {
+                return Vec::new();
+            };
+            let _ = between.send(());
+            let _ = held.lock().unwrap().recv_timeout(LIMIT);
+            let projects = daemon.projects.lock().unwrap().clone();
+            daemon
+                .read(|store| Ok(crate::daemon::work_folders(&projects, Some(store))))
+                .unwrap()
+        }));
+
+        let (answers, answered) = mpsc::channel();
+        let asked = |method: &'static str, params: Value| {
+            let (daemon, answers) = (daemon.clone(), answers.clone());
+            std::thread::spawn(move || {
+                let answer = match method {
+                    "project.remove" => tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(remove(daemon, params)),
+                    "project.list" => list(&daemon, params),
+                    method => call(&daemon, method, params),
+                };
+                let _ = answers.send((method, answer.map_err(|why| why.message)));
+            });
+        };
+        asked("project.remove", json!({"name": "former"}));
+        reached
+            .recv_timeout(LIMIT)
+            .expect("the removal reads the folders still used");
+        asked("project.add", add("later"));
+        std::thread::sleep(Duration::from_secs(1));
+        go_on.send(()).unwrap();
+
+        for _ in 0..2 {
+            let (method, answer) = answered
+                .recv_timeout(LIMIT)
+                .expect("the addition and the removal wait for each other");
+            answer.unwrap_or_else(|why| panic!("{method}: {why}"));
+        }
+        asked("project.list", json!({}));
+        let (_, listed) = answered.recv_timeout(LIMIT).expect("project.list answers");
+        let listed = listed.unwrap();
+        let names: Vec<&Value> = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| &project["name"])
+            .collect();
+        assert_eq!(names, ["later"]);
     }
 
     const FORMER: &str =

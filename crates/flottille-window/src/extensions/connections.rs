@@ -4252,7 +4252,7 @@ impl ConnectionsSection {
             .on_key_down(
                 window.listener_for(this, |this, event: &KeyDownEvent, _, cx| {
                     let keys = &event.keystroke;
-                    if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift {
+                    if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift {
                         cx.stop_propagation();
                         this.select_all_shown(cx);
                     }

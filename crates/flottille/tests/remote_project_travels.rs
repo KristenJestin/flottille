@@ -664,7 +664,16 @@ fn writable(folder: &Path, writable: bool) {
 
 /// What the user of `server` is told of the folder of `project`, kept.
 fn told_kept(server: &Machine, project: &str) -> Vec<String> {
-    let title = format!("The folder of {project} is kept, its launch did not start");
+    told(server, project, "is kept")
+}
+
+/// What the user of `server` is told of the folder of `project`, which waits.
+fn told_waits(server: &Machine, project: &str) -> Vec<String> {
+    told(server, project, "is not deleted yet")
+}
+
+fn told(server: &Machine, project: &str, what: &str) -> Vec<String> {
+    let title = format!("The folder of {project} {what}, its launch did not start");
     server.user.call("notifications.list", json!({})).unwrap()["notifications"]
         .as_array()
         .unwrap()
@@ -716,14 +725,15 @@ fn a_folder_left_by_the_version_before_is_kept_and_said() {
     assert_eq!(told_kept(&server, name).len(), 1);
 }
 
-#[test]
-fn a_stop_right_after_the_rename_leaves_nothing_behind() {
+/// The server's daemon killed right after it renamed the folder of a launch its user refused, and
+/// off since: the machines, that folder, and one of the test's own beside it.
+fn stopped_after_the_rename() -> (impl Sized, Machine, PathBuf, PathBuf) {
     use std::io::Write as _;
     // The daemon hangs once the folder is renamed.
     let user = server_user(None);
     let hung = user.path("data/flottille/projects/app.renamed");
     let user = user.with_env("FLOTTILLE_TEST_HUNG_FOLDER", hung.to_str().unwrap());
-    let (_hub, pc, server) = pc_and_server(user, None);
+    let (hub, pc, server) = pc_and_server(user, None);
     signed_in_there(&pc);
     let request = held_there(&pc, &server, "ask", "Refused");
     std::fs::create_dir_all(&hung).unwrap();
@@ -739,28 +749,224 @@ fn a_stop_right_after_the_rename_leaves_nothing_behind() {
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     stream.write_all(format!("{deny}\n").as_bytes()).unwrap();
     let renamed = || {
-        made_there(&server).iter().any(|folder| {
+        made_there(&server).into_iter().find(|folder| {
             let name = folder.file_name().unwrap().to_string_lossy();
             name.starts_with(".flottille-removed-")
         })
     };
-    eventually("its folder renamed", renamed);
+    eventually("its folder renamed", || renamed().is_some());
     // SAFETY: kill has no memory precondition.
     unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
     eventually("the daemon gone", || {
         let state = std::fs::read_to_string(format!("/proc/{daemon}/stat")).unwrap_or_default();
         state.is_empty() || state.contains(") Z ")
     });
-    assert!(renamed());
+    let left = renamed().unwrap();
     std::fs::remove_file(&pipe).unwrap();
+    ((hub, pc), server, left, hung)
+}
+
+#[test]
+fn a_stop_right_after_the_rename_leaves_nothing_behind() {
+    let (_others, server, _left, hung) = stopped_after_the_rename();
 
     crate::remote_deliveries::on(&server);
 
     eventually("the project removed", || names(&server).is_empty());
     eventually("its folder deleted", || {
-        made_there(&server) == [hung.clone()]
+        made_there(&server) == [hung.as_path()]
     });
     assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+/// The disk that holds the projects of `server` made from other machines, not mounted: that folder
+/// is not there until [`mounted`].
+fn unmounted(server: &Machine) {
+    let projects = server.user.path("data/flottille/projects");
+    std::fs::rename(projects, server.user.path("data/flottille/unmounted")).unwrap();
+}
+
+fn mounted(server: &Machine) {
+    let projects = server.user.path("data/flottille/projects");
+    assert!(!projects.exists(), "made again");
+    std::fs::rename(server.user.path("data/flottille/unmounted"), projects).unwrap();
+}
+
+#[test]
+fn a_removal_waits_for_a_disk_that_is_not_mounted_and_goes_on_once_it_is() {
+    let (_others, server, _left, hung) = stopped_after_the_rename();
+    unmounted(&server);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("the user told", || !told_waits(&server, "app").is_empty());
+    // The sweep, every five seconds, ran again since.
+    std::thread::sleep(Duration::from_secs(7));
+    let told = told_waits(&server, "app");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("disk that is not mounted"), "{told:?}");
+    assert_eq!(names(&server), ["app"]);
+
+    mounted(&server);
+
+    eventually("the project removed", || names(&server).is_empty());
+    eventually("its folder deleted", || {
+        made_there(&server) == [hung.as_path()]
+    });
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_launch_refused_while_its_disk_is_away_keeps_its_project_until_it_is_back() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let request = held_there(&pc, &server, "ask", "Refused");
+    unmounted(&server);
+
+    server
+        .user
+        .call("approval.deny", json!({"number": request["number"]}))
+        .unwrap();
+
+    eventually("the user told", || !told_waits(&server, "app").is_empty());
+    assert_eq!(names(&server), ["app"]);
+
+    mounted(&server);
+
+    eventually("the project removed", || names(&server).is_empty());
+    eventually("its folder deleted", || made_there(&server).is_empty());
+    assert_eq!(told_waits(&server, "app").len(), 1);
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_left_folder_that_is_there_is_deleted_whatever_its_disk_says() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let (left, locked) = left_undeleted(&pc, &server);
+    crate::remote_deliveries::off(&server);
+    writable(&locked, true);
+    // As a network folder: another number and another folder at each mount.
+    let kept = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE left_folders SET made = json_set(made, '$.disk.device', 1, '$.disk.inode', 1)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("its folder deleted", || !left.exists());
+    assert_eq!(told_waits(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_folder_left_to_delete_waits_for_its_disk_over_restarts_and_is_said_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let (_left, locked) = left_undeleted(&pc, &server);
+    crate::remote_deliveries::off(&server);
+    writable(&locked, true);
+    unmounted(&server);
+
+    crate::remote_deliveries::on(&server);
+    eventually("the user told", || !told_waits(&server, "app").is_empty());
+    crate::remote_deliveries::off(&server);
+    crate::remote_deliveries::on(&server);
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(told_waits(&server, "app").len(), 1);
+
+    mounted(&server);
+
+    eventually("its folder deleted", || made_there(&server).is_empty());
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_look_that_fails_keeps_the_record_and_tries_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_others, server, left, hung) = stopped_after_the_rename();
+    let mode = |folder: &Path, mode: u32| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Git cannot run there.
+    mode(&left.join(".git"), 0);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("the user told", || !told_waits(&server, "app").is_empty());
+    let tries = || server.log().matches("cannot be looked at yet").count();
+    // Not at each sweep.
+    std::thread::sleep(Duration::from_secs(12));
+    assert!((1..=2).contains(&tries()), "{}", server.log());
+    assert_eq!(told_waits(&server, "app").len(), 1);
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+
+    let app = there_folder(&server, "app");
+    eventually("its folder readable", || {
+        let readable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(app.join(".git"), readable).is_ok()
+    });
+
+    eventually("the project removed", || names(&server).is_empty());
+    eventually("its folder deleted", || {
+        made_there(&server) == [hung.as_path()]
+    });
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn a_project_of_the_same_name_does_not_stop_a_cut_removal() {
+    let (_others, server, _left, hung) = stopped_after_the_rename();
+    // The project is forgotten, and the user registers one of theirs under its name.
+    let theirs = server.user.path("work/theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    server.git(&theirs, &["init", "--quiet"]);
+    let text = format!(
+        "folder = \"{}\"\nworkspaces_root = \"{}\"\nbranch_prefix = \"\"\n\
+         [[repositories]]\npath = \".\"\nbase = [\"main\"]\n",
+        theirs.display(),
+        server.user.path("work/theirs-work").display()
+    );
+    server.user.write_project_file("app", &text);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("its folder deleted", || {
+        made_there(&server) == [hung.as_path()]
+    });
+    let kept = project(&server, "app");
+    assert_eq!(kept["folder"], theirs.to_str().unwrap(), "{kept:#}");
+    assert!(theirs.join(".git").exists());
+    assert_eq!(told_kept(&server, "app"), [""; 0]);
+}
+
+#[test]
+fn what_the_user_moved_into_a_left_folder_is_kept() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    signed_in_there(&pc);
+    let saved = server.user.path("saved");
+    std::fs::create_dir(&saved).unwrap();
+    std::fs::write(saved.join("mine.txt"), "mine\n").unwrap();
+    let (left, locked) = left_undeleted(&pc, &server);
+    crate::remote_deliveries::off(&server);
+    std::fs::rename(&saved, left.join("saved")).unwrap();
+    // The folder touched since, as one the deletion took something from: its dates say nothing.
+    std::fs::write(left.join("saved/other.txt"), "").unwrap();
+    std::fs::remove_file(left.join("saved/other.txt")).unwrap();
+    writable(&locked, true);
+
+    crate::remote_deliveries::on(&server);
+
+    eventually("the user told", || !told_kept(&server, "app").is_empty());
+    let mine = std::fs::read_to_string(left.join("saved/mine.txt")).unwrap();
+    assert_eq!(mine, "mine\n");
+    assert_eq!(
+        told_kept(&server, "app"),
+        [format!("saved is in {}", left.display())]
+    );
 }
 
 #[test]

@@ -9,8 +9,8 @@ import kotlin.math.sin
 
 /*
  * Outlines as polygons, as the window's (`face/geometry.rs`): the smooth curve through an
- * outline, a stroke with round joins as the outline grown by half its width, a glint fitted to
- * what the lids leave of its eye, and clipping (the loading's shimmer cut to the head).
+ * outline, a stroke with round joins as the outline grown by half its width, and a glint fitted to
+ * what the lids leave of its eye.
  */
 
 /** The segments each quadratic piece of a smooth outline is flattened into. */
@@ -104,31 +104,6 @@ internal fun grow(outline: List<P>, width: Double): List<P> {
         }
     }
     return out
-}
-
-/** What of `subject` lies where `a·x + b·y ≥ d`. */
-private fun keep(subject: List<P>, a: Double, b: Double, d: Double): List<P> {
-    val n = subject.size
-    fun side(p: P) = a * p.x + b * p.y - d
-    val out = ArrayList<P>(n + 4)
-    for (i in 0 until n) {
-        val p = subject[i]
-        val q = subject[(i + 1) % n]
-        val sp = side(p)
-        val sq = side(q)
-        if (sp >= 0.0) out.add(p)
-        if ((sp >= 0.0) != (sq >= 0.0)) {
-            val k = sp / (sp - sq)
-            out.add(P(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k))
-        }
-    }
-    return out
-}
-
-/** What of `subject` lies where `lo ≤ (x + y) / 2 ≤ hi`: a band along the diagonal. */
-internal fun band(subject: List<P>, lo: Double, hi: Double): List<P> {
-    val out = keep(keep(subject, 1.0, 1.0, 2.0 * lo), -1.0, -1.0, -2.0 * hi)
-    return if (out.size < 3) emptyList() else out
 }
 
 /** A circle as a polygon. */

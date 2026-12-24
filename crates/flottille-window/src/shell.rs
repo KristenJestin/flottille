@@ -22,12 +22,11 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, NavigationDirection,
-    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton,
+    NavigationDirection, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px,
 };
-use lyon_tessellation::{LineCap, LineJoin};
 
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
@@ -1073,6 +1072,11 @@ impl Shell {
                     }) else {
                         return;
                     };
+                    // One that went with its page: there is no closing of its own to give the
+                    // focus back after.
+                    if change.view.upgrade().is_none() {
+                        return;
+                    }
                     handle
                         .update(cx, |_, window, cx| {
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -5062,20 +5066,26 @@ impl Shell {
                 let its = |bot: &&mut crate::model::Bot| {
                     bot.id == face.bot
                         && bot.machine == face.machine
-                        && bot.expression.as_deref() != Some(face.expression.as_str())
+                        && (bot.expression.as_deref(), bot.unread_since)
+                            != (Some(face.expression.as_str()), face.unread_since)
+                };
+                let set = |bot: &mut crate::model::Bot| {
+                    bot.expression = Some(face.expression.clone());
+                    bot.unread_since = face.unread_since;
                 };
                 // In the last read too, which the next news of the machines shows again: it would
                 // else put back the face of before, for a page opened then to show (#2317).
                 if let Some(bot) = (self.read.as_mut()).and_then(|r| r.bots.iter_mut().find(its)) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                 }
                 if let Some(bot) = self.snapshot.bots.iter_mut().find(its) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                     self.sync_bots(window, cx);
                     // The bell's groups draw their bots' faces.
                     self.ring(cx);
                 }
             }
+            Update::BotReaction(reaction) => crate::bots::say_reaction(reaction, cx),
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
@@ -6703,9 +6713,17 @@ impl Shell {
                 project,
                 name,
                 warned,
-            } => self.workspace_answered(&project, &name, None, warned.as_deref(), window, cx),
+                left,
+            } => {
+                let done = crate::session::Removed {
+                    warned: warned.as_deref(),
+                    left: left.as_deref(),
+                };
+                self.workspace_answered(&project, &name, None, done, window, cx)
+            }
             Outcome::WorkspaceRefused { project, name, why } => {
-                self.workspace_answered(&project, &name, Some(&why), None, window, cx)
+                let done = crate::session::Removed::default();
+                self.workspace_answered(&project, &name, Some(&why), done, window, cx)
             }
         }
     }
@@ -6889,7 +6907,7 @@ impl Shell {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6906,11 +6924,11 @@ impl Shell {
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
-            block.update(cx, |block, cx| block.answered(refused, warned, cx));
+            block.update(cx, |block, cx| block.answered(refused, done, cx));
         } else if let Some(page) = self.session_page.clone() {
             // A removal asked from the session's rail.
             page.update(cx, |page, cx| {
-                page.removal_answered(project, name, refused, warned, cx)
+                page.removal_answered(project, name, refused, done, cx)
             });
         }
     }
@@ -7005,6 +7023,7 @@ impl Shell {
             made: Vec::new(),
             preparation: Preparation::Ready,
             teardown: Vec::new(),
+            waits_for_disk: false,
             sessions: read
                 .sessions_in(&name, &None)
                 .filter(|s| !s.ended)
@@ -7036,6 +7055,7 @@ impl Shell {
                 made: workspace.made.clone(),
                 preparation: workspace.preparation.clone(),
                 teardown: workspace.teardown.clone(),
+                waits_for_disk: workspace.waits_for_disk,
                 sessions: read
                     .sessions_in(&name, &place)
                     .filter(|s| !s.ended)
@@ -10095,8 +10115,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let _frame = crate::timings::frame("shell", cx);
-        // A hold whose connection was lost while its dialog stays open is taken again; one whose
-        // dialog went with its page (a project removed, a machine gone) is let go.
+        // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
@@ -10175,7 +10194,7 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(
+            .on_scroll(
                 cx.listener(|this, _, window, _| {
                     this.tell_presence(window.is_window_active(), true)
                 }),
@@ -11256,12 +11275,12 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
                 )
             };
             let stroke = |width: f32| {
-                PathBuilder::fill().with_style(PathStyle::Stroke(
-                    StrokeOptions::default()
-                        .with_line_width(width * unit)
-                        .with_line_join(LineJoin::Round)
-                        .with_line_cap(LineCap::Round),
-                ))
+                PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: width * unit,
+                    line_join: LineJoin::Round,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                }))
             };
             for sail in MARK_SAILS {
                 let mut fill = PathBuilder::fill();

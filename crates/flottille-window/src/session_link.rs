@@ -517,6 +517,8 @@ pub struct PlaceFacts {
     pub ticket_pending: bool,
     /// Its teardown steps, which its removal's confirmation offers (a workspace).
     pub teardown: Vec<crate::teardown::TeardownBox>,
+    /// Its removal waits for its disk, which is not mounted (a workspace).
+    pub waits_for_disk: bool,
 }
 
 /// The forge's part of a place: what `workspace.forge` says, sent when it answers.
@@ -2265,6 +2267,7 @@ impl Link {
             )
             .map(|steps| crate::teardown::TeardownBox::of(&steps))
             .unwrap_or_default(),
+            waits_for_disk: shown["waits_for_disk"] == true,
         };
         if !self.send(SessionUpdate::Place(Some(Box::new(facts)))) {
             return Ok(());

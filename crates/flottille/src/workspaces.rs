@@ -96,7 +96,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 params => serde_json::from_value(params)?,
             };
             let workspaces = daemon.read(|store| store.workspaces(project.as_deref()))?;
-            let mut workspaces: Vec<Value> = workspaces.iter().map(Workspace::to_json).collect();
+            let mut workspaces: Vec<Value> = workspaces
+                .into_iter()
+                .map(|workspace| with_its_wait(&daemon, workspace).to_json())
+                .collect();
             let more = crate::fits::fit(&mut workspaces, 0, crate::fits::Keep::First);
             Ok(json!({"workspaces": workspaces, "more": more}))
         }
@@ -374,6 +377,14 @@ fn folder_holding(folders: &[&Path], dir: &Path) -> Option<(usize, PathBuf)> {
     deepest(&led, &written).or_else(|| deepest(&led, &named))
 }
 
+/// `workspace`, saying whether its removal waits for its disk.
+fn with_its_wait(daemon: &Daemon, workspace: Workspace) -> Workspace {
+    Workspace {
+        waits_for_disk: waits(daemon, workspace.id),
+        ..workspace
+    }
+}
+
 /// `workspace.show`: the workspace, and for each of its repositories the lines changed, the
 /// branch its worktree is on, its commits ahead of its base and its files not committed.
 async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
@@ -382,7 +393,7 @@ async fn show(daemon: &Daemon, asked: WorkspaceName) -> Answer {
     let folders = project_folders(daemon, &workspace);
     // One that does not answer is read as one not made, as git there is.
     let made = made_of(&workspace).await.unwrap_or_default();
-    let mut shown = workspace.to_json();
+    let mut shown = with_its_wait(daemon, workspace.clone()).to_json();
     // A few repositories read at once, each with its git calls together: a workspace of several
     // waits for its slowest, and one of twenty does not start eighty gits.
     let mut read = Vec::new();
@@ -1284,6 +1295,7 @@ pub async fn create_from(
         teardown,
         repositories,
         ticket,
+        waits_for_disk: false,
     };
     let event = with(
         about(&workspace),
@@ -2411,8 +2423,8 @@ async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> 
     if git::held::read_in(&workspace.folder, Class::Read, there).await?? {
         return Ok(());
     }
-    // Clears what a folder removed by hand left registered.
-    git::output(main, &["worktree", "prune"], Class::Work).await?;
+    // Its folder removed by hand, git still lists it.
+    git::held::forget_copy(main, &target).await?;
     let branch = &workspace.branch;
     let worktree = workspace
         .repositories
@@ -2908,6 +2920,13 @@ fn gone(made: Vec<(u32, Vec<PathBuf>)>) -> Vec<u32> {
 
 /// The refusal of an operation on a workspace another one holds: it says which.
 pub fn held(daemon: &Daemon, workspace: &Workspace) -> Failure {
+    if waits(daemon, workspace.id) {
+        return Failure::refused(format!(
+            "the removal of the workspace {} of project {} waits for its disk, which is not \
+             mounted: the user may mount it, or remove the workspace again to forget it without its disk",
+            workspace.name, workspace.project
+        ));
+    }
     let doing = match daemon
         .removing_workspaces
         .lock()
@@ -2972,8 +2991,7 @@ pub(crate) fn file_time() -> u64 {
 fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
     let agent = removal["agent"].as_str().map(str::to_owned);
     let moves = agent.clone().filter(|_| removal["moves"] == true);
-    let teardown = removal["teardown"].as_array().cloned().unwrap_or_default();
-    let since = removal["since"].as_u64().unwrap_or_default();
+    let removal = removal.clone();
     daemon.preparing.lock().unwrap().insert(workspace.id);
     daemon
         .removing_workspaces
@@ -2989,53 +3007,37 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
     };
     let daemon = daemon.clone();
     tokio::spawn(async move {
+        let mut moving = match moves {
+            Some(agent) => projects::load_project(&daemon, &workspace.project).map(|project| {
+                let main = Place::main(&project, project.folder.clone());
+                Some(Moving { agent, main })
+            }),
+            None => Ok(None),
+        };
+        let mut hold = hold;
+        if let Ok(moving) = &mut moving {
+            let waited = its_disk(&daemon, &workspace, moving, removal.clone(), hold).await;
+            // The user, or an agent, ended the wait: the workspace is forgotten.
+            let Some((held, looked)) = waited else {
+                return;
+            };
+            hold = held;
+            if let Err(failure) = looked {
+                drop(hold);
+                not_finished(&daemon, &workspace, agent.as_deref(), &failure.message);
+                return;
+            }
+        }
         let end = async {
-            let moving = match moves {
-                Some(agent) => {
-                    let project = projects::load_project(&daemon, &workspace.project)?;
-                    let main = Place::main(&project, project.folder.clone());
-                    Some(Moving { agent, main })
-                }
-                None => None,
-            };
-            let folder = workspace.folder.clone();
-            let deleting = Arc::new(AtomicBool::new(false));
-            let begun = deleting.clone();
-            let delete = move || {
-                if let Some(file) = written_since(&folder, since, &[])? {
-                    return Err(format!(
-                        "{} was put there since the removal began",
-                        file.display()
-                    ));
-                }
-                // Past the limit it was given up: nothing is deleted any more.
-                if begun.swap(true, Ordering::SeqCst) {
-                    return Err(format!("{} answered too late", folder.display()));
-                }
-                crate::test_time::may_hang(&folder.with_extension("deleted"));
-                delete_folder(&folder)
-            };
-            let (told, ended) = oneshot::channel();
-            let remove = move || {
-                let removed = delete();
-                let _ = told.send(removed.clone());
-                removed
-            };
-            let removed = match git::held::read_in(&workspace.folder, Class::Work, remove).await {
-                Ok(removed) => removed,
-                // It has begun and goes on, the workspace held until it ends.
-                Err(_) if deleting.swap(true, Ordering::SeqCst) => {
-                    still_deleting(&daemon, &workspace, agent.as_deref());
-                    ended
-                        .await
-                        .unwrap_or_else(|_| Err("its deletion stopped".to_owned()))
-                }
-                Err(silent) => Err(silent),
-            };
-            removed.map_err(Failure::refused)?;
-            let checkouts = checkouts_now(&daemon, &workspace).await;
-            prune(&workspace, &checkouts).await?;
-            gone_for_good(&daemon, &workspace, moving.as_ref(), teardown, &checkouts).await
+            let moving = moving?;
+            finish_deletion(
+                &daemon,
+                &workspace,
+                moving.as_ref(),
+                agent.as_deref(),
+                &removal,
+            )
+            .await
         };
         let ended = end.await;
         // Let go before it is told: it may be asked again at once.
@@ -3044,6 +3046,311 @@ fn finish_removal(daemon: &Arc<Daemon>, workspace: Workspace, removal: &Value) {
             not_finished(&daemon, &workspace, agent.as_deref(), &failure.message);
         }
     });
+}
+
+/// Waits for the disk of `workspace`, whose removal was cut, one look at its parent folder at each
+/// sweep: `hold` is given back once it can be looked at, with whether it was. Meanwhile it is among
+/// `Daemon::waiting_removals`, and a removal asked again takes it from there and ends the wait
+/// (`forgotten_without_its_disk`): none is given back. An agent that removed its own workspace
+/// waits for nothing: it works in the project's folder from then on.
+async fn its_disk(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    moving: &mut Option<Moving>,
+    mut removal: Value,
+    hold: Hold,
+) -> Option<(Hold, Result<(), Failure>)> {
+    let disk: Option<Disk> = serde_json::from_value(removal["disk"].clone()).unwrap_or_default();
+    let mut hold = Some(hold);
+    loop {
+        let looked = looked_for(workspace, disk.clone()).await;
+        if looked != Ok(Presence::Away) {
+            let waited = || {
+                let mut waiting = daemon.waiting_removals.lock().unwrap();
+                waiting
+                    .remove(&workspace.id)
+                    .map(|waiting: Waiting| waiting.hold)
+            };
+            let hold = hold.or_else(waited)?;
+            return Some((hold, looked.map(|_| ()).map_err(Failure::refused)));
+        }
+        match hold.take() {
+            Some(mut held) => {
+                let moved = moving.take();
+                if let Some(moving) = &moved {
+                    if let Err(failure) = in_main(daemon, workspace, moving, None) {
+                        return Some((held, Err(failure)));
+                    }
+                    removal["moves"] = json!(false);
+                    held._agent = None;
+                }
+                // Before it is told: it may be asked again at once.
+                let disk = disk.clone();
+                let mut waiting = daemon.waiting_removals.lock().unwrap();
+                // Emptied at the stop, once for all (`stop_waiting`).
+                if daemon.is_stopping() {
+                    drop(waiting);
+                    return None;
+                }
+                waiting.insert(workspace.id, Waiting { hold: held, disk });
+                drop(waiting);
+                if removal["told"] != true {
+                    let agent = removal["agent"].as_str();
+                    waits_for_its_disk(daemon, workspace, agent, moved.as_ref());
+                }
+                // Kept once it is: a stop between the two tells it twice rather than never.
+                removal["told"] = json!(true);
+                let kept = daemon.write(|store| {
+                    store
+                        .set_removal(workspace.id, Some(&removal))
+                        .map(|()| ((), None))
+                });
+                if let Err(error) = kept {
+                    eprintln!("flottille daemon: that a removal waits is not kept: {error}");
+                }
+            }
+            None if !waits(daemon, workspace.id) => return None,
+            None => {}
+        }
+        tokio::time::sleep(crate::sweep::EVERY).await;
+    }
+}
+
+/// Whether the folder of `workspace` is there, on its `disk`.
+async fn looked_for(workspace: &Workspace, disk: Option<Disk>) -> Result<Presence, String> {
+    let folder = workspace.folder.clone();
+    let look = move || presence(&folder, disk.as_ref());
+    git::held::read_in(&workspace.folder, Class::Read, look).await?
+}
+
+/// A removal that waits for the disk of its workspace, among `Daemon::waiting_removals`.
+pub struct Waiting {
+    hold: Hold,
+    disk: Option<Disk>,
+}
+
+/// At the daemon's stop, the removals that wait let their workspaces go: they wait again at its
+/// next start.
+pub(crate) fn stop_waiting(daemon: &Daemon) {
+    let waiting = std::mem::take(&mut *daemon.waiting_removals.lock().unwrap());
+    // Each takes other locks as it goes.
+    drop(waiting);
+}
+
+/// Whether the removal of the workspace waits for its disk.
+pub(crate) fn waits(daemon: &Daemon, workspace: i64) -> bool {
+    let waiting = daemon.waiting_removals.lock().unwrap();
+    waiting.contains_key(&workspace)
+}
+
+/// The rest of [`finish_removal`], its disk there: the folder is deleted and the workspace
+/// forgotten.
+async fn finish_deletion(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    moving: Option<&Moving>,
+    agent: Option<&str>,
+    removal: &Value,
+) -> Answer {
+    let since = removal["since"].as_u64().unwrap_or_default();
+    let own: Option<Disk> = serde_json::from_value(removal["own"].clone()).unwrap_or_default();
+    let teardown = removal["teardown"].as_array().cloned().unwrap_or_default();
+    let folder = workspace.folder.clone();
+    let deleting = Arc::new(AtomicBool::new(false));
+    let begun = deleting.clone();
+    let delete = move || {
+        unmounted(&folder)?;
+        if let Some(file) = written_since(&folder, since, &[])? {
+            return Err(format!(
+                "{} was put there since the removal began",
+                file.display()
+            ));
+        }
+        let now = Disk::at(&folder).map_err(|error| unreadable(&folder, &error))?;
+        if let (Some(own), Some(now)) = (&own, &now)
+            && !own.is_folder(now)
+        {
+            return Err(format!(
+                "{} is not the folder that was being removed",
+                folder.display()
+            ));
+        }
+        // Past the limit it was given up: nothing is deleted any more.
+        if begun.swap(true, Ordering::SeqCst) {
+            return Err(format!("{} answered too late", folder.display()));
+        }
+        crate::test_time::may_hang(&folder.with_extension("deleted"));
+        delete_folder(&folder)
+    };
+    let (told, ended) = oneshot::channel();
+    let remove = move || {
+        let removed = delete();
+        let _ = told.send(removed.clone());
+        removed
+    };
+    let removed = match git::held::read_in(&workspace.folder, Class::Work, remove).await {
+        Ok(removed) => removed,
+        // It has begun and goes on, the workspace held until it ends.
+        Err(_) if deleting.swap(true, Ordering::SeqCst) => {
+            still_deleting(daemon, workspace, agent);
+            ended
+                .await
+                .unwrap_or_else(|_| Err("its deletion stopped".to_owned()))
+        }
+        Err(silent) => Err(silent),
+    };
+    removed.map_err(Failure::refused)?;
+    let checkouts = checkouts_now(daemon, workspace).await;
+    forget_copies(workspace, &checkouts).await?;
+    gone_for_good(daemon, workspace, moving, teardown, &checkouts).await
+}
+
+/// Ends the wait of the removal of `workspace` for its disk, asked again: the workspace is
+/// forgotten as if its folder were gone, but its files stay on that disk, and its branches here.
+async fn forgotten_without_its_disk(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    moving: Option<&Moving>,
+) -> Answer {
+    crate::travel::forget_laid(daemon, workspace).await;
+    let checkouts = checkouts_now(daemon, workspace).await;
+    for worktree in &workspace.repositories {
+        // The project may be on that disk too: then it lists the copy until git prunes it itself.
+        let main = checkouts.of(&worktree.path);
+        let _ = git::held::forget_copy(&main, &workspace.folder_of(&worktree.path)).await;
+    }
+    let mut event = Value::Object(about(workspace));
+    event["left"] = json!(workspace.folder);
+    match moving {
+        Some(moving) => in_main(daemon, workspace, moving, Some(event))?,
+        None => daemon.write(|store| {
+            store
+                .remove_workspace(workspace.id, ("workspace.removed", event))
+                .map(|event| ((), event))
+        })?,
+    }
+    let branches: Vec<Value> = workspace
+        .repositories
+        .iter()
+        .filter(|worktree| !worktree.resumed)
+        .map(|worktree| {
+            json!({"repository": worktree.path, "deleted": false,
+                "why": "the workspace was forgotten without its disk"})
+        })
+        .collect();
+    Ok(json!({
+        "removed": workspace.name,
+        "project": workspace.project,
+        "branch": workspace.branch,
+        "branches": branches,
+        "teardown": [],
+        "left": workspace.folder,
+    }))
+}
+
+/// Where the files stay of a workspace that was removed without its disk, as a sentence led by a
+/// space; none when its folder is gone, which `removed`, the answer of its removal, says.
+pub fn left_said(removed: &Value) -> Option<String> {
+    let left = removed["left"].as_str()?;
+    Some(format!(
+        " The disk it is on is not mounted: its files stay in {left} if the disk comes back."
+    ))
+}
+
+/// A folder as its disk tells it from any other: of a folder's parent, the disk that folder is on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Disk {
+    device: u64,
+    inode: u64,
+    /// When it was made, in nanoseconds; none where the disk does not say, or says 0.
+    made: Option<u64>,
+}
+
+impl Disk {
+    /// The disk of `folder`, there or not; none when its parent is not.
+    pub(crate) fn of(folder: &Path) -> std::io::Result<Option<Disk>> {
+        Self::at(folder.parent().unwrap_or(folder))
+    }
+
+    /// `folder` itself; none when it is not there.
+    fn at(folder: &Path) -> std::io::Result<Option<Disk>> {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = match std::fs::metadata(folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            meta => meta?,
+        };
+        let made = meta.created().ok();
+        let made = made.and_then(|made| made.duration_since(std::time::UNIX_EPOCH).ok());
+        Ok(Some(Disk {
+            device: meta.dev(),
+            inode: meta.ino(),
+            made: made.map(|made| made.as_nanos() as u64),
+        }))
+    }
+
+    /// Whether `now` is on this disk. Its number may change with each mount: the very folder then
+    /// tells it.
+    fn is(&self, now: &Disk) -> bool {
+        self.device == now.device || self.is_folder(now)
+    }
+
+    /// Whether `now` is this very folder: by its inode alone where the disk gives no date.
+    fn is_folder(&self, now: &Disk) -> bool {
+        let made = |disk: &Disk| disk.made.filter(|made| *made != 0);
+        self.inode == now.inode
+            && made(self)
+                .zip(made(now))
+                .is_none_or(|(before, now)| before == now)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Presence {
+    There,
+    Gone,
+    /// Its disk is not mounted: whether it is there is not known.
+    Away,
+}
+
+/// Whether `folder`, which was on `disk` when that was kept, is still there; an error when it
+/// cannot be looked at.
+pub(crate) fn presence(folder: &Path, disk: Option<&Disk>) -> Result<Presence, String> {
+    let failed = |error: std::io::Error| format!("cannot read {}: {error}", folder.display());
+    let now = Disk::of(folder).map_err(failed)?;
+    if !now.is_some_and(|now| disk.is_none_or(|disk| disk.is(&now))) {
+        return Ok(Presence::Away);
+    }
+    match std::fs::symlink_metadata(folder) {
+        Ok(_) => Ok(Presence::There),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Presence::Gone),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// What is mounted at `folder` or in it, whenever it was: another disk, or a folder of this one,
+/// which a deletion never goes through.
+pub(crate) fn mounted(folder: &Path) -> Result<Option<PathBuf>, String> {
+    let real = match folder.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        real => real.map_err(|error| unreadable(folder, &error))?,
+    };
+    let point = crate::pushed::mounted_in(&real)?.into_iter().next();
+    Ok(point.map(|point| match point.strip_prefix(&real) {
+        Ok(inside) if inside.as_os_str().is_empty() => folder.to_owned(),
+        Ok(inside) => folder.join(inside),
+        Err(_) => point,
+    }))
+}
+
+/// Refused while something is mounted in `folder`.
+fn unmounted(folder: &Path) -> Result<(), String> {
+    match mounted(folder)? {
+        None => Ok(()),
+        Some(point) => Err(format!(
+            "a disk or a folder is mounted at {}, which is never deleted: unmount it first",
+            point.display()
+        )),
+    }
 }
 
 /// The first of `at` and what it holds that was put there at `since` or later, never through a
@@ -3142,6 +3449,60 @@ fn still_deleting(daemon: &Arc<Daemon>, workspace: &Workspace, agent: Option<&st
     tell_of_removal(daemon, workspace, agent, &why, &body);
 }
 
+/// Tells that a removal cut by a restart waits for the disk of its folder: the user, who alone can
+/// mount it, and `agent`, which asked for the removal and may have `moved`.
+fn waits_for_its_disk(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    agent: Option<&str>,
+    moved: Option<&Moving>,
+) {
+    let why = format!(
+        "it is on a disk that is not mounted: mount it, or remove it again to forget it without \
+         its disk ({})",
+        workspace.folder.display()
+    );
+    eprintln!("flottille daemon: {why}");
+    let mut body = format!(
+        "The removal of the workspace {} of project {}, which a restart cut, waits for its disk, which \
+         is not mounted ({}). There is nothing for you to do: the user is told, and it goes on by \
+         itself once the disk is back. Nothing starts in the workspace meanwhile.",
+        workspace.name,
+        workspace.project,
+        workspace.folder.display()
+    );
+    if let Some(moved) = moved {
+        body.push_str(&format!(
+            " You now work in the project's folder (main), {}: your paths and commands start there.",
+            moved.main.root.display()
+        ));
+    }
+    tell_of_removal(daemon, workspace, None, &why, "");
+    if let Some(agent) = agent.filter(|agent| goes_on(daemon, agent)) {
+        deliver_of_removal(daemon, agent, &body);
+    }
+}
+
+/// Whether `agent` has not ended.
+fn goes_on(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| !agent.state.is_final())
+}
+
+fn deliver_of_removal(daemon: &Arc<Daemon>, agent: &str, body: &str) {
+    crate::deliveries::deliver(
+        daemon,
+        agent,
+        "workspace-removal",
+        None,
+        body,
+        flottille_core::approval::BETWEEN_TURNS,
+    );
+}
+
 /// Tells `agent` the `body` on its removal of `workspace`, or the user `why` when none asked for it
 /// or it has ended.
 fn tell_of_removal(
@@ -3151,27 +3512,14 @@ fn tell_of_removal(
     why: &str,
     body: &str,
 ) {
-    let told = agent.filter(|agent| {
-        daemon
-            .read(|store| store.agent(agent))
-            .ok()
-            .flatten()
-            .is_some_and(|agent| !agent.state.is_final())
-    });
+    let told = agent.filter(|agent| goes_on(daemon, agent));
     let _ = daemon.emit(
         "workspace.removal_failed",
         json!({"project": workspace.project, "workspace": workspace.name, "agent": told,
             "why": why}),
     );
     if let Some(agent) = told {
-        crate::deliveries::deliver(
-            daemon,
-            agent,
-            "workspace-removal",
-            None,
-            body,
-            flottille_core::approval::BETWEEN_TURNS,
-        );
+        deliver_of_removal(daemon, agent, body);
     }
 }
 
@@ -3207,6 +3555,44 @@ async fn removed(
     steps: Option<&[String]>,
 ) -> Answer {
     let workspace = find(&daemon, &asked)?;
+    let waiting = |waiting: &Waiting| waiting.disk.clone();
+    let waiting = daemon
+        .waiting_removals
+        .lock()
+        .unwrap()
+        .get(&workspace.id)
+        .map(waiting);
+    if let Some(disk) = waiting {
+        // The disk may be back since the last look: then its files go, as was asked.
+        let away = looked_for(&workspace, disk)
+            .await
+            .map_err(Failure::refused)?
+            == Presence::Away;
+        if !away {
+            return Err(Failure::refused(format!(
+                "the disk of the workspace {} of project {} is mounted again: its removal goes \
+                 on, with nothing more to ask",
+                workspace.name, workspace.project
+            )));
+        }
+        let waited = daemon
+            .waiting_removals
+            .lock()
+            .unwrap()
+            .remove(&workspace.id);
+        let Some(_held) = waited else {
+            return Err(Failure::refused(format!(
+                "the removal of the workspace {} of project {} waits no more: another request \
+                 has just ended its wait, with nothing more to ask",
+                workspace.name, workspace.project
+            )));
+        };
+        let forgotten = forgotten_without_its_disk(&daemon, &workspace, moving).await;
+        if forgotten.is_err() {
+            given_up(&daemon, &workspace);
+        }
+        return forgotten;
+    }
     let chosen = chosen_teardown(&workspace, steps)?;
     // Held for the whole removal, so that no preparation and no agent starts meanwhile.
     if !daemon.preparing.lock().unwrap().insert(workspace.id) {
@@ -3231,7 +3617,7 @@ async fn removed(
 /// What keeps a workspace being removed from everything else: no preparation and no agent starts in
 /// it, and the agent whose own it is starts and writes nothing. Let go with the last that holds it:
 /// the removal, or its end when the folder's deletion outlasts its limit (`taken_apart`).
-struct Hold {
+pub struct Hold {
     daemon: Arc<Daemon>,
     workspace: i64,
     _agent: Option<Removing>,
@@ -4576,10 +4962,26 @@ async fn taken_apart(
     let laid_with = crate::travel::laid(daemon, workspace);
     // Read while the copies are there to say it.
     let checkouts = checkouts_now(daemon, workspace).await;
+    let at = workspace.folder.clone();
+    let read = move || {
+        let failed = |error: std::io::Error| unreadable(&at, &error);
+        // Git would go through it as it removes a copy.
+        unmounted(&at)?;
+        Ok::<_, String>((
+            Disk::of(&at).map_err(failed)?,
+            Disk::at(&at).map_err(failed)?,
+        ))
+    };
+    let (disk, own) = git::held::read_in(&workspace.folder, Class::Read, read)
+        .await
+        .and_then(|read| read)
+        .map_err(Failure::refused)?;
     // From here on files go: a daemon that stops meanwhile finishes it when it starts again
     // (`finish_removal`), but for what was written `since` it was checked. What the user said to
     // discard is all that is there now.
     let removal = json!({
+        "disk": disk,
+        "own": own,
         "since": approved.map_or(since, |_| file_time()),
         "agent": by.map(|by| by.agent),
         "moves": moving.is_some(),
@@ -4645,7 +5047,7 @@ async fn taken_apart(
                 ))
             })?;
     }
-    prune(workspace, &checkouts).await?;
+    forget_copies(workspace, &checkouts).await?;
     let folder = workspace.folder.clone();
     // Links are removed as links, never followed.
     let deleting = Arc::new(AtomicBool::new(false));
@@ -4703,6 +5105,7 @@ async fn taken_apart(
 
 /// Deletes the folder of a workspace.
 fn delete_folder(folder: &Path) -> Result<(), String> {
+    unmounted(folder)?;
     match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             Err(format!("cannot remove {}: {error}", folder.display()))
@@ -4715,14 +5118,17 @@ fn delete_folder(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Has git forget, in each repository of the workspace, the copies that are gone.
-async fn prune(workspace: &Workspace, checkouts: &Checkouts) -> Result<(), Failure> {
+/// Has git forget, in each repository of the workspace, its copy, which is gone.
+async fn forget_copies(workspace: &Workspace, checkouts: &Checkouts) -> Result<(), Failure> {
     for worktree in &workspace.repositories {
         let main = checkouts.of(&worktree.path);
-        git::output(&main, &["worktree", "prune"], Class::Work)
+        git::held::forget_copy(&main, &workspace.folder_of(&worktree.path))
             .await
             .map_err(|error| {
-                Failure::refused(format!("cannot prune {}: {error}", worktree.path))
+                Failure::refused(format!(
+                    "git cannot forget the copy of {}: {error}",
+                    worktree.path
+                ))
             })?;
     }
     Ok(())
@@ -4767,51 +5173,7 @@ async fn gone_for_good(
                 .remove_workspace(workspace.id, ("workspace.removed", event))
                 .map(|event| ((), event))
         })?,
-        // One write: the workspace is never gone while the agent still works in it.
-        Some(moving) => {
-            let agent = moving.agent.as_str();
-            let instructions = daemon
-                .read(|store| store.agent(agent))?
-                .map(|agent| {
-                    crate::roles::moved_to_main(
-                        &agent.instructions,
-                        &workspace.project,
-                        &workspace.name,
-                        &agent.folder,
-                        &moving.main.root,
-                    )
-                })
-                .unwrap_or_default();
-            let moved = json!({"agent": agent, "project": workspace.project,
-                "from": workspace.name, "to": null, "folder": moving.main.root});
-            let why = format!(
-                "agent {agent} moved from the workspace {} to the project's folder (main)",
-                workspace.name
-            );
-            let cancelled = daemon.write_all(|store| {
-                store
-                    .remove_workspace_moving(
-                        workspace.id,
-                        agent,
-                        &moving.main.root,
-                        &instructions,
-                        [("workspace.removed", event), ("agent.moved", moved)],
-                        &why,
-                    )
-                    .map(|(events, cancelled)| (cancelled, events))
-            })?;
-            // Its calls are decided in main from now on, not once the branches are deleted.
-            daemon.mcp.move_place(agent, moving.main.clone());
-            // What it asked in the workspace is not performed in main.
-            for request in cancelled {
-                let body = format!(
-                    "Request #{} ({}) was not run: you moved from the workspace {} to the \
-                     project's folder (main); ask again if it is still needed.",
-                    request.number, request.tool, workspace.name
-                );
-                crate::approvals::store_answer(daemon, &request, "not_executed", &body);
-            }
-        }
+        Some(moving) => in_main(daemon, workspace, moving, Some(event))?,
     }
     let branches = landed(daemon, workspace, checkouts).await;
     Ok(json!({
@@ -4821,6 +5183,65 @@ async fn gone_for_good(
         "branches": branches,
         "teardown": teardown,
     }))
+}
+
+/// The agent `moving` works in `main` from now on. With `removed`, the event that says it, the
+/// workspace is forgotten in the same write: it is never gone while the agent still works in it.
+fn in_main(
+    daemon: &Arc<Daemon>,
+    workspace: &Workspace,
+    moving: &Moving,
+    removed: Option<Value>,
+) -> Result<(), Failure> {
+    let agent = moving.agent.as_str();
+    let instructions = daemon
+        .read(|store| store.agent(agent))?
+        .map(|agent| {
+            crate::roles::moved_to_main(
+                &agent.instructions,
+                &workspace.project,
+                &workspace.name,
+                &agent.folder,
+                &moving.main.root,
+            )
+        })
+        .unwrap_or_default();
+    let moved = json!({"agent": agent, "project": workspace.project,
+        "from": workspace.name, "to": null, "folder": moving.main.root});
+    let why = format!(
+        "agent {agent} moved from the workspace {} to the project's folder (main)",
+        workspace.name
+    );
+    let forgets = removed.is_some().then_some(workspace.id);
+    let events = removed
+        .map(|removed| ("workspace.removed", removed))
+        .into_iter()
+        .chain([("agent.moved", moved)])
+        .collect();
+    let cancelled = daemon.write_all(|store| {
+        store
+            .move_to_main(
+                forgets,
+                agent,
+                &moving.main.root,
+                &instructions,
+                events,
+                &why,
+            )
+            .map(|(events, cancelled)| (cancelled, events))
+    })?;
+    // Its calls are decided in main from now on, not once the branches are deleted.
+    daemon.mcp.move_place(agent, moving.main.clone());
+    // What it asked in the workspace is not performed in main.
+    for request in cancelled {
+        let body = format!(
+            "Request #{} ({}) was not run: you moved from the workspace {} to the project's \
+             folder (main); ask again if it is still needed.",
+            request.number, request.tool, workspace.name
+        );
+        crate::approvals::store_answer(daemon, &request, "not_executed", &body);
+    }
+    Ok(())
 }
 
 /// The teardown steps a removal runs: those `labels` names, in the workspace's order, or those
@@ -5469,10 +5890,16 @@ pub async fn workspace_remove(
             };
         }
     };
-    let mut said = format!(
-        "Workspace {} of project {} is removed: its copies of the repositories and its folder are gone.",
-        workspace.name, workspace.project
-    );
+    let mut said = match left_said(&removed) {
+        Some(left) => format!(
+            "Workspace {} of project {} is forgotten.{left}",
+            workspace.name, workspace.project
+        ),
+        None => format!(
+            "Workspace {} of project {} is removed: its copies of the repositories and its folder are gone.",
+            workspace.name, workspace.project
+        ),
+    };
     if approved.is_some() {
         said.push_str(" The user said to discard what would be lost: it was discarded.");
     }
@@ -5644,6 +6071,56 @@ fn depth(path: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_gone_only_on_the_disk_it_was_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mount, folder) = (dir.path().join("disk"), dir.path().join("disk/login"));
+        std::fs::create_dir(&mount).unwrap();
+        let disk = Disk::of(&folder).unwrap().unwrap();
+        let now = || presence(&folder, Some(&disk)).unwrap();
+        assert_eq!(now(), Presence::Gone);
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(now(), Presence::There);
+        std::fs::remove_dir_all(&mount).unwrap();
+        assert_eq!(now(), Presence::Away);
+        // Another disk where it was, a folder of that name on it or not.
+        let other = tempfile::tempdir_in("/dev/shm").unwrap();
+        std::os::unix::fs::symlink(other.path(), &mount).unwrap();
+        assert_eq!(now(), Presence::Away);
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(now(), Presence::Away);
+
+        // Mounted again under another number: the folder tells it, by its inode alone when the
+        // disk gives no date.
+        let again = |inode: u64, made: Option<u64>| Disk {
+            device: disk.device + 1,
+            inode,
+            made,
+        };
+        assert!(disk.is(&again(disk.inode, disk.made)));
+        for none in [None, Some(0)] {
+            assert!(disk.is(&again(disk.inode, none)));
+            assert!(!disk.is(&again(disk.inode + 1, none)));
+        }
+        let dated = again(disk.inode, Some(1));
+        assert!(!dated.is_folder(&again(disk.inode, Some(2))));
+    }
+
+    #[test]
+    fn a_disk_mounted_in_a_folder_is_found_whenever_it_was() {
+        let point = PathBuf::from("/dev/shm");
+        assert_eq!(mounted(&point), Ok(Some(point.clone())));
+        // By the path that was asked, below a link too.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(mounted(dir.path()), Ok(None));
+        assert_eq!(mounted(&dir.path().join("gone")), Ok(None));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/dev", &link).unwrap();
+        let found = mounted(&link).unwrap().unwrap();
+        assert!(found.starts_with(&link), "{found:?}");
+        assert!(unmounted(&point).unwrap_err().contains("/dev/shm"));
+    }
 
     #[test]
     fn a_repository_standing_in_another_is_read_by_its_digest() {

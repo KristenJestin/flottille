@@ -96,6 +96,8 @@ pub struct PlaceData {
     pub sessions: Vec<SessionLine>,
     /// Its teardown steps, which its removal's confirmation offers; none for `main`.
     pub teardown: Vec<crate::teardown::TeardownBox>,
+    /// Its removal waits for its disk, which is not mounted.
+    pub waits_for_disk: bool,
 }
 
 /// What the page shows of its project, as the shell's read gives it: the places in the order
@@ -974,11 +976,25 @@ impl Render for ProjectPage {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     // The memory's next page is read as its list's end comes into sight.
-                    .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
+                    .on_scroll(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
                     .child(column),
             )
             // The detail of a run slides in over the page, which keeps its scroll beneath it.
             .child(self.tasks.read(cx).drawer().clone())
+    }
+}
+
+/// What a workspace's removal does, for its confirmation: with `left`, its folder, the removal waits
+/// for a disk that is not mounted, and asked again forgets it without that disk.
+pub(crate) fn removal_sentence(left: Option<&str>) -> String {
+    match left {
+        Some(left) => format!(
+            "Its removal waits for its disk, which is not mounted. Flottille forgets it without the \
+             disk: its files stay in {left} if the disk comes back, and its branches are kept."
+        ),
+        None => "Its folder goes, and each repository's branch that holds no commit of its own. \
+                 Flottille removes it only once all its work is committed and pushed."
+            .to_owned(),
     }
 }
 

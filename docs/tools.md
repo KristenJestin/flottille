@@ -546,7 +546,8 @@ pending requests.
   gate judges the run with them: each that Flottille does not run (one seen running outside it
   included, started if it no longer answers) is held when marked `ask_before_running`, and the
   lines of one an agent wrote are judged in the caller's mode as runs in its folder; the user's
-  are not judged again. The request of a held run says the services it starts first. The run
+  are not judged again. The request of a held run says the task's line, its folder and what it needs
+  ("What a call names", below), and the services it starts first. The run
   starts only those it was judged on: one Flottille ran then and that stopped since refuses it,
   `refused: task T cannot run: the service S stopped since the call was judged: call again`. A
   run stopped while they start starts nothing after them. A workspace an agent creates judges
@@ -3736,3 +3737,19 @@ and for the services a call or a step of a setup starts first, which any session
 and the gate judges. A workspace's removal
 refused once its teardown had begun is answered instead, with what stopped it: asked again, its
 steps would run twice.
+
+**What a call names is what it runs, never the name alone (#2382).** A `run` of a task, a
+`services start`, and a setup that runs a task (`workspace create`, `agent_launch` with
+`new_workspace`) name a line that anyone may edit while the request waits. The card says that line,
+its folder and what it needs, first (`It runs the task deploy: …`), and so do the judge's prompt and
+`flottille approvals`; the request keeps a digest of them, with the lines and folders of the services
+needed, the project's variables and the tasks it restarts (digests, since a line or a variable may
+hold a secret the card masks). A service that is up when it is compared is not started, and compares
+nothing; one that was up and stopped since asks again, its line now on the card. A character of a
+line that does not show, or that turns the text, is said by its number (`[U+202E]`). When it
+is allowed, what the name gives now is compared with it: changed, nothing runs and the request waits
+again with the new line, its last reason saying what changed; allowed then, the agent's answer says
+that it changed since the user first allowed it. A request of a version that kept no digest is asked
+again too. In Auto it is compared once more after the judge: changed meanwhile, the call is refused,
+and the agent calls again. Nothing is allowed for always: the next call of the task asks again, with
+the line it has then. A task on another machine is held to there, by the same code.

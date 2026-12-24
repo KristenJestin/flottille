@@ -72,14 +72,6 @@ fn natural(element: &mut AnyElement, width: Pixels, window: &mut Window, cx: &mu
     element.layout_as_root(space, window, cx).height
 }
 
-impl IntoElement for Sections {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Sections {
     type RequestLayoutState = ();
     type PrepaintState = (Vec<AnyElement>, Vec<Drawn>);

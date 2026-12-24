@@ -2485,6 +2485,7 @@ impl Store {
             steps,
             teardown: serde_json::from_str(&teardown)?,
             ticket,
+            waits_for_disk: false,
         })
     }
 
@@ -2762,23 +2763,25 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a workspace and moves the agent that worked in it to the project's `folder`
+    /// Forgets the workspace, when one is given, and moves the agent that worked in it to the project's `folder`
     /// (`main`), its instructions now saying so, with their events, in one transaction: the agent
     /// is never left in a workspace that is gone. The pending requests the agent made are
     /// cancelled in it (`why`): they were asked in the workspace, and would otherwise be performed
     /// in `main`. The events, then the requests cancelled.
-    pub fn remove_workspace_moving(
+    pub fn move_to_main(
         &mut self,
-        workspace: i64,
+        workspace: Option<i64>,
         agent: &str,
         folder: &Path,
         instructions: &str,
-        events: [(&str, Value); 2],
+        events: Vec<(&str, Value)>,
         why: &str,
     ) -> Result<(Vec<Event>, Vec<Request>)> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
-        forget_launches_workspace(&transaction, workspace)?;
+        if let Some(workspace) = workspace {
+            transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
+            forget_launches_workspace(&transaction, workspace)?;
+        }
         transaction.execute(
             "UPDATE agents SET workspace = NULL, folder = ?2, instructions = ?3, updated_at = ?4 \
              WHERE id = ?1",
@@ -4282,7 +4285,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
-             judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6 \
+             judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
+             kind = ?7 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -4294,6 +4298,7 @@ impl Store {
                 serde_json::to_string(&asked.reasons)?,
                 asked.base,
                 asked.digest,
+                asked.kind.as_str(),
             ],
         )?;
         if changed == 0 {
@@ -7748,6 +7753,16 @@ impl Store {
         Ok(found)
     }
 
+    /// The bots with a message the user has not seen, each with when the newest one came.
+    pub fn unread_told(&self) -> Result<std::collections::BTreeMap<String, u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session, MAX(at) FROM notifications \
+             WHERE kind = 'told' AND read_at IS NULL AND session IS NOT NULL GROUP BY session",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The notifications numbered `ids`, oldest first, each with its `source` (what it is about:
     /// `request:3`), which the rows say no more of.
     pub fn notifications_of(&self, ids: &[u64]) -> Result<Vec<(Notification, String)>> {
@@ -9802,6 +9817,7 @@ mod tests {
             ],
             teardown: Vec::new(),
             ticket: None,
+            waits_for_disk: false,
         }
     }
 

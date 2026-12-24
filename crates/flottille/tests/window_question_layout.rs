@@ -23,7 +23,7 @@ use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta,
-    ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 
@@ -289,7 +289,7 @@ impl Asked<'_> {
     }
 
     fn wheel(&mut self, at: gpui_kit::Point<Pixels>, by: f32) {
-        self.cx.simulate_event(ScrollWheelEvent {
+        self.cx.simulate_event(ScrollEvent {
             position: at,
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..Default::default()
@@ -767,12 +767,12 @@ fn the_wheel_goes_as_fast_over_the_header_as_over_the_questions(cx: &mut TestApp
         // A trackpad turns several times between two frames.
         for _ in 0..5 {
             t.cx.update(|window, cx| {
-                let turn = ScrollWheelEvent {
+                let turn = ScrollEvent {
                     position: over,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-8.))),
                     ..Default::default()
                 };
-                window.dispatch_event(gpui_kit::PlatformInput::ScrollWheel(turn), cx);
+                window.dispatch_event(gpui_kit::PlatformInput::Scroll(turn), cx);
             });
         }
         rest(t.cx);

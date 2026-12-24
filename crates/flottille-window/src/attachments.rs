@@ -1274,7 +1274,7 @@ impl Attachments {
             .capture_key_down(cx.listener(
                 move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     let keys = &event.keystroke;
-                    if keys.key == "v" && keys.modifiers.secondary() && keys.modifiers.shift {
+                    if keys.key == "v" && keys.modifiers.secondary(cx) && keys.modifiers.shift {
                         of(this).inline = true;
                         window.dispatch_action(Paste.boxed_clone(), cx);
                         cx.stop_propagation();
