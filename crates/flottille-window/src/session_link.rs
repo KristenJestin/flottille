@@ -1315,11 +1315,13 @@ impl Link {
                         Ok(Err(why)) => why,
                         Err(failed) => format!(
                             "its follow failed: {}",
-                            failed
-                                .downcast_ref::<String>()
-                                .map(String::as_str)
-                                .or_else(|| failed.downcast_ref::<&str>().copied())
-                                .unwrap_or("a panic")
+                            crate::window_log::unquoted(
+                                failed
+                                    .downcast_ref::<String>()
+                                    .map(String::as_str)
+                                    .or_else(|| failed.downcast_ref::<&str>().copied())
+                                    .unwrap_or("a panic")
+                            )
                         ),
                     }
                 }
@@ -1366,7 +1368,7 @@ impl Link {
         conn.about = format!("{}: ", self.said());
         #[cfg(feature = "test-support")]
         if self.panics.swap(false, Ordering::SeqCst) {
-            panic!("a scenario's panic");
+            panic!("a scenario panics; it is inside 'é' of `Café secret`");
         }
         let started = conn.request("events.watch", json!({"after": resume.last}))?;
         self.log.info(match resume.last {

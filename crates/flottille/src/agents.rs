@@ -770,26 +770,22 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.show" => {
             let asked: AgentShow = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            // One more than a page is read, to say whether more remain. A bot's compaction is
-            // never shown: a page of it alone is passed over for the next.
+            // A bot's compaction is never shown: a page of it alone is passed over for the next, as
+            // one no event of which can be read.
             let (mut before, mut after) = (asked.before, asked.after.unwrap_or(0));
             let (mut events, mut more) = loop {
-                let mut events = daemon.read(|store| match before {
-                    Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
-                    None => store.agent_events(&agent.id, after, PAGE + 1),
+                let mut page = daemon.read(|store| match before {
+                    Some(before) => store.agent_page_before(&agent.id, before, PAGE),
+                    None => store.agent_page_after(&agent.id, after, PAGE),
                 })?;
-                let more = events.len() > PAGE;
-                if more && before.is_some() {
-                    events.remove(0);
-                }
-                events.truncate(PAGE);
                 match before {
-                    Some(_) => before = events.first().map(|event| event.seq),
-                    None => after = events.last().map_or(after, |event| event.seq),
+                    Some(_) => before = page.end,
+                    None => after = page.end.unwrap_or(after),
                 }
-                events.retain(|event| !crate::compaction::is_quiet(event));
-                if !events.is_empty() || !more {
-                    break (events, more);
+                page.events
+                    .retain(|event| !crate::compaction::is_quiet(event));
+                if !page.events.is_empty() || !page.more {
+                    break (page.events, page.more);
                 }
             };
             let mut shown = agent.to_json();

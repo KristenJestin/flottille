@@ -3253,12 +3253,18 @@ impl Store {
 
     /// At most `limit` events of the agent numbered after `after`, oldest first.
     pub fn agent_events(&self, agent: &str, after: u64, limit: usize) -> Result<Vec<Event>> {
+        Ok(self.agent_page_after(agent, after, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered after `after`, oldest first.
+    pub fn agent_page_after(&self, agent: &str, after: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![agent, after, limit as u64], numbered_event_row)?;
-        readable_events(rows)
+        let rows =
+            statement.query_map(params![agent, after, limit as u64 + 1], numbered_event_row)?;
+        event_page(rows, limit)
     }
 
     /// At most `limit` events of the agent numbered before `before`, the last ones, oldest first.
@@ -3268,16 +3274,23 @@ impl Store {
         before: u64,
         limit: usize,
     ) -> Result<Vec<Event>> {
+        Ok(self.agent_page_before(agent, before, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered before `before`, the last ones,
+    /// oldest first.
+    pub fn agent_page_before(&self, agent: &str, before: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq < ?2 ORDER BY a.seq DESC LIMIT ?3",
         )?;
         // SQLite's integers are signed: a bound past them is every event.
         let before = i64::try_from(before).unwrap_or(i64::MAX);
-        let rows = statement.query_map(params![agent, before, limit as u64], numbered_event_row)?;
-        let mut events = readable_events(rows)?;
-        events.reverse();
-        Ok(events)
+        let rows =
+            statement.query_map(params![agent, before, limit as u64 + 1], numbered_event_row)?;
+        let mut page = event_page(rows, limit)?;
+        page.events.reverse();
+        Ok(page)
     }
 
     /// [`Store::agent_events_before`], for the messages of the conversation alone: every event is
@@ -8574,6 +8587,17 @@ fn agents_below_sql(seeds: &str) -> String {
     )
 }
 
+/// A page of an agent's events. What it says of the page is of the rows read: one that cannot be
+/// read is not among its `events`, and counts all the same.
+#[derive(Debug, Default)]
+pub struct EventPage {
+    pub events: Vec<Event>,
+    /// Whether there are others past it.
+    pub more: bool,
+    /// The number of its last row in the order it was read: where the next page starts.
+    pub end: Option<u64>,
+}
+
 /// An event's row with its number, for [`readable_events`].
 fn numbered_event_row(row: &rusqlite::Row) -> rusqlite::Result<(u64, Result<Event>)> {
     Ok((row.get(0)?, event_row(row)?))
@@ -8594,6 +8618,25 @@ fn readable_events(
         }
     }
     Ok(events)
+}
+
+/// The first `limit` rows of `rows`, asked with one more: those that can be read, as
+/// [`readable_events`], and what the rows say of the page.
+fn event_page(
+    mut rows: impl Iterator<Item = rusqlite::Result<(u64, Result<Event>)>>,
+    limit: usize,
+) -> Result<EventPage> {
+    let mut end = None;
+    let events = readable_events(rows.by_ref().take(limit).inspect(|row| {
+        if let Ok((seq, _)) = row {
+            end = Some(*seq);
+        }
+    }))?;
+    Ok(EventPage {
+        events,
+        more: rows.next().transpose()?.is_some(),
+        end,
+    })
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {
