@@ -1546,6 +1546,8 @@ fn patient_with(memory: Value) -> User {
         &[
             ("FLOTTILLE_TEST_CLOCK", "1"),
             ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+            // Its daemon stopped as the test ends, a turn that waits for the test is cut at once.
+            ("FLOTTILLE_STOP_COMPACTION_MS", "500"),
         ],
     )
 }
@@ -1852,6 +1854,7 @@ fn a_message_as_the_process_of_a_memory_turn_starts_is_read_alone_with_the_noteb
         &[
             ("FLOTTILLE_TEST_CLOCK", "1"),
             ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+            ("FLOTTILLE_STOP_COMPACTION_MS", "500"),
             ("FLOTTILLE_IDLE_RELEASE_MS", "300"),
         ],
     );

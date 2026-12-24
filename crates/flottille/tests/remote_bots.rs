@@ -970,7 +970,8 @@ fn the_messages_of_a_bot_of_another_machine() {
 /// memory: that turn is cut.
 #[test]
 fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_once() {
-    let server = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    // Its daemon stopped as the test ends, the turn that hangs is cut at once.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_STOP_COMPACTION_MS", "500");
     server.fake_script(json!({"turns": [
         {"when": "Before Flottille compacts your conversation", "do": [{"hang": true}]},
         {"when": "FULL", "do": [{"say": "A long piece of work."},
