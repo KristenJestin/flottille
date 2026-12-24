@@ -1385,7 +1385,8 @@ fn a_sign_in_of_claude_lifts_the_limit_of_its_account() {
     let user = User::with_fake_claude().with_sign_in_programs(&["claude"]);
     user.sign_in_script(
         "claude",
-        json!({"turns": [{"when": "hello", "do": [{"limit": "five_hour"}]}]}),
+        json!({"sign_in": {"accepts": "abc123"},
+            "turns": [{"when": "hello", "do": [{"limit": "five_hour"}]}]}),
     );
     project(&user);
     let (id, after) = run(&user, "hello");
