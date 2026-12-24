@@ -49,9 +49,9 @@ family! {
         /// Large, with a big light in each.
         Glossy "glossy",
         /// Side by side in the middle.
-        Close "close",
+        CloseSet "close-set",
         /// At the edges, a little low.
-        Apart "apart",
+        WideSet "wide-set",
         /// A heavy lid in every expression, which lifts in those that look at you.
         Sleepy "sleepy",
         /// Pointed, the outer corner up.
@@ -63,7 +63,7 @@ family! {
         /// A coloured iris.
         Iris "iris",
         /// A small one and a large one.
-        Odd "odd",
+        Mismatched "mismatched",
     }
 }
 
@@ -107,8 +107,7 @@ family! {
         Wizard "wizard",
         Jester "jester",
         Pirate "pirate",
-        /// A crown.
-        Royal "royal",
+        Crown "crown",
     }
 }
 
@@ -478,7 +477,7 @@ fn words(top: Top) -> &'static [&'static str] {
             "tresor",
             "aventure",
         ],
-        Top::Royal => &[
+        Top::Crown => &[
             "boss",
             "chief",
             "leader",
@@ -614,8 +613,8 @@ const SMALL_MARKS: [Mark; 8] = [
 /// Eyes that look alike from afar.
 const NEAR_EYES: [&[Eyes]; 5] = [
     &[Eyes::Round, Eyes::Lashes, Eyes::Almond, Eyes::Glossy],
-    &[Eyes::Dots, Eyes::Apart],
-    &[Eyes::Tall, Eyes::Close],
+    &[Eyes::Dots, Eyes::WideSet],
+    &[Eyes::Tall, Eyes::CloseSet],
     &[Eyes::Glossy, Eyes::Iris],
     &[Eyes::Round, Eyes::Square],
 ];
@@ -628,7 +627,7 @@ fn crowded(look: &Look) -> bool {
     } = look.style;
     let glasses = matches!(mark, Mark::RoundGlasses | Mark::SquareGlasses);
     match eyes {
-        Eyes::Glossy | Eyes::Close | Eyes::Apart | Eyes::Iris if glasses => true,
+        Eyes::Glossy | Eyes::CloseSet | Eyes::WideSet | Eyes::Iris if glasses => true,
         Eyes::Lashes if glasses || mark == Mark::Brows => true,
         _ => look.head == Head::Eared && matches!(top, Top::Floppy | Top::Bear),
     }
