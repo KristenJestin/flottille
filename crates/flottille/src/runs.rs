@@ -1385,10 +1385,11 @@ fn read_block(
         );
     }
     let home = place.home.as_ref().and_then(|home| home.to_str());
-    match user_line::read(line, home.unwrap_or_default())? {
+    let home = home.unwrap_or_default();
+    match user_line::read(line, home)? {
         Block::Steps(steps) => {
             let steps = steps.into_iter().map(|(_, step)| step);
-            Ok((placed(steps, base)?, None))
+            Ok((placed(steps, base, home)?, None))
         }
         Block::Shell { folders, text } => {
             let steps = folders.into_iter().map(Step::Folder);
@@ -1401,7 +1402,7 @@ fn read_block(
             // part of a pipe, which a `head` would fail.
             let words = [shell, "-e", "-c", &text].map(str::to_owned).to_vec();
             let command = Step::Command(words);
-            Ok((placed(steps.chain([command]), base)?, Some(text)))
+            Ok((placed(steps.chain([command]), base, home)?, Some(text)))
         }
     }
 }
@@ -1426,7 +1427,11 @@ fn names_flottille(block: &str) -> bool {
 /// The commands of `steps`, each in its folder: `base`, or where the `cd`s before it lead. Each
 /// folder must be there now, even one an earlier command would make, since the user reads it
 /// before they answer.
-fn placed(steps: impl IntoIterator<Item = Step>, base: &Path) -> Result<Vec<UserCommand>, String> {
+fn placed(
+    steps: impl IntoIterator<Item = Step>,
+    base: &Path,
+    home: &str,
+) -> Result<Vec<UserCommand>, String> {
     // As a shell does, `..` leaves a link by the folder the link is in; the folder shown and run
     // in is the real one.
     let mut at = base.to_owned();
@@ -1435,16 +1440,21 @@ fn placed(steps: impl IntoIterator<Item = Step>, base: &Path) -> Result<Vec<User
     for step in steps {
         match step {
             Step::Folder(to) => {
+                // Called as the user reads it.
+                let called = match to.strip_prefix(home).filter(|_| !home.is_empty()) {
+                    Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                    _ => to.clone(),
+                };
                 for part in Path::new(&to).components() {
                     if part == Component::ParentDir {
                         // A folder it leaves must be there too.
-                        entered(&at, &to)?;
+                        entered(&at, &called)?;
                         at.pop();
                     } else {
                         at.push(part);
                     }
                 }
-                folder = entered(&at, &to)?;
+                folder = entered(&at, &called)?;
             }
             Step::Command(words) => commands.push(UserCommand {
                 words,

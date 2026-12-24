@@ -171,7 +171,7 @@ const OLDER: &str = "The Flottille of that machine is older: update that machine
     commands at once there, or one that needs a cd or a shell.";
 
 /// What the block says when its place changed between what Run said and the click.
-pub(crate) const CHANGED: &str = "where it runs has changed: look at Run again";
+pub(crate) const CHANGED: &str = "where it runs has changed, Run says where now";
 
 #[cfg(test)]
 mod tests {

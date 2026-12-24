@@ -659,6 +659,8 @@ fn a_folder_that_is_not_there_runs_nothing_and_says_so() {
         ("cd gone\ntouch made", "There is no folder gone"),
         ("touch made\ncd gone\nls", "There is no folder gone"),
         ("cd gone/..\ntouch made", "There is no folder gone/.."),
+        ("cd ~/gone\ntouch made", "There is no folder ~/gone"),
+        ("cd ~/gone\nls | tee made", "There is no folder ~/gone"),
         ("cd README.md\ntouch made", "README.md is not a folder"),
         ("cd closed\ntouch made", "may not enter the folder closed"),
         ("cd\ntouch made", "“cd” takes one folder"),
