@@ -106,6 +106,18 @@ fn led_to(dir: &Path, at: PathBuf) {
 /// the kernel's list, never from the folder; none where there is no such list. A folder that never
 /// answered is looked up as it is written.
 fn mount_of(dir: &Path) -> Option<u64> {
+    mount_at(dir).map(|(id, _)| id)
+}
+
+/// The folder at the top of the mount `dir` is in, when it is another than that of `beside`:
+/// what to ask whether it answers, before anything of it is read.
+pub fn other_mount(dir: &Path, beside: &Path) -> Option<PathBuf> {
+    let (id, point) = mount_at(dir)?;
+    let (own, _) = mount_at(beside)?;
+    (id != own && point != Path::new("/")).then_some(point)
+}
+
+fn mount_at(dir: &Path) -> Option<(u64, PathBuf)> {
     let led = {
         let led = LED.lock().unwrap_or_else(PoisonError::into_inner);
         led.as_ref().and_then(|led| led.get(dir).cloned())
@@ -120,10 +132,10 @@ fn mount_of(dir: &Path) -> Option<u64> {
             let id = fields.next()?.parse().ok()?;
             let point = crate::pushed::unescape(fields.nth(3)?);
             dir.starts_with(&point)
-                .then(|| (point.components().count(), at, id))
+                .then(|| (point.components().count(), at, id, point))
         })
         .max()
-        .map(|(_, _, id)| id)
+        .map(|(_, _, id, point)| (id, point))
 }
 
 /// Told each time a folder of [`SILENT`] answers.

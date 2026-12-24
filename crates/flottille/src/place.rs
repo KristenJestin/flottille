@@ -584,10 +584,27 @@ mod tests {
 
     /// The files whose requests read the user's folders off the runtime's thread
     /// (`docs/reference/daemon.md`), each with the functions of it that read them all the same:
-    /// played aside (`Place::aside`, `git::held::read_in`), of an agent's own call, not off it yet
+    /// played aside (`Place::aside`, `git::held::read_in`), of a tool's own part of a call, not off it yet
     /// (#2259), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 7] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 11] = [
+        (
+            "mcp.rs",
+            include_str!("mcp.rs"),
+            &[
+                "masked",
+                "of",
+                "masked_cut",
+                "judged_off",
+                "decided",
+                "with_services",
+                "remote_refs",
+                "performed",
+            ],
+        ),
+        ("judge.rs", include_str!("judge.rs"), &["own"]),
+        ("read_commands.rs", include_str!("read_commands.rs"), &[]),
+        ("project_rules.rs", include_str!("project_rules.rs"), &[]),
         (
             "agents.rs",
             include_str!("agents.rs"),

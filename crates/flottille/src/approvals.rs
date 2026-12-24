@@ -108,6 +108,8 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
 /// the agent at once. `card` is what it changes, in words, for the user; `judgement` what the
 /// judge said of it, in Auto; `digest`, for a workspace's removal, the workspace's state read
 /// before its card, and for an exception's ask what it covers (`approval::Scope`).
+///
+/// `masks`, read just before: nothing it writes is unmasked, and nothing waits here.
 #[allow(clippy::too_many_arguments)]
 pub fn ask(
     daemon: &Arc<Daemon>,
@@ -119,6 +121,7 @@ pub fn ask(
     card: actions::Card,
     judgement: Option<Judgement>,
     digest: Option<String>,
+    masks: &mcp::Masks,
 ) -> (Outcome, Option<u64>) {
     let place = place_of(grant.place.workspace.as_deref());
     // A call decided slowly (the judge) may come back after its agent left the place it was
@@ -132,7 +135,7 @@ pub fn ask(
         return (Outcome::Refused(format!("refused: {}", left(&place))), None);
     }
     let leave = gate::asks_leave(&ask);
-    let card = card.masked(&grant.place);
+    let card = card.masked_with(masks);
     // The call as the bot made it, its project named again: the card says where it reads or acts.
     let arguments = crate::bots::unplaced(daemon, grant, tool, args);
     let asked = Request {
@@ -141,7 +144,7 @@ pub fn ask(
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
         shown: {
-            let mut shown = mcp::masked_whole(&arguments, &grant.place);
+            let mut shown = mcp::whole_with(&arguments, masks);
             // How another machine's daemon names its launch is no word of its bot's.
             if tool == "agent_launch"
                 && let Some(shown) = shown.as_object_mut()
@@ -151,7 +154,7 @@ pub fn ask(
             // What the window signs on Allow is the card's, whole.
             if actions::sets_about_for_all(tool, args) {
                 for (key, text) in actions::about_fields(args) {
-                    shown[key] = mcp::masked(&text, &grant.place).into();
+                    shown[key] = masks.text(&text).into();
                 }
             }
             shown
@@ -160,7 +163,7 @@ pub fn ask(
         reasons: ask
             .reasons
             .iter()
-            .map(|reason| mcp::masked(reason, &grant.place))
+            .map(|reason| masks.text(reason))
             .collect(),
         base: ask.class == gate::Class::Base,
         kind: kind_of(&card, ask.kind),
