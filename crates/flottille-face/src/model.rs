@@ -1400,7 +1400,7 @@ mod tests {
     use super::super::{Expression, FaceSize, Head};
     use super::*;
 
-    const PROTOTYPE: &str = include_str!("../../../../docs/research/face.html");
+    const PROTOTYPE: &str = include_str!("../../../docs/research/face.html");
 
     /// The line of the prototype's script that starts with `start`, trimmed.
     fn line(start: &str) -> &'static str {
