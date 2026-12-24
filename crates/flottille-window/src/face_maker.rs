@@ -792,7 +792,6 @@ impl Render for FamilyView {
             .id(id("grid"))
             .role(Role::RadioGroup)
             .aria_label(family.title())
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
             .max_w(px(width))
             .flex()
@@ -801,7 +800,9 @@ impl Render for FamilyView {
             // Room for a hat's word, which hangs under it, and the same in every grid.
             .gap_y(space::SM)
             .children(tiles)
-            .test_support();
+            .test_support()
+            // After `test_support`, which tells a test only of a focus given from there on.
+            .track_focus(&self.focus);
         // Any colour, after the palette's.
         let custom = (family == Family::Colour).then(|| {
             let (chooses, picks) = (self.on_act.clone(), self.on_act.clone());

@@ -1481,10 +1481,9 @@ pub trait Looks: 'static + Sized {
 
     /// The form opens afresh: its maker with it.
     fn opens(&mut self, cx: &mut Context<Self>) {
-        *self.maker().1 = Maker {
-            drawn: true,
-            ..Maker::new()
-        };
+        let (_, maker) = self.maker();
+        *maker = Maker::new();
+        maker.drawn = true;
         self.suggest(cx);
     }
 
