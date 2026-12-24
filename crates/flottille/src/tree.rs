@@ -4793,6 +4793,7 @@ pub(crate) mod tests {
                 &daemon,
                 &child,
                 json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+                &[],
             )
             .await;
             assert!(

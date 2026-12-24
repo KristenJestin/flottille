@@ -1226,9 +1226,9 @@ pub async fn run_for_user(
         },
         restarts: task.restarts().to_vec(),
     };
-    let (_, mut now) = crate::services::task_said(daemon, &place, &named);
-    now.truncate(1);
-    now.extend(crate::services::held(&services, None));
+    let (_, mut allowed) = crate::services::task_said(daemon, &place, &named);
+    allowed.truncate(1);
+    allowed.extend(crate::services::held(&services, None));
     let env = environment(daemon, &place, &repository)?;
     let Readied {
         url,
@@ -1298,7 +1298,7 @@ pub async fn run_for_user(
         false,
     )?;
     keep_params(daemon, &id, params);
-    keep_allowed(daemon, &id, &now);
+    keep_allowed(daemon, &id, &allowed);
     Ok(id)
 }
 

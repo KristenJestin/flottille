@@ -9803,6 +9803,7 @@ mod tests {
                         args: Vec::new(),
                         refused: None,
                         task: None,
+                        services: Vec::new(),
                         time_limit: 1800,
                     },
                     state: StepState::Pending,
@@ -9920,6 +9921,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("worktree".into()),
+                services: Vec::new(),
                 time_limit: 60,
             },
         ));
@@ -9964,6 +9966,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: None,
+                services: Vec::new(),
                 time_limit: 60,
             },
             state,
@@ -11218,6 +11221,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("build".into()),
+                services: Vec::new(),
                 time_limit: 60
             }
         );
