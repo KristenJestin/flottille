@@ -594,6 +594,28 @@ fn a_program_that_says_too_much_is_counted_and_the_last_is_told_when_the_minute_
 }
 
 #[test]
+fn the_end_of_a_burst_is_told_though_flottille_stops_within_its_minute() {
+    let user = user();
+    bot(&user, "Ada", "full");
+    coach(&user, json!({}));
+    for n in 0..70 {
+        say(&user, "exercise-ended", json!({"exercise": n}));
+    }
+
+    let stopped = user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    user.status();
+
+    eventually("the last told", || {
+        wakes(&user)
+            .iter()
+            .any(|(_, body)| body.contains(r#"{"exercise":69}"#))
+    });
+    assert_eq!(told(&user), 70, "{:?}", wakes(&user));
+    assert_eq!(counted(&user), 70);
+}
+
+#[test]
 fn a_signal_said_while_the_bot_s_agent_has_failed_is_told_once_it_is_back() {
     let user = user().with_env("FLOTTILLE_BOT_BACK_MS", "600000");
     let (ada, _) = bot(&user, "Ada", "full");

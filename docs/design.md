@@ -808,7 +808,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   - **Bounded.** A name is plain words, 64 characters at most, read without its capitals; the data
     8,000 characters of JSON, its invisible characters counted as the escapes they are told as.
     Past 60 signals of a source in a minute, or 300 of all, they are counted in memory, and the
-    last of them is told with their number when the minute ends, or by the next that is heard.
+    last of them is told with their number when the minute ends, by the next that is heard, or, when
+    the daemon stops before, at its next start.
   - **Data, never the user's words**, and no leave: in the `<routine-event>` block, masked, its
     invisible characters written as their escapes. Any process of the user's may say one: it
     grants nothing but a wake the user decided. It never starts the daemon.
