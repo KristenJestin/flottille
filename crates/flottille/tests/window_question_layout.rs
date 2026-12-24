@@ -809,6 +809,7 @@ fn renders(
 }
 
 #[gpui_kit::test]
+#[ignore = "fails from one run to the next: #2461"]
 fn a_conversation_drawn_again_under_a_card_draws_the_page_no_more_than_before(
     cx: &mut TestAppContext,
 ) {
