@@ -518,9 +518,11 @@ fn a_message_read_by_another_machines_bot_is_never_shown_in_both_places(cx: &mut
     click(&shell, cx, row);
     let reply = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         page(shell, cx)?;
-        shell.read_with(cx, |shell, cx| {
-            let page = shell.main().read(cx).session_page()?.read(cx);
-            shell.reply_of(page.id()).cloned()
+        shell.read_with(cx, |shell, _| {
+            // Kept under its row, by its id or by its machine's and its id.
+            let there = flottille_window::model::elsewhere_id("server", &id);
+            let kept = shell.reply_of(&there).or_else(|| shell.reply_of(&id));
+            kept.cloned()
         })
     };
     until(&shell, cx, "its page, its long step on", |cx| {

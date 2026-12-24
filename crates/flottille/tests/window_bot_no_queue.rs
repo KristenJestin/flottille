@@ -395,11 +395,22 @@ fn places(key: u64, cx: &mut VisualTestContext) -> Vec<Place> {
 
 /// Sends `text` and gives the key it is drawn under, `text` drawn from the next frame on.
 fn sent(shell: &Entity<Shell>, id: &str, text: &str, cx: &mut VisualTestContext) -> u64 {
-    write(shell, id, text, cx);
     let reply: Entity<Reply> = shell
         .read_with(cx, |shell, _| shell.reply_of(id).cloned())
         .expect("the page's composer");
-    let key = reply.read_with(cx, |reply, _| reply.pending().last().unwrap().key);
+    // The composer sends one at a time: the daemon took the one before.
+    let sending = |cx: &mut VisualTestContext| {
+        reply.read_with(cx, |reply, _| reply.pending().iter().any(|p| p.in_flight()))
+    };
+    if sending(cx) {
+        until(shell, cx, "the message before it taken", |cx| !sending(cx));
+    }
+    write(shell, id, text, cx);
+    let key = reply.read_with(cx, |reply, _| {
+        let sent = reply.pending().last().expect("it is being sent");
+        assert_eq!(sent.text, text);
+        sent.key
+    });
     frame(cx);
     key
 }
@@ -434,7 +445,7 @@ fn stay_until_read(
             assert_eq!(places(*key, cx), [place], "{said}");
             let id: gpui_kit::ElementId = match place {
                 Place::Conversation => format!("pending-{key}-message").into(),
-                Place::OverTheComposer => queued_id(&format!("pending-{key}")).into(),
+                Place::OverTheComposer => queued_id(&format!("pending-{key}")),
             };
             let top = cx.update(|window, _| f32::from(window.find(id).bounds().top()));
             assert!(top > above, "{said} went above one sent earlier");
