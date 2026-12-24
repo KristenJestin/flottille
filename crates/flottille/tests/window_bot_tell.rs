@@ -590,7 +590,7 @@ fn a_bot_of_another_machine_whose_page_is_in_front_tells_nothing_unread(cx: &mut
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     // The user is at it: any input says so.
     let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-20.))),
         ..Default::default()

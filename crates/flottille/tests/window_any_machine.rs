@@ -1389,7 +1389,7 @@ fn scroll_clear_of_the_own_line(shell: &Entity<Shell>, cx: &mut VisualTestContex
                         Vec::<String>::new(),
                         "{tab}, {shade}, {width} px wide, after {turn} turns of the wheel"
                     );
-                    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+                    cx.simulate_event(gpui_kit::ScrollEvent {
                         position: at,
                         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
                         ..Default::default()
