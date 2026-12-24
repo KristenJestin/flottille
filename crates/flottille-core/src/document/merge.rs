@@ -145,6 +145,19 @@ pub fn passages(text: &str) -> Vec<Said> {
         .collect()
 }
 
+/// Where each of the [`passages`] of `text`, as it is kept, starts in it.
+pub fn places(text: &str) -> Vec<usize> {
+    let mut at = 0;
+    split(text)
+        .into_iter()
+        .map(|passage| {
+            let start = at;
+            at += passage.body.len() + passage.gap.len();
+            start
+        })
+        .collect()
+}
+
 /// Where each passage of `text` starts: always at the start of a line.
 fn starts(text: &str) -> BTreeMap<usize, (Kind, usize)> {
     fn walk(node: &Node, text: &str, starts: &mut BTreeMap<usize, (Kind, usize)>) {

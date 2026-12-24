@@ -10142,7 +10142,7 @@ fn document_style(style: TextViewStyle, p: &Palette) -> TextViewStyle {
     style
         .with_link(p.text)
         .with_heading(|level| {
-            let (size, height) = crate::document_page::title_size(level.into());
+            let (size, height) = gpui_design_system::markdown_field::title_size(level);
             gpui_kit::StyleRefinement::default()
                 .text_size(px(size))
                 .line_height(gpui_kit::relative(height))

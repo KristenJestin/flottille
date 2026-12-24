@@ -117,6 +117,7 @@ pub mod waiting;
 pub mod whats_new;
 pub mod window_log;
 pub mod workspaces_folder;
+pub mod written;
 
 use futures::StreamExt as _;
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
