@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -53,6 +54,7 @@ import org.flottille.core.Project
 import org.flottille.core.SessionRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -370,10 +372,14 @@ class UpdatePageTest {
             closed = true
         }
         assertFalse(closed)
-        // No frame, as in the background.
+        // No frame, as in the background: a millisecond is less than one.
         rule.mainClock.autoAdvance = false
-        rule.runOnUiThread { held = false }
-        rule.waitUntil(5_000) { closed }
+        rule.runOnUiThread {
+            held = false
+            Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeBy(1, ignoreFrameDuration = true)
+        assertTrue(closed)
     }
 
     @Test
