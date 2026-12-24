@@ -5,7 +5,9 @@
 
 use std::fmt::Write as _;
 
-use flottille_face::{Expression, FaceSize, Head, Life, P, Style, VIEW, free_shade, seed_of};
+use flottille_face::{
+    Expression, FaceSize, Head, Life, Look, P, Sailor, Style, VIEW, free_shade, seed_of,
+};
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
 /// ([`VIEW`]), with their colours.
@@ -123,12 +125,7 @@ impl Still {
             .into_iter()
             .find(|h| h.name() == head)
             .ok_or_else(|| format!("no head {head}: {}", list(&Head::ALL.map(Head::name))))?;
-        let expression = Expression::named(expression).ok_or_else(|| {
-            format!(
-                "no expression {expression}: {}",
-                list(&Expression::ALL.map(Expression::name))
-            )
-        })?;
+        let expression = expression_of(expression)?;
         let free = flottille_core::bot::is_hex(colour)
             .then(|| u32::from_str_radix(&colour[1..], 16).ok())
             .flatten();
@@ -143,17 +140,32 @@ impl Still {
                     list(&crate::machines::COLOURS.map(|(key, _, _)| key))
                 )
             })?;
-        if !SIDES.contains(&side) {
-            return Err(format!(
-                "a face is {} to {} px, not {side}",
-                SIDES.start(),
-                SIDES.end()
-            ));
-        }
+        drawn_at(side)?;
         let [_, r, g, b] = hex.to_be_bytes();
         let rgb = [r, g, b].map(f64::from);
         let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
         Ok(Self::of_rgb(head, rgb, expression, side, mouth, style))
+    }
+
+    /// One of the three sailors, whole, showing `expression`.
+    pub fn sailor(sailor: Sailor, expression: &str, side: u32) -> Result<Self, String> {
+        let expression = expression_of(expression)?;
+        drawn_at(side)?;
+        let Look {
+            head,
+            colour,
+            mouth,
+            style,
+        } = sailor.look();
+        let [_, r, g, b] = colour.to_be_bytes();
+        Ok(Self::dressed(
+            head,
+            [r, g, b],
+            expression,
+            side,
+            mouth,
+            style,
+        ))
     }
 
     /// The face as an SVG, `side` px square.
@@ -191,6 +203,26 @@ impl Still {
         pixmap
             .encode_png()
             .map_err(|error| format!("the face's PNG: {error}"))
+    }
+}
+
+/// The expression of this name, refused with those there are.
+fn expression_of(name: &str) -> Result<Expression, String> {
+    Expression::named(name).ok_or_else(|| {
+        let all = Expression::ALL.map(Expression::name);
+        format!("no expression {name}: {}", all.join(", "))
+    })
+}
+
+/// Refuses a side no face is drawn at.
+fn drawn_at(side: u32) -> Result<(), String> {
+    match SIDES.contains(&side) {
+        true => Ok(()),
+        false => Err(format!(
+            "a face is {} to {} px, not {side}",
+            SIDES.start(),
+            SIDES.end()
+        )),
     }
 }
 

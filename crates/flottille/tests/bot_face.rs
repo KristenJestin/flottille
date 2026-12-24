@@ -827,6 +827,35 @@ fn bot_face_draws_the_expression_asked_and_refuses_one_it_does_not_know() {
 }
 
 #[test]
+fn bot_face_draws_each_of_the_three_sailors_with_no_bot_and_no_daemon() {
+    let user = user();
+    let mut drawn = Vec::new();
+    for look in ["deckhand", "sea-dog", "dandy"] {
+        let svg = String::from_utf8(ran(&user, &["bot", "face", "--look", look])).unwrap();
+        // All it wears is in it: what is on its head and its mark, over the head.
+        assert!(svg.contains("id=\"over-3\""), "{look}: {svg}");
+        assert!(svg.contains("id=\"mouth\""), "{look}");
+        let asks = ["bot", "face", "--look", look, "--expression", "asking"];
+        assert_ne!(ran(&user, &asks), svg.as_bytes(), "{look}");
+        drawn.push(svg);
+    }
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
+    let png = ran(&user, &["bot", "face", "--look", "dandy", "--png"]);
+    assert!(png.starts_with(b"\x89PNG"));
+
+    for args in [
+        &["bot", "face"][..],
+        &["bot", "face", "Ada", "--look", "dandy"],
+        &["bot", "face", "--look", "pirate"],
+        &["bot", "face", "--look", "dandy", "--expression", "grumpy"],
+        &["bot", "face", "--look", "dandy", "--size", "4"],
+    ] {
+        assert!(!user.run(args).status.success(), "{args:?}");
+    }
+    assert!(!user.path("state/flottille/flottille.db").exists());
+}
+
+#[test]
 fn bot_face_of_a_bot_without_a_face_says_it_has_none() {
     let user = user();
     project(&user);
