@@ -257,7 +257,10 @@ fn keep(daemon: &Daemon, machine: &str, name: &str, news: DocumentNews) {
         }
     };
     said["document"]["machine"] = json!(name);
-    if let Err(error) = kept.and_then(|()| daemon.emit(CHANGED, said).map(|_| ())) {
+    let said = kept
+        .map_err(Into::into)
+        .and_then(|()| daemon.emit(CHANGED, said).map(|_| ()));
+    if let Err(error) = said {
         eprintln!("flottille daemon: the copy of the document {id} of {name}: {error}");
     }
 }

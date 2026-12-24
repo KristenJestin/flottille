@@ -2734,11 +2734,12 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 ));
             }
             Message::Machine(MachineMessage::Documents(ask)) => {
+                let ask = ask.clone();
                 tokio::spawn(crate::documents_away::serve(
                     remote.clone(),
                     name.clone(),
                     received,
-                    ask.clone(),
+                    ask,
                 ));
             }
             Message::Machine(MachineMessage::Call(call)) => {
