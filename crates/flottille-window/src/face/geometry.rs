@@ -1,7 +1,5 @@
 //! Outlines as polygons: the smooth curve through an outline, a stroke with round joins as the
-//! outline grown by half its width, a glint fitted to what the lids leave of its eye, and
-//! clipping. GPUI clips a path to no shape but a rectangle: the loading's shimmer is cut to the
-//! head here.
+//! outline grown by half its width, and a glint fitted to what the lids leave of its eye.
 
 use std::f64::consts::{PI, TAU};
 
@@ -107,32 +105,6 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
     out
 }
 
-/// What of `subject` lies where `a·x + b·y ≥ d`.
-fn keep(subject: &[P], a: f64, b: f64, d: f64) -> Vec<P> {
-    let n = subject.len();
-    let side = |p: P| a * p[0] + b * p[1] - d;
-    let mut out = Vec::with_capacity(n + 4);
-    for i in 0..n {
-        let (p, q) = (subject[i], subject[(i + 1) % n]);
-        let (sp, sq) = (side(p), side(q));
-        if sp >= 0.0 {
-            out.push(p);
-        }
-        if (sp >= 0.0) != (sq >= 0.0) {
-            let k = sp / (sp - sq);
-            out.push([p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k]);
-        }
-    }
-    out
-}
-
-/// What of `subject` lies where `lo ≤ (x + y) / 2 ≤ hi`: a band along the diagonal.
-pub(crate) fn band(subject: &[P], lo: f64, hi: f64) -> Vec<P> {
-    let out = keep(subject, 1.0, 1.0, 2.0 * lo);
-    let out = keep(&out, -1.0, -1.0, -2.0 * hi);
-    if out.len() < 3 { Vec::new() } else { out }
-}
-
 /// A circle as a polygon.
 pub(crate) fn circle(centre: P, radius: f64) -> Vec<P> {
     const POINTS: usize = 24;
@@ -230,16 +202,6 @@ mod tests {
             }
             assert!(inside([-0.9, 2.0], &grown) && !inside([-1.1, 2.0], &grown));
         }
-    }
-
-    #[test]
-    fn a_band_keeps_what_is_inside() {
-        let strip = band(&SQUARE, 1.0, 2.0);
-        assert!(
-            strip
-                .iter()
-                .all(|p| (2.0 - 1e-9..=4.0 + 1e-9).contains(&(p[0] + p[1])))
-        );
     }
 
     #[test]

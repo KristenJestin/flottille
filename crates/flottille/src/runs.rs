@@ -2786,6 +2786,9 @@ fn tell_end(daemon: &Arc<Daemon>, going: &Going, end: End, output: &str, missed:
         && !going.untold.load(Ordering::SeqCst)
         && let Some(agent) = &run.agent
     {
+        if end.state == RunState::Exited && end.exit_code != Some(0) && !run.by_user {
+            crate::reactions::command_failed(daemon, agent, &run.id);
+        }
         let body = there(daemon, run, ended_text(daemon, going, end, output, missed));
         deliveries::deliver(
             daemon,

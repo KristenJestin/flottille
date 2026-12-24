@@ -329,6 +329,7 @@ pub(crate) fn offer(
         .find(|i| of(&i.project, &i.kind, &i.repository, &i.key));
     let named = pull_named(project, repository, key.parse().unwrap_or_default());
     let (found, ends) = events_of(&named, item, &mine);
+    crate::reactions::pull_moved(daemon, &subscription.agent, &named, &mine);
     if let Some(kept) = READING.lock().unwrap().get_mut(&subscription.id) {
         kept.push((found, ends));
         return false;

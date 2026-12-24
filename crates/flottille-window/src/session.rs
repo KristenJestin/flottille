@@ -3143,12 +3143,12 @@ impl SessionPage {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         if self.opened.project == project && self.opened.place.as_deref() == Some(name) {
             self.rail
-                .update(cx, |rail, cx| rail.removal_answered(refused, warned, cx));
+                .update(cx, |rail, cx| rail.removal_answered(refused, done, cx));
         }
     }
 
@@ -12998,6 +12998,12 @@ impl SessionRail {
         cx.notify();
     }
 
+    /// Where the workspace's files stay, when its removal waits for a disk that is not mounted.
+    fn left(&self) -> Option<&str> {
+        let place = self.place.as_ref().filter(|place| place.waits_for_disk)?;
+        place.folder.as_deref()
+    }
+
     /// The workspace's teardown steps, as its facts last said.
     fn teardown(&self) -> &[crate::teardown::TeardownBox] {
         self.place
@@ -13039,14 +13045,14 @@ impl SessionRail {
     fn removal_answered(
         &mut self,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         if !std::mem::take(&mut self.removing) {
             return;
         }
         let name = self.workspace.clone().unwrap_or_default();
-        toast(removal_toast(&name, refused, warned), cx);
+        toast(removal_toast(&name, refused, done), cx);
         self.removed = refused.is_none();
         cx.notify();
     }
@@ -15676,16 +15682,15 @@ impl Render for SessionRail {
             .test_support();
         // Removed, the whole section folds away; the page and the rest of the rail stay.
         let workspace = presence("rail-workspace-block", !self.removed, workspace);
-        let confirm =
-            self.workspace.clone().map(|name| {
-                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-                crate::dialogs::confirm(
+        let confirm = self.workspace.clone().map(|name| {
+            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+            crate::dialogs::confirm(
                 "rail-workspace-removal",
-                format!("Remove the workspace {name}?"), self.confirming, cx)
-            .sentence(
-                "Its folder goes, and each repository's branch that holds no commit of its own. \
-                 Flottille removes it only once all its work is committed and pushed.",
+                format!("Remove the workspace {name}?"),
+                self.confirming,
+                cx,
             )
+            .sentence(crate::project::removal_sentence(self.left()))
             .action("Remove workspace")
             .refused({
                 let living = self
@@ -15695,19 +15700,23 @@ impl Render for SessionRail {
                 let statuses = self.place.as_ref().map(|place| &place.statuses[..]);
                 removal_refused(&self.project, statuses.unwrap_or_default(), &living)
             })
-            .when(!self.teardown().is_empty(), |confirm| {
-                let rail = cx.entity().downgrade();
-                confirm.child(crate::teardown::boxes(
-                    "rail",
-                    self.teardown(),
-                    &self.teardown_checked,
-                    0,
-                    move |index, _, cx| {
-                        rail.update(cx, |rail, cx| rail.toggle_teardown(index, cx)).ok();
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                !self.teardown().is_empty() && self.left().is_none(),
+                |confirm| {
+                    let rail = cx.entity().downgrade();
+                    confirm.child(crate::teardown::boxes(
+                        "rail",
+                        self.teardown(),
+                        &self.teardown_checked,
+                        0,
+                        move |index, _, cx| {
+                            rail.update(cx, |rail, cx| rail.toggle_teardown(index, cx))
+                                .ok();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .on_confirm(move |_, cx| {
                 this.update(cx, |rail, cx| rail.remove_workspace(cx)).ok();
             })
@@ -15719,7 +15728,7 @@ impl Render for SessionRail {
                     })
                     .ok();
             })
-            });
+        });
         div()
             .id("rail")
             .size_full()
@@ -16302,21 +16311,32 @@ pub struct WorkspaceActions {
 
 pub type WorkspaceAction = Box<dyn Fn(&mut App)>;
 
+/// What a removal that went through says beside it.
+#[derive(Clone, Copy, Default)]
+pub struct Removed<'a> {
+    /// The teardown steps that failed, the removal having gone on.
+    pub warned: Option<&'a str>,
+    /// Where its files stay, when it was forgotten without its disk.
+    pub left: Option<&'a str>,
+}
+
 /// What a toast says of a workspace's removal, from the project page's place or the session's
 /// rail: removed, or not removed with the refusal's detail.
-/// `warned`: the teardown steps that failed, the removal having gone on.
-pub(crate) fn removal_toast(name: &str, refused: Option<&str>, warned: Option<&str>) -> Toast {
-    match refused {
-        None => match warned {
-            None => Toast::success(format!("Workspace {name} removed"))
-                .detail("Its folder is gone; a branch with commits of its own stays."),
-            Some(failed) => Toast::failure(format!(
-                "Workspace {name} removed, but a teardown step failed"
-            ))
-            .detail(failed.to_owned()),
-        },
-        Some(why) => {
+pub(crate) fn removal_toast(name: &str, refused: Option<&str>, done: Removed<'_>) -> Toast {
+    let removed = || Toast::success(format!("Workspace {name} removed"));
+    match (refused, done.warned, done.left) {
+        (Some(why), ..) => {
             Toast::failure(format!("Workspace {name} was not removed")).detail(why.to_owned())
+        }
+        (None, Some(failed), _) => Toast::failure(format!(
+            "Workspace {name} removed, but a teardown step failed"
+        ))
+        .detail(failed.to_owned()),
+        (None, None, Some(left)) => removed().detail(format!(
+            "Its files stay in {left} if its disk comes back; its branches are kept."
+        )),
+        (None, None, None) => {
+            removed().detail("Its folder is gone; a branch with commits of its own stays.")
         }
     }
 }

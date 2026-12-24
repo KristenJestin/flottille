@@ -835,3 +835,25 @@ fn a_pipe_nobody_writes_is_said_by_its_name_and_its_folder_goes_on() {
     std::fs::write(&secrets, "TOKEN=hunter2-hunter2\n").unwrap();
     user.call("task.run", run).unwrap();
 }
+
+#[test]
+fn a_task_whose_folder_goes_silent_as_it_is_judged_is_refused_for_that() {
+    let user = user_waiting("1000").with_judge(json!([
+        {"wait": 3000},
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    let folder = app(&user);
+    let task = json!({"project": "app", "name": "touch", "line": "touch made"});
+    user.call("task.add", task).unwrap();
+    let (_, mcp) = session(&user);
+
+    let calling = std::thread::spawn(move || mcp.call("run", json!({"task": "touch"})).text);
+    eventually("the judge asked", || !user.judge_received().is_empty());
+    let hangs = goes_away(&user);
+
+    let said = calling.join().unwrap();
+    answers_again(&hangs);
+    assert!(said.contains("does not answer"), "{said}");
+    assert!(!said.contains("changed since"), "{said}");
+    assert!(!folder.join("made").exists(), "it ran");
+}

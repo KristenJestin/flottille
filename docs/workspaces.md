@@ -185,7 +185,7 @@ kept; the `user:password` of a URL; JWTs and the tokens of the usual forges, reg
 
 | Step | |
 |---|---|
-| `worktree` | `git worktree prune`, then `git worktree add -b <branch> <folder> <base commit>`, or `git worktree add <folder> <branch>` when the branch exists (resumed, or made by an earlier attempt), or `git worktree add --track -b <branch> <folder> <remote>/<branch>` when only the remote had it. Done at once when the worktree is there. |
+| `worktree` | git's record of a copy at that very folder is forgotten, when it was removed by hand (never `git worktree prune`, which forgets every worktree of a disk that is away), then `git worktree add -b <branch> <folder> <base commit>`, or `git worktree add <folder> <branch>` when the branch exists (resumed, or made by an earlier attempt), or `git worktree add --track -b <branch> <folder> <remote>/<branch>` when only the remote had it. Done at once when the worktree is there. |
 | `copy` | Copies what the globs match in the main checkout's repository, a folder with what it holds, never over anything already there (`create_new`). A glob matching nothing copies nothing. |
 | `link` | A symbolic link to the main checkout's entry, unless something is there already. A missing entry fails the step. |
 | `root_entries` | A link to each top-level entry of the project folder that is neither a repository nor holds one, nor `.git` nor `.gitignore` (linking those makes git see the workspace folder as the root repository's checkout with every file deleted), nor holds the workspace, nor is there already. |
@@ -318,7 +318,18 @@ daemon that stops cuts once files go is finished when it starts again, the works
 start: but when something was put in it since the removal was checked (an old date hides nothing: the change of
 the inode is read too), nothing more is deleted, and
 it is told the same way. So is a folder that does not answer then (after 30 s; its workspace is let
-go) or is still being deleted after 30 min (it goes on, its workspace held until it ends). A command run that
+go) or is still being deleted after 30 min (it goes on, its workspace held until it ends). A folder whose
+parent is not there, or is on another disk than it was, is not taken for gone: its disk is not mounted, so
+the removal waits, its workspace held, and goes on by itself when the disk is back. The user is told once
+(a notification: they alone can mount it), and the agent that asked too; one that removed its own workspace
+works in `main` from then on. **Removing it again ends the wait**, from the command line, the window or
+an agent, and so does removing its project: the workspace is forgotten as if its folder were gone, its branches are
+kept, and the answer says where its files stay if the disk comes back. A disk is known by its number or, that
+one changing with each mount, by the parent folder itself (its inode, and its creation date where the
+disk gives one). A folder there that is not the one the removal began with is kept, and said. While
+something is mounted in the workspace's folder, whenever it was, no removal deletes anything of it: it is refused,
+naming the mount. A removal asked again when the disk is back since the last look forgets nothing: it says that
+the removal goes on. A command run that
 was allowed before the removal and starts during it is refused, looked at just before it starts.
 Then nothing is touched unless:
 
@@ -354,8 +365,8 @@ the step with the end of its output. The checks above are then made again, and w
 in the workspace refuses it the same way, unless the user's answer said to discard what would be
 lost. Then the links Flottille made are removed, then each
 worktree, the deepest first, with `git worktree remove` (`--force` only for a repository of its own
-read again to hold nothing, below), then `git worktree
-prune`; the folder is removed (links as links, never followed); Flottille checks the folder is gone
+read again to hold nothing, below), then git's own record
+of each, and no other, if one is left; the folder is removed (links as links, never followed); Flottille checks the folder is gone
 and that `git worktree list` no longer lists it, then forgets the workspace.
 
 Then, in each repository, the workspace's **local** branch is deleted once its work has landed

@@ -17,7 +17,7 @@ use flottille_core::store::{KEPT_RESULTS_PER_AGENT, Kept};
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
-use crate::mcp::{Grant, Outcome, masked};
+use crate::mcp::{Grant, Outcome};
 use crate::projects::Failure;
 use crate::providers;
 
@@ -419,8 +419,14 @@ fn limit_of(daemon: &Daemon, grant: &Grant) -> Option<usize> {
 
 /// The result of a tool as the agent is to be shown it: `text` itself when it is under the limit
 /// or the cut is off, else its beginning and its end, with the whole text, masked, kept for the
-/// agent under an id.
-pub fn cut_done(daemon: &Daemon, grant: &Grant, tool: &str, text: String) -> (String, Option<Cut>) {
+/// agent under an id. `mask` masks it as its place's texts are.
+pub fn cut_done(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    text: String,
+    mask: impl FnOnce(&str) -> String,
+) -> (String, Option<Cut>) {
     let Some(limit) = limit_of(daemon, grant) else {
         return (text, None);
     };
@@ -428,7 +434,7 @@ pub fn cut_done(daemon: &Daemon, grant: &Grant, tool: &str, text: String) -> (St
         return (text, None);
     }
     // Masked whole before it is cut, so that no secret is split by the cut and shown in part.
-    let whole = masked(&text, &grant.place);
+    let whole = mask(&text);
     let Ok(id) = new_id().map(|id| format!("{PREFIX}{id}")) else {
         return (text, None);
     };
@@ -591,6 +597,44 @@ pub fn read_kept(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_answer_of_a_removal_is_kept_masked_though_its_place_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let root = dir.path().join("login");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".env"), "TOKEN=hunter2-hunter2\n").unwrap();
+        let place = crate::place::Place {
+            project: "app".into(),
+            workspace: Some("login".into()),
+            root: root.clone(),
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: Default::default(),
+            home: None,
+        };
+        let masks = crate::mcp::Masks::of(&place);
+        let grant = Grant {
+            agent: "a".into(),
+            epoch: 0,
+            tools: Vec::new(),
+            place,
+            launched: false,
+        };
+        std::fs::remove_dir_all(&root).unwrap();
+        let text = format!("{}hunter2-hunter2\n{}", log(500), log(500));
+
+        let (_, cut) = cut_done(&daemon, &grant, "workspace", text, |text| masks.text(text));
+
+        let id = cut.expect("it is cut").id;
+        let kept = daemon.read(|store| store.kept_result(&id, "a")).unwrap();
+        let Some(flottille_core::store::Kept::Text(kept)) = kept else {
+            panic!("not kept");
+        };
+        assert!(kept.contains("line 0500"));
+        assert!(!kept.contains("hunter2"), "a secret of the place was kept");
+    }
 
     fn log(lines: usize) -> String {
         (1..=lines)

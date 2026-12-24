@@ -3523,7 +3523,9 @@ fn cut_long(
 ) -> (Outcome, Option<crate::results::Cut>) {
     match outcome {
         Outcome::Done(text) if !reads_a_result => {
-            let (text, cut) = crate::results::cut_done(daemon, grant, tool, text);
+            let (text, cut) = crate::results::cut_done(daemon, grant, tool, text, |text| {
+                masked(text, &grant.place)
+            });
             (Outcome::Done(text), cut)
         }
         outcome => (outcome, None),
@@ -4102,16 +4104,28 @@ async fn played_through(
                             Some(judged) if judged.verdict == "allow" => {
                                 // First, since it may wait: whether a task, or a service, is
                                 // no longer the line the judge read.
-                                let renamed = card.pin.is_some() && {
-                                    let now = Box::pin(crate::actions::prepared(
-                                        daemon, grant, tool, &args,
-                                    ));
-                                    !now.await.is_ok_and(|now| {
-                                        !crate::actions::renamed(
-                                            card.pin.as_deref(),
-                                            now.pin.as_deref(),
-                                        )
-                                    })
+                                let renamed = match card.pin.is_some() {
+                                    true => {
+                                        let now = Box::pin(crate::actions::prepared(
+                                            daemon, grant, tool, &args,
+                                        ));
+                                        match now.await {
+                                            Ok(now) => crate::actions::renamed(
+                                                card.pin.as_deref(),
+                                                now.pin.as_deref(),
+                                            )
+                                            .then(|| {
+                                                Outcome::Refused(format!(
+                                                    "refused: {} changed since the call was \
+                                                     judged, so nothing was done: call again",
+                                                    crate::actions::names(tool, &args)
+                                                ))
+                                            }),
+                                            // It cannot be told: why, in its own words.
+                                            Err(why) => Some(why),
+                                        }
+                                    }
+                                    false => None,
                                 };
                                 // The judge takes seconds: a leave the user withdrew meanwhile,
                                 // or a session ended, stops the message it was judging. A
@@ -4124,15 +4138,13 @@ async fn played_through(
                                 // A read of another project's session is under the same leave.
                                 let read_lost = tool == "session_read"
                                     && crate::session_read::needs_leave(daemon, grant, &args);
-                                match (lost, stale(daemon, grant, tool)) {
-                                    (_, Some(refused)) => refused,
-                                    (Some(Err(why)), _) => Outcome::Refused(why),
-                                    (Some(Ok(true)), _) => Outcome::Refused(LEAVE_WITHDRAWN.into()),
-                                    _ if renamed => Outcome::Refused(format!(
-                                        "refused: {} changed since the call was judged, so nothing \
-                                         was done: call again",
-                                        crate::actions::names(tool, &args)
-                                    )),
+                                match (lost, stale(daemon, grant, tool), renamed) {
+                                    (_, Some(refused), _) => refused,
+                                    (Some(Err(why)), ..) => Outcome::Refused(why),
+                                    (Some(Ok(true)), ..) => {
+                                        Outcome::Refused(LEAVE_WITHDRAWN.into())
+                                    }
+                                    (.., Some(renamed)) => renamed,
                                     _ if read_lost => Outcome::Refused(READ_LEAVE_WITHDRAWN.into()),
                                     _ if no_longer_led(daemon, grant, tool, &args) => {
                                         Outcome::Refused(NO_LONGER_LED.into())
@@ -5150,6 +5162,7 @@ fn remote_refs(git: &std::ffi::OsStr, folder: &std::path::Path, wait: Duration) 
 /// `pinned`, what the request pinned of what it acts on (`gate::Ask::pin`). `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
+/// `masks`, what masked a removal's card: its place may be gone when its answer is masked.
 #[allow(clippy::too_many_arguments)]
 pub async fn performed(
     daemon: &Arc<Daemon>,
@@ -5157,6 +5170,7 @@ pub async fn performed(
     tool: &str,
     args: Value,
     recorded: Value,
+    masks: Option<&Masks>,
     request: u64,
     class: gate::Class,
     pinned: &[String],
@@ -5189,12 +5203,23 @@ pub async fn performed(
     // A long result is masked whole before it is cut, off the runtime's thread.
     let (outcome, cut) = match outcome {
         Outcome::Done(text) if !reads_a_result && crate::results::is_cut(daemon, grant, &text) => {
-            let (daemon, of, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
-            let cutting = move |_: &Place| crate::results::cut_done(&daemon, &of, &tool, text);
-            let (text, cut) = grant.place.aside(cutting).await.unwrap_or_else(|why| {
-                let said = format!("It was done, and what it said cannot be shown: {why}");
-                (said, None)
-            });
+            let (text, cut) = match masks {
+                Some(masks) => {
+                    let mask = |text: &str| masks.text(text);
+                    crate::results::cut_done(daemon, grant, tool, text, mask)
+                }
+                None => {
+                    let (daemon, of, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
+                    let cutting = move |place: &Place| {
+                        let mask = |text: &str| masked(text, place);
+                        crate::results::cut_done(&daemon, &of, &tool, text, mask)
+                    };
+                    grant.place.aside(cutting).await.unwrap_or_else(|why| {
+                        let said = format!("It was done, and what it said cannot be shown: {why}");
+                        (said, None)
+                    })
+                }
+            };
             (Outcome::Done(text), cut)
         }
         outcome => (outcome, None),

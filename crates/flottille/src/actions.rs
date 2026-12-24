@@ -754,6 +754,8 @@ async fn rename_says(
 /// agent's own, the lines of its tree's commands running in it, which are stopped first.
 struct Removal {
     name: String,
+    /// Where its files stay, when it is forgotten without its disk.
+    left: Option<std::path::PathBuf>,
     losses: Vec<String>,
     own: Option<Vec<String>>,
     /// Its teardown steps, each with its line and the values it runs with, and whether it runs
@@ -777,9 +779,12 @@ async fn removal_losses(
         .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
     let chosen =
         crate::workspaces::chosen_teardown(&workspace, call.steps.as_deref()).map_err(refusal)?;
+    let waits = crate::workspaces::waits(daemon, workspace.id);
     let teardown = workspace
         .teardown
         .iter()
+        // They ran before it waited.
+        .filter(|_| !waits)
         .map(|step| {
             let runs = chosen.iter().any(|chosen| chosen.label == step.label);
             let line = flottille_core::params::shown(&step.line, &step.args);
@@ -797,6 +802,7 @@ async fn removal_losses(
     };
     Ok(Removal {
         name,
+        left: waits.then_some(workspace.folder),
         losses,
         own,
         teardown,
@@ -876,14 +882,22 @@ pub fn removal_loses(says: &[String]) -> bool {
 fn removal_words(removal: Removal) -> Vec<String> {
     let Removal {
         name,
+        left,
         losses,
         own,
         teardown,
     } = removal;
-    let mut says = vec![format!(
-        "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
-         repository where it holds no commit of its own"
-    )];
+    let mut says = vec![match left {
+        Some(left) => format!(
+            "Remove the workspace {name}: its removal waits for its disk, which is not mounted. It is \
+             forgotten without it: its files stay in {} if the disk comes back, and its branch is kept",
+            left.display()
+        ),
+        None => format!(
+            "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
+             repository where it holds no commit of its own"
+        ),
+    }];
     if let Some(lines) = &own
         && !lines.is_empty()
     {

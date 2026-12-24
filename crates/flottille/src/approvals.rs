@@ -1318,6 +1318,7 @@ async fn performed(
         tool,
         arguments.clone(),
         recorded,
+        removes_a_workspace(request).then_some(&masks),
         number,
         class,
         &pinned,
@@ -1345,8 +1346,9 @@ async fn performed(
     {
         tree::grant_leave(daemon, &request.agent, session, number);
     }
-    // What the call wrote may be a secret of its place: read again. A removal wrote none, and its
-    // place goes with it, maybe still being deleted: what masked its card masks its answer.
+    // What the call wrote may be a secret of its place: read again. A removal takes its place with
+    // it, maybe still being deleted: what masked its card masks its answer, which leaves out a
+    // secret that its teardown would have written meanwhile and printed.
     let masks = match removes_a_workspace(request) {
         true => Ok(masks),
         false => mcp::Masks::read(&grant.place).await,

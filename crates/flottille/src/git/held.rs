@@ -88,9 +88,29 @@ fn refused(dir: &Path, files: bool) -> bool {
     })
 }
 
+/// Where a folder asked through a link really was the last time it answered: its mount is looked up
+/// by that, since following the link while it is silent would wait as it does.
+static LED: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
+
+/// `dir` answered, and is really at `at`.
+fn led_to(dir: &Path, at: PathBuf) {
+    let mut led = LED.lock().unwrap_or_else(PoisonError::into_inner);
+    let led = led.get_or_insert_default();
+    match at == dir {
+        true => led.remove(dir),
+        false => led.insert(dir.to_owned(), at),
+    };
+}
+
 /// The mount `dir` is in, by its number, which another mount in its place does not have. Read from
-/// the kernel's list, never from the folder; none where there is no such list.
+/// the kernel's list, never from the folder; none where there is no such list. A folder that never
+/// answered is looked up as it is written.
 fn mount_of(dir: &Path) -> Option<u64> {
+    let led = {
+        let led = LED.lock().unwrap_or_else(PoisonError::into_inner);
+        led.as_ref().and_then(|led| led.get(dir).cloned())
+    };
+    let dir = led.as_deref().unwrap_or(dir);
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     mounts
         .lines()
@@ -168,10 +188,13 @@ async fn asked<T: Send + 'static>(
     if refused(dir, files) {
         return Err(unanswered());
     }
-    let mut reading = crate::timings::spawn_blocking(read);
+    let of = dir.to_owned();
+    let mut reading = crate::timings::spawn_blocking(move || (read(), real(&of)));
     if let Ok(read) = tokio::time::timeout(limit, &mut reading).await {
+        let (read, at) = read.map_err(|error| error.to_string())?;
+        led_to(dir, at);
         answers_again(dir, false);
-        return read.map_err(|error| error.to_string());
+        return Ok(read);
     }
     let mount = mount_of(dir);
     silences(|silences| {
@@ -470,6 +493,35 @@ pub(super) fn plain(path: &Path) -> PathBuf {
     plain
 }
 
+/// Has the repository at `checkout` forget its copy `copy`, which is gone or is on a disk that is
+/// away: the record whose `gitdir` names it, as it is written or by its real path, which is what git
+/// writes, and no other. Never `git worktree prune`, which forgets
+/// every copy git cannot see, those of a disk that is not mounted with it (#2389).
+pub async fn forget_copy(checkout: &Path, copy: &Path) -> Result<(), String> {
+    let (of, copy) = (checkout.to_owned(), copy.to_owned());
+    read_in(checkout, super::Class::Read, move || {
+        let gits = [copy.join(".git"), real(&copy).join(".git")];
+        let common = shared(&of).ok_or_else(|| format!("{} is no repository", of.display()))?;
+        let copies = common.join("worktrees");
+        let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+        let entries = match std::fs::read_dir(&copies) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            entries => entries.map_err(|error| failed(&copies, error))?,
+        };
+        for entry in entries {
+            let own = entry.map_err(|error| failed(&copies, error))?.path();
+            let names = is_folder(&own)
+                && small(&own.join("gitdir"))
+                    .is_some_and(|to| gits.contains(&plain(&own.join(line(&to)))));
+            if names {
+                std::fs::remove_dir_all(&own).map_err(|error| failed(&own, error))?;
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
 /// The git folder the copies of the repository at `checkout` share.
 fn shared(checkout: &Path) -> Option<PathBuf> {
     crate::test_time::may_hang(checkout);
@@ -583,6 +635,34 @@ pub(super) fn small(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_reached_through_a_link_is_asked_again_when_the_mount_it_leads_to_is_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().canonicalize().unwrap().join("work");
+        // `/proc` is a mount of its own, as a network folder is.
+        std::os::unix::fs::symlink("/proc", &link).unwrap();
+        let of_the_link = mount_of(&link);
+        assert_ne!(of_the_link, mount_of(Path::new("/proc")));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(answers(&link)).unwrap();
+        let silent = |mount| Silence {
+            silent: true,
+            asked: Instant::now(),
+            mount,
+            stuck: MOST_STUCK,
+        };
+
+        // The same mount: it holds all the threads it may.
+        let there = mount_of(Path::new("/proc"));
+        silences(|silences| silences.insert(link.clone(), silent(there)));
+        assert!(refused(&link, false));
+        // It was another: the link's own mount, where nothing changed, says nothing of it.
+        silences(|silences| silences.insert(link.clone(), silent(of_the_link)));
+        assert!(!refused(&link, false));
+        silences(|silences| silences.remove(&link));
+    }
+
     #[test]
     fn a_silent_folder_is_asked_again_once_a_minute_while_few_threads_are_stuck_there() {
         let dir = Path::new("/nonexistent/flottille-asked-again");
@@ -674,6 +754,57 @@ mod tests {
         assert_eq!(pins[0].1, common.join("worktrees/login").as_os_str());
         assert_eq!(pins[1].1, common.as_os_str());
         assert_eq!(pins[2].1, held.copy.unwrap().as_os_str());
+    }
+
+    #[test]
+    fn a_copy_forgotten_leaves_every_other_that_is_away_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let held = project(&dir);
+        let (checkout, copy) = (&held.of[0].1, held.copy.clone().unwrap());
+        let other = dir.join("work/other");
+        let add = ["worktree", "add", "--quiet", other.to_str().unwrap()];
+        git(checkout, &add);
+        // As git writes it with `worktree.useRelativePaths`.
+        let own = checkout.join(".git/worktrees/login");
+        std::fs::write(own.join("gitdir"), "../../../../work/login/.git\n").unwrap();
+        std::fs::rename(dir.join("work"), dir.join("away")).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+
+        assert!(!own.exists());
+        // Its branch is free again.
+        git(checkout, &["branch", "-D", "login"]);
+        // One git does not know is none.
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+        std::fs::rename(dir.join("away"), dir.join("work")).unwrap();
+        git(&other, &["status"]);
+    }
+
+    #[test]
+    fn a_copy_reached_through_a_link_is_forgotten_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let held = project(&dir);
+        let checkout = &held.of[0].1;
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("work"), &link).unwrap();
+        // Deleted by hand: git's record says `work/login`, Flottille's `link/login`.
+        std::fs::remove_dir_all(dir.join("work/login")).unwrap();
+        let copy = link.join("login");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        runtime.block_on(forget_copy(checkout, &copy)).unwrap();
+
+        let add = [
+            "worktree",
+            "add",
+            "--quiet",
+            copy.to_str().unwrap(),
+            "login",
+        ];
+        git(checkout, &add);
     }
 
     #[test]

@@ -1323,6 +1323,8 @@ pub enum Outcome {
         name: String,
         /// The teardown steps of a removal that failed, said: the removal went on.
         warned: Option<String>,
+        /// Where its files stay, when it was forgotten without its disk.
+        left: Option<String>,
     },
     /// The daemon refused what was asked of a workspace, and why.
     WorkspaceRefused {
@@ -5533,6 +5535,7 @@ fn workspace_outcome(
             project,
             name,
             warned: crate::teardown::failed_said(&answer),
+            left: answer["left"].as_str().map(str::to_owned),
         },
         Ok(Err(why)) | Err(why) => Outcome::WorkspaceRefused { project, name, why },
     }

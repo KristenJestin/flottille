@@ -574,7 +574,7 @@ fn known_session(daemon: &Daemon, id: &str) -> bool {
 
 /// Keeps the task (new when `was` is `None`), posts its card the first time work on it started,
 /// says a drop in the conversation, and tells the change (`bot_task.changed`).
-fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<BotTask, String> {
+fn keep(daemon: &Arc<Daemon>, mut task: BotTask, was: Option<&BotTask>) -> Result<BotTask, String> {
     let started = task.state != TaskState::ToDo && task.state != TaskState::Dropped
         || !task.sessions.is_empty();
     let card = started && !task.carded;
@@ -624,6 +624,10 @@ fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<Bot
                 "line": format!("Dropped \"{}\": {reason}", task.title)}),
             false,
         );
+    }
+    if task.state == TaskState::Done && was.is_none_or(|was| was.state != TaskState::Done) {
+        let about = format!("task {}", task.id);
+        crate::reactions::react(daemon, &task.bot, crate::reactions::Reaction::Done, about);
     }
     // A task that ends ends its watches (#2126).
     if !task.state.is_open() && was.is_none_or(|was| was.state.is_open()) {
