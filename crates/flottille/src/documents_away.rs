@@ -229,38 +229,40 @@ fn is_runner(remote: &Remote, key: &PublicKey) -> bool {
 
 fn keep(daemon: &Daemon, machine: &str, name: &str, news: DocumentNews) {
     let id = news.id.clone();
-    let (mut said, kept) = match news.document {
+    let gone = news.document.is_none();
+    let kept = match news.document {
         Some(document) => {
             let copy = DocumentCopy {
                 machine: machine.to_owned(),
                 id: id.clone(),
-                document: document.clone(),
+                document,
                 text: news.text,
                 handed: news.handed,
                 choices: serde_json::from_value(news.choices).unwrap_or_default(),
                 mark: news.mark,
             };
-            let kept = daemon.write(|store| {
+            daemon.write(|store| {
                 store
                     .keep_document_copy(&copy, MOST_DOCUMENTS)
                     .map(|()| ((), None))
-            });
-            (json!({"document": document}), kept)
+            })
         }
-        None => {
-            let kept = daemon.write(|store| {
-                store
-                    .forget_document_copy(machine, &id)
-                    .map(|()| ((), None))
-            });
-            (json!({"document": {"id": id}, "removed": true}), kept)
-        }
+        None => daemon.write(|store| {
+            store
+                .forget_document_copy(machine, &id)
+                .map(|()| ((), None))
+        }),
     };
-    said["document"]["machine"] = json!(name);
-    let said = kept
-        .map_err(Into::into)
-        .and_then(|()| daemon.emit(CHANGED, said).map(|_| ()));
-    if let Err(error) = said {
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: the copy of the document {id} of {name}: {error}");
+        return;
+    }
+    if !gone {
+        say(daemon, &id);
+        return;
+    }
+    let said = json!({"document": {"id": id, "machine": name}, "removed": true});
+    if let Err(error) = daemon.emit(CHANGED, said) {
         eprintln!("flottille daemon: the copy of the document {id} of {name}: {error}");
     }
 }
@@ -320,7 +322,14 @@ pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
     copies
         .into_iter()
         .filter_map(|copy| {
-            let machine = names.get(&copy.machine)?.clone();
+            let machine = match names.get(&copy.machine) {
+                Some(name) => name.clone(),
+                // It listed no session yet: its name among the user's machines.
+                None => {
+                    let key = serde_json::from_value(json!(copy.machine)).ok()?;
+                    crate::link::remote_of(daemon).ok()?.name_of(&key)?
+                }
+            };
             let mut both = Both {
                 handed: copy.handed.clone(),
                 text: copy.text.clone().unwrap_or_default(),
@@ -381,6 +390,33 @@ pub fn show(daemon: &Daemon, id: &str, version: Option<u64>) -> Option<Result<Va
         "given": null,
         "choices": choices,
     })))
+}
+
+/// The document a kept request corrects; none for any other.
+pub(crate) fn corrected(request: &flottille_link::Request) -> Option<String> {
+    let params: Value = serde_json::from_str(&request.signed.params).ok()?;
+    (request.signed.method == "document.edit")
+        .then(|| params["document"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// Says that the copy of the document `id` reads otherwise: a correction waits, or no longer does.
+pub(crate) fn say(daemon: &Daemon, id: &str) {
+    if let Some(away) = copies(daemon, Some(id)).pop()
+        && let Err(error) = daemon.emit(CHANGED, json!({"document": away.to_json()}))
+    {
+        eprintln!("flottille daemon: the copy of the document {id}: {error}");
+    }
+}
+
+/// A message kept for another machine left: when it was a correction, its document waits for one
+/// less.
+pub(crate) fn settled(daemon: &Daemon, outgoing: &flottille_core::store::Outgoing) {
+    if let Ok(MachineMessage::Write(request)) = serde_json::from_value(outgoing.message.clone())
+        && let Some(id) = corrected(&request)
+    {
+        say(daemon, &id);
+    }
 }
 
 /// The title of the document `id` of the machine of key `machine`, as its copy here says it.

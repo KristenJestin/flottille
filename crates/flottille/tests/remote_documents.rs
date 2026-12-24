@@ -10,6 +10,8 @@ use crate::remote::{Machine, TestHub, eventually, pc_and_server_on};
 
 use serde_json::{Value, json};
 
+const WATCHED: std::time::Duration = std::time::Duration::from_secs(2);
+
 const PLAN: &str = "# Plan\n\nWe build it on Monday.\n\nWe ship it on Friday.\n";
 
 fn pc_and_server() -> (TestHub, Machine, Machine) {
@@ -137,11 +139,23 @@ fn a_document_of_a_machine_that_is_off_is_corrected_and_merged() {
     // The copy reads as corrected meanwhile, and says a correction waits.
     assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
     assert_eq!(listed(&pc)[0]["waiting"], 1);
+    // The clients that watch pc learn it.
+    let said = pc.user.watch(&["--after", "0"]).within(WATCHED);
+    assert!(
+        said.iter().any(|event| {
+            let document = &event["data"]["document"];
+            event["name"] == "document.changed"
+                && document["machine"] == "server"
+                && document["waiting"] == 1
+        }),
+        "{said:?}"
+    );
     // Another one, written from what the first made.
     let more = mine.replace("# Plan", "# Our plan");
     let (ok, said) = correct(&pc, &id, &more, "1");
     assert!(ok, "{said}");
     assert_eq!(text(&pc, &id).as_deref(), Some(more.as_str()));
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
 
     hub.start_again();
 

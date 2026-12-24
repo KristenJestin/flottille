@@ -832,7 +832,9 @@ chosen, or the document removed.
 | `document` | The document, as `document.list` gives it. |
 | `removed` | `true` when the user removed it; not there otherwise. |
 
-The copy of one of another machine changing says it too, its `document` with `machine`.
+The copy of one of another machine says it too when it reads otherwise, a correction that starts to
+wait or no longer does included: its `document` as `document.list` gives it, with `machine` and
+`waiting`; removed, `id` and `machine` alone.
 
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 

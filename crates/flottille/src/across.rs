@@ -1331,9 +1331,19 @@ pub(crate) fn keep_write(
     name: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
+    // Named by its nonce, which no other request has: each command numbers its own from 1, and
+    // one kept under another's number would take its place.
+    let nonce: String = request
+        .signed
+        .nonce
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let document = crate::documents_away::corrected(&request);
     let outgoing = Outgoing {
         seq: 0,
-        id: format!("write-{}-{}", &machine[..machine.len().min(16)], request.id),
+        id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -1355,6 +1365,9 @@ pub(crate) fn keep_write(
                 .map(|()| (Ok(()), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))??;
+    if let Some(document) = document {
+        crate::documents_away::say(daemon, &document);
+    }
     send_kept(daemon, machine);
     Ok(())
 }
@@ -1577,6 +1590,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     }
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
+                    crate::documents_away::settled(daemon, &outgoing);
                 }
                 // Never taken there, whatever the times it is sent: dropped, and said.
                 Err(LinkError::Declined { reason, .. }) => {
@@ -1588,6 +1602,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
+                    crate::documents_away::settled(daemon, &outgoing);
                     if told_stand_ins(&outgoing) {
                         continue;
                     }
