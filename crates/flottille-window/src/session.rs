@@ -9772,7 +9772,7 @@ fn markdown_view(
 ) -> impl IntoElement {
     text_region(id)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            TextSelection::activate_scope(scope, window, cx)
+            crate::text_scope::press(scope, window, cx)
         })
         .flex()
         .flex_col()
@@ -9881,9 +9881,9 @@ impl Render for MarkdownPiece {
                 ..Default::default()
             });
         }
-        div()
+        let text = div()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                TextSelection::activate_scope(scope, window, cx)
+                crate::text_scope::press(scope, window, cx)
             })
             .child({
                 let mut view = TextView::new(&self.state)
@@ -9925,8 +9925,12 @@ impl Render for MarkdownPiece {
                     }
                     None => view,
                 }
-            })
-            .text_selection_scope(scope)
+            });
+        // In its scope only while a text of another message is being selected (`text_scope.rs`).
+        match crate::text_scope::scoped(scope, cx) {
+            true => text.text_selection_scope(scope).into_any_element(),
+            false => text.into_any_element(),
+        }
     }
 }
 

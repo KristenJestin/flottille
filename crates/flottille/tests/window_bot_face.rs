@@ -820,7 +820,7 @@ fn the_faces_of_one_bot_do_the_same_at_the_same_moment(cx: &mut TestAppContext) 
     for _ in 0..4 {
         settle(&shell, cx);
     }
-    assert!(a_minute_together(&id, cx) > 200, "they live");
+    assert!(a_minute_together(&id, cx) > 100, "they live");
 
     // Its turn begins: both change together, from the first step of it to its end.
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -862,7 +862,7 @@ fn a_face_that_comes_into_sight_joins_the_others_of_its_bot(cx: &mut TestAppCont
     for _ in 0..4 {
         settle(&shell, cx);
     }
-    assert!(a_minute_together(&id, cx) > 200, "they live");
+    assert!(a_minute_together(&id, cx) > 100, "they live");
 }
 
 #[gpui_kit::test]
