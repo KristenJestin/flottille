@@ -884,6 +884,10 @@ nor two in turn, a rare one about one time in twelve, each time another way and 
 All of it comes from one generator, whose seed is the face's id: two bots in one state do not move
 together, and the same seed gives the same acts in every port.
 
+The faces of a window are drawn on one clock (`clock.rs`), with the spinner, the pulsing dot and a
+running thought's time: at most thirty frames a second whatever the screen, fifteen while the
+window has not the focus, one frame for all those that move at a tick. The phone's faces keep to
+the same thirty.
 Between two acts and two blinks a face draws no frame, off it draws none at all, and one out of
 sight (scrolled past, under an edge) asks for none, nor does one in a window nobody sees, as far as
 the desktop says it (minimised, on another workspace or behind another window: Wayland's `suspended`

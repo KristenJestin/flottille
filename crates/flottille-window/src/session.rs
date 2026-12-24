@@ -57,6 +57,7 @@ use crate::actions::{
 };
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::browsers::{BrowserCard, BrowserList};
+use crate::clock;
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
@@ -9360,7 +9361,7 @@ impl Row {
                                 cx,
                             )
                         });
-                        let timer = cx.new(|cx| ThinkingTimer::new(since, until, cx));
+                        let timer = cx.new(|_| ThinkingTimer::new(since, until));
                         self.thinking = Some((label, timer));
                     }
                     Some((label, timer)) if until.is_some() => {
@@ -9382,7 +9383,7 @@ impl Row {
                 match &self.thinking {
                     None => {
                         let label = cx.new(|cx| PulsingLabel::new(said, until.is_none(), cx));
-                        let timer = cx.new(|cx| ThinkingTimer::new(since, until, cx));
+                        let timer = cx.new(|_| ThinkingTimer::new(since, until));
                         self.thinking = Some((label, timer));
                     }
                     Some((label, timer)) if until.is_some() => {
@@ -12204,7 +12205,6 @@ pub use flottille_protocol::words::{BASE_SAYS, EXCEPTION_SAYS, LEAVE_SAYS};
 pub struct ThinkingTimer {
     since: u64,
     until: Option<u64>,
-    _ticker: Option<Task<()>>,
 }
 
 /// A thought shorter than this has no measure worth showing (`0.0s`): it says no time.
@@ -12215,37 +12215,18 @@ fn timed(since: u64, until: Option<u64>) -> bool {
     until.is_none_or(|until| until.saturating_sub(since) >= SHORTEST_THOUGHT)
 }
 
-/// How often a running thought's time is drawn again.
-const TICK: Duration = Duration::from_millis(100);
-
 impl ThinkingTimer {
-    fn new(since: u64, until: Option<u64>, cx: &mut Context<Self>) -> Self {
-        let mut timer = Self {
-            since,
-            until: None,
-            _ticker: None,
-        };
-        timer.end(until, cx);
-        timer
+    fn new(since: u64, until: Option<u64>) -> Self {
+        Self { since, until }
     }
 
     fn end(&mut self, until: Option<u64>, cx: &mut Context<Self>) {
         self.until = until;
-        self._ticker = until.is_none().then(|| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TICK).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-        });
         cx.notify();
     }
 
     pub fn is_ticking(&self) -> bool {
-        self._ticker.is_some()
+        self.until.is_none()
     }
 
     /// The time the thought took, or has taken so far.
@@ -12256,7 +12237,19 @@ impl ThinkingTimer {
 }
 
 impl Render for ThinkingTimer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_ticking() {
+            // Ten times a second, on the window's clock.
+            let now = cx.background_executor().now();
+            clock::draw_at(
+                cx.weak_entity(),
+                cx.entity_id(),
+                now,
+                clock::EVERY_THIRD,
+                window,
+                cx,
+            );
+        }
         div().mono(12.).child(SharedString::from(self.time()))
     }
 }
