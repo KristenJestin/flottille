@@ -380,17 +380,22 @@ mod tests {
         worn.chain([look("dome", "teal")]).collect()
     }
 
-    /// The model's own drawing, as the window asks it: the life a face of `look` is.
+    /// The model's own life of a face of `look`, asked for by the names of its parts, as the window
+    /// asks it.
     fn window(id: &str, expression: Expression, look: &FaceLook, size: FaceSize) -> Life {
-        let mut life = Life::new(
-            seed_of(id),
-            expression,
-            look.head(),
-            shade(&look.colour),
-            size,
-        );
+        let head = Head::ALL.into_iter().find(|head| head.name() == look.head);
+        let shade = PALETTE.iter().find(|(name, _)| *name == look.colour);
+        let [_, r, g, b] = shade.expect("a colour of the palette").1.to_be_bytes();
+        let rgb = [r, g, b].map(f64::from);
+        let mut life = Life::new(seed_of(id), expression, head.expect("a head"), rgb, size);
         life.set_mouth(look.mouth, 0.0, true);
-        life.set_style(look.style(), 0.0, true);
+        let style = Style::named(
+            Some(&look.eyes),
+            Some(&look.top),
+            Some(&look.mark),
+            Some(&look.temper),
+        );
+        life.set_style(style, 0.0, true);
         life
     }
 
