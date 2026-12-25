@@ -48,8 +48,8 @@ private var SemanticsPropertyReceiver.faceExpression by FaceExpressionKey
 val FaceLookKey = SemanticsPropertyKey<FaceLook>("FaceLook")
 private var SemanticsPropertyReceiver.faceLook by FaceLookKey
 
-/** Told of each tick a face asks its life for: the tests count them, and what they draw. None in the app. */
-internal val LocalFaceTicks = staticCompositionLocalOf<((FaceTick) -> Unit)?> { null }
+/** Told of each tick a face asks its life for, with its id: the tests count them, and what they draw. None in the app. */
+internal val LocalFaceTicks = staticCompositionLocalOf<((id: String, FaceTick) -> Unit)?> { null }
 
 /** Whether what is composed here is in sight, and not a page behind another. */
 val LocalInSight = compositionLocalOf { true }
@@ -255,7 +255,8 @@ fun Face(
             if (lived.faces == 0) lives.remove(id, lived)
         }
     }
-    holder.ticks = LocalFaceTicks.current
+    val told = LocalFaceTicks.current
+    holder.ticks = told?.let { { tick -> it(id, tick) } }
     var placed by remember { mutableStateOf(true) }
     val seen = placed && LocalInSight.current
     LaunchedEffect(holder, expression, look, since, reaction, seen) {

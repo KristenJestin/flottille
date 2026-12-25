@@ -1,22 +1,33 @@
 package org.flottille.app
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import org.flottille.app.face.FaceLookKey
 import org.flottille.core.Bot
 import org.flottille.core.BotChanges
@@ -68,10 +79,23 @@ class FaceMakerTest {
             phone.botSettings[bot.bot] = BotSettings(bot.name, role, "ask", allProjects = true, scope = emptyList(), staleDays = 3, ceiling = 120_000, machine = bot.machine, face = bot.face)
         }
         val page = SessionKey(machine, bots.first { it.machine == machine }.bot)
-        rule.setContent { FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = page) }
+        restoration.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = page.takeIf { !opened }, onOpened = { opened = true })
+        }
         rule.waitForIdle()
         settings()
         return phone
+    }
+
+    /** Android makes the activity again (a rotation, a change of theme), or the process (its state is all that is left). */
+    private val restoration = StateRestorationTester(rule)
+    private lateinit var back: OnBackPressedDispatcher
+    private var opened = false
+
+    private fun pressBack() {
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
     }
 
     private fun settings() {
@@ -186,7 +210,7 @@ class FaceMakerTest {
         assertTrue("the first of the grid", at("cook").left < at("none").left && at("cook").top == at("none").top)
         rule.onNodeWithText("Suggested", useUnmergedTree = true).assertIsDisplayed()
         // Each option says its name to a screen reader.
-        rule.onNode(hasTestTag("face-option:cook") and hasContentDescription("Cook")).assertExists()
+        rule.onNode(hasTestTag("face-option:cook") and hasContentDescription("Cook, Suggested")).assertExists()
     }
 
     @Test
@@ -208,5 +232,143 @@ class FaceMakerTest {
         settings()
         rule.onNodeWithTag("face-large", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("Its look changes in the window.").assertExists()
+    }
+
+    @Test
+    fun a_tap_on_a_family_s_page_never_falls_to_the_sheet_under_it() {
+        open("server")
+        family("top")
+        choose("wizard")
+        // On the large face, on the title, and beside the grid: nothing there takes a tap.
+        val page = rule.onNodeWithTag("face-page:top")
+        page.performTouchInput { click(Offset(centerX, 130.dp.toPx())) }
+        rule.waitForIdle()
+        page.performTouchInput { click(Offset(90.dp.toPx(), 28.dp.toPx())) }
+        rule.waitForIdle()
+        page.performTouchInput { click(Offset(2.dp.toPx(), height / 2f)) }
+        rule.waitForIdle()
+        page.assertIsDisplayed()
+        back()
+        rule.onNodeWithTag("bot-settings").assertIsDisplayed()
+        assertEquals("wizard", large().top)
+    }
+
+    @Test
+    fun the_next_opening_shows_no_page_of_the_last() {
+        val phone = open("server")
+        family("eyes")
+        choose("iris")
+        back()
+        rule.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag("bot-settings"))).performClick()
+        rule.waitForIdle()
+        settings()
+        rule.onNodeWithTag("face-page:eyes").assertDoesNotExist()
+        assertEquals("read again, what was not saved is gone", dome, large())
+        assertTrue(phone.botSets.isEmpty())
+    }
+
+    @Test
+    fun what_is_being_changed_outlives_a_rotation() {
+        val phone = open("laptop", role = "Review what I name.")
+        rule.onNodeWithTag("bot-settings-name").performTextReplacement("Cleo Two")
+        rule.onNodeWithTag("bot-settings-role").performScrollTo().performTextReplacement("Cook")
+        rule.onNode(hasText("Auto") and hasAnyAncestor(hasTestTag("bot-settings-mode"))).performScrollTo().performClick()
+        rule.onNode(hasText("7 days") and hasAnyAncestor(hasTestTag("bot-settings-stale-days"))).performScrollTo().performClick()
+        rule.onNode(hasText("60,000 tokens") and hasAnyAncestor(hasTestTag("bot-settings-ceiling"))).performScrollTo().performClick()
+        rule.onNode(hasText("Set apart") and hasAnyAncestor(hasTestTag("bot-settings-others"))).performScrollTo().performClick()
+        rule.onNodeWithTag("face-lock:head", useUnmergedTree = true).performScrollTo().performClick()
+        family("mark")
+        choose("jersey")
+        val asked = phone.botSettingsAsked.size
+
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("face-page:mark").assertIsDisplayed()
+        rule.onNodeWithTag("face-option:jersey").assertIsSelected()
+        back()
+        assertEquals(cat.copy(mark = "jersey"), large())
+        rule.onNodeWithTag("face-lock:head", useUnmergedTree = true).performScrollTo().assertIsOff()
+        rule.onNodeWithTag("face-lock:mark", useUnmergedTree = true).assertIsOn()
+        assertEquals("not read again over what was changed", asked, phone.botSettingsAsked.size)
+        save()
+        val changes = BotChanges(
+            name = "Cleo Two", role = "Cook", mode = "auto", staleDays = 7, ceiling = 60_000, apart = true,
+            face = FaceChange(cat, cat.copy(mark = "jersey")),
+        )
+        assertEquals(listOf(FakePhone.BotSet("laptop", "b2", changes)), phone.botSets)
+    }
+
+    @Test
+    fun back_goes_from_the_page_to_the_sheet_then_out_of_the_sheet_then_of_the_bot() {
+        open("server")
+        family("top")
+        pressBack()
+        rule.onNodeWithTag("face-page:top").assertDoesNotExist()
+        rule.onNodeWithTag("bot-settings").assertIsDisplayed()
+        pressBack()
+        rule.onNodeWithTag("bot-settings").assertDoesNotExist()
+        rule.onNodeWithTag("page").assertIsDisplayed()
+        // The menu it opens from, and another sheet of the app.
+        rule.onNodeWithTag("open-bot-menu").performClick()
+        rule.waitForIdle()
+        pressBack()
+        rule.onNodeWithTag("bot-menu").assertDoesNotExist()
+        rule.onNodeWithTag("open-bot-menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-menu:notebook").performClick()
+        rule.waitForIdle()
+        pressBack()
+        rule.onNodeWithTag("bot-notebook").assertDoesNotExist()
+        rule.onNodeWithTag("page").assertIsDisplayed()
+        pressBack()
+        rule.onNodeWithTag("page").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_late_answer_to_save_closes_only_the_settings_it_was_asked_from() {
+        val phone = open("server")
+        family("top")
+        choose("wizard")
+        back()
+        val answer = CompletableDeferred<Unit>()
+        phone.setting = answer
+        save()
+        // While it is saved, the form is not edited.
+        rule.onNodeWithTag("face-surprise").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("face-mouth").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("face-row:eyes").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("face-lock:eyes", useUnmergedTree = true).assertIsNotEnabled()
+        rule.onNodeWithTag("bot-settings-name").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("bot-settings-save").performScrollTo().assertIsNotEnabled()
+
+        pressBack()
+        phone.setting = null
+        settings()
+        family("eyes")
+        choose("iris")
+        answer.complete(Unit)
+        rule.waitForIdle()
+        assertEquals(1, phone.botSets.size)
+        rule.onNodeWithText("Bot saved").assertExists()
+        rule.onNodeWithTag("face-page:eyes").assertIsDisplayed()
+        back()
+        assertEquals("iris", large().eyes)
+        rule.onNodeWithTag("bot-settings-save").performScrollTo().assertIsEnabled()
+
+        // A late refusal is said, and not in the form of another opening.
+        val refused = CompletableDeferred<Unit>()
+        phone.setting = refused
+        save()
+        pressBack()
+        phone.refusals["setBot"] = "there is no bot b1"
+        rule.onNodeWithTag("open-bot-menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-menu:notebook").performClick()
+        rule.waitForIdle()
+        refused.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-notebook").assertIsDisplayed()
+        rule.onNodeWithText("The bot was not changed: there is no bot b1").assertExists()
     }
 }

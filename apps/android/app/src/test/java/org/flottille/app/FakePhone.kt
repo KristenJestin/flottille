@@ -212,7 +212,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     /** As its machine: the change is done, and its event changes the bot in the list. */
+    /** Holds the answers of [setBot] while it is not null. */
+    var setting: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean {
+        setting?.await()
         refuse("setBot")
         botSets += BotSet(machine, bot, changes)
         state.value = state.value.copy(

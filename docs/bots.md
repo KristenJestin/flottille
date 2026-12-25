@@ -1083,6 +1083,11 @@ suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise
 the window, and what is saved is what changed alone, with the same words for a machine of before. A
 free colour is kept but not picked there; the kinds of look are chosen in the window.
 
+What is being changed in the sheet, its padlocks and the page that is open are kept through a
+rotation, a change of theme and the end of the process, not the faces "Surprise me" already gave.
+While it is saved it is not edited, and an answer that comes late closes only the opening it was
+asked from. Back goes from the page to the sheet, then out of the sheet.
+
 ## Machines are one
 
 A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,

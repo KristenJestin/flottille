@@ -12,6 +12,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -82,14 +84,14 @@ import org.flottille.core.FaceSurprise
 /**
  * A bot's face being chosen (`docs/bots.md`, "Choosing a face"), from the one it [had]: nothing of it is
  * kept before Save. What was chosen by hand locks itself, and in a bot's settings the head and the colour,
- * by which it is known, are locked from the start.
+ * by which it is known, are locked from the start ([locked]: the families, by key).
  */
-internal class FaceDraft(had: FaceLook) {
+internal class FaceDraft(had: FaceLook, locked: Set<String> = setOf("head", "colour")) {
     var look by mutableStateOf(had)
         private set
 
     /** The families "Surprise me" keeps, by key. */
-    var locked by mutableStateOf(setOf("head", "colour"))
+    var locked by mutableStateOf(locked)
         private set
 
     /** The last surprise had nothing new to give. */
@@ -120,20 +122,26 @@ internal class FaceDraft(had: FaceLook) {
     }
 }
 
+/** A look as what a rotation, or the end of the process, keeps of it; and back. */
+internal fun FaceLook.kept(): ArrayList<Any> = arrayListOf(head, colour, mouth, eyes, top, mark, temper)
+
+internal fun keptLook(kept: List<*>): FaceLook =
+    FaceLook(kept[0] as String, kept[1] as String, kept[2] as Boolean, kept[3] as String, kept[4] as String, kept[5] as String, kept[6] as String)
+
 /** The side of the face being chosen, of an option of a grid, and of its face. */
 private val LARGE = 128.dp
 private val TILE = 64.dp
 private val TILE_FACE = 50.dp
 
-/** The large face with "Surprise me" and what it keeps, then a row a family, and the mouth. */
+/** The large face with "Surprise me" and what it keeps, then a row a family, and the mouth. Not [enabled], it is only read. */
 @Composable
-internal fun FaceForm(draft: FaceDraft, id: String, onSurprise: () -> Unit, onOpen: (String) -> Unit) {
+internal fun FaceForm(draft: FaceDraft, id: String, enabled: Boolean, onSurprise: () -> Unit, onOpen: (String) -> Unit) {
     val palette = LocalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(Space.Md)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Lg), verticalAlignment = Alignment.CenterVertically) {
             Face(id, draft.look, "awake", LARGE, Modifier.testTag("face-large"))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                FButton("Surprise me", onSurprise, Modifier.testTag("face-surprise"))
+                FButton("Surprise me", onSurprise, Modifier.testTag("face-surprise"), enabled = enabled)
                 Crossfade(FaceChoice.keeps(draft.locked), animationSpec = Motion.spec(Motion.HOVER), label = "face keeps") {
                     Label(it, Modifier.testTag("face-keeps"), Type.Small, palette.mute)
                 }
@@ -148,9 +156,10 @@ internal fun FaceForm(draft: FaceDraft, id: String, onSurprise: () -> Unit, onOp
                     Modifier.testTag("face-row:${family.key}"),
                     first = at == 0,
                     onClick = { onOpen(family.key) },
+                    enabled = enabled,
                     end = {
                         Value(family.value, Modifier.widthIn(max = 124.dp).testTag("face-value:${family.key}"), TextAlign.End)
-                        Padlock(family, family.key in draft.locked) { draft.turn(family.key) }
+                        Padlock(family, family.key in draft.locked, enabled) { draft.turn(family.key) }
                         Leads()
                     },
                 ) { Label(family.title, style = RowType.Main) }
@@ -158,6 +167,7 @@ internal fun FaceForm(draft: FaceDraft, id: String, onSurprise: () -> Unit, onOp
             GroupRow(
                 Modifier.testTag("face-mouth"),
                 onClick = { draft.mouth(!draft.look.mouth) },
+                enabled = enabled,
                 switched = draft.look.mouth,
                 end = { Switched(draft.look.mouth) },
             ) { Label("Mouth", style = RowType.Main) }
@@ -181,7 +191,8 @@ internal fun FacePage(draft: FaceDraft, id: String, key: String?, role: String, 
     ) {
         val family = FaceChoice.families(draft.look).firstOrNull { it.key == shown } ?: return@AnimatedVisibility
         BackHandler { onBack() }
-        Column(Modifier.fillMaxSize().background(palette.bg).testTag("face-page:${family.key}")) {
+        // It takes every tap: none falls to the sheet under it, whose scrim closes the settings.
+        Column(Modifier.fillMaxSize().background(palette.bg).pointerInput(Unit) { detectTapGestures { } }.testTag("face-page:${family.key}")) {
             PageHead(onBack, "face-back") {
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.Md), verticalAlignment = Alignment.CenterVertically) {
                     Label(family.title, style = Type.Title)
@@ -209,7 +220,9 @@ internal fun FacePage(draft: FaceDraft, id: String, key: String?, role: String, 
     }
 }
 
-private val SUGGESTED = Type.Small.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+/** The word under the hat its role suggests, which a screen reader hears with the hat's name. */
+private const val SUGGESTED = "Suggested"
+private val SUGGESTED_TYPE = Type.Small.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
 
 /** An option of a grid: the bot's own face with it on, ringed when it is the one chosen. */
 @Composable
@@ -230,7 +243,7 @@ private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit)
                 .background(fill, RoundedCornerShape(10.dp))
                 .border(2.dp, ring, RoundedCornerShape(10.dp))
                 .selectable(option.chosen, source, indication = null, role = Role.RadioButton, onClick = onChoose)
-                .semantics { contentDescription = option.label },
+                .semantics { contentDescription = if (option.suggested) "${option.label}, $SUGGESTED" else option.label },
             contentAlignment = Alignment.Center,
         ) {
             StillFace(option.drawn, TILE_FACE)
@@ -243,7 +256,7 @@ private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit)
                         .offset(y = 10.dp)
                         .background(palette.acc, RoundedCornerShape(8.dp))
                         .padding(horizontal = Space.Xs, vertical = 1.dp),
-                ) { Label("Suggested", style = SUGGESTED, color = palette.onAcc) }
+                ) { Label(SUGGESTED, style = SUGGESTED_TYPE, color = palette.onAcc) }
             }
         }
     }
@@ -254,7 +267,7 @@ private const val LIFTED = 2.4f
 
 /** The padlock of a family: shut, "Surprise me" keeps what it has. Its shackle lifts, its body and its ground fill, over [Motion.PANEL]. */
 @Composable
-private fun Padlock(family: FaceFamily, locked: Boolean, onTurn: () -> Unit) {
+private fun Padlock(family: FaceFamily, locked: Boolean, enabled: Boolean = true, onTurn: () -> Unit) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -266,7 +279,7 @@ private fun Padlock(family: FaceFamily, locked: Boolean, onTurn: () -> Unit) {
             .size(40.dp)
             .background(fill, CircleShape)
             .testTag("face-lock:${family.key}")
-            .toggleable(locked, source, indication = null, role = Role.Switch) { onTurn() }
+            .toggleable(locked, source, indication = null, enabled = enabled, role = Role.Switch) { onTurn() }
             .semantics { contentDescription = "${family.title}, $said" },
         contentAlignment = Alignment.Center,
     ) {

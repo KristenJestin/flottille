@@ -58,6 +58,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -119,6 +120,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
@@ -523,6 +525,9 @@ fun SessionPage(
         )
     }
 
+    // A page of the bot's settings is over this one, whole.
+    var underSettings by remember(key) { mutableStateOf(false) }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(palette.bg).testTag("page")) {
             val project = view.projects.firstOrNull { p -> p.sessions.any { it.machine == key.machine && it.agent == key.agent } }?.name
@@ -539,6 +544,7 @@ fun SessionPage(
                     Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
                 },
                 listening = sending.isNotEmpty(),
+                inSight = !covered(browsing != null || underSettings),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
                 title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
@@ -693,6 +699,7 @@ fun SessionPage(
                 open = botMenuOpen,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
+                onPage = { underSettings = it },
                 // Its page gives way, as the window's does.
                 onRemoved = onBack,
             )
@@ -817,6 +824,7 @@ private fun Header(
     bot: org.flottille.core.Bot?,
     botMachine: Triple<org.flottille.core.Member?, Badge, String>?,
     listening: Boolean,
+    inSight: Boolean,
     page: Conversation?,
     title: String,
     key: SessionKey,
@@ -840,7 +848,11 @@ private fun Header(
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
         // A frame of its face draws the face again and nothing else of the page.
-        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
+        if (bot != null) {
+            CompositionLocalProvider(LocalInSight provides (LocalInSight.current && inSight)) {
+                BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
+            }
+        }
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {

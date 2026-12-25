@@ -1,6 +1,5 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
@@ -102,12 +101,8 @@ fun NewSessionSheet(
             query = ""
         }
     }
-    if (visible) {
-        BackHandler {
-            if (project != null) project = null else onClose()
-        }
-    }
-    Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose) {
+    // Back goes from the form to the list, then closes.
+    Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose, onBack = { if (project != null) project = null else onClose() }) {
         // From the list to the form and back, the one sliding over the other.
         AnimatedContent(
             targetState = project,
