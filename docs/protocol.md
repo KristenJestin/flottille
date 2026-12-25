@@ -105,7 +105,7 @@ A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `a
 `bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
 `subscription.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
 counted whole (one at least), and says `more` when it left some out (`agent.trees`, `agent.messages` and
-`agent.show` page on from there): the same for every client, so that an answer read from another
+`agent.show` page on from there; the others give a `cursor`, below): the same for every client, so that an answer read from another
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
 the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
 under it, and a project left out would vanish from every window. A single item past it (one event
@@ -117,8 +117,21 @@ bytes, more than a link to another machine carries (1048576 bytes)` by the machi
 for another one. A page of the window that reads one opens all the same: a line over its composer
 says what was not read, with Try again, and first how many requests wait for the user that it could
 not show. The window reads each of these lists
-alone: one that fails, or that says `more`, leaves the rest of that machine as it is, and a toast
-says what could not be read or was cut.
+alone: one that fails leaves the rest of that machine as it is, and a toast says what could not be
+read.
+
+**The rest of a list** (#2481). `agent.list`, `approval.list` (without `tree`), `bot.list`,
+`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`)
+and `subscription.list` that left some out say where: `cursor`, a string that means something to the
+daemon alone. The same request with that `cursor` answers what follows, until an answer says
+`more: false` and has none. A place in a list never moves while its item is listed, whatever comes,
+ends or goes on between two pages: none is given twice, none is missed. The window, the phone and the
+command line read these lists whole this way (`flottille_protocol::pages`), on any machine. A daemon
+of before gives no `cursor` with its `more` (and refuses the argument as an unknown field): its first
+answer is what is shown, and the client says in plain words that some are missing and that it is to be
+updated. A `cursor` no answer gave is refused (`invalid-params`). A list one page of which is refused
+is said, and never takes the place of the whole one a client knew: the window keeps that one, the
+phone adds what it was given to it.
 
 ## Methods
 
@@ -1855,7 +1868,7 @@ Each write emits `key.changed`.
 
 The requests agents made for an entry (`docs/vault.md`, "Asking the user for an entry"):
 
-- `vault.asks` answers `{"more", "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
+- `vault.asks {cursor?}` answers `{"more", "cursor"?, "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
   "url", "host", "username", "for", "every", "takes_username", "edit", "joined"}]}`, the open requests,
   oldest first, the first that fit in one answer ("What one answer holds"); `ask` is the number of its `vault.asked` event, `project` the asking agent's,
   `every` whether the entry is every project's, `description`, `url`, `username` and `for` what
@@ -2227,7 +2240,7 @@ workspace is answered `failed`, with the step's failure.
 
 #### `workspace.list`
 
-`{"project"?}`. `{"workspaces": [...], "more"}`, every workspace or the project's, by project then
+`{"project"?, "cursor"?}`. `{"workspaces": [...], "more", "cursor"?}`, every workspace or the project's, by project then
 name, the first that fit in one answer ("What one answer holds").
 
 #### `workspace.show`
@@ -3296,8 +3309,8 @@ messages, the oldest first, each cut at 600 characters.
 
 #### `agent.list`
 
-`{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
-`{"agents", "more"}`, as many as fit in one answer ("What one answer holds"), `more` saying that
+`{"project"?, "live"?, "ended"?, "cursor"?}`. Every agent, or the project's, in short as in `agent.tree`:
+`{"agents", "more", "cursor"?}`, as many as fit in one answer ("What one answer holds"), `more` saying that
 some were left out: every agent is listed by creation, oldest first, and the newest are kept; the
 live list holds its live trees, then the roots that ended (the latest end first), and its first are
 kept. With `live: true`, the agents of the trees that are not over only (a live agent and
@@ -3305,6 +3318,11 @@ every agent under it, ended ones included, with the sessions its agents lead), a
 ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
 the others, the sessions an agent leads counted out. What the window shows, read in a few queries
 however many agents ever ran (#1744).
+
+With `cursor` (empty for the first page), the same agents by pages, all of them by creation, oldest
+first, which no end and no resume moves ("What one answer holds"); without it, an answer that left
+some out gives no `cursor`. With `live` and `cursor`, a field of an agent that is `null` is left out
+of its row: this list is read again at each event by every open window.
 
 #### `agent.trees`
 
@@ -3378,7 +3396,7 @@ that block's commands were started.
 
 #### `run.list`
 
-`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...], "more"}`: the commands running,
+`{"project"?, "tree"?, "ended"?, "user"?, "cursor"?}`. `{"commands": [...], "more", "cursor"?}`: the commands running,
 oldest first, the first that fit in one answer ("What one answer holds"). With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
 agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
 it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
@@ -3478,7 +3496,7 @@ it. The agent's own way is the `forge` and `tickets` tools (`docs/tools.md`).
 
 #### `subscription.list`
 
-`{"tree"?}`. `{"subscriptions": [...], "more"}`, the open ones, the oldest first, the first that fit
+`{"tree"?, "cursor"?}`. `{"subscriptions": [...], "more", "cursor"?}`, the open ones, the oldest first, the first that fit
 in one answer ("What one answer holds"). With `tree`, an agent's id,
 those of the agents of its root's tree (`not-found` when it names no agent); without, every one. Each
 is `{"id", "agent", "source", "named", "target", "events", "from", "created_at", "expires_at", "paused"}`: `named`
@@ -3894,7 +3912,7 @@ marked read. The user's own list, read and unread, is the notification centre (`
 
 ### `notifications.list`
 
-`{"after"?, "limit"?, "unread"?}`. The notification centre: one list of what the daemon tells the
+`{"after"?, "limit"?, "unread"?, "cursor"?}`. The notification centre: one list of what the daemon tells the
 user, kept in its store, which every client reads and marks (the window's bell, the command line,
 and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
 first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
@@ -4180,7 +4198,7 @@ record is made at once, at rest: no process runs until it has something to answe
 
 #### `bot.list`
 
-`{}` → `{"bots": [...], "more"}`: this machine's bots, then those other machines listed, each with
+`{"cursor"?}` → `{"bots": [...], "more", "cursor"?}`: this machine's bots, then those other machines listed, each with
 its machine, `offline` while that machine is not linked; the first that fit in one answer ("What one
 answer holds"). Each has `hidden` too, `true` or `false`: whether the machine that answers hides it
 (`bot.hide`), whichever machine it runs on. `bot.hidden_changed` says each change of it; a bot in
@@ -4830,7 +4848,7 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 
 #### `approval.list`
 
-`{"tree"?}`. `{"requests": [...], "waiting", "more"}`, `waiting` how many wait in all, those left out
+`{"tree"?, "cursor"?}`. `{"requests": [...], "waiting", "more", "cursor"?}`, `waiting` how many wait in all, those left out
 included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its

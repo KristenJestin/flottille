@@ -9,7 +9,7 @@ use crate::client::Client;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
-    let listed = Client::connect_or_start(paths)?.request("approval.list", Value::Null)?;
+    let listed = Client::connect_or_start(paths)?.whole("approval.list", json!({}))?;
     if json {
         println!("{listed}");
     } else {
@@ -121,7 +121,7 @@ fn whole_of(client: &mut Client, number: u64) -> Result<(String, String)> {
 
 /// The request `number`, as the list of those that wait gives it; `null` for one that is not there.
 fn request_of(client: &mut Client, number: u64) -> Result<Value> {
-    let listed = client.request("approval.list", Value::Null)?;
+    let listed = client.whole("approval.list", json!({}))?;
     let mut requests = listed["requests"].as_array().into_iter().flatten();
     Ok(requests
         .find(|request| request["number"] == number)

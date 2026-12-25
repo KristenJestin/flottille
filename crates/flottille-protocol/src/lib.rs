@@ -9,6 +9,7 @@ pub mod memory_given;
 pub mod message_times;
 pub mod models;
 pub mod offers;
+pub mod pages;
 pub mod pictures;
 pub mod prompt;
 pub mod quote;
@@ -293,6 +294,9 @@ pub struct WorkspaceList {
     /// Only this project's; every workspace when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The page after this place, as the answer before gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// The parameters of `agent.start` (once `agent.run`).
