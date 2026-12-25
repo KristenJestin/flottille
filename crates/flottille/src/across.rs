@@ -5546,7 +5546,7 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     if !matches!(daemon.read(|store| store.asked_call(&call.id)), Ok(true)) {
         return;
     }
-    if let_go(daemon, call) {
+    if never_went(daemon, call) {
         forget_asked(daemon, &call.id);
         return;
     }
@@ -5581,7 +5581,7 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
 
 /// Whether `call` is a launch whose code did not go, which its caller was told
 /// (`Launching::dropped`): this machine keeps no launch of it.
-fn let_go(daemon: &Daemon, call: &AskedCall) -> bool {
+fn never_went(daemon: &Daemon, call: &AskedCall) -> bool {
     call.coded
         && daemon
             .read(|store| store.launches("out", Some(&call.machine), LaunchFilter::Named(&call.id)))
@@ -5635,7 +5635,7 @@ pub(crate) fn drop_asked(daemon: &Arc<Daemon>) {
         if !(late || left) || MINE.lock().unwrap().contains_key(&call.id) {
             continue;
         }
-        if let_go(daemon, &call) {
+        if never_went(daemon, &call) {
             forget_asked(daemon, &call.id);
             continue;
         }
@@ -6550,7 +6550,7 @@ impl Launching {
     /// Its code did not go: nothing is started of it. That machine is asked what became of it, at
     /// once or when it links again, which has it take back all it made for it, the project with
     /// it (`states_here`); this machine's caller is told now, and nothing more
-    /// ([`let_go`]).
+    /// ([`never_went`]).
     pub(crate) async fn dropped(self) {
         let Launching { asked, sending } = self;
         let daemon = sending.daemon.clone();
