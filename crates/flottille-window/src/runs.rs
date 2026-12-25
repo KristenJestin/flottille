@@ -165,6 +165,10 @@ pub struct CommandRow {
     pub stopped_by: Option<String>,
     /// A command of the conversation the user ran (#2140): `agent`'s run, started by the user.
     pub by_user: bool,
+    /// The block of a message it was run from, by the window's name for it (`run_block.rs`), and
+    /// how many of the block's commands were started.
+    pub block: Option<String>,
+    pub begun: usize,
 }
 
 /// The lines of a running command's output its row keeps, as `run.list` gives them.
@@ -225,6 +229,8 @@ impl CommandRow {
                 .collect(),
             stopped_by: value["stopped_by"].as_str().map(str::to_owned),
             by_user: value["by_user"] == true,
+            block: value["block"].as_str().map(str::to_owned),
+            begun: value["begun"].as_u64().unwrap_or(1) as usize,
         }
     }
 
@@ -262,6 +268,8 @@ impl CommandRow {
             needs_stopped: Vec::new(),
             stopped_by: None,
             by_user: false,
+            block: None,
+            begun: 1,
         }
     }
 
@@ -378,7 +386,7 @@ pub fn mark_of(ending: Ending, p: &Palette) -> (Icon, Hsla, String) {
 }
 
 /// A colour of a program's output, in the palette: the ink of the state it stands for.
-fn ink(color: ansi::Color, p: &Palette) -> Hsla {
+pub(crate) fn ink(color: ansi::Color, p: &Palette) -> Hsla {
     match (color.index, color.bright) {
         (0, _) => p.faint,
         (1, _) => p.fail,
@@ -2419,6 +2427,8 @@ mod tests {
             needs_stopped: Vec::new(),
             stopped_by: None,
             by_user: false,
+            block: None,
+            begun: 1,
         }
     }
 

@@ -1,8 +1,9 @@
 //! A bot's compaction (`docs/bots.md`, "Its compaction"), invisible: once at rest past the
 //! threshold of `docs/design.md` §5.8, the bot is sent a turn of its own that files its memory,
 //! brings its notebook and its tasks up to date, and answers with its checkpoint in fixed
-//! sections; its new session starts from its instructions, its notebook, that checkpoint,
-//! the user's most recent messages within a budget and its latest messages. Nothing of it is shown: its events are
+//! sections, which holds none of what those say (#2442); its new session starts from its
+//! instructions, its notebook, what Flottille holds of its work, that checkpoint, the user's most
+//! recent messages within a budget and its latest messages. Nothing of it is shown: its events are
 //! kept, marked `quiet`, for `history` and for the next compaction. A compaction that fails
 //! changes nothing: the bot goes on in its session.
 //!
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Delivery};
+use flottille_core::memory::Note;
 use flottille_core::protocol::Event;
 use flottille_core::store::{Store, now_ms};
 use serde_json::{Value, json};
@@ -37,17 +39,21 @@ use crate::deliveries;
 pub const KIND: &str = "remember";
 
 /// The sections of a checkpoint, in order: each is always there, `None.` when it has nothing.
-pub const SECTIONS: [&str; 9] = [
+pub const SECTIONS: [&str; 6] = [
     "Goal",
-    "Waiting for the user",
-    "Open tasks",
-    "Next",
     "Done",
     "Decisions",
     "Constraints",
     "Exact names and identifiers",
     "Not verified",
 ];
+
+/// The sections a checkpoint had before #2442, whose facts are the notebook's and Flottille's
+/// (`state`): no longer asked for, and kept, after the others, when the bot wrote one.
+const FORMER: [&str; 3] = ["Waiting for the user", "Open tasks", NEXT];
+
+/// Where the bot writes its next steps when its notebook refused them.
+const NEXT: &str = "Next";
 
 /// What a section with nothing in it says.
 const EMPTY: &str = "None.";
@@ -87,6 +93,16 @@ const CUTS: usize = 20;
 const PROMPTS: usize = 200;
 /// How much of what it filed is quoted to it, in characters, by call.
 const FILED_CHARS: usize = 300;
+
+/// How many of its tasks that ended the bot is told, the latest.
+const ENDED: usize = 20;
+/// How much of a question that waits is quoted to it, in characters.
+const QUESTION_CHARS: usize = 1_000;
+/// The most characters what Flottille holds of its work takes (`fitted`), some 6,000 tokens: a
+/// twentieth of the default ceiling. Only the names of its open tasks can pass it.
+const STATE_CHARS: usize = 24_000;
+/// What of it is kept for the headings and the words that say what was cut.
+const SAID_CHARS: usize = 1_200;
 
 /// [`QUIET`], another in the tests.
 fn quiet_for() -> u64 {
@@ -706,8 +722,9 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
     let previous = match last_checkpoint(daemon, agent) {
         Some(previous) => format!(
             "Your checkpoint of the last compaction, to update rather than start over:\n\n\
-             <previous_checkpoint>\n{}\n</previous_checkpoint>",
-            escaped(&previous)
+             <previous_checkpoint>\n{}\n</previous_checkpoint>{}",
+            escaped(&previous),
+            moved(&previous)
         ),
         None => "This is your first compaction: there is no previous checkpoint.".to_owned(),
     };
@@ -722,24 +739,71 @@ fn asked(daemon: &Daemon, agent: &str) -> String {
     };
     format!(
         "Before Flottille compacts your conversation, this turn is for your memory, and the user \
-         sees nothing of it. Your next session starts from your instructions, your notebook, the \
-         checkpoint you write now, the most recent messages the user wrote to you and your latest \
-         messages; the exact earlier text, the user's earlier messages included, stays searchable \
-         with history.\n\n{begun}\
+         sees nothing of it. Your next session starts from your instructions, your notebook, what \
+         Flottille holds of your work (as below, as it is then), the checkpoint you write now, the \
+         most recent messages the user wrote to you and your latest messages; the exact earlier \
+         text, the user's earlier messages included, stays searchable with history. It reads them \
+         all: write each fact once, in the first place below that fits it, and nothing \
+         Flottille holds; only what binds your work under way is said twice (4).\n\n{begun}\
          1. File with memory note what should last beyond this work (a decision of the user's, a \
          convention, a fact you checked), when you have the memory tool.\n\
-         2. Bring your notebook up to date (notebook write): what you are in the middle of, why, \
-         what you wait for, your next steps.\n\
-         3. Bring your tasks up to date (bot_task): each one's state as it really is.\n\
+         2. Bring your tasks up to date (bot_task): each one's state as it really is, its \
+         sessions, its pull requests and its tickets.\n\
+         3. Correct your notebook where it changed (notebook edit; write replaces it whole, for \
+         an empty one): what you are in the middle of, why, what else you wait for, from the user \
+         too, your next steps. They are nowhere else: if your notebook refuses them, write them \
+         under `## {NEXT}`, a last section of your checkpoint.\n\
          4. Then answer with your checkpoint, your whole last message, with no tool call, in \
-         these sections in this order, each one there, `{EMPTY}` under one that has nothing. \
-         Waiting for the user: what the user owes you (an answer, a decision, a review). Open \
-         tasks: each with its sessions and their states. Exact names and identifiers: ids, \
-         branches, pull requests, tickets, files, as they are written.\n\n{}\n\n{previous}\n\n\
+         these sections in this order, each one there, `{EMPTY}` under one that has nothing: only \
+         what neither the memory, your tasks nor your notebook hold. Done: what is no task's. \
+         Decisions and constraints: every one that still binds the work under way, noted in \
+         memory or not; one that no longer binds is left to the memory. Names and identifiers: ids, \
+         branches, files, as they are written.\n\n{}\n\n{previous}\n\n\
          What Flottille holds of your work now:\n\n<flottille_state>\n{}\n</flottille_state>",
         sections.join("\n"),
-        escaped(&state(daemon, agent)),
+        escaped(&state(daemon, agent, &unfiled(daemon, agent))),
     )
+}
+
+/// Whether nothing is written in a section of this text: `None` alone, or nothing.
+fn is_nothing(text: &str) -> bool {
+    let text = text.trim().trim_end_matches('.');
+    text.is_empty() || text.eq_ignore_ascii_case("none")
+}
+
+/// Whether the kept `checkpoint` says something under `section`.
+fn holds_section(checkpoint: &str, section: &str) -> bool {
+    let checkpoint = format!("\n{checkpoint}");
+    checkpoint
+        .split_once(&format!("\n## {section}\n"))
+        .is_some_and(|(_, text)| {
+            !is_nothing(text.split_once("\n## ").map_or(text, |(text, _)| text))
+        })
+}
+
+/// Whether the heading `title` is `section`'s: its name, or one that starts with it (`Next steps`).
+fn is_heading(title: &str, section: &str) -> bool {
+    title
+        .get(..section.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(section))
+        && !title[section.len()..].starts_with(char::is_alphanumeric)
+}
+
+/// What the bot is told of the sections of its previous checkpoint that one no longer has, when it
+/// wrote some: what they hold goes where it belongs now.
+fn moved(previous: &str) -> String {
+    let written: Vec<&str> = FORMER
+        .into_iter()
+        .filter(|section| holds_section(previous, section))
+        .collect();
+    match written.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\nIt has sections a checkpoint no longer has: {}. Move what still holds of them to \
+             your tasks or your notebook, when it is not there yet.",
+            written.join(", ")
+        ),
+    }
 }
 
 /// What the bot filed in the memory-first turns it had since its last compaction, a line by call:
@@ -823,63 +887,285 @@ fn last_checkpoint(daemon: &Daemon, agent: &str) -> Option<String> {
         .and_then(|event| event.data["summary"].as_str().map(str::to_owned))
 }
 
-/// What Flottille holds of the bot's work: its open tasks, each with its sessions and their
-/// states, and its agents that run, on this machine and others, with what each waits for.
-fn state(daemon: &Daemon, agent: &str) -> String {
+/// The bot's notes the memory writer has not filed yet, the oldest first.
+fn unfiled(daemon: &Daemon, agent: &str) -> Vec<Note> {
+    let mut notes = daemon
+        .read(|store| store.memory_notes(None))
+        .unwrap_or_default();
+    notes.retain(|note| note.agent == agent);
+    notes
+}
+
+/// What Flottille holds of the bot's work, each text masked, before it is fitted in its bound.
+#[derive(Default)]
+struct Held {
+    /// The open tasks, each with its number, its line and what it holds, a line each: its pull
+    /// requests, tickets, handoff, watches and sessions.
+    tasks: Vec<(u64, String, Vec<String>)>,
+    /// What the bot asked that waits for its answer.
+    waits: Vec<String>,
+    /// Its agents that run, on this machine and others, with what each waits for.
+    agents: Vec<String>,
+    /// Its notes not filed yet, the oldest first, each with its why.
+    notes: Vec<(String, String)>,
+    /// Its last tasks that ended, the latest first, and how many ended before them.
+    ended: Vec<String>,
+    earlier: usize,
+}
+
+/// What Flottille holds of the bot's work, `notes` being those not filed yet (its digest does not
+/// hold them): what its checkpoint is not asked for. Its memory-first turn and its new session are
+/// both given it, within [`STATE_CHARS`].
+fn state(daemon: &Daemon, agent: &str, notes: &[Note]) -> String {
     let Ok(listed) = crate::bot_tasks::listed(daemon, agent) else {
         return "Its tasks could not be read.".to_owned();
     };
-    let tasks: Vec<String> = listed["open"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // What the bot wrote is given back to it: no secret of the daemon's environment in it. Masked
+    // before anything is cut, which would leave a part of one.
+    let secrets = flottille_core::secrets::Secrets::new(&std::env::vars_os().collect(), &[]);
+    let mask = |text: &str| secrets.mask(text);
+    let list = |of: &Value, key: &str| of[key].as_array().cloned().unwrap_or_default();
+    let head = |task: &Value| {
+        let text = |key: &str| mask(task[key].as_str().unwrap_or_default());
+        format!(
+            "- Task {} \"{}\": {}",
+            task["id"],
+            text("title"),
+            text("state")
+        )
+    };
+    let tasks = list(&listed, "open")
+        .iter()
         .map(|task| {
-            let text = |key: &str| task[key].as_str().unwrap_or_default().to_owned();
-            let mut line = format!(
-                "- Task {} \"{}\": {}",
-                task["id"],
-                text("title"),
-                text("state")
-            );
-            for (key, what) in [("pull", "pull request"), ("ticket", "ticket")] {
-                if let Some(value) = task[key].as_str() {
-                    line.push_str(&format!(", {what} {value}"));
+            let mut held = Vec::new();
+            for (key, what) in [("pulls", "pull request"), ("tickets", "ticket")] {
+                for link in list(task, key) {
+                    held.push(format!("{what} {}", link.as_str().unwrap_or_default()));
                 }
             }
-            for session in task["sessions"].as_array().into_iter().flatten() {
-                let text = |key: &str| session[key].as_str().unwrap_or_default().to_owned();
-                line.push_str(&format!(
-                    "\n  - session {} \"{}\": {}",
-                    text("id"),
-                    text("title"),
-                    text("state")
+            if task["handoff"]["state"] == "written" {
+                held.push(format!(
+                    "a handoff from \"{}\", given to the next session launched for it",
+                    task["handoff"]["title"].as_str().unwrap_or_default()
                 ));
-                if let Some(machine) = session["machine"].as_str() {
-                    line.push_str(&format!(", on {machine}"));
+            }
+            for watch in list(task, "watches") {
+                held.push(format!(
+                    "watch on {}",
+                    watch["named"].as_str().unwrap_or_default()
+                ));
+            }
+            for session in list(task, "sessions") {
+                let off = session["machine"].as_str().is_some_and(|machine| {
+                    crate::across::unreachable_named(daemon, machine).is_some()
+                });
+                held.push(session_line(&session, off));
+            }
+            let held = held
+                .iter()
+                .map(|line| format!("  - {}", mask(line)))
+                .collect();
+            (task["id"].as_u64().unwrap_or_default(), head(task), held)
+        })
+        .collect();
+    let history = list(&listed, "history");
+    let ended = history
+        .iter()
+        .take(ENDED)
+        .map(|task| {
+            let mut line = head(task);
+            for (key, what) in [("proof", "proof"), ("reason", "because")] {
+                if let Some(value) = task[key].as_str() {
+                    let value = crate::mcp::cut(&mask(value), FILED_CHARS);
+                    line.push_str(&format!(", {what} {value}"));
                 }
             }
             line
         })
         .collect();
-    let mut state = match tasks.is_empty() {
-        true => "Open tasks: none.".to_owned(),
-        false => format!("Open tasks:\n{}", tasks.join("\n")),
-    };
+    let questions = crate::tree::waiting_for_the_user(daemon, agent).unwrap_or_default();
+    let requests = daemon
+        .read(|store| store.pending_requests_of(agent))
+        .unwrap_or_default();
+    let waits = questions
+        .iter()
+        .map(|asked| {
+            let question = mask(asked["question"].as_str().unwrap_or_default());
+            let question = crate::mcp::cut(&question, QUESTION_CHARS);
+            format!("- question #{}: {question}", asked["seq"])
+        })
+        .chain(requests.iter().map(|request| {
+            let call = crate::mcp::cut(&mask(&request.shown.to_string()), FILED_CHARS);
+            format!("- request #{}: {} {call}", request.number, request.tool)
+        }))
+        .collect();
     let launches = daemon
         .read(flottille_core::store::Store::children_elsewhere)
         .unwrap_or_default();
-    let agents: Vec<String> = crate::tree::running_children(daemon, agent)
+    let agents = crate::tree::running_children(daemon, agent)
         .iter()
         .map(|child| crate::tree::line(daemon, child))
         .chain(crate::across::children_there(daemon, agent, &launches))
-        .map(|line| format!("- {line}"))
+        .map(|line| format!("- {}", mask(&line)))
         .collect();
-    if !agents.is_empty() {
+    let held = Held {
+        tasks,
+        waits,
+        agents,
+        notes: notes
+            .iter()
+            .map(|note| (mask(&note.text), mask(&note.why)))
+            .collect(),
+        ended,
+        earlier: history.len().saturating_sub(ENDED),
+    };
+    fitted(&held, STATE_CHARS)
+}
+
+/// A session of a task, in the same words wherever it runs; `off` when its machine cannot be
+/// reached now.
+fn session_line(session: &Value, off: bool) -> String {
+    let text = |key: &str| session[key].as_str().unwrap_or_default();
+    let state = match (session["needs_you"] == true, text("state")) {
+        (true, _) => "waits for the user",
+        // Another machine's list says one word for both.
+        (_, "starting") => "working",
+        (_, state) => state,
+    };
+    let mut line = format!("session {} \"{}\": {state}", text("id"), text("title"));
+    if let Some(machine) = session["machine"].as_str() {
+        line.push_str(&format!(", on {machine}"));
+    }
+    if off {
+        line.push_str(", which is off");
+    }
+    line
+}
+
+/// How many of `lines`, from the first, fit in `room`, which they take.
+fn fit<'a>(lines: impl IntoIterator<Item = &'a String>, room: &mut usize) -> usize {
+    let mut fits = 0;
+    for line in lines {
+        // Its line break, and the mark of its list.
+        let size = line.chars().count() + 3;
+        if size > *room {
+            break;
+        }
+        *room -= size;
+        fits += 1;
+    }
+    fits
+}
+
+/// `held` in `bound` characters. The least useful is cut first: the tasks that ended, then the why
+/// of the notes, then the notes, then the agents, what the tasks hold and what waits. What is cut
+/// is said, with where to read it. The line of an open task is never cut, so that only their names
+/// can pass the bound.
+fn fitted(held: &Held, bound: usize) -> String {
+    let named: usize = held
+        .tasks
+        .iter()
+        .map(|(_, line, _)| line.chars().count() + 1)
+        .sum();
+    let mut room = bound.saturating_sub(named + SAID_CHARS);
+    // The most useful takes its room first.
+    let waits = fit(&held.waits, &mut room);
+    let details = fit(held.tasks.iter().flat_map(|(_, _, held)| held), &mut room);
+    let agents = fit(&held.agents, &mut room);
+    let notes = fit(held.notes.iter().rev().map(|(text, _)| text), &mut room);
+    let whys = fit(
+        held.notes.iter().rev().take(notes).map(|(_, why)| why),
+        &mut room,
+    );
+    let ended = fit(&held.ended, &mut room);
+
+    let mut state = match held.tasks.is_empty() {
+        true => "Open tasks: none.".to_owned(),
+        false => "Open tasks:".to_owned(),
+    };
+    let mut left = details;
+    let mut cut_from = None;
+    for (id, line, held) in &held.tasks {
+        state.push_str(&format!("\n{line}"));
+        let shown = left.min(held.len());
+        for line in &held[..shown] {
+            state.push_str(&format!("\n{line}"));
+        }
+        left -= shown;
+        if shown < held.len() {
+            cut_from.get_or_insert(*id);
+        }
+    }
+    if let Some(id) = cut_from {
         state.push_str(&format!(
-            "\n\nYour agents that run (agent_send answers one that waits for you):\n{}",
-            agents.join("\n")
+            "\n(From task {id} on, their pull requests, tickets, handoffs, watches and sessions are \
+             not all here: history finds them by the task's title or its number.)"
         ));
     }
+    let mut part = |heading: &str, lines: &[String], cut: Option<String>| {
+        if lines.is_empty() && cut.is_none() {
+            return;
+        }
+        state.push_str(&format!("\n\n{heading}"));
+        for line in lines {
+            state.push_str(&format!("\n{line}"));
+        }
+        if let Some(cut) = cut {
+            state.push_str(&format!("\n({cut})"));
+        }
+    };
+    let left_out = |shown: usize, of: usize| (shown < of).then(|| of - shown);
+    part(
+        "What you asked that still waits for its answer (your history holds each whole):",
+        &held.waits[..waits],
+        left_out(waits, held.waits.len())
+            .map(|n| format!("{n} more: history finds what you asked")),
+    );
+    let first = held.notes.len() - notes;
+    let kept: Vec<String> = held.notes[first..]
+        .iter()
+        .enumerate()
+        .map(
+            |(at, (text, why))| match why.is_empty() || at < notes - whys {
+                true => format!("- {text}"),
+                false => format!("- {text} ({why})"),
+            },
+        )
+        .collect();
+    let without_why = held.notes[first..first + notes - whys]
+        .iter()
+        .filter(|(_, why)| !why.is_empty())
+        .count();
+    let mut cut = Vec::new();
+    if first > 0 {
+        cut.push(format!("{first} earlier notes"));
+    }
+    if without_why > 0 {
+        cut.push(format!("the why of {without_why} of these"));
+    }
+    part(
+        "Your notes the memory writer has not filed yet:",
+        &kept,
+        (!cut.is_empty()).then(|| {
+            format!(
+                "Not here: {}. history finds them with the words `memory note`, further back with \
+                 until",
+                cut.join(", ")
+            )
+        }),
+    );
+    part(
+        "Your agents that run (agent_send answers one that waits for you):",
+        &held.agents[..agents],
+        left_out(agents, held.agents.len()).map(|n| format!("{n} more: agent_status lists them")),
+    );
+    part(
+        "Your tasks that ended, the latest first:",
+        &held.ended[..ended],
+        left_out(ended, held.ended.len() + held.earlier).map(|n| {
+            format!("{n} earlier: history finds them with the words `bot_task done` or by title")
+        }),
+    );
     state
 }
 
@@ -969,6 +1255,8 @@ fn remembered(daemon: &Arc<Daemon>, agent: &str) {
         by_agent: true,
         interrupted: false,
         digest: None,
+        // Before the digest is built: the memory writer files them meanwhile.
+        unfiled: unfiled(daemon, agent),
     };
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return agents::order(daemon, agent, Order::Compact(Box::new(compacted)));
@@ -988,16 +1276,16 @@ fn remembered(daemon: &Arc<Daemon>, agent: &str) {
 }
 
 /// The checkpoint the bot wrote, in its fixed sections: each in its order, `None.` when the bot
-/// left it out or empty. What is under no section of these is left out. None when it wrote none.
+/// left it out or empty; then those of [`FORMER`] it wrote something under, so that nothing of
+/// them is lost. What is under no section of these is left out. None when it wrote none.
 pub fn checkpoint(written: &str) -> Option<String> {
-    let mut found: Vec<Option<String>> = vec![None; SECTIONS.len()];
+    let known: Vec<&str> = SECTIONS.into_iter().chain(FORMER).collect();
+    let mut found: Vec<Option<String>> = vec![None; known.len()];
     let mut current: Option<usize> = None;
     for line in written.lines() {
         if let Some(title) = line.trim_start().strip_prefix("## ") {
-            let title = title.trim().trim_end_matches(':');
-            current = SECTIONS
-                .iter()
-                .position(|section| section.eq_ignore_ascii_case(title));
+            let title = title.trim();
+            current = known.iter().position(|section| is_heading(title, section));
             if let Some(at) = current {
                 found[at].get_or_insert_with(String::new);
             }
@@ -1013,16 +1301,17 @@ pub fn checkpoint(written: &str) -> Option<String> {
     if found.iter().all(Option::is_none) {
         return None;
     }
-    let sections: Vec<String> = SECTIONS
+    let sections: Vec<String> = known
         .iter()
         .zip(found)
-        .map(|(section, text)| {
+        .enumerate()
+        .filter_map(|(at, (section, text))| {
             let text = text.unwrap_or_default();
-            let text = match text.trim() {
-                "" => EMPTY,
-                text => text,
+            let text = match is_nothing(&text) {
+                true => EMPTY,
+                false => text.trim(),
             };
-            format!("## {section}\n{text}")
+            (at < SECTIONS.len() || text != EMPTY).then(|| format!("## {section}\n{text}"))
         })
         .collect();
     Some(sections.join("\n\n"))
@@ -1068,17 +1357,30 @@ pub fn died(daemon: &Arc<Daemon>, agent: &str, reason: &str) {
     }
 }
 
-/// What the bot's new session is sent after its compaction: its checkpoint, the most recent
-/// messages the user wrote to it, word for word, within their budget, and its latest messages as
-/// they were.
-pub(super) fn body(daemon: &Daemon, agent: &str, checkpoint: &str, kept: u64) -> String {
+/// What the bot's new session is sent after its compaction: its checkpoint, what Flottille holds of
+/// its work, the most recent messages the user wrote to it, word for word, within their budget, and
+/// its latest messages as they were.
+pub(super) fn body(
+    daemon: &Daemon,
+    agent: &str,
+    checkpoint: &str,
+    unfiled: &[Note],
+    kept: u64,
+) -> String {
+    // Its memory-first turn, the last.
+    let asked = daemon
+        .read(|store| store.last_agent_events(agent, "agent.prompted", 1))
+        .unwrap_or_default();
+    let turn = asked.first().map_or(0, |prompted| prompted.seq);
     opened(
         daemon,
         agent,
         "Your conversation was compacted by Flottille: this new session starts from your \
          instructions, your notebook, the checkpoint you wrote at the end of your last session, \
-         the most recent messages the user wrote to you and your latest messages.",
-        Some(checkpoint),
+         what Flottille holds of your work, the most recent messages the user wrote to you and \
+         your latest messages.",
+        Some((checkpoint, notebook_written(daemon, agent, turn))),
+        unfiled,
         kept,
     )
 }
@@ -1097,21 +1399,59 @@ pub fn fresh_body(daemon: &Daemon, agent: &str, reason: &str, kept: u64) -> Stri
         agent,
         &format!(
             "Flottille started you again in a new session: {reason}. It starts from your \
-             instructions, your notebook, {from}, the most recent messages the user \
-             wrote to you and your latest messages."
+             instructions, your notebook, {from}, what Flottille holds of your work, the most \
+             recent messages the user wrote to you and your latest messages."
         ),
-        checkpoint.as_deref(),
+        checkpoint
+            .as_deref()
+            .map(|checkpoint| (checkpoint, notebook_written(daemon, agent, 0))),
+        &unfiled(daemon, agent),
         kept,
     )
 }
 
-/// `opening`, then the checkpoint when there is one, the most recent messages the user wrote to
-/// the bot within their budget, and its latest messages.
+/// Whether the bot wrote its notebook in the memory-first turn of its last checkpoint or since, read
+/// from its events after `from`: it is then the more recent of the two.
+fn notebook_written(daemon: &Daemon, agent: &str, from: u64) -> bool {
+    let own = format!("{KIND}-{agent}-");
+    // Since its last memory-first turn began; since that of its last compaction did.
+    let (mut turn, mut since) = (false, false);
+    let mut after = from;
+    while let Ok(page) = daemon.read(|store| store.agent_events(agent, after, 1_000)) {
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.seq;
+        for event in &page {
+            match event.name.as_str() {
+                "agent.prompted" => {
+                    let mut ids = event.data["deliveries"].as_array().into_iter().flatten();
+                    if ids.any(|id| id.as_str().is_some_and(|id| id.starts_with(&own))) {
+                        turn = false;
+                    }
+                }
+                "agent.tool_served"
+                    if event.data["tool"] == crate::bots::NOTEBOOK && files(&event.data) =>
+                {
+                    (turn, since) = (true, true);
+                }
+                "agent.compacted" => since = turn,
+                _ => {}
+            }
+        }
+    }
+    since
+}
+
+/// `opening`, then the checkpoint when there is one, with whether the notebook is the more recent
+/// of the two, what Flottille holds of the bot's work, the
+/// most recent messages the user wrote to the bot within their budget, and its latest messages.
 fn opened(
     daemon: &Daemon,
     agent: &str,
     opening: &str,
-    checkpoint: Option<&str>,
+    checkpoint: Option<(&str, bool)>,
+    unfiled: &[Note],
     kept: u64,
 ) -> String {
     let mut body = format!(
@@ -1119,16 +1459,34 @@ fn opened(
          history: search it with history."
     );
     match checkpoint {
-        Some(checkpoint) => body.push_str(&format!(
-            "\n\nYour checkpoint, written from your notebook, your tasks and Flottille's state; \
-             where it disagrees with what you find now, what you find wins:\n\n\
+        Some((checkpoint, notebook)) => body.push_str(&format!(
+            "\n\nYour checkpoint. {}{} Where what Flottille holds, or what you find now, disagrees \
+             with either, it wins.\n\n\
              <checkpoint>\n{}\n</checkpoint>",
+            match notebook {
+                true => "Your notebook is the more recent: where they disagree, it wins.",
+                false =>
+                    "Your notebook was not changed when you wrote it, so the checkpoint is the more \
+                     recent: where they disagree, it wins.",
+            },
+            match (holds_section(checkpoint, NEXT), notebook) {
+                (true, _) =>
+                    " Its section Next holds next steps your notebook may lack: read both.",
+                (false, true) => "",
+                (false, false) =>
+                    " The next steps in your notebook may be old: your latest messages say where \
+                     you were.",
+            },
             escaped(checkpoint)
         )),
         None => body.push_str(
             "\n\nYou have no checkpoint yet: check the real state of your work before you act.",
         ),
     }
+    body.push_str(&format!(
+        "\n\nWhat Flottille holds of your work now:\n\n<flottille_state>\n{}\n</flottille_state>",
+        escaped(&state(daemon, agent, unfiled))
+    ));
     let shown: Vec<String> = user_messages(daemon, agent)
         .iter()
         .map(|(at, text)| {
@@ -1235,13 +1593,14 @@ mod tests {
     fn a_checkpoint_has_every_section_in_its_order_and_says_the_empty_ones() {
         let written = "Some words first.\n## Next\nMerge #12.\n\n## goal:\nShip it.\n## Other\nx\n## Done\n\n";
         let kept = checkpoint(written).unwrap();
+        // One of before (#2442) that holds something is kept, after them.
         let expected = SECTIONS
             .iter()
             .map(|section| match *section {
                 "Goal" => "## Goal\nShip it.".to_owned(),
-                "Next" => "## Next\nMerge #12.".to_owned(),
                 section => format!("## {section}\nNone."),
             })
+            .chain(["## Next\nMerge #12.".to_owned()])
             .collect::<Vec<_>>()
             .join("\n\n");
         assert_eq!(kept, expected);
@@ -1273,5 +1632,337 @@ mod tests {
     fn a_text_with_none_of_the_sections_is_no_checkpoint() {
         assert_eq!(checkpoint("I have nothing to add."), None);
         assert_eq!(checkpoint(""), None);
+    }
+
+    use crate::agents::tests::a_bot_with_its_notebook;
+    use flottille_core::bot::{HandoffState, TaskHandoff, TaskState};
+
+    /// A daemon whose store holds the bot `b1`, its notebook written.
+    fn a_daemon() -> (tempfile::TempDir, Arc<Daemon>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = a_bot_with_its_notebook(dir.path(), "Next: merge #12.");
+        (dir, daemon)
+    }
+
+    fn write<T>(daemon: &Daemon, write: impl FnOnce(&mut Store) -> flottille_core::Result<T>) -> T {
+        daemon
+            .write(|store| Ok((write(store)?, None::<Event>)))
+            .unwrap()
+    }
+
+    /// The task `title` of `b1`, changed by `change`: its number.
+    fn a_task(
+        daemon: &Daemon,
+        title: &str,
+        change: impl FnOnce(&mut flottille_core::bot::BotTask),
+    ) -> u64 {
+        write(daemon, |store| {
+            let mut task = store.add_bot_task("b1", title, TaskState::InProgress)?;
+            change(&mut task);
+            store.put_bot_task(&task)?;
+            Ok(task.id)
+        })
+    }
+
+    fn a_note(daemon: &Daemon, text: &str, why: &str) {
+        let note = Note {
+            id: 0,
+            project: "app".into(),
+            agent: "b1".into(),
+            noted_by: json!({}),
+            at: 1,
+            text: text.into(),
+            why: why.into(),
+            sources: Vec::new(),
+            outside: false,
+            batch: None,
+            failures: 0,
+            error: None,
+        };
+        write(daemon, |store| store.add_memory_note(&note, 1_000, &[]));
+    }
+
+    fn state_now(daemon: &Daemon) -> String {
+        state(daemon, "b1", &unfiled(daemon, "b1"))
+    }
+
+    #[test]
+    fn the_memory_turn_is_told_every_pull_request_and_ticket_of_a_task() {
+        let (_dir, daemon) = a_daemon();
+        a_task(&daemon, "Add the export", |task| {
+            task.pulls = vec!["#12".into(), "#13".into()];
+            task.tickets = vec!["ABC-12".into()];
+        });
+
+        let asked = asked(&daemon, "b1");
+        for line in [
+            "\"Add the export\": in_progress\n  - pull request #12\n  - pull request #13\n",
+            "  - ticket ABC-12\n",
+        ] {
+            assert!(asked.contains(line), "{line}: {asked}");
+        }
+    }
+
+    #[test]
+    fn the_state_says_the_handoff_the_watches_and_the_requests() {
+        let (_dir, daemon) = a_daemon();
+        let id = a_task(&daemon, "Add the export", |_| {});
+        write(&daemon, |store| {
+            store.bot_task_handoff(
+                id,
+                Some(&TaskHandoff {
+                    session: "s1".into(),
+                    title: "Export writer".into(),
+                    state: HandoffState::Written,
+                    text: Some("Half done.".into()),
+                    why: None,
+                    at: 1,
+                }),
+            )?;
+            store.keep_task_watch(&flottille_core::store::WatchElsewhere {
+                machine: "aa".into(),
+                id: "w1".into(),
+                bot: "b1".into(),
+                task: id,
+                source: "forge".into(),
+                named: "pull request #12 of app".into(),
+            })?;
+            store.ask(&approval::Request {
+                number: 0,
+                agent: "b1".into(),
+                call_key: None,
+                tool: "fs_read".into(),
+                arguments: json!({"path": "notes.txt"}),
+                shown: json!({"path": "notes.txt"}),
+                reasons: Vec::new(),
+                base: false,
+                kind: approval::Kind::Call,
+                says: Vec::new(),
+                judgement: None,
+                held_by: approval::USER.into(),
+                forwards: Vec::new(),
+                state: approval::RequestState::Pending,
+                decision: None,
+                created_at: 0,
+                decided_at: None,
+                place: None,
+                digest: None,
+                does: None,
+            })
+        });
+
+        let state = state_now(&daemon);
+        for line in [
+            "  - a handoff from \"Export writer\", given to the next session",
+            "  - watch on pull request #12 of app",
+            "- request #1: fs_read {\"path\":\"notes.txt\"}",
+        ] {
+            assert!(state.contains(line), "{line}: {state}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_waits_for_the_user_is_said_in_the_same_words_on_every_machine() {
+        let session = |state: &str, needs_you: bool, machine: Option<&str>| {
+            json!({"id": "s1", "title": "Login", "state": state, "needs_you": needs_you,
+                "machine": machine})
+        };
+        let here = session_line(&session("idle", true, None), false);
+        assert_eq!(here, "session s1 \"Login\": waits for the user");
+        for (session, off, more) in [
+            (session("idle", true, Some("server")), false, ", on server"),
+            (
+                session("idle", true, Some("server")),
+                true,
+                ", on server, which is off",
+            ),
+        ] {
+            assert_eq!(session_line(&session, off), format!("{here}{more}"));
+        }
+        assert_eq!(
+            session_line(&session("starting", false, None), false),
+            session_line(&session("working", false, None), false)
+        );
+    }
+
+    #[test]
+    fn past_twenty_tasks_that_ended_the_state_says_how_many_are_left_and_where_they_are() {
+        let (_dir, daemon) = a_daemon();
+        for n in 1..=25 {
+            a_task(&daemon, &format!("Old task {n}"), |task| {
+                task.state = TaskState::Done;
+                task.proof = Some(format!("https://forge.example/app/pull/{n}"));
+            });
+        }
+
+        let state = state_now(&daemon);
+        assert_eq!(state.matches("\"Old task ").count(), 20, "{state}");
+        assert!(state.contains("(5 earlier: history finds them"), "{state}");
+    }
+
+    #[test]
+    fn past_twenty_notes_not_filed_yet_every_one_is_given() {
+        let (_dir, daemon) = a_daemon();
+        for n in 1..=30 {
+            a_note(&daemon, &format!("Fact {n}."), "the user said so");
+        }
+
+        let state = state_now(&daemon);
+        for n in 1..=30 {
+            assert!(
+                state.contains(&format!("- Fact {n}. (the user said so)")),
+                "{n}: {state}"
+            );
+        }
+        assert!(!state.contains("Not here"), "{state}");
+    }
+
+    #[test]
+    fn a_note_filed_while_the_digest_is_built_is_still_given_to_the_new_session() {
+        let (_dir, daemon) = a_daemon();
+        a_note(&daemon, "Dates are in ISO.", "");
+        let before = unfiled(&daemon, "b1");
+        // The new session's message is written once the store holds it no more.
+        let (_dir, filed) = a_daemon();
+        assert!(unfiled(&filed, "b1").is_empty());
+
+        let body = body(&filed, "b1", "## Goal\nShip it.", &before, 0);
+        assert!(body.contains("- Dates are in ISO."), "{body}");
+    }
+
+    #[test]
+    fn the_state_of_hundreds_of_tasks_stays_in_its_bound_with_every_open_task_named() {
+        let (_dir, daemon) = a_daemon();
+        for n in 1..=300 {
+            a_task(&daemon, &format!("Open task {n}"), |task| {
+                task.pulls = vec![format!("https://forge.example/app/pull/{n}")];
+                task.sessions = vec![format!("session-{n}")];
+            });
+            a_task(&daemon, &format!("Old task {n}"), |task| {
+                task.state = TaskState::Dropped;
+                task.reason = Some("a duplicate ".repeat(20));
+            });
+        }
+        for n in 1..=100 {
+            a_note(&daemon, &format!("Fact {n}: {}", "x".repeat(200)), "said");
+        }
+
+        let state = state_now(&daemon);
+        assert!(
+            state.chars().count() <= STATE_CHARS,
+            "{}",
+            state.chars().count()
+        );
+        for n in 1..=300 {
+            assert!(state.contains(&format!("\"Open task {n}\"")), "{n}");
+        }
+        for said in [
+            "on, their pull requests, tickets",
+            "earlier notes",
+            "300 earlier: history finds them",
+        ] {
+            assert!(state.contains(said), "{said}: {state}");
+        }
+    }
+
+    #[test]
+    fn the_least_useful_is_cut_first_the_tasks_that_ended_then_the_whys_then_the_notes() {
+        let held = |ended: usize| Held {
+            tasks: vec![(
+                1,
+                "- Task 1 \"A\": to_do".into(),
+                vec!["  - ticket A-1".into()],
+            )],
+            notes: vec![("n".repeat(300), "w".repeat(300)); 2],
+            ended: vec!["e".repeat(300); ended],
+            ..Held::default()
+        };
+        let sizes = [2_800, 2_300, 1_900, 1_600, 1_260];
+        let counts = sizes.map(|bound| {
+            let said = fitted(&held(1), bound);
+            assert!(said.chars().count() <= bound, "{bound}: {said}");
+            assert!(said.contains("Task 1 \"A\"") && said.contains("ticket A-1"));
+            ["e", "w", "n"].map(|part| said.matches(&part.repeat(300)).count())
+        });
+        assert_eq!(
+            counts,
+            [[1, 2, 2], [0, 1, 2], [0, 0, 2], [0, 0, 1], [0, 0, 0]]
+        );
+    }
+
+    #[test]
+    fn a_secret_is_masked_in_the_state() {
+        let (_dir, daemon) = a_daemon();
+        let secret = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyz0123");
+        a_task(&daemon, "Add the export", |task| {
+            task.state = TaskState::Dropped;
+            task.reason = Some(format!("token={secret} was wrong"));
+        });
+        a_note(&daemon, &format!("Use token={secret} there."), "");
+
+        let state = state_now(&daemon);
+        assert!(!state.contains(&secret), "{state}");
+        assert_eq!(state.matches("[masked]").count(), 2, "{state}");
+    }
+
+    /// A checkpoint as a released version stored it, its nine sections.
+    const OF_BEFORE: &str = "## Goal\nShip the CSV export.\n\n\
+        ## Waiting for the user\nNone. But the review of #12 is owed.\n\n\
+        ## Open tasks\nNone.\n\n\
+        ## Next\nMerge #12, then the importer.\n\n\
+        ## Done\nThe login.\n\n\
+        ## Decisions\nDates in ISO.\n\n\
+        ## Constraints\nThe old importer stays.\n\n\
+        ## Exact names and identifiers\nfeat/export\n\n\
+        ## Not verified\nNone.";
+
+    #[test]
+    fn a_checkpoint_a_released_version_stored_is_given_whole_and_its_old_sections_moved() {
+        let (_dir, daemon) = a_daemon();
+        let compacted = json!({"by": "flottille", "before": 145_000, "after": 9_000,
+            "summary": OF_BEFORE, "source": "bot", "quiet": true});
+        agents::record(&daemon, "b1", "agent.compacted", compacted, false);
+
+        let lost = fresh_body(&daemon, "b1", "its session is gone", 0);
+        assert!(lost.contains(OF_BEFORE), "{lost}");
+        let asked = asked(&daemon, "b1");
+        assert!(asked.contains(OF_BEFORE), "{asked}");
+        assert!(
+            asked.contains("no longer has: Waiting for the user, Next."),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn a_heading_near_a_section_s_is_that_section() {
+        let kept = checkpoint(
+            "## Goal and scope\nShip it.\n## Next steps\nMerge #12.\n## Nextcloud\nx\n\
+             ## Open tasks:\nNone.",
+        )
+        .unwrap();
+        assert!(kept.contains("## Goal\nShip it."), "{kept}");
+        assert!(kept.ends_with("## Next\nMerge #12."), "{kept}");
+        assert!(!kept.contains("Open tasks"), "{kept}");
+    }
+
+    #[test]
+    fn a_notebook_written_since_the_checkpoint_is_the_more_recent() {
+        let (_dir, daemon) = a_daemon();
+        let event = |name: &str, data: Value| agents::record(&daemon, "b1", name, data, false);
+        let wrote = || {
+            json!({"tool": "notebook", "outcome": "ok",
+                "arguments": {"action": "edit", "edits": []}})
+        };
+        let asks = || json!({"deliveries": ["remember-b1-1"]});
+        event("agent.tool_served", wrote());
+        event("agent.prompted", asks());
+        event("agent.compacted", json!({"summary": "## Goal\nShip it."}));
+        // Written before that memory-first turn alone.
+        assert!(!notebook_written(&daemon, "b1", 0));
+        event("agent.tool_served", wrote());
+        assert!(notebook_written(&daemon, "b1", 0));
+        // A memory-first turn cut later takes nothing back.
+        event("agent.prompted", asks());
+        assert!(notebook_written(&daemon, "b1", 0));
     }
 }

@@ -160,6 +160,23 @@ pub struct Started {
     at: u64,
 }
 
+impl Started {
+    /// These, and the sessions of the run's commands that ended before the one stopped (`before`,
+    /// by the pid that led each), whose first started at `at`: what those left open.
+    pub fn and(started: Option<Self>, before: HashSet<u32>, at: u64) -> Option<Self> {
+        if before.is_empty() {
+            return started;
+        }
+        let mut all = started.unwrap_or(Self {
+            sessions: HashSet::new(),
+            at,
+        });
+        all.sessions.extend(before);
+        all.at = all.at.min(at);
+        Some(all)
+    }
+}
+
 /// How long reading `/proc` for a stopped run may take: a process stuck in the kernel may hold a
 /// read of it, and the run's end is recorded all the same.
 const READING: Duration = Duration::from_secs(2);
@@ -603,6 +620,20 @@ fn stat(pid: u32) -> Option<Stat> {
         terminal: fields.get(4)?.parse().ok()?,
         started: fields.get(19)?.parse().ok()?,
     })
+}
+
+/// How long the process `pid` that started at `at` has run; `None` once it is gone.
+pub fn age(pid: u32, at: u64) -> Option<Duration> {
+    let process = stat(pid)?;
+    if process.started != at || matches!(process.state, 'Z' | 'X') {
+        return None;
+    }
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let uptime: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+    // SAFETY: sysconf has no memory precondition.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let age = uptime - at as f64 / ticks as f64;
+    Some(Duration::try_from_secs_f64(age).unwrap_or_default())
 }
 
 /// Whether `pid` is `ancestor` or one of its descendants, walking up the parents; a process that

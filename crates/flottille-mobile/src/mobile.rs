@@ -1363,19 +1363,29 @@ impl Inner {
         &self,
         machine: &str,
         method: &str,
-        words: Value,
+        mut words: Value,
         pictures: &[Picture],
         files: &[AttachedFile],
     ) -> Result<(), MobileError> {
         let mut sent = self
             .send_with(machine, method, words.clone(), pictures, files)
             .await;
-        // A machine of before #2219 refused the message for what was in sight alone.
-        if matches!(&sent, Err(why) if why.to_string().contains("unknown field `seen`")) {
-            let mut words = words;
-            words.as_object_mut().map(|words| words.remove("seen"));
+        // A machine of before refuses the message for one field it does not know, and gets it
+        // without, as from the window: the passages go in the words (`quotes`, #2428), and any
+        // message answers what was in sight (`seen`, #2219).
+        for field in ["quotes", "seen"] {
+            let unknown = format!("unknown field `{field}`");
+            if !matches!(&sent, Err(why) if why.to_string().contains(&unknown)) {
+                continue;
+            }
+            match field {
+                "quotes" => flottille_protocol::quote::in_words(&mut words),
+                _ => {
+                    words.as_object_mut().map(|words| words.remove(field));
+                }
+            }
             sent = self
-                .send_with(machine, method, words, pictures, files)
+                .send_with(machine, method, words.clone(), pictures, files)
                 .await;
         }
         // Refused by a machine from before files could be attached, it says so, not what its
