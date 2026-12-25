@@ -51,6 +51,8 @@ repeat:
     scene = one of others, by chance, each as likely as its weight
 ```
 
+- **A weight of 0** is a scene that is only the first: what a face does as the expression comes
+  (`error`, `blocked`), never drawn again.
 - **Each face draws its own chances**, so that two of them never move together.
 - **the expression to ask for** is the bot's own (`expression` of `bot list --json`, each change of
   it said by `bot.state`). Every one has a sheet, `offline` too: it is still in the window, so its
@@ -66,16 +68,23 @@ repeat:
   every change of a look; that of a bot of another machine says its `machine`), and when Flottille's
   version changes.
 
-What a face does there is written once for each expression (`told.rs`, "score"), out of the acts of
-its life, and calmer than in the window, for a face that may stay shown for long. Played so, it is
-still at least two thirds of the time over a while, moves at 30 pictures a second at most, and has
-150 pictures at most (about 3.5 MB in memory at 76 px). A face that would leave its picture hops
-lower, sinks less or sways less, so that no edge cuts it. A change from one expression to another is
-not in them: the program goes from one resting face to the other as it likes.
+What a face does there is written once for each expression (`told.rs`), out of the acts of its life:
+**all that the window plays of it** by one of its ways, each temper its own at rest and at work.
+Three things are left to the window. An unread message's rocking at full swing and its huff, two long
+quick acts, would take the sheet past its bound. Its peek goes under the edge of a picture, which
+would cut it. And a bot nobody gave a temper says its line at one pace, where the window has five, and
+never sneezes at work.
 
-**A face asleep costs next to nothing**, for bots that sleep most of the time: a picture of a breath
-stays a seventh of a second, none less than a tenth, and it is still four fifths of the time. One
-draws 1.3 pictures a second on average, six side by side about eight.
+Played so, a face is still at least two thirds of the time over a while, moves at 30 pictures a
+second at most, and has 220 pictures at most (about 5 MB in memory at 76 px: a program that finds it
+too much asks for a smaller `--size`). A face that would leave its picture hops lower, sinks less or
+sways less, so that no edge cuts it. A change from one expression to another is not in them: the
+program goes from one resting face to the other as it likes.
+
+**A face asleep costs little**, for bots that sleep most of the time: it breathes as often as in the
+window, a picture of a breath stays a seventh of a second, and only the start of a snore, one scene
+in twelve, is quicker than ten a second. One draws ASLEEP1 pictures a second on average, six side by
+side ASLEEP6.
 
 **A program written for the first answer**, which had one `play` for the whole expression, changes
 this:
