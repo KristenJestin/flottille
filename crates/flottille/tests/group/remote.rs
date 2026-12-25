@@ -11,6 +11,8 @@ mod remote;
 
 #[path = "../about_all_machines.rs"]
 mod about_all_machines;
+#[path = "../brief_masked.rs"]
+mod brief_masked;
 #[path = "../connection_requests.rs"]
 mod connection_requests;
 #[path = "../connection_secrets.rs"]
