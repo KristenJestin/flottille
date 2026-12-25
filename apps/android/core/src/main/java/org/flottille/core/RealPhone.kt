@@ -114,10 +114,11 @@ class RealPhone(
             BotSettings(
                 it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(), it.apart,
                 it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
+                it.face?.let(FaceLife::look), it.takesParts,
             )
         }
 
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) =
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean =
         guarded {
             core.setBot(
                 machine,
@@ -133,6 +134,7 @@ class RealPhone(
                     apart = changes.apart,
                     showWork = changes.showWork,
                     default = changes.default,
+                    face = changes.face?.let { org.flottille.core.ffi.FaceChange(FaceLife.crossing(it.had), FaceLife.crossing(it.look), it.parts) },
                 ),
             )
         }

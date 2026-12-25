@@ -15,6 +15,7 @@ uniffi::setup_scaffolding!();
 
 mod bot;
 mod face;
+mod face_choice;
 mod join;
 mod keys;
 mod link;
@@ -24,8 +25,9 @@ mod start;
 mod tunnel;
 mod view;
 
-pub use bot::{BotChanges, BotSettings, MemoryEntry};
+pub use bot::{BotChanges, BotSettings, FaceChange, MemoryEntry};
 pub use face::{FaceLife, FaceLook};
+pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};

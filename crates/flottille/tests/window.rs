@@ -221,6 +221,15 @@ fn fresh(user: &User) -> flottille_window::model::Snapshot {
     link::read_once((user.connector())().unwrap()).unwrap()
 }
 
+/// Whether the window shows what a fresh read gives, whenever each was made (`bots_read_at`).
+fn as_fresh(shell: &Shell, user: &User) -> bool {
+    let fresh = flottille_window::model::Snapshot {
+        bots_read_at: shell.snapshot().bots_read_at,
+        ..fresh(user)
+    };
+    shell.snapshot() == &fresh
+}
+
 fn mark_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option<AgentState> {
     shell.read_with(cx, |shell, cx| {
         shell.session(id).and_then(|row| row.read(cx).mark())
@@ -591,7 +600,7 @@ fn when_the_daemon_is_restarted_the_window_reconnects_and_catches_up_without_a_g
     closed.store(false, Ordering::SeqCst);
 
     until(&shell, cx, "the window catches up", |cx| {
-        shell.read_with(cx, |s, _| s.snapshot() == &fresh(&user))
+        shell.read_with(cx, |s, _| as_fresh(s, &user))
     });
     assert!(shell.read_with(cx, |s, cx| s.top().read(cx).online()));
     assert_eq!(mark_of(&shell, &second, cx), Some(AgentState::NeedsYou));
@@ -2945,7 +2954,7 @@ fn an_edit_made_before_the_link_listens_is_shown(cx: &mut TestAppContext) {
     release.store(true, Ordering::SeqCst);
 
     until(&shell, cx, "the window follows the events", |cx| {
-        shell.read_with(cx, |shell, _| shell.snapshot() == &fresh(&user))
+        shell.read_with(cx, |shell, _| as_fresh(shell, &user))
     });
     until(&shell, cx, "the guidance shows the edit", |cx| {
         judge.read_with(cx, |e, cx| {

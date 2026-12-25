@@ -185,6 +185,9 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     val botSettings = mutableMapOf<String, BotSettings>()
     val botSettingsAsked = mutableListOf<String>()
 
+    /** The machines of before what a face wears: they keep its head, its colour and its mouth. */
+    val before = mutableSetOf<String>()
+
     /** A change of a bot asked (`bot.set`). */
     data class BotSet(val machine: String, val bot: String, val changes: BotChanges)
 
@@ -209,7 +212,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     /** As its machine: the change is done, and its event changes the bot in the list. */
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) {
+    /** Holds the answers of [setBot] while it is not null. */
+    var setting: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean {
+        setting?.await()
         refuse("setBot")
         botSets += BotSet(machine, bot, changes)
         state.value = state.value.copy(
@@ -219,6 +226,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
                         name = changes.name ?: it.name,
                         showWork = changes.showWork ?: it.showWork,
                         default = changes.default ?: it.default,
+                        face = changes.face?.look?.let { face -> if (machine in before) face.copy(eyes = "", top = "", mark = "", temper = "") else face } ?: it.face,
                     )
                     // One default at most on a machine.
                     changes.default == true && it.machine == machine -> it.copy(default = false)
@@ -226,6 +234,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
                 }
             },
         )
+        return changes.face == null || machine !in before
     }
 
     override suspend fun botNotebook(machine: String, bot: String): String {
