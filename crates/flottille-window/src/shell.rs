@@ -12177,7 +12177,7 @@ impl Shell {
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "default": true}),
-            crate::bots::Then::Set(id.to_owned(), serde_json::Value::Null),
+            crate::bots::Then::Set(id.to_owned(), serde_json::Value::Null, None),
             machine,
             cx,
         );
@@ -12185,7 +12185,13 @@ impl Shell {
 
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
     /// the one before it for the last) are taken now; with no other bot, the first project's opens.
-    pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
+    /// `opening`: that of the confirmation it is asked from, if any.
+    pub fn remove_bot(
+        &mut self,
+        bot: &crate::model::Bot,
+        opening: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         // Never a bot this machine hides: its page would open with no row in the sidebar.
         let then = self.next_shown_bot(&bot.id).map(Selection::Bot);
         self.bot_removals
@@ -12193,7 +12199,7 @@ impl Shell {
         self.ask_bot(
             "bot.remove",
             serde_json::json!({"bot": bot.id}),
-            crate::bots::Then::Removed(bot.id.clone()),
+            crate::bots::Then::Removed(bot.id.clone(), opening),
             bot.machine.clone(),
             cx,
         );
@@ -12281,8 +12287,7 @@ impl Shell {
                     );
                 }
             }
-            crate::bots::Then::Set(id, sent) => {
-                let open = self.bot_settings.read(cx).is_open();
+            crate::bots::Then::Set(id, sent, asked) => {
                 // Its name as it was saved: a rename says the new one.
                 let name = answer
                     .as_ref()
@@ -12290,8 +12295,9 @@ impl Shell {
                     .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
                     .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "The bot".to_owned());
-                self.bot_settings
-                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                let open = self.bot_settings.update(cx, |settings, cx| {
+                    settings.answered(asked, refused.clone(), cx)
+                });
                 match refused {
                     Some(why) if !open => {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
@@ -12307,9 +12313,13 @@ impl Shell {
                     }
                 }
             }
-            crate::bots::Then::Removed(id) => {
-                self.bot_settings
-                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+            crate::bots::Then::Removed(id, asked) => {
+                let open = self.bot_settings.update(cx, |settings, cx| {
+                    settings.answered(asked, refused.clone(), cx)
+                });
+                if let Some(why) = refused.clone().filter(|_| !open) {
+                    toast(Toast::failure("The bot was not removed").detail(why), cx);
+                }
                 let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
                     self.forget_bot_rail(&id);

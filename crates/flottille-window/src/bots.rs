@@ -340,12 +340,13 @@ pub fn bots_machine_id(machine: &str) -> ElementId {
 pub enum Then {
     /// `bot.create`, with the face sent (null for another look): its machine may keep a part of it.
     Created(Value),
-    /// `bot.set` of this bot, with the face sent.
-    Set(String, Value),
+    /// `bot.set` of this bot, with the face sent, and the opening of the settings it was asked from
+    /// ([`BotSettings::answered`]); `None` from a menu.
+    Set(String, Value, Option<u64>),
     /// `bot.set` of this bot's "Show its work": only a failure is said, the switch says the rest.
     ShowWork(String),
-    /// `bot.remove` of this bot.
-    Removed(String),
+    /// `bot.remove` of this bot, with the opening of the confirmation it was asked from, if any.
+    Removed(String, Option<u64>),
     /// `bot.show` of this bot, read for its picture.
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
@@ -2676,6 +2677,9 @@ pub struct BotSettings {
     _suggests: Subscription,
     error: Option<SharedString>,
     asking: bool,
+    /// How many times it was opened: what an answer is told from another's by, which comes once
+    /// they closed and another bot's opened, or the same one's again.
+    opening: u64,
     /// The removal's confirmation is open.
     removing: bool,
     /// The routines it owns, read from its machine once the dialog opened.
@@ -2768,6 +2772,7 @@ impl BotSettings {
             look: LookChoice::new(),
             error: None,
             asking: false,
+            opening: 0,
             removing: false,
             routines: Vec::new(),
             routine_rows: Listing::default(),
@@ -2949,6 +2954,7 @@ impl BotSettings {
         self.bot = Some(bot);
         self.error = None;
         self.asking = false;
+        self.opening += 1;
         self.removing = false;
         self.opens(cx);
         cx.notify();
@@ -2958,6 +2964,8 @@ impl BotSettings {
     pub fn open_removal(&mut self, bot: Bot, cx: &mut Context<Self>) {
         self.bot = Some(bot);
         self.error = None;
+        self.asking = false;
+        self.opening += 1;
         self.removing = true;
         cx.notify();
     }
@@ -3086,7 +3094,7 @@ impl BotSettings {
         params["bot"] = bot.id.clone().into();
         let sent = params["look"]["face"].clone();
         self.asking = true;
-        let shell = self.shell.clone();
+        let (shell, opening) = (self.shell.clone(), self.opening);
         let machine = bot.machine.clone();
         cx.defer(move |cx| {
             shell
@@ -3094,7 +3102,7 @@ impl BotSettings {
                     shell.ask_bot(
                         "bot.set",
                         params,
-                        Then::Set(bot.id.clone(), sent),
+                        Then::Set(bot.id.clone(), sent, Some(opening)),
                         machine,
                         cx,
                     )
@@ -3107,23 +3115,33 @@ impl BotSettings {
     fn remove(&mut self, cx: &mut Context<Self>) {
         let Some(bot) = self.bot.clone() else { return };
         self.asking = true;
-        let shell = self.shell.clone();
+        let (shell, opening) = (self.shell.clone(), self.opening);
         cx.defer(move |cx| {
             shell
-                .update(cx, |shell, cx| shell.remove_bot(&bot, cx))
+                .update(cx, |shell, cx| shell.remove_bot(&bot, Some(opening), cx))
                 .ok();
         });
         cx.notify();
     }
 
-    /// The daemon answered a set or a removal.
-    pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+    /// The daemon answered a set or a removal asked from the opening `asked`. Whether it is still
+    /// open: the answer is for no other, whose changes are not lost for it.
+    pub fn answered(
+        &mut self,
+        asked: Option<u64>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.bot.is_none() || asked != Some(self.opening) {
+            return false;
+        }
         self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
             None => self.close(cx),
         }
         cx.notify();
+        true
     }
 }
 
