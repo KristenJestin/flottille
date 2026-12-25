@@ -836,6 +836,92 @@ fn a_codex_with_no_login_fails_the_prompt_with_the_401_it_really_says() {
     assert_eq!(overloaded.unwrap()["stopReason"], "end_turn");
 }
 
+/// A turn that Codex refuses for its login: another Codex refreshed it first.
+fn refused(steps: Value, once: bool) -> Value {
+    json!({"when": "hello", "once": once, "do": steps, "error": {
+        "message": "Your access token could not be refreshed", "codexErrorInfo": "unauthorized"}})
+}
+
+#[test]
+fn a_turn_refused_because_another_codex_refreshed_the_login_is_answered() {
+    for late in [false, true] {
+        let user = User::with_fake_codex();
+        user.codex_script(json!({"answer_late": late, "turns": [
+            refused(json!([]), true),
+            {"when": "hello", "do": [{"say": "Hello!"}]}]}));
+        let mut bridge = Bridge::start(&user);
+        let (session, _) = bridge.open(&user, &[]);
+
+        let (answer, seen) = bridge.prompt(&session, "hello");
+
+        assert_eq!(answer.unwrap()["stopReason"], "end_turn");
+        assert!(failures(&seen).is_empty(), "{seen:?}");
+        let said: Vec<Value> = updates(&seen)
+            .into_iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .map(|u| u["content"]["text"].clone())
+            .collect();
+        assert_eq!(said, ["Hello!"]);
+        let asked = sent(&user, "turn/start");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0]["params"], asked[1]["params"]);
+        // The session goes on.
+        bridge.prompt(&session, "and then").0.unwrap();
+    }
+}
+
+#[test]
+fn a_turn_refused_twice_says_the_login_is_gone() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"turns": [refused(json!([]), false)]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &[]);
+
+    let (answer, _) = bridge.prompt(&session, "hello");
+
+    assert_eq!(answer.unwrap_err()["data"]["code"], "unauthorized");
+    assert_eq!(sent(&user, "turn/start").len(), 2, "tried once more");
+}
+
+#[test]
+fn a_refused_turn_that_already_did_something_is_not_tried_again() {
+    let call = json!({"id": "call-1", "tool": "report", "arguments": {}, "result": []});
+    for step in [
+        json!({"say": "I start."}),
+        json!({"think": "a plan"}),
+        json!({"tool": call}),
+    ] {
+        let user = User::with_fake_codex();
+        user.codex_script(json!({"turns": [refused(json!([step]), true)]}));
+        let mut bridge = Bridge::start(&user);
+        let (session, _) = bridge.open(&user, &[]);
+
+        let (answer, _) = bridge.prompt(&session, "hello");
+
+        assert_eq!(answer.unwrap_err()["data"]["code"], "unauthorized");
+        assert_eq!(sent(&user, "turn/start").len(), 1, "{step}");
+    }
+}
+
+#[test]
+fn a_refused_turn_cancelled_before_it_is_tried_again_ends_cancelled() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"turns": [refused(json!([]), true)]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &[]);
+    let id = bridge.prompt_later(&session, "hello");
+    // Refused at once; asked again two seconds later.
+    std::thread::sleep(Duration::from_millis(700));
+
+    bridge.send(json!({"jsonrpc": "2.0", "method": "session/cancel",
+        "params": {"sessionId": session}}));
+
+    assert_eq!(bridge.answer_to(id)["result"]["stopReason"], "cancelled");
+    assert_eq!(sent(&user, "turn/start").len(), 1);
+    // The session goes on.
+    bridge.prompt(&session, "and then").0.unwrap();
+}
+
 #[test]
 fn a_death_of_codex_ends_the_bridge_with_its_exit_code() {
     let user = User::with_fake_codex();
@@ -1395,6 +1481,94 @@ fn a_bridge_stopped_while_it_reads_the_catalogue_ends_at_once() {
     assert_eq!(bridge.child.wait().unwrap().code(), Some(0));
     assert!(stopped.elapsed() < Duration::from_secs(3));
     assert!(starts(&user).is_empty());
+}
+
+/// The process of the last `codex debug models` that asked the server.
+fn asking(user: &User) -> u64 {
+    user.codex_received()
+        .iter()
+        .rfind(|e| e["debug"]["argv"] == json!(["debug", "models"]))
+        .and_then(|e| e["pid"].as_u64())
+        .expect("no catalogue read")
+}
+
+/// Whether that process still runs: one that ended may wait for whoever takes it.
+fn runs(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        let state = stat.rsplit_once(')').unwrap().1.trim_start();
+        !state.starts_with(['Z', 'X'])
+    })
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_login_server_that_answers_late_never_signs_codex_out() {
+    let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_CODEX_READING_MS", "1500");
+    open_and_close(&user);
+    // The user's login, invented, and Flottille's link to it.
+    let login = user.path("shared-login.json");
+    std::fs::write(&login, "the login the server voids").unwrap();
+    let link = user.path("data/flottille/agents/codex/codex/auth.json");
+    std::os::unix::fs::symlink(&login, link).unwrap();
+    user.codex_script(json!({"catalogue_ms": 6000, "refresh": "the new login"}));
+
+    // The reading is given up: the session opens, and ends, before the server answers.
+    open_and_close(&user);
+    let asked = asking(&user);
+    let read = || std::fs::read_to_string(&login).unwrap();
+    assert_eq!(read(), "the login the server voids");
+    assert!(runs(asked), "it was ended while it refreshed the login");
+    // One at a time: another session asks nothing of the server meanwhile.
+    a_day_later(&user);
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 2);
+
+    eventually("the new login", || read() == "the new login");
+    eventually("the end of that codex", || !runs(asked));
+    // Signed in with it, the next session reads the server's catalogue.
+    user.codex_script(json!({"catalogue": served("gpt-served")}));
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+}
+
+/// A bridge ended while its `codex debug models` waits for a server that never answers, under a
+/// daemon: the process it leaves.
+fn left_asking(user: &User) -> u64 {
+    user.codex_script(json!({"catalogue_ms": 120_000}));
+    user.call("agent.list", Value::Null).unwrap();
+    let mut bridge = Bridge::start(user);
+    bridge.send(json!({"jsonrpc": "2.0", "id": 99, "method": "session/new",
+        "params": new_session(user, &["mcp__flottille__report"])}));
+    eventually("a catalogue read", || catalogue_reads(user) == 1);
+    let asked = asking(user);
+    drop(bridge);
+    assert!(runs(asked));
+    asked
+}
+
+#[test]
+fn a_codex_left_refreshing_the_login_is_ended_past_its_time() {
+    let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_CODEX_LEFT_MS", "3000");
+    let asked = left_asking(&user);
+
+    eventually("its end", || !runs(asked));
+}
+
+#[test]
+fn a_codex_left_refreshing_the_login_is_gone_when_the_daemon_stops() {
+    let user = User::with_fake_codex();
+    let asked = left_asking(&user);
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    eventually("its end", || !runs(asked));
 }
 
 #[test]

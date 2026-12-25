@@ -609,6 +609,21 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_told_to_mark_a_block_meant_to_be_run() {
+        let folder = Path::new("/data/bots/b1");
+        let session_of = |name| instructions(role(name).unwrap(), &session(folder), &[]);
+        let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        for text in [session_of(LEAD), session_of(WORKER), bot] {
+            let (before, _) = text.split_once(BOUNDARY).unwrap();
+            assert!(
+                before
+                    .contains("Mark `sh` a block the user is to run: their click runs it as it is"),
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
     fn every_agent_is_told_not_to_retry_a_service_with_an_incident() {
         let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {

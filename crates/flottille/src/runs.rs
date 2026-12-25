@@ -8,15 +8,15 @@
 //! for its end a while, then answers that it keeps going; its output is kept (its end), masked
 //! when shown or stored.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flottille_core::agent::{AgentState, GateMode, new_id};
+use flottille_core::agent::{Agent, AgentState, GateMode, new_id};
 use flottille_core::approval;
 use flottille_core::command::split_line;
 use flottille_core::project::{Down, Ready, TaskUrl};
@@ -24,8 +24,9 @@ use flottille_core::run::{Readiness, Run, RunState};
 use flottille_core::secrets;
 use flottille_core::service::Service;
 use flottille_core::store::{Store, now_ms};
+use flottille_core::user_line::{self, Block, Step};
 use flottille_core::variables::{self, Names};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -125,8 +126,13 @@ struct Going {
     /// What its output is masked with: its environment and the place's secret files.
     env: BTreeMap<OsString, OsString>,
     secrets: Vec<String>,
-    /// Its process, which leads its process group.
-    pid: u32,
+    /// Its process, which leads its process group: that of its command under way, when it has
+    /// several.
+    pid: AtomicU32,
+    /// Its commands, written and masked, when the user ran several at once (`run.start`).
+    commands: Vec<String>,
+    /// How many of them were started.
+    begun: AtomicUsize,
     /// Whether the call that started it still waits for its end, answered with it running, or
     /// is over: only a run that outlived its call wakes the agent when it ends.
     phase: Mutex<Phase>,
@@ -1118,6 +1124,7 @@ pub async fn run(
         guarded,
         &needs,
         full,
+        Vec::new(),
     ) {
         return Outcome::Failed(why);
     }
@@ -1277,19 +1284,35 @@ pub async fn run_for_user(
         None,
         &task.needs,
         false,
+        Vec::new(),
     )?;
     keep_params(daemon, &id, params);
     Ok(id)
 }
 
-/// A command of the conversation of an agent, as it would run for the user: what its dialog shows
-/// (`run.check`), and what `run.start` runs.
-pub struct UserLine {
-    /// The program, then each argument as it is given; empty for a line that could not be read.
+/// A command the user runs, as it is kept for a restart too (`Store::set_run_commands`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserCommand {
+    /// The program, then each argument as it is given.
     pub words: Vec<String>,
     /// Where it runs.
+    pub folder: PathBuf,
+}
+
+/// A block of the conversation of an agent, as it would run for the user: what its dialog shows
+/// (`run.check`), and what `run.start` runs.
+pub struct UserLine {
+    /// Its commands, in order; none for a block that could not be read, the shell alone for one
+    /// that needs it.
+    pub commands: Vec<UserCommand>,
+    /// The text given to a shell, for a block that needs one.
+    pub shell: Option<String>,
+    /// The place of the conversation.
     pub place: Place,
-    pub folder: std::path::PathBuf,
+    /// Where the first command runs.
+    pub folder: PathBuf,
+    /// Where the user's home and the place really are, either being maybe a link.
+    real: (Option<PathBuf>, PathBuf),
     /// This machine's name, when it has one for the user's others.
     pub machine: Option<String>,
     /// Why it does not run, in the user's words.
@@ -1300,25 +1323,66 @@ pub struct UserLine {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmed {
+    /// Those of a block of one command, all that an older window knows.
     words: Vec<String>,
     folder: String,
     machine: Option<String>,
+    /// The commands of a block of several.
+    #[serde(default)]
+    commands: Vec<ConfirmedCommand>,
+    /// What a shell runs, for a block that needs one.
+    shell: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmedCommand {
+    words: Vec<String>,
+    folder: String,
 }
 
 impl UserLine {
-    /// Its folder as the user reads it: `~/…` in their home.
-    pub fn folder_shown(&self) -> String {
+    /// A folder as the user reads it: `~/…` in their home.
+    pub fn shown(&self, folder: &Path) -> String {
         let home = self.place.home.as_deref();
-        match home.and_then(|home| self.folder.strip_prefix(home).ok()) {
+        // The folder is the real one, where the home may be a link.
+        let rest = [home, self.real.0.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|home| folder.strip_prefix(home).ok());
+        match rest {
             Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
             Some(rest) => format!("~/{}", rest.display()),
-            None => self.folder.display().to_string(),
+            None => folder.display().to_string(),
         }
     }
 
+    /// Whether the first command runs in the place of the conversation, not where a `cd` led out
+    /// of it.
+    pub fn in_place(&self) -> bool {
+        self.folder.starts_with(&self.place.root) || self.folder.starts_with(&self.real.1)
+    }
+
     fn is(&self, confirmed: &Confirmed) -> bool {
-        self.words == confirmed.words
-            && self.folder_shown() == confirmed.folder
+        let same = |command: &UserCommand, words: &[String], folder: &str| {
+            command.words == words && self.shown(&command.folder) == folder
+        };
+        let commands = match (&self.commands[..], &confirmed.commands[..]) {
+            // The text is what runs, whichever shell reads it.
+            _ if self.shell.is_some() || confirmed.shell.is_some() => self.shell == confirmed.shell,
+            // Refused, for a reason that is said rather than "changed".
+            ([], _) => confirmed.words.is_empty() && confirmed.commands.is_empty(),
+            ([one], []) => same(one, &confirmed.words, &confirmed.folder),
+            (read, confirmed) => {
+                read.len() == confirmed.len()
+                    && read
+                        .iter()
+                        .zip(confirmed)
+                        .all(|(command, as_said)| same(command, &as_said.words, &as_said.folder))
+            }
+        };
+        commands
+            && self.shown(&self.folder) == confirmed.folder
             && self.machine == confirmed.machine
     }
 }
@@ -1330,29 +1394,57 @@ pub enum NotStarted {
     Refused(String),
 }
 
-/// Reads `line`, a command of a message of `agent`, for the user: its words as their shell gives
-/// them (`flottille_core::user_line`), where it runs, and why it does not when it does not. All
-/// that can be known before it starts is said here, before the user answers.
+/// Reads `line`, a block of a message of `agent` marked `language`, for the user: its commands,
+/// their words as the user's shell gives them (`flottille_core::user_line`), where each runs, and
+/// why none does when none does. All that can be known before it starts is said here, before the
+/// user answers.
 ///
-/// Its folder is read off the runtime's thread, and where it runs is looked at again after.
-pub async fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
-    let read = user_line(daemon, agent, line)?;
-    if read.refused.is_some() {
-        return Ok(read);
+/// Its folders are read off the runtime's thread, and where it runs is looked at again after.
+pub async fn read_user_line(
+    daemon: &Daemon,
+    agent: &str,
+    line: &str,
+    language: Option<&str>,
+) -> Result<UserLine, String> {
+    let (_, place, base) = user_line_place(daemon, agent)?;
+    // A `cd` may lead to another disk: it is waited for as itself, never the place in its stead.
+    for folder in folders_of(&place, line, &base) {
+        crate::git::held::answers(&folder).await?;
     }
-    let (place, folder, words) = (read.place, read.folder.clone(), read.words);
-    let looked = move || not_runnable(&place, &folder, &words);
-    let refused = crate::git::held::read_in(&read.folder, crate::git::Class::Read, looked).await?;
-    let mut now = user_line(daemon, agent, line)?;
-    if now.folder != read.folder {
+    let (of, text, from) = (place, line.to_owned(), base.clone());
+    let language = language.map(str::to_owned);
+    let looked = move || look_at_block(&of, &text, language.as_deref(), &from);
+    let looked = crate::git::held::read_in(&base, crate::git::Class::Read, looked).await?;
+    let (agent, place, now) = user_line_place(daemon, agent)?;
+    if now != base {
         return Err("its place changed while it was read: ask again".into());
     }
-    now.refused = now.refused.or(refused);
-    Ok(now)
+    let (commands, shell, refused) = match looked.read {
+        Ok((commands, shell)) => {
+            let refused = if agent.state.is_final() {
+                Some("The session has ended: resume it to run a command in it.".to_owned())
+            } else if crate::workspaces::being_removed(daemon, &agent.id, "run").is_some() {
+                Some("Its workspace is being removed: ask again once it is.".to_owned())
+            } else {
+                looked.not_runnable
+            };
+            (commands, shell, refused)
+        }
+        Err(why) => (Vec::new(), None, Some(why)),
+    };
+    Ok(UserLine {
+        folder: commands.first().map_or(base, |first| first.folder.clone()),
+        commands,
+        shell,
+        place,
+        real: looked.real,
+        machine: crate::across::own_name(daemon),
+        refused,
+    })
 }
 
-/// [`read_user_line`] without what its folder says: nothing of it is read.
-fn user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
+/// The agent whose message a block is of, its place, and the folder the block starts in.
+fn user_line_place(daemon: &Daemon, agent: &str) -> Result<(Agent, Place, PathBuf), String> {
     // A caller of another machine stood in for here is no agent of this machine's.
     let agent = daemon
         .read(|store| store.agent(agent))
@@ -1365,26 +1457,60 @@ fn user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, Strin
         (Some(home), true) => home.clone(),
         _ => place.root.clone(),
     };
-    let (words, refused) = match user_words(&place, line) {
-        Ok(words) => {
-            let refused = if agent.state.is_final() {
-                Some("The session has ended: resume it to run a command in it.".to_owned())
-            } else if crate::workspaces::being_removed(daemon, &agent.id, "run").is_some() {
-                Some("Its workspace is being removed: ask again once it is.".to_owned())
-            } else {
-                None
-            };
-            (words, refused)
-        }
-        Err(why) => (Vec::new(), Some(why)),
+    Ok((agent, place, folder))
+}
+
+/// The folders the `cd`s of a block lead to from `base`, as they are written.
+fn folders_of(place: &Place, line: &str, base: &Path) -> Vec<PathBuf> {
+    let home = place.home.as_ref().and_then(|home| home.to_str());
+    let folders: Vec<String> = match user_line::read(line, home.unwrap_or_default()) {
+        Ok(Block::Steps(steps)) => steps
+            .into_iter()
+            .filter_map(|(_, step)| match step {
+                Step::Folder(to) => Some(to),
+                Step::Command(_) => None,
+            })
+            .collect(),
+        Ok(Block::Shell { folders, .. }) => folders,
+        Err(_) => Vec::new(),
     };
-    Ok(UserLine {
-        words,
-        place,
-        folder,
-        machine: crate::across::own_name(daemon),
-        refused,
-    })
+    let mut at = base.to_owned();
+    folders
+        .iter()
+        .map(|to| {
+            at.push(to);
+            at.clone()
+        })
+        .collect()
+}
+
+/// What the folders of a block say of it.
+struct Looked {
+    /// As [`read_block`] gives it.
+    read: Result<(Vec<UserCommand>, Option<String>), String>,
+    not_runnable: Option<String>,
+    /// As [`UserLine`] keeps it.
+    real: (Option<PathBuf>, PathBuf),
+}
+
+/// Reads a block and all it needs of the disk, which may never answer: played aside.
+fn look_at_block(place: &Place, line: &str, language: Option<&str>, base: &Path) -> Looked {
+    let read = read_block(place, line, language, base);
+    let commands = read.as_ref().map_or(&[][..], |(commands, _)| &commands[..]);
+    let not_runnable = commands
+        .iter()
+        .enumerate()
+        .find_map(|(at, command)| not_runnable(place, at, command));
+    let real = |folder: &Path| std::fs::canonicalize(folder).ok();
+    let real = (
+        place.home.as_deref().and_then(real),
+        real(&place.root).unwrap_or_else(|| place.root.clone()),
+    );
+    Looked {
+        read,
+        not_runnable,
+        real,
+    }
 }
 
 /// Whether a character of a line does not show, or turns the text around it.
@@ -1404,8 +1530,16 @@ pub fn visible(text: &str) -> String {
         .collect()
 }
 
-/// The words of a line of the user's, or why it is not read.
-fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
+/// What a block the user runs is, from the folder `base`: its commands, each in its folder, or,
+/// for one that needs a shell, the shell alone, with the text it is given; or why it does not run.
+/// This is where a block is refused, whatever it needs, and the only place a shell is given a
+/// text: what the user clicked, never what an agent calls (`run_line_for_user`).
+fn read_block(
+    place: &Place,
+    line: &str,
+    language: Option<&str>,
+    base: &Path,
+) -> Result<(Vec<UserCommand>, Option<String>), String> {
     if line.contains(secrets::MASK) {
         return Err(format!(
             "It holds a secret, shown as {}: copy it into a terminal and write the secret there.",
@@ -1420,60 +1554,244 @@ fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
             u32::from(c)
         ));
     }
-    let home = place.home.as_ref().and_then(|home| home.to_str());
-    flottille_core::user_line::read(line, home.unwrap_or_default())
-}
-
-/// Why words that were read do not run, when it is known before they start.
-fn not_runnable(place: &Place, folder: &Path, words: &[String]) -> Option<String> {
-    let Ok(layers) = gate::layers(words) else {
-        return Some(
-            "It gives a shell a command that Flottille cannot read: copy it into a terminal to \
-             run it."
-                .into(),
-        );
-    };
-    if layers
-        .iter()
-        .any(|layer| gate::base(&layer[0]) == "flottille")
-    {
-        return Some(
+    if names_flottille(line) {
+        return Err(
             "It is a command of Flottille's own, which answers no command run from a \
              conversation: copy it into a terminal to run it."
                 .into(),
         );
     }
+    let home = place.home.as_ref().and_then(|home| home.to_str());
+    let home = home.unwrap_or_default();
+    match user_line::read(line, home)? {
+        Block::Steps(steps) => {
+            let steps = steps.into_iter().map(|(_, step)| step);
+            Ok((placed(steps, base, home)?, None))
+        }
+        Block::Shell { folders, text } => {
+            // Another shell reads the same text otherwise: `$DIR` that fish set is empty in bash.
+            match language.map(str::to_ascii_lowercase).as_deref() {
+                Some("sh" | "bash" | "shell") => {}
+                Some(other) => {
+                    return Err(format!(
+                        "It is a {other} block that needs its shell, and only one of sh or bash \
+                         is given to a shell: copy it into a terminal to run it."
+                    ));
+                }
+                None => {
+                    return Err(
+                        "It needs a shell, and this window is too old to say which: update \
+                         Flottille here to run it."
+                            .into(),
+                    );
+                }
+            }
+            let steps = folders.into_iter().map(Step::Folder);
+            // `sh` where there is no `bash`: nothing of a block says it needs more than POSIX.
+            let shell = match in_path(place, base, "bash") {
+                true => "bash",
+                false => "sh",
+            };
+            // It ends where `-e` ends it, by the shell's own rules: not at a failure on the left of
+            // `&&` or `||`, nor at a part of a pipe, which a `head` would fail.
+            let words = [shell, "-e", "-c", &text].map(str::to_owned).to_vec();
+            let command = Step::Command(words);
+            Ok((placed(steps.chain([command]), base, home)?, Some(text)))
+        }
+    }
+}
+
+/// Whether a block names a command of Flottille's where a command starts, as far as it is read
+/// without a shell. The daemon refuses such a client whatever is read here: it descends from it.
+fn names_flottille(block: &str) -> bool {
+    let starts = |part: &str| {
+        part.split_whitespace()
+            .find(|word| {
+                let runs_another = ["env", "sudo", "exec", "command", "nohup", "nice", "time"];
+                !gate::assignment(word) && !word.starts_with('-') && !runs_another.contains(word)
+            })
+            .is_some_and(|word| gate::base(word) == "flottille")
+    };
+    unquoted(block).lines().any(starts)
+}
+
+/// A block with a line for each place a command may start in it, its quotes read: what one holds
+/// is text, a part of its word, but for the commands a double one runs (`"$(…)"`).
+fn unquoted(block: &str) -> String {
+    const APART: [char; 7] = [';', '|', '&', '(', ')', '{', '}'];
+    let text = |c: char| match c.is_whitespace() || APART.contains(&c) {
+        true => '_',
+        false => c,
+    };
+    let mut read = String::new();
+    // What is open: a double quote, a backtick, a parenthesis.
+    let mut open: Vec<char> = Vec::new();
+    let mut chars = block.chars().peekable();
+    while let Some(c) = chars.next() {
+        let quoted = open.last() == Some(&'"');
+        match c {
+            // A line continued is one line.
+            '\\' => read.extend(chars.next().filter(|next| *next != '\n').map(text)),
+            '"' if quoted => {
+                open.pop();
+            }
+            '"' => open.push(c),
+            '`' => {
+                if open.last() == Some(&'`') {
+                    open.pop();
+                } else {
+                    open.push(c);
+                }
+                read.push('\n');
+            }
+            '$' if quoted && chars.peek() == Some(&'(') => {
+                chars.next();
+                open.push('(');
+                read.push('\n');
+            }
+            c if quoted => read.push(text(c)),
+            '\'' => read.extend(chars.by_ref().take_while(|c| *c != '\'').map(text)),
+            '#' if read.chars().next_back().is_none_or(char::is_whitespace) => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+            }
+            c if APART.contains(&c) => {
+                if c == '(' {
+                    open.push(c);
+                } else if c == ')' && open.last() == Some(&'(') {
+                    open.pop();
+                }
+                read.push('\n');
+            }
+            c => read.push(c),
+        }
+    }
+    read
+}
+
+/// The commands of `steps`, each in its folder: `base`, or where the `cd`s before it lead. Each
+/// folder must be there now, even one an earlier command would make, since the user reads it
+/// before they answer.
+fn placed(
+    steps: impl IntoIterator<Item = Step>,
+    base: &Path,
+    home: &str,
+) -> Result<Vec<UserCommand>, String> {
+    // As a shell does, `..` leaves a link by the folder the link is in; the folder shown and run
+    // in is the real one.
+    let mut at = base.to_owned();
+    let mut folder = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_owned());
+    let mut commands = Vec::new();
+    for step in steps {
+        match step {
+            Step::Folder(to) => {
+                // Called as the user reads it.
+                let called = match to.strip_prefix(home).filter(|_| !home.is_empty()) {
+                    Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                    _ => to.clone(),
+                };
+                for part in Path::new(&to).components() {
+                    if part == Component::ParentDir {
+                        // A folder it leaves must be there too.
+                        entered(&at, &called)?;
+                        at.pop();
+                    } else {
+                        at.push(part);
+                    }
+                }
+                folder = entered(&at, &called)?;
+            }
+            Step::Command(words) => commands.push(UserCommand {
+                words,
+                folder: folder.clone(),
+            }),
+        }
+    }
+    Ok(commands)
+}
+
+/// The real folder at `path`, which a `cd` calls `named`, or why it cannot be entered.
+fn entered(path: &Path, named: &str) -> Result<PathBuf, String> {
+    // Its `.` is read only by who may enter it.
+    std::fs::metadata(path.join("."))
+        .and_then(|_| std::fs::canonicalize(path))
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                format!("There is no folder {named} on this machine: nothing runs.")
+            }
+            std::io::ErrorKind::NotADirectory => {
+                format!("{named} is not a folder: nothing runs.")
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                format!("You may not enter the folder {named}: nothing runs.")
+            }
+            _ => format!("The folder {named} cannot be entered ({error}): nothing runs."),
+        })
+}
+
+/// The commands of a run as one line: what is shown of it, never read back.
+fn line_of(commands: &[UserCommand]) -> String {
+    let mut parts = Vec::new();
+    let mut folder = commands.first().map(|first| &first.folder);
+    for command in commands {
+        if folder != Some(&command.folder) {
+            parts.push(cd_to(&command.folder));
+            folder = Some(&command.folder);
+        }
+        parts.push(user_line::written(&command.words));
+    }
+    parts.join(user_line::THEN)
+}
+
+fn cd_to(folder: &Path) -> String {
+    user_line::written(&["cd".to_owned(), folder.display().to_string()])
+}
+
+/// Why the command `at` of a block does not run, when it is known before the block starts.
+fn not_runnable(place: &Place, at: usize, command: &UserCommand) -> Option<String> {
+    let UserCommand { words, folder } = command;
     if !folder.is_dir() {
         return Some(format!("Its folder {} is gone.", folder.display()));
     }
-    let runs = |file: &Path| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
     let program = &words[0];
     let found = match program.contains('/') {
-        true => runs(&folder.join(program)),
-        // An empty part of the `PATH` is the folder it runs in.
-        false => search_path(place, ".").is_some_and(|path| {
-            std::env::split_paths(&path).any(|at| runs(&folder.join(at).join(program)))
-        }),
+        // One the commands before it may make (`cargo build`, then `target/debug/app`).
+        true => at > 0 || is_program(&folder.join(program)),
+        false => in_path(place, folder, program),
     };
     (!found).then(|| format!("There is no program {program} on this machine."))
 }
 
-/// A line of the conversation of `agent` the user runs (`run.start`): the user's word, so the gate
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether the `PATH` of the place has `program`, for a command run in `folder`.
+fn in_path(place: &Place, folder: &Path, program: &str) -> bool {
+    // An empty part of the `PATH` is the folder it runs in.
+    search_path(place, ".").is_some_and(|path| {
+        std::env::split_paths(&path).any(|at| is_program(&folder.join(at).join(program)))
+    })
+}
+
+/// A block of the conversation of `agent` the user runs (`run.start`): the user's word, so the gate
 /// is not asked, in their own environment and confined in no way, as in their terminal, so that a
 /// graphical program shows. It is a run of the agent's, which reads it (`run_status`) and is told
-/// of its end as of a run that outlived its call. There is no shell: it runs as `read_user_line`
-/// says, or not at all, and only what the user `confirmed`, where they read it: the place may have
-/// changed since (its workspace removed, the session is in the project's own folder).
+/// of its end as of a run that outlived its call. It runs as `read_user_line` says, in a shell only
+/// when it needs one, or not at all, and only what the user `confirmed`, where they read it: the
+/// place may have changed since (its workspace removed, the session is in the project's own folder).
+///
+/// Its one caller is `run.start` (`run_methods.rs`), which answers a client's connection alone: one
+/// of this machine that no agent started (`daemon.rs`, `started_by_an_agent`), or a request the
+/// device of a runner or a controller signed, whose key no daemon holds. No tool of an agent leads
+/// here.
 pub async fn run_line_for_user(
     daemon: &Arc<Daemon>,
     agent: &str,
-    line: &str,
+    (line, language, block): (&str, Option<&str>, Option<&str>),
     confirmed: &Confirmed,
 ) -> Result<Run, NotStarted> {
-    let read = read_user_line(daemon, agent, line).await;
+    let read = read_user_line(daemon, agent, line, language).await;
     let read = read.map_err(NotStarted::Refused)?;
     if !read.is(confirmed) {
         return Err(NotStarted::Changed);
@@ -1481,18 +1799,33 @@ pub async fn run_line_for_user(
     if let Some(why) = read.refused {
         return Err(NotStarted::Refused(why));
     }
-    start_user_line(daemon, agent, read)
+    start_user_line(daemon, agent, read, block)
         .await
         .map_err(NotStarted::Refused)
 }
 
-/// Starts a line as it was read, in the very folder that was read: one gone since fails it.
-async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> Result<Run, String> {
+/// Starts a block as it was read, in the very folders that were read: one gone since fails it.
+async fn start_user_line(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    read: UserLine,
+    block: Option<&str>,
+) -> Result<Run, String> {
     let place = read.place;
+    let secret_values = place.secrets().await?;
+    // As it was read, not as it was written: a comment or a line continued is no part of it.
+    // For a shell, its text: what is before it is the folder.
+    let line = match &read.shell {
+        Some(text) => line_masked(text, &secret_values),
+        None => line_masked(&line_of(&read.commands), &secret_values),
+    };
+    let ran = kept_commands(&read.commands, &secret_values);
+    let mut commands = read.commands.into_iter();
+    let first = commands.next().ok_or("there is no command here")?;
     let (at, of) = (read.folder.clone(), place.clone());
-    let looked = move || of.read_secrets().map(|values| (of.at(&at), values));
+    let looked = move || of.at(&at);
     let looked = crate::git::held::read_in(&read.folder, crate::git::Class::Read, looked);
-    let (folder, secret_values) = looked.await??;
+    let folder = looked.await?;
     let mut env = own_environment(&place, ".")?;
     copy_settings(&daemon.paths.data, &folder, &mut env).await;
     let id = new_id().map_err(|error| error.to_string())?;
@@ -1500,11 +1833,7 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         id: id.clone(),
         agent: Some(agent.to_owned()),
         name: None,
-        // As it was read, not as it was written: a comment or a line continued is no part of it.
-        line: line_masked(
-            &flottille_core::user_line::written(&read.words),
-            &secret_values,
-        ),
+        line,
         folder: folder.path,
         state: RunState::Running,
         exit_code: None,
@@ -1524,7 +1853,7 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
     start(
         daemon,
         run,
-        read.words,
+        first.words,
         env,
         None,
         None,
@@ -1540,7 +1869,14 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
         None,
         &[],
         true,
+        commands.collect(),
     )?;
+    if let Some(block) = block {
+        keep_block(daemon, &id, block);
+    }
+    if let Some(ran) = ran {
+        keep_commands(daemon, &id, &ran);
+    }
     view(daemon, &id)
         .map(|view| view.run)
         .ok_or_else(|| "the run ended at once".to_owned())
@@ -1567,6 +1903,62 @@ fn notify_when_ready(daemon: &Daemon, going: &Going) {
 /// its place's secret files.
 fn line_masked(line: &str, values: &[String]) -> String {
     secrets::mask_also(line, &std::env::vars_os().collect(), values)
+}
+
+/// The block of a message the user ran a run from, which finds it again by it.
+fn keep_block(daemon: &Daemon, id: &str, block: &str) {
+    let kept = daemon.write(|store| {
+        store
+            .set_run_block(id, block)
+            .map(|()| ((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: keeping the block of run {id}: {error}");
+    }
+}
+
+/// What a run of the user's runs, as it is kept for a restart; none when a word holds a secret,
+/// which is never stored: the run's line masks it, and the restart is refused. `values` as
+/// [`line_masked`] takes them.
+fn kept_commands(commands: &[UserCommand], values: &[String]) -> Option<String> {
+    let secret = |word: &String| line_masked(word, values) != *word;
+    match commands.iter().any(|one| one.words.iter().any(secret)) {
+        true => None,
+        false => serde_json::to_string(commands).ok(),
+    }
+}
+
+/// What the user's run `id` runs, for a restart.
+fn keep_commands(daemon: &Daemon, id: &str, commands: &str) {
+    let kept = daemon.write(|store| {
+        store
+            .set_run_commands(id, commands)
+            .map(|()| ((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: keeping the commands of run {id}: {error}");
+    }
+}
+
+/// What a run of the user's ran, byte for byte: its commands as they were kept (`kept`), nothing
+/// read again. One of before they were kept (0.7) was one command, whose line gives its words;
+/// any other line is not guessed from.
+fn ran_before(old: &Run, kept: Option<&str>) -> Result<Vec<UserCommand>, String> {
+    if let Some(commands) = kept.and_then(|kept| serde_json::from_str::<Vec<_>>(kept).ok())
+        && !commands.is_empty()
+    {
+        return Ok(commands);
+    }
+    let folder = old.folder.clone();
+    if let Ok(Block::Steps(steps)) = user_line::read(&old.line, "")
+        && let Ok([(_, Step::Command(words))]) = <[_; 1]>::try_from(steps)
+    {
+        return Ok(vec![UserCommand { words, folder }]);
+    }
+    Err(format!(
+        "what run {} ran was not kept: run it again from its message",
+        old.id
+    ))
 }
 
 /// The values of a run's parameters, which a restart gives again.
@@ -1734,7 +2126,7 @@ pub fn groups_of(daemon: &Daemon, agent: &str) -> Vec<u32> {
         .unwrap()
         .values()
         .filter(|going| going.run.agent.as_deref() == Some(agent))
-        .map(|going| going.pid)
+        .map(|going| going.pid.load(Ordering::SeqCst))
         .collect()
 }
 
@@ -2003,7 +2395,8 @@ fn configure(env: &mut BTreeMap<OsString, OsString>, key: &str, value: &str) {
 /// its end delivered. It runs in the sandbox with `env`, or outside it with `lifted`, the
 /// environment of a push the gate let through (`fn lifted`); its probes run in the sandbox with
 /// `env` either way. A run of a session in `full` is the user's own, as in their terminal: no
-/// namespace, no Landlock, its `env` the daemon's (`own_environment`).
+/// namespace, no Landlock, its `env` the daemon's (`own_environment`). `then` is what the user runs
+/// after it, in the same run, each once the one before ended well ([`next_command`]).
 ///
 /// The spawn waits for the child to enter its folder, which the caller has just seen to answer
 /// (`held::answers`): what may refuse the run is checked here, in one step with its spawn and its
@@ -2022,6 +2415,7 @@ fn start(
     guarded: Option<Guard>,
     needs: &[String],
     full: bool,
+    then: Vec<UserCommand>,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
     // Removed while its folder was read: a file that cannot be used for now is a project still. A
@@ -2059,22 +2453,16 @@ fn start(
     let outside = lifted.is_some();
     let env = lifted.unwrap_or(env);
     let (reader, writer) = std::io::pipe().map_err(|e| format!("cannot run it: {e}"))?;
-    let mut command = tokio::process::Command::new(&words[0]);
-    command
-        .args(&words[1..])
-        .env_clear()
-        .envs(&env)
-        .env(crate::children::MARKER, &run.id)
-        .current_dir(&run.folder)
-        .stdin(Stdio::null())
-        .stdout(
-            writer
-                .try_clone()
-                .map_err(|e| format!("cannot run it: {e}"))?,
-        )
-        .stderr(writer)
-        .kill_on_drop(true);
-    crate::children::in_own_session(&mut command);
+    // Held for the commands that follow; without any, only the processes hold it.
+    let left = match then.is_empty() {
+        true => None,
+        false => Some(Left {
+            commands: then.into(),
+            folder: run.folder.clone(),
+            writer: cloned(&writer)?,
+        }),
+    };
+    let mut command = command(&words, &run.folder, &env, &run.id, writer)?;
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
         crate::landlock::confined_but(&mut command, display.as_ref());
@@ -2114,15 +2502,28 @@ fn start(
     }
     .map_err(|e| e.to_string())?;
     let run_ready = run.ready;
+    let mut output = Output::default();
+    let mut commands = Vec::new();
+    if let Some(left) = &left {
+        output.push(heading(&words, None).as_bytes());
+        commands.push(&words);
+        commands.extend(left.commands.iter().map(|next| &next.words));
+    }
+    let commands = commands
+        .into_iter()
+        .map(|words| secrets::mask_also(&user_line::written(words), &env, &secrets))
+        .collect();
     let going = Arc::new(Going {
         run,
-        output: Mutex::default(),
+        output: Mutex::new(output),
         end: watch::Sender::new(None),
         stop: Notify::new(),
         stopped_as: Mutex::new(None),
         env,
         secrets,
-        pid,
+        pid: AtomicU32::new(pid),
+        commands,
+        begun: AtomicUsize::new(1),
         phase: Mutex::new(phase),
         restarted: AtomicBool::new(false),
         exited: AtomicBool::new(false),
@@ -2166,8 +2567,121 @@ fn start(
     if let Some(probe @ (Probe::Url(_) | Probe::Command(_))) = readying.probe {
         tokio::spawn(probing(daemon.clone(), going.clone(), probe, probed));
     }
-    tokio::spawn(follow(daemon.clone(), going, child, pid, reader));
+    tokio::spawn(follow(daemon.clone(), going, child, pid, reader, left));
     Ok(())
+}
+
+/// The commands of a run still to start.
+struct Left {
+    commands: std::collections::VecDeque<UserCommand>,
+    /// Where the one under way runs.
+    folder: PathBuf,
+    /// The run's output, which each of them writes to.
+    writer: std::io::PipeWriter,
+}
+
+fn cloned(writer: &std::io::PipeWriter) -> Result<std::io::PipeWriter, String> {
+    writer
+        .try_clone()
+        .map_err(|e| format!("cannot run it: {e}"))
+}
+
+/// A command of the run `id`, ready to spawn: in a session of its own, writing to `writer`.
+fn command(
+    words: &[String],
+    folder: &Path,
+    env: &BTreeMap<OsString, OsString>,
+    id: &str,
+    writer: std::io::PipeWriter,
+) -> Result<tokio::process::Command, String> {
+    let mut command = tokio::process::Command::new(&words[0]);
+    command
+        .args(&words[1..])
+        .env_clear()
+        .envs(env)
+        .env(crate::children::MARKER, id)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(cloned(&writer)?)
+        .stderr(writer)
+        .kill_on_drop(true);
+    crate::children::in_own_session(&mut command);
+    Ok(command)
+}
+
+/// What the output of a run of several commands says above that of each, as a terminal does:
+/// `folder` when it is not the one of the command before.
+fn heading(words: &[String], folder: Option<&Path>) -> String {
+    let cd = folder.map_or(String::new(), |folder| format!("$ {}\n", cd_to(folder)));
+    format!("{cd}$ {}\n", user_line::written(words))
+}
+
+/// Starts the next command of a run of several, whose last one, `ended`, ended well; `None` when
+/// the run was stopped meanwhile: nothing more of it starts. One that cannot start is the one the
+/// run is at all the same. Only the user's own runs have several, so it is confined in no way
+/// (`start`).
+fn next_command(
+    daemon: &Daemon,
+    going: &Going,
+    left: &mut Left,
+    next: &UserCommand,
+    ended: u32,
+) -> Result<Option<(tokio::process::Child, u32)>, String> {
+    let agent = going.run.agent.as_deref();
+    let refused = crate::workspaces::no_run_in(daemon, agent, &next.folder);
+    let writer = cloned(&left.writer)?;
+    let mut command = command(&next.words, &next.folder, &going.env, &going.run.id, writer)?;
+    let spawn = |command: &mut tokio::process::Command| -> Result<_, String> {
+        let child = crate::children::spawn(command)
+            .map_err(|e| format!("cannot run {}: {e}", next.words[0]))?;
+        let pid = child.id().ok_or("it ended at once")?;
+        going.pid.store(pid, Ordering::SeqCst);
+        Ok((child, pid))
+    };
+    let started = {
+        // Held while it starts: a stop comes before, and it does not start, or after, and ends it.
+        let stopped = going.stopped_as.lock().unwrap();
+        if stopped.is_some() {
+            return Ok(None);
+        }
+        let folder = (next.folder != left.folder).then_some(next.folder.as_path());
+        let mut output = going.output.lock().unwrap();
+        if output.kept.last().is_some_and(|last| *last != b'\n') {
+            output.push(b"\n");
+        }
+        output.push(heading(&next.words, folder).as_bytes());
+        drop(output);
+        going.begun.fetch_add(1, Ordering::SeqCst);
+        match refused {
+            Some(why) => Err(why),
+            None => spawn(&mut command),
+        }
+    };
+    left.folder.clone_from(&next.folder);
+    let begun = going.begun.load(Ordering::SeqCst);
+    let event = json!({"agent": going.run.agent, "project": going.run.project,
+        "run": going.run.id, "begun": begun});
+    let said = daemon.write(|store| {
+        let event = store.begin_run_command(&going.run.id, begun, ("run.step", event))?;
+        Ok(((), event))
+    });
+    if let Err(error) = said {
+        eprintln!("flottille daemon: run {}: {error}", going.run.id);
+    }
+    let (child, pid) = started?;
+    let kept = daemon.read(|store| {
+        store.remove_run_process(ended)?;
+        match start_time(pid) {
+            Some(started) => {
+                store.add_run_process(pid, started, &going.run.id, crate::children::boot())
+            }
+            None => Ok(()),
+        }
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: run {}: {error}", going.run.id);
+    }
+    Ok(Some((child, pid)))
 }
 
 /// The display of a run of a project that lets its runs open windows (`docs/tools.md`): a
@@ -2550,22 +3064,69 @@ fn current(going: &Going) -> Run {
     run
 }
 
-/// Reads the run's output until it ends by itself or is stopped, then records its end.
+/// What is in the pipe already, read without waiting for more. Bounded: a noisy program left open
+/// fills the pipe as fast as it is read, and would hold the end of the run for ever.
+fn drain(going: &Going, reader: &tokio::net::unix::pipe::Receiver, buffer: &mut [u8]) {
+    let mut drained = 0;
+    while drained < DRAINED_MAX
+        && let Ok(read) = reader.try_read(buffer)
+        && read > 0
+    {
+        drained += read;
+        going.output.lock().unwrap().push(&buffer[..read]);
+    }
+}
+
+/// Reads the run's output until it ends by itself or is stopped, its commands `left` started one
+/// after the other as each ends well, then records its end.
 async fn follow(
     daemon: Arc<Daemon>,
     going: Arc<Going>,
     mut child: tokio::process::Child,
-    pid: u32,
+    mut pid: u32,
     mut reader: tokio::net::unix::pipe::Receiver,
+    mut left: Option<Left>,
 ) {
     use std::os::unix::process::ExitStatusExt;
     use tokio::io::AsyncReadExt;
     let mut buffer = vec![0; 8192];
     let mut open = true;
     let mut started = None;
+    // The sessions of its commands that ended, and when the first one started.
+    let mut before = HashSet::new();
+    let at = start_time(pid).unwrap_or_default();
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status.ok(),
+            status = child.wait() => {
+                let status = status.ok();
+                let next = left
+                    .as_mut()
+                    .filter(|_| status.is_some_and(|status| status.success()))
+                    .and_then(|left| left.commands.pop_front());
+                let (Some(next), Some(after)) = (next, left.as_mut()) else { break status };
+                // What the one that ended wrote goes above the next one's.
+                drain(&going, &reader, &mut buffer);
+                // Its spawn waits for the child to enter its folder: it is seen to answer first.
+                let started = match crate::git::held::answers(&next.folder).await {
+                    Ok(()) => next_command(&daemon, &going, after, &next, pid),
+                    Err(why) => Err(why),
+                };
+                match started {
+                    Ok(Some(started)) => {
+                        before.insert(pid);
+                        (child, pid) = started;
+                    }
+                    Ok(None) => break None,
+                    Err(why) => {
+                        going.output.lock().unwrap().push(format!("{why}\n").as_bytes());
+                        // As a shell says a command it cannot start.
+                        break Some(std::process::ExitStatus::from_raw(127 << 8));
+                    }
+                }
+                if after.commands.is_empty() {
+                    left = None;
+                }
+            }
             read = reader.read(&mut buffer), if open => match read {
                 Ok(0) | Err(_) => open = false,
                 Ok(read) => {
@@ -2597,6 +3158,10 @@ async fn follow(
     if !left_open {
         crate::children::end_session(pid).await;
     }
+    // Stopped, what its commands before the last one left open ends with it.
+    if status.is_none() {
+        started = crate::children::Started::and(started, before, at);
+    }
     // Stopped, the servers it started in sessions of their own go too. One that ended by itself
     // leaves what it detached, which it meant to go on.
     if let Some(started) = started {
@@ -2608,16 +3173,9 @@ async fn follow(
     if let Some(push_folder) = push_folder {
         push_folder.written_back().await;
     }
-    // Bounded: a noisy program left open fills the pipe as fast as it is read, and would hold the
-    // end of the run for ever.
-    let mut drained = 0;
-    while drained < DRAINED_MAX
-        && let Ok(read) = reader.try_read(&mut buffer)
-        && read > 0
-    {
-        drained += read;
-        going.output.lock().unwrap().push(&buffer[..read]);
-    }
+    drain(&going, &reader, &mut buffer);
+    // The run's own hold on the pipe, when a command that failed left others.
+    drop(left);
     if left_open {
         // Read on, for nobody: writing to a closed pipe would end what it left open.
         tokio::spawn(async move {
@@ -2782,6 +3340,7 @@ fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bo
         ),
         false => format!("Your command `{line}` (run {id}) {state} after {seconds:.1} s."),
     };
+    text.push_str(&ran_said(going, end));
     if missed {
         text.push_str(" It ended before it was ready.");
     }
@@ -2813,6 +3372,28 @@ fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bo
         lines[from..to].join("\n")
     ));
     text.push_str(&filtered_note(&going.run.id, removed));
+    text
+}
+
+/// Which commands of a run of several ran, and the one that failed, on a line of its own: the
+/// window reads the first one.
+fn ran_said(going: &Going, end: End) -> String {
+    if going.commands.is_empty() {
+        return String::new();
+    }
+    let said = |commands: &[String]| {
+        let quoted: Vec<String> = commands.iter().map(|line| format!("`{line}`")).collect();
+        quoted.join(", ")
+    };
+    let (ran, not) = going.commands.split_at(going.begun.load(Ordering::SeqCst));
+    let mut text = format!("\nRan, in order: {}", said(ran));
+    if end.state == RunState::Exited && end.exit_code != Some(0) {
+        text.push_str(", which failed");
+    }
+    text.push('.');
+    if !not.is_empty() {
+        text.push_str(&format!(" Not run: {}.", said(not)));
+    }
     text
 }
 
@@ -2913,7 +3494,7 @@ pub(crate) fn reachable(daemon: &Daemon, id: &str) -> Option<Reachable> {
         return None;
     }
     Some(Reachable {
-        pid: going.pid,
+        pid: going.pid.load(Ordering::SeqCst),
         url: current(&going).url,
         ended,
     })
@@ -3143,6 +3724,9 @@ async fn restart(
         .map_err(|error| error.to_string())?
         .and_then(|params| serde_json::from_str(&params).ok())
         .unwrap_or_default();
+    // What the user's own line runs after its first command, and all it runs, as it is kept.
+    let mut then = Vec::new();
+    let mut ran = None;
     let (name, line, words, repository, ready, down, url, needs, serve) = match &old.name {
         Some(name) => {
             let args = RunArguments {
@@ -3187,7 +3771,16 @@ async fn restart(
                 ));
             }
             let words = match old.by_user {
-                true => user_words(&place, &old.line)?,
+                true => {
+                    let kept = daemon
+                        .read(|store| store.run_commands(&old.id))
+                        .map_err(|error| error.to_string())?;
+                    let mut commands = ran_before(old, kept.as_deref())?;
+                    ran = Some(commands.clone());
+                    let first = commands.remove(0);
+                    then = commands;
+                    first.words
+                }
                 false => split_line(&old.line)?,
             };
             (
@@ -3231,6 +3824,7 @@ async fn restart(
         false => environment(daemon, &place, &repository)?,
     };
     let secret_values = place.secrets().await?;
+    let ran = ran.and_then(|commands| kept_commands(&commands, &secret_values));
     let Readied {
         url,
         url_error,
@@ -3326,6 +3920,7 @@ async fn restart(
             guarded,
             &needs,
             old.by_user,
+            then,
         )
     }) {
         // The stop was the user's and its end was not told: the agent hears of both.
@@ -3361,6 +3956,13 @@ async fn restart(
         });
     }
     keep_params(daemon, &id, &params);
+    // Run again from the drawer, it is still the block's.
+    if let Ok((Some(block), _)) = daemon.read(|store| store.run_block(&old.id)) {
+        keep_block(daemon, &id, &block);
+    }
+    if let Some(ran) = ran {
+        keep_commands(daemon, &id, &ran);
+    }
     if let Some(agent) = &owner
         && !matches!(asked, Again::Start)
     {
@@ -4328,6 +4930,7 @@ pub(crate) async fn start_service(
         None,
         &[],
         false,
+        Vec::new(),
     )?;
     Ok(id)
 }
@@ -4900,6 +5503,75 @@ mod tests {
         let folder = Resolved::real_inside(".".into(), dir.path().to_path_buf());
         copy_settings(&dir.path().join("data"), &folder, &mut env).await;
         assert_eq!(env, before);
+    }
+
+    #[test]
+    fn what_ran_is_given_back_as_it_was_kept_and_never_guessed() {
+        let run = |line: &str| Run {
+            id: "r1".into(),
+            agent: Some("a".into()),
+            name: None,
+            line: line.into(),
+            folder: "/work/app".into(),
+            state: RunState::Exited,
+            exit_code: Some(0),
+            signal: None,
+            started_at: 0,
+            ended_at: Some(1),
+            output: String::new(),
+            dismissed: false,
+            project: "app".into(),
+            ready: None,
+            url: None,
+            url_error: None,
+            workspace: None,
+            by_user: true,
+        };
+        let command = |words: &[&str], folder: &str| UserCommand {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+            folder: folder.into(),
+        };
+        let shell = [command(&["bash", "-e", "-c", "cd b; rm *"], "/work/app")];
+        let kept = serde_json::to_string(&shell).unwrap();
+        assert_eq!(ran_before(&run("cd b; rm *"), Some(&kept)).unwrap(), shell);
+        // Of 0.7: one command, its words written.
+        assert_eq!(
+            ran_before(&run("rm -r 'My Folder'"), None).unwrap(),
+            [command(&["rm", "-r", "My Folder"], "/work/app")]
+        );
+        for line in ["cd b && rm -rf x", "make && ls", "cd b; rm *", "ls | wc"] {
+            let why = ran_before(&run(line), None).unwrap_err();
+            assert!(why.contains("again from its message"), "{line:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_name_of_flottille_is_no_command_of_its_own() {
+        for block in [
+            "git commit -m \"fix (flottille) x\"",
+            "git commit -m 'one; flottille two'",
+            "git commit -m 'one\nflottille two'",
+            "echo \\; flottille",
+            "ls # it's; flottille",
+            "echo \"a \\\" | flottille\"",
+        ] {
+            assert!(!names_flottille(block), "{block:?}");
+        }
+        for block in [
+            "flottille status",
+            "\"flottille\" status",
+            "/usr/bin/flottille status",
+            "A=\"b c\" flottille status",
+            "ls 'a b' && flottille status",
+            "ls; env flottille status",
+            "(flottille status)",
+            "echo \"$(flottille status)\"",
+            "echo \"`flottille status`\"",
+            "echo $(echo \"a)\"; flottille status)",
+            "# it's\nflottille status",
+        ] {
+            assert!(names_flottille(block), "{block:?}");
+        }
     }
 
     #[test]

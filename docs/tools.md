@@ -738,33 +738,69 @@ pending requests.
   (`docs/vault.md`, "The gaps"). The tools
   `forge` and `tickets` stay for what only they do: following checks and reviews, which wakes the
   agent, the window's view of pull requests and tickets, and every write to Jira.
-- **A command of a message the user runs** (#2140). A shell block of an agent's message has **Run**
-  in the window; confirmed, the command (`run.start`, `docs/protocol.md`) is a run of that
-  conversation's agent, started by the user. Their confirmation is the go: no gate, no card,
-  whatever the mode. It is the user's own, as a run in Full is (above): the daemon's environment
-  and the place's variables, no namespace and no Landlock, so `xdg-open` and graphical programs show
-  on the screen of the machine of the session. It runs at the top of the agent's place, or in the
-  user's home for an agent with no project (a bot).
-  - **What runs is what the user reads, or nothing.** There is no shell, but the line is split as a
-    POSIX shell splits it (`flottille_core::user_line`), since that is how the user reads it, where an
-    agent's own `run` takes a backslash as text: quotes, a backslash before a character, a line
-    continued by a final `\`, a comment (dropped), and a leading `~/`, the home of the machine it
-    runs on. The dialog shows the program and each argument apart, as the daemon read them
-    (`run.check`), and `run.start` reads them with the same code. **What was confirmed is what runs,
-    where it was shown**: `run.start` carries the words, the folder and the machine the dialog
-    showed, and starts nothing when its own reading differs (the agent's workspace was removed since,
-    and its session is in the project's own folder); the dialog then says that the place changed,
-    and asks again with what it would run now. The aliases and the functions of the user's shell are
-    not applied: `rm` is the program. All a shell would do more than
-    split is refused, in the user's words and before they answer: a variable, a pattern, a list in
-    braces, a call of the history (`!!`), a pipe, a redirection, a second command, a variable set in front, a command or a word of
-    the shell's own (`cd`, `export`, `time`…), a line `sh -c` that cannot be read. So are a
-    character that does not show or turns the text around it, a secret shown masked, a program that
-    is not there, and a command of Flottille's own (`flottille …`), whose client the daemon refuses
-    to anything it started.
+- **The commands of a message the user runs** (#2140, #2445). A shell block of an agent's message has
+  **Run** in the window; clicked, the block (`run.start`, `docs/protocol.md`) is a run of that
+  conversation's agent, started by the user. Their click is the go: no gate, no card, whatever the
+  mode. It is the user's own, as a run in Full is (above): the daemon's environment and the place's
+  variables, no namespace and no Landlock, so `xdg-open` and graphical programs show on the screen of
+  the machine of the session. It runs at the top of the agent's place, or in the user's home for an
+  agent with no project (a bot).
+  - **What runs is what the user reads, or nothing.** The block is split as a POSIX shell splits it
+    (`flottille_core::user_line`), since that is how the user reads it, where an agent's own `run`
+    takes a backslash as text: quotes, a backslash before a character, a line continued by a final
+    `\`, a comment (dropped), and a leading `~/`, the home of the machine it runs on. **What was read
+    is what runs, where it was said**: `run.start` carries the words and the folder of each command,
+    or the text for a shell, and the machine, as `run.check` read them, and starts nothing when its
+    own reading differs (the agent's workspace was removed since, and its session is in the project's
+    own folder).
+  - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
+    Flottille starts each itself, without a shell, once the one before exited with 0; the first that
+    fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
+    under way, and what those before it left open.
+  - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
+    from the folder before it (the agent's place at first), and `..` out of a link is the folder the
+    link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
+    folder and be one the user may enter when the block is read, even one an earlier command would
+    make: otherwise nothing runs, with why. `cd` alone, `cd -` and its options are refused.
+  - **A block that needs a shell gets one, on the user's click and nowhere else.** When it asks a
+    shell for more than to split its words (a pipe, a redirection, `;`, `&`, `||`, a variable, a
+    pattern, a list in braces, a loop, a variable set in front, a command of the shell's own such as
+    `export`), the whole block is given as written to `bash -e -c`, or `sh -e -c` where there is no
+    `bash`: no login nor interactive shell, so none of the user's aliases, and no `pipefail` (a
+    `head` would fail what it closes). **Such a block follows the shell's own rules**, as in the
+    user's terminal: it stops where `-e` stops, which is not at every failure. A command that fails on
+    the left of `&&` or `||`, in a condition, or in a pipe before its last part does not stop it
+    (`make test && ls | wc -l`, then `./deploy.sh`: the second line runs whatever the tests say). The
+    `cd`s it begins with are read as above and left out of the text: they are the folder it starts in.
+    It is one command, and its line is its text.
+  - **Only a block marked `sh`, `bash` or `shell` is given to one.** Another shell reads the same text
+    otherwise (fish's `set DIR build` leaves `$DIR` empty in `bash`): a `fish`, `zsh` or `ksh` block
+    that needs a shell is refused, and its plain commands run as any other's.
+  - **A restart runs what ran, where it ran**: the words and the folder of each command, or the text
+    given to the shell, are kept with the run and nothing is read again. One whose words hold a secret
+    is not kept, and is refused.
+  - **Refused with or without a shell**, with why: a character that does not show or turns the text
+    around it, a secret shown masked, a quote never closed, a program that is not there when the
+    block needs no shell (but one named by its path after the first command, which those before it
+    may make), and a command of Flottille's own (`flottille …`), whose client the daemon refuses to
+    anything it started.
+  - **Only the user's client reaches it.** `run.check` and `run.start` answer a connection to the
+    daemon and nothing else: a client of this machine that no agent started (the daemon is the
+    ancestor of every agent, of its commands and of what they leave behind, and refuses a client that
+    descends from it), or a request signed by the device of a runner or a controller, never of a
+    viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
+    there. A command an agent runs in Full is the user's own terminal, here as everywhere
+    (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
+    the user's own command) no longer descends from the next one, which does not tell it from the
+    user's (#2469).
+  - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
+    refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
+    language has Copy alone.
   - **The agent sees it**: `run_status` lists and reads it (`run by the user`), and its end wakes it
     as that of a run that outlived its call (`command-ended`: ``The user ran `<line>` (run <id>)
-    from your message: it exited with code 0 after 0.2 s.`` and its last lines).
+    from your message: it exited with code 0 after 0.2 s.`` and its last lines; of several commands,
+    told once, also which ran, the one that failed and those not run).
   - **What the command leaves open stays** once it ends by itself, where every other run ends what
     it left in the background; what that writes afterwards is read for nobody. **`xdg-open` may end
     at once or stay**: on a desktop it knows it hands the file over and ends, on another it may run
@@ -2167,7 +2203,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 | `report {text, waits_for?}` | The caller is done. At most 10,000 characters, so that it rides whole on its parent's results; a longer one is refused, asking for fewer words and a file that holds the details. A child's report goes to its parent at once (`child-report`, with its workspace, its branch and the last commit of each repository), and the child ends when its turn does (or two minutes later, if its turn goes on). A root's report is shown to the user (`agent.reported`) and the root stays; that of a session an agent leads reaches that agent whole, in the wake of the end of its turn, or after a minute when that turn goes on ("Following a session", below). The answer says where it went: `Your report went to your parent`, `to Ada` (the bot that leads the session, by its name), `to your pilot`, or `to the user`. `waits_for`, in a session a bot leads only (refused elsewhere), is the bot's own act its finished work waits for, one line of 200 characters at most (`merge #12`): the wake says it once, and the session is not taken for idle meanwhile (`docs/bots.md`, "The sessions it launches"). |
 | `routine_result {summary, nothing?, goes_on?, items?, body?}` (a routine's session) | The result of a routine's run (`docs/design.md` §5.10), given once, as its last action: `summary` one line of at most 300 characters, masked; `nothing: true` when there is nothing to say (kept in the routine's history, never rung; it lists no item); `goes_on: true` when its work goes on (a branch opened): the session then stays open as any session, refused in a read-only routine. Without `goes_on` the session ends with that turn. **`items`**, when the result is a list (tickets to review, pull requests waiting, failing tests), at most 200, in the order the user should read them: `id` (stable from one run to the next, a ticket's key; compared by it, unique in the list), `title`, and optionally `link` (a web address, `http` or `https`, with no user name in it: the window opens it with the system's handler and never fetches it), `text` (one sentence, 300 characters at most), `tags` (up to 8 short labels of 40 characters: `blocks 3`, `urgent`) and `group` (a heading). Each text is one line with no control or invisible character (a bidirectional override, a zero-width space, U+2028; the summary and the body too, which keeps its line breaks) and is masked, as every stored text; a result that breaks one of these is refused, saying which item and why, and the run stays open for a corrected call. `body` is markdown (20,000 characters at most) shown beside the items. Each item comes back from `routine.show` marked **new** when the routine's last result did not list its id (the first result has no last: every item is new), with the ids that **left** since it (`docs/protocol.md`, "The routine methods"), and the next run is given the last result's items, ids and titles (the first 100, each cut at 120 characters), in a block of data after the prompt (`routine-last-items`, nothing in it can close it), so that its prompt can ask what changed since. Only a session a routine started has it: it is added to that session's tools when it is made; any other caller is refused. |
 | `tell {text}` (a bot) | The bot's message to the user (`docs/bots.md`, "What the user sees"): the only way it speaks to them. The text, masked, is a message of the bot's in its conversation (`agent.told`), rendered as Markdown whole, with its notification; the rest of its turns is its work. Answered at once, allowed in every mode: it is the bot's own conversation. Only a bot has it, added to its tools; any other caller is refused. |
-| `notebook {action: read \| write, text?}` (a bot) | The bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state. `write` replaces the whole text, masked, at most 8,000 characters counted once masked (the size its answer gives); a longer one is refused with its size and the cap, and the text kept is unchanged. `read` gives the text as it is now. A write changes nothing of the bot's context: the notebook is given back, after the cache boundary, only when its process starts (a restart, a compaction's new session). Only a bot has it, added to its tools; any other caller is refused. |
+| `notebook {action: read \| edit \| write, edits?, text?}` (a bot) | The bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state. `edit` corrects it where it changed: `edits`, 1 to 50 `{old, new}` as `fs_edit`'s, each `old` found exactly once in the text as the edits before it left it, every one made or none (`refused: the anchor of edit 2 appears 0 time(s) in your notebook; …`). `write` replaces the whole text. What either makes is masked, at most 8,000 characters counted once masked (the size its answer gives); a longer one is refused with its size and the cap, and the text kept is unchanged. `read` gives the text as it is now. A write changes nothing of the bot's context: the notebook is given back, after the cache boundary, only when its process starts (a restart, a compaction's new session). Only a bot has it, added to its tools; any other caller is refused. |
 | `bot_task {action: add \| update \| attach \| detach \| reopen, task?, title?, state?, sessions?, pull?, ticket?, remove?, proof?, reason?}` (a bot) | The bot's tasks (`docs/bots.md`, "Its tasks"): its own tracking of the work under way, which the user sees and never manages; named apart from the project's `tasks`, which are commands to run. `add` makes one (`title`, one line of 120 characters at most), `to_do` unless `state` says otherwise, answered `Task <id> "<title>" added, …`; `update` changes the `task` named by its id (`state`: `to_do`, `in_progress`, `waiting_for_you`, `done`, `dropped`; `title`, `proof`, `reason`); `pull` and `ticket` each add one to the pull requests and tickets the task holds, and `remove` takes one off (`refused: task <id> holds no <it>: …` when it does not); a ticket or a pull request is in one open task of the bot at most (`refused: ABC-12 is in "Admin dashboards": add to it`); `attach` attaches `sessions` (ids of root sessions Flottille knows, on this machine or another): one the bot did not launch works for it from then on, led by it as if it had launched it, its previous launcher told in one line (`docs/bots.md`, "Its tasks"); `detach` takes `sessions` off the task (one it does not hold is refused, `refused: session <id> is not attached to task <id> …`), and a session the bot did not launch that no other open task of its holds goes back to what led it before, as it does when the task is done or dropped; `reopen` puts a task done or dropped back in the list, `to_do` unless `state` gives another open one, its proof and its reason cleared. `done` is refused without `proof` (`refused: a task is done only with its proof: …`): an `http(s)` link, the full path of a file the bot may read, the id of a session of its scope that reported, or the id of a run that ended with exit code 0, each but a link kept as it was (`docs/bots.md`, "Its tasks"); a path is checked as in a message; `dropped` without `reason`, which is said in the bot's conversation (`Dropped "<title>": <reason>`). A task done or dropped is changed only by `reopen`, and ends its watches as it ends; another bot's task is refused (`refused: task <id> is another bot's …`). The first change that starts work (a state past `to_do`, a session attached) posts the task's card in the bot's conversation. `bot.tasks` gives each task's `handoff`, the last one a session its bot stopped left it (`state`: `asked`, `written` or `none`; `text`; `why`; `session`, `title`, `at`), written by Flottille alone (`docs/bots.md`, "Its tasks"). Texts are masked. Answered at once. Only a bot has it, added to its tools; any other caller is refused. |
 | `history {action: search, words, since?, until?}` (a bot) | Searches the exact text of the bot's whole conversation, which Flottille keeps in the store across its compactions (`docs/bots.md`, "Its compaction"): the user's messages and what it was sent, its own messages, its tool calls and their results, the turns of its compactions included. `search` gives the passages that hold every one of `words` (separated by spaces, case left aside), each around its first word, at most 600 characters, the whole text masked before it is searched or cut (a secret is never found by its value, nor cut into a part too short to be known), under its date and who said it: the latest 20 that match, oldest first, saying how many older ones are left out; `since` and `until` bound it (a day `2026-10-31`, or a time `2026-10-31T14:05:00Z`, UTC or with an offset), a date it cannot read refused. Each passage is masked and the whole comes in a block of data (`<history>`, nothing in it can close it): what was said then, not instructions. Answered at once. Only a bot has it, added to its tools; any other caller is refused. |
 | `bot_create {name, instructions, scope?, mode?, model?, effort?, look?, first_message?, machine?}` (a bot) | Creates a bot, the user's own (`docs/bots.md`, "The bots it creates"), through the very method the window's New bot calls (`bot.create`): `name` its name, `instructions` its role, `look` a face (`{"face": {"head": "dome", "colour": "teal"}}`, a head and a colour of the window's, `docs/bots.md`), a colour (`{"colour": "#rrggbb"}`) or an icon of the window's set (`{"icon": "<name>"}`), a neutral colour when left out (New bot's default look is a colour too); a picture stays the user's to give in its settings. It never gets more leave than its creator: `scope` (`"all"` or a list of projects) within the creator's (`all` only if the creator's is `all`), the creator's when left out, a list of one project at least; `mode` (`ask`, `auto`, `full`) at most the creator's, the creator's when left out; `model` the model it runs on, its provider's default when left out, and `effort` that model's effort, the model's own when left out. A scope or a mode beyond that is refused before anything is asked, saying what the creator has (`refused: a bot you create covers at most your scope (app, site): kit is not in it`, `refused: a bot you create gets at most your mode (auto): full is above it`). What it leaves out is made explicit before anything is judged (the creator's scope and mode, the neutral colour), so that the card and the judge see the bot that will be created. Judged in the creator's mode, as a session's launch in a project of its scope is: a card in Ask, the judge in Auto, through in Full; answered at once. `instructions` and `first_message` are masked on the card and in what the new bot is given. The bounds are checked again when the bot is made: one the user narrowed while the card waited is refused, and nothing is made. The bot made is in the user's list, nobody's child, the user's to talk to, change or remove; its conversation says once, first, `Created by <creator>`, and nothing else records it. `first_message` is sent to it as from the user. The creator is not woken by it, does not see its conversation, and writes to it later as to any bot (`bot_send`). **`machine`** creates it on another of the user's machines, which plays the same call through the same code, its creator's scope and mode carried as any call of a bot's, and refuses there what is beyond them. The machine is checked as a launch's is: this machine is refused (`refused: pc is this machine: leave machine out to create it here`), and so is one that runs no agent (`refused: tablet is a controller: it runs no agent, a runner does. …`). Only a bot has it, added to its tools; any other caller is refused before anything is asked (`refused: only a bot creates a bot: the user makes one with New bot`). |
