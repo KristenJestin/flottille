@@ -1566,7 +1566,7 @@ impl Render for DocumentPage {
             // The side takes its room from the text, or covers it.
             .right(px(SIDE * side * (1. - over)))
             .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
-                gpui_kit::base::TextSelection::activate_scope(scope, window, cx)
+                crate::text_scope::press(scope, window, cx)
             })
             .child(
                 div()

@@ -16,6 +16,7 @@ use flottille_window::document_page::{self as page, block_id, title_row_id, vers
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
+use gpui_kit::base::TextSelection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -616,6 +617,38 @@ fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
     assert!((20. ..60.).contains(&under), "{under} under the top");
     // The text's own title is out of sight: the header says it.
     assert_eq!(label(cx, page::TITLE).as_deref(), Some("A long plan"));
+}
+
+#[gpui_kit::test]
+fn a_selection_goes_from_one_block_of_a_document_to_another(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    let none = gpui_kit::Modifiers::default();
+    let left = gpui_kit::MouseButton::Left;
+    let (first, last) = (
+        found(cx, block_id(1)).unwrap(),
+        found(cx, block_id(2)).unwrap(),
+    );
+    let from = gpui_kit::point(first.left() + px(20.), first.center().y);
+    let to = gpui_kit::point(last.left() + px(60.), last.center().y);
+    cx.simulate_mouse_move(from, None, none);
+    settle(&shell, cx);
+    cx.simulate_mouse_down(from, left, none);
+    for part in 1..=10 {
+        cx.simulate_mouse_move(from + (to - from) * (part as f32 / 10.), left, none);
+        step(&shell, cx);
+    }
+    cx.simulate_mouse_up(to, left, none);
+    settle(&shell, cx);
+
+    let selected = cx.update(TextSelection::selected_text);
+    assert!(selected.contains("incidents closed."), "{selected:?}");
+    assert!(selected.contains("What"), "{selected:?}");
 }
 
 #[gpui_kit::test]
