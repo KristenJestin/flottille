@@ -67,6 +67,15 @@ pub fn login_forms(username: Option<&str>, secret: &str) -> Vec<String> {
     forms
 }
 
+/// How many values of the vault's are masked now: one added makes it more, none is ever forgotten,
+/// so that a text masked before reads the same until it changes.
+pub fn vault_values() -> usize {
+    VAULT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .len()
+}
+
 fn add_forms(forms: impl IntoIterator<Item = String>) {
     let mut values = VAULT
         .write()

@@ -119,6 +119,7 @@ impl Live {
 struct Going {
     run: Run,
     output: Mutex<Output>,
+    masked: Mutex<Masked>,
     end: watch::Sender<Option<End>>,
     stop: Notify,
     /// Who stopped it, when someone did.
@@ -261,6 +262,26 @@ pub(crate) struct Output {
     pub(crate) cut: u64,
 }
 
+/// What a run printed, masked, as it was last read, and what it was made of: a window asks for it
+/// at each refresh, and a server that says nothing has the same 64 KiB each time (#2512).
+#[derive(Default)]
+struct Masked {
+    /// All it had printed, and how many of the vault's values there were.
+    of: Option<(u64, usize)>,
+    text: String,
+}
+
+impl Masked {
+    /// The text of `of`, made by `mask` unless it is the one kept.
+    fn of(&mut self, of: (u64, usize), mask: impl FnOnce() -> String) -> &str {
+        if self.of != Some(of) {
+            self.text = mask();
+            self.of = Some(of);
+        }
+        &self.text
+    }
+}
+
 #[derive(Clone, Copy)]
 struct End {
     state: RunState,
@@ -339,6 +360,11 @@ impl Output {
             self.kept.drain(..drop);
             self.cut += drop as u64;
         }
+    }
+
+    /// How many bytes were printed, those cut included.
+    fn printed(&self) -> u64 {
+        self.cut + self.kept.len() as u64
     }
 
     /// What is kept, masked of the secrets of `env` and of `values`: once its start was cut, of
@@ -2553,6 +2579,7 @@ fn start(
     let going = Arc::new(Going {
         run,
         output: Mutex::new(output),
+        masked: Mutex::default(),
         end: watch::Sender::new(None),
         stop: Notify::new(),
         stopped_as: Mutex::new(None),
@@ -3450,6 +3477,13 @@ fn ran_said(going: &Going, end: End) -> String {
 
 fn masked_output(going: &Going) -> String {
     let output = going.output.lock().unwrap();
+    // Counted before it is masked: a value the vault is given meanwhile has it masked again.
+    let of = (output.printed(), secrets::vault_values());
+    let mut masked = going.masked.lock().unwrap();
+    masked.of(of, || mask_output(going, &output)).to_owned()
+}
+
+fn mask_output(going: &Going, output: &Output) -> String {
     // A file of secrets as git has it in a revision: every value of it is one.
     if split_line(&going.run.line).is_ok_and(|words| gate::prints_a_secret_revision(&words)) {
         let mut values = secrets::file_values(&String::from_utf8_lossy(&output.kept));
@@ -6049,6 +6083,23 @@ mod tests {
                 .map(|n| format!("line {n}\n").len() as u64)
                 .sum::<u64>()
         );
+    }
+
+    /// #2512: the output of a run that printed nothing since is not masked again.
+    #[test]
+    fn an_output_is_masked_again_only_once_more_is_printed_or_the_vault_holds_more() {
+        let mut kept = Masked::default();
+        let mut output = Output::default();
+        output.push(b"listening\n");
+        assert_eq!(kept.of((output.printed(), 0), || "first".into()), "first");
+        assert_eq!(kept.of((output.printed(), 0), || unreachable!()), "first");
+        // Cut from its start, it may be as long as before: what it printed is counted whole.
+        output.push(&b"x\n".repeat(OUTPUT_KEPT));
+        let printed = output.printed();
+        assert!(printed > output.kept.len() as u64);
+        assert_eq!(kept.of((printed, 0), || "second".into()), "second");
+        assert_eq!(kept.of((printed, 1), || "masked".into()), "masked");
+        assert_eq!(kept.of((printed, 1), || unreachable!()), "masked");
     }
 
     #[test]
