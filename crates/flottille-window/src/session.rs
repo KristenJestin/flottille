@@ -301,20 +301,28 @@ pub fn state_of(agent: &TreeAgent) -> AgentState {
 }
 
 /// How a session waiting for its quota's reset says its state: `Out of quota, resets at 13:00`,
-/// the reset in the machine's local time, or `Out of quota` when it is unknown.
+/// the reset in the machine's local time, its whole date when it is not today (`resets on 27 Dec
+/// 2026, 13:00`), or `Out of quota` when it is unknown.
 pub fn out_of_quota(reset_at: Option<u64>) -> String {
-    match reset_at {
-        Some(at) => format!("Out of quota, resets at {}", clock(at)),
+    match reset_at.and_then(resets) {
+        Some(when) => format!("Out of quota, resets {when}"),
         None => "Out of quota".to_owned(),
     }
 }
 
 /// The same on a row's second line, in lower case: `out of quota until 13:00`, or `out of quota`.
 pub fn out_of_quota_line(reset_at: Option<u64>) -> String {
-    match reset_at {
-        Some(at) => format!("out of quota until {}", clock(at)),
+    match reset_at.and_then(resets) {
+        Some(when) => {
+            let when = when.split_once(' ').map_or(when.as_str(), |(_, when)| when);
+            format!("out of quota until {when}")
+        }
         None => "out of quota".to_owned(),
     }
+}
+
+fn resets(at: u64) -> Option<String> {
+    flottille_core::provider::reset_said(at, crate::shell::now_ms())
 }
 
 /// The composer's switch while the session waits for a known reset: `Resume at 13:00`.
@@ -17522,11 +17530,16 @@ impl Reply {
             .map(resume_at)
             .unwrap_or_default();
         let icon_only = squeeze > 0.5;
-        // Without its words the chip keeps the reset in its tooltip.
-        let tooltip = if icon_only {
-            format!("{label}. {QUOTA_HINT}")
-        } else {
-            QUOTA_HINT.to_owned()
+        // The chip's room is for an hour: the date of another day is in its tooltip, as the hour is
+        // without its words.
+        let day = self
+            .quota
+            .or(self.quota_last)
+            .and_then(|quota| resets(quota.reset_at?))
+            .filter(|when| icon_only || when.starts_with("on "));
+        let tooltip = match day {
+            Some(when) => format!("Resets {when}. {QUOTA_HINT}"),
+            None => QUOTA_HINT.to_owned(),
         };
         let chip = Button::choice("reply-quota", label, on.unwrap_or(false))
             .ghost()

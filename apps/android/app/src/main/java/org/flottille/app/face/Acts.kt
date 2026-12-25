@@ -5,7 +5,7 @@ import kotlin.math.floor
 import kotlin.math.pow
 
 /*
- * What a face does between two moments of rest: its acts, as the window's (`face/acts.rs`), which are the
+ * What a face does between two moments of rest: its acts, as the window's (`flottille-face`'s `acts.rs`), which are the
  * prototype's (`docs/research/face.html`). An act is a short score that starts and ends at nothing, so that
  * between two of them a face draws no frame. It has several ways to be played, and each time its numbers are
  * drawn again. The next act is drawn by weight, never the last one again nor two in turn, a rare one now and

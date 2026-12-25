@@ -205,7 +205,7 @@ fn card(shell: &Entity<Shell>, row: &str, number: u64, cx: &mut VisualTestContex
     let allow = cx.update(|window, _| window.find(id(format!("allow-{number}"))).bounds());
     let over = gpui_kit::point(allow.center().x, px(760.));
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()

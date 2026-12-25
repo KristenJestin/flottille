@@ -782,7 +782,7 @@ fn moment(id: ElementId, gain: f32) -> [f32; 4] {
 
 /// The bot's face in its row (36 px) and on its page (40 px).
 fn both_moments(id: &str) -> [[f32; 4]; 2] {
-    // How much each size turns the head (`gain` of `face/model.rs`).
+    // How much each size turns the head (`gain` of `flottille-face`'s `model.rs`).
     [
         moment(row_face_id(id), 1.058),
         moment(page_face_id(id), 1.04),

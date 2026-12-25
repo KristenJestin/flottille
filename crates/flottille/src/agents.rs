@@ -455,7 +455,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 })?;
             }
             user_wrote(daemon, &agent.id);
-            crate::quota::user_wrote(daemon, &agent.id);
             let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": delivery});
             say_what_it_waits_for(daemon, &agent.id, &mut sent);
             Ok(sent)
@@ -2218,6 +2217,7 @@ fn waits_for_the_user(daemon: &Daemon, id: &str) -> bool {
 /// owes the session, once they are stored.
 pub(crate) fn user_wrote(daemon: &Arc<Daemon>, id: &str) {
     crate::subscriptions::user_wrote(daemon, id);
+    crate::quota::user_wrote(daemon, id);
     wake_the_signed_out(daemon, id);
     crate::incidents::user_wrote(daemon, id);
 }
@@ -3369,6 +3369,9 @@ impl acp::Events for Recorder {
             providers::limited(&self.daemon, self.provider, account, &data["limits"]);
             return;
         }
+        if name == "agent.tool_call" && data["update"] != true {
+            crate::quota::called(&self.daemon, &self.agent);
+        }
         {
             let mut waiting = self.daemon.waiting_provider.lock().unwrap();
             if name == "agent.provider_wait" {
@@ -3682,7 +3685,7 @@ impl acp::Events for Recorder {
         }
         // Before the agent is idle: the sweep takes the waits of idle sessions only, and this turn
         // may have ended an old wait or made a new one.
-        crate::quota::turn_ended(&self.daemon, &self.agent);
+        crate::quota::turn_ended(&self.daemon, &self.agent, stop_reason);
         change(
             &self.daemon,
             &self.agent,

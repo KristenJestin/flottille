@@ -892,7 +892,7 @@ fn what_is_new_scrolls_within_the_window(cx: &mut TestAppContext) {
     );
     let title = cx.update(|window, _| window.find("whats-new-dialog-title".to_owned()).bounds());
     let scroll = |cx: &mut VisualTestContext| {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: dialog.center(),
             delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
             ..Default::default()
