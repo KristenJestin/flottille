@@ -3561,7 +3561,7 @@ impl Render for ProjectSettingsPage {
             .id("project-settings-page")
             .track_scroll(&self.scroll)
             // The user's own scroll ends the hold on a section: the page stays where they put it.
-            .on_scroll_wheel(cx.listener(|this, _, _, _| this.scroll_to = None))
+            .on_scroll(cx.listener(|this, _, _, _| this.scroll_to = None))
             .w_full()
             .flex_1()
             .min_h_0()

@@ -332,7 +332,10 @@ fn an_action_is_done_when_chosen(cx: &mut TestAppContext) {
         "its form is open"
     );
 
-    // A tab of Settings is an action too: it opens on that tab.
+    // A tab of Settings is an action too: it opens on that tab. The form is left first: Ctrl K
+    // waits while a dialog is open.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_with_keys(&shell, cx);
     cx.simulate_input("settings general");
     settle(cx);
@@ -750,6 +753,9 @@ fn a_project_s_settings_and_the_bell_are_actions(cx: &mut TestAppContext) {
         Some(Selection::ProjectSettings("harbor".into()))
     );
 
+    // Settings are a dialog: they are left first.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_with_keys(&shell, cx);
     cx.simulate_input("notifications");
     settle(cx);

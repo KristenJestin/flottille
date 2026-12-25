@@ -1216,6 +1216,22 @@ pub fn list_models(
     Ok(options(&models, &model, &effort))
 }
 
+/// The windows of the usage limits of Codex's account, read from a `codex app-server` started bare
+/// for that alone: no thread and no turn, so nothing of the quota.
+pub fn read_limits(
+    program: &std::path::Path,
+    paths: &Paths,
+    limit: Duration,
+) -> Result<Value, String> {
+    let mut server = Server::start(program, paths, limit)?;
+    let read = server
+        .request("initialize", initialize_params())
+        .and_then(|_| server.write(json!({"method": "initialized"})))
+        .and_then(|()| server.request("account/rateLimits/read", Value::Null));
+    server.end();
+    Ok(limit_windows(&read?["rateLimits"]))
+}
+
 /// A `codex app-server` started bare for a few requests of the daemon's, with a time limit.
 pub struct Server {
     group: crate::children::Group,
