@@ -372,7 +372,7 @@ fn refused(text: impl Into<String>) -> Outcome {
 /// not do it.
 fn failure(error: Box<dyn std::error::Error>) -> Outcome {
     match error.downcast_ref::<DaemonError>() {
-        Some(DaemonError { code, message })
+        Some(DaemonError { code, message, .. })
             if matches!(
                 code.as_str(),
                 "refused"
@@ -1183,6 +1183,7 @@ mod tests {
             Box::new(DaemonError {
                 code: code.into(),
                 message: "a sentence".into(),
+                data: None,
             })
         };
         for code in [

@@ -63,7 +63,14 @@ pub(crate) const REPORT_CHARS: usize = 10_000;
 /// A reported child still in its turn this long after is stopped.
 const REPORT_GRACE_MS: u64 = 2 * 60 * 1000;
 
-pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Value) -> Outcome {
+/// `pinned`, what the call's card held it to (`actions::Card::pin`).
+pub async fn call(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> Outcome {
     let caller = match daemon.read(|store| store.agent(&grant.agent)) {
         Ok(Some(caller)) => caller,
         Ok(None) => return Outcome::Failed(format!("there is no agent {}", grant.agent)),
@@ -74,7 +81,7 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
         return outcome;
     }
     let done = match tool {
-        "agent_launch" => launch(daemon, &caller, args).await,
+        "agent_launch" => launch(daemon, &caller, args, pinned).await,
         "agent_send" => send(daemon, &caller, args).await,
         "agent_status" => status(daemon, &caller, args),
         "agent_stop" => stop(daemon, &caller, args),
@@ -493,7 +500,7 @@ impl Launch {
     }
 }
 
-async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
+async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[String]) -> Done {
     let asked = Launch::of(args)?;
     let session = asked.session();
     // Checked again here, as the request was: only a root starts a root. A child an agent of
@@ -638,12 +645,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                     .map_err(|f| refused(format!("refused: {}", f.message)))?,
                 None => BTreeMap::new(),
             };
-            let created = workspaces::call(
+            let created = workspaces::create_as_read(
                 daemon.clone(),
-                "workspace.create",
                 json!({"project": project.name, "name": name,
                     "repositories": repositories, "branch": branch,
                     "bases": bases, "steps": steps}),
+                pinned,
             )
             .await
             .map_err(|f| {
@@ -4814,6 +4821,7 @@ pub(crate) mod tests {
                 &daemon,
                 &child,
                 json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+                &[],
             )
             .await;
             assert!(

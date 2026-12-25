@@ -109,7 +109,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "workspace.ticket" => crate::tickets::call(daemon, params).await,
         "workspace.link_ticket" => crate::tickets::link(daemon, params).await,
         "workspace.rename_branch" => rename_branch(&daemon, serde_json::from_value(params)?).await,
-        "workspace.prepare" => resume(daemon, serde_json::from_value(params)?).await,
+        "workspace.prepare" => resume(daemon, serde_json::from_value(params)?, None).await,
         "workspace.remove" => remove(daemon, serde_json::from_value(params)?).await,
         method => Err(Failure::new(
             "unknown-method",
@@ -1075,7 +1075,23 @@ enum BaseWrite {
 // Creation.
 
 async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
-    create_from(daemon, asked, None).await
+    create_from(daemon, asked, None, None).await
+}
+
+/// `workspace.create` for an agent's call, its services held to what was `read` of them (the
+/// `pin` of its card).
+pub async fn create_as_read(daemon: Arc<Daemon>, params: Value, read: &[String]) -> Answer {
+    create_from(daemon, serde_json::from_value(params)?, None, of_card(read)).await
+}
+
+/// `workspace.prepare`, likewise.
+pub async fn prepare_as_read(daemon: Arc<Daemon>, params: Value, read: &[String]) -> Answer {
+    resume(daemon, serde_json::from_value(params)?, of_card(read)).await
+}
+
+/// What the card of a call held it to: none for a call nobody read (allowed at once, or in Full).
+fn of_card(read: &[String]) -> Option<&[String]> {
+    (!read.is_empty()).then_some(read)
 }
 
 /// What another machine sent a new workspace is made of (`docs/remote.md`, "What travels"): for
@@ -1091,11 +1107,14 @@ pub struct Travelled {
 }
 
 /// `workspace.create`, or the workspace made of what another machine sent: on the branch asked,
-/// which its caller found free, started at the sender's commits, and never fetched.
+/// which its caller found free, started at the sender's commits, and never fetched. Of the services
+/// its setup starts, only those as they were `read` are started later (`services::held`); as they
+/// are now for the user's own (`None`).
 pub async fn create_from(
     daemon: Arc<Daemon>,
     asked: WorkspaceCreate,
     travelled: Option<Travelled>,
+    read: Option<&[String]>,
 ) -> Answer {
     // The request's own time: the fetches below are part of what the workspace took to be ready.
     let requested_at = now_ms();
@@ -1112,6 +1131,8 @@ pub async fn create_from(
         return Err(Failure::refused(why));
     }
     let chosen = chosen_setup(&project, asked.steps.as_deref())?;
+    // Taken with the project, before any wait: what is held to is what was read of both.
+    let services = setup_services(&daemon, &project, read);
     let taken = taken_repositories(&project, asked.repositories.as_deref())?;
     if let Some(other) = asked.bases.keys().find(|path| !taken.contains(path)) {
         return Err(Failure::refused(format!(
@@ -1277,6 +1298,7 @@ pub async fn create_from(
     // Another machine's code runs nothing here but as part of a launch this machine's gate
     // judged, which brings its setup: its worktrees alone otherwise.
     let mut steps = snapshot(&project, &taken, &chosen);
+    hold_services(&mut steps, &services);
     let mut teardown = teardown_snapshot(&project, &taken);
     if travelled.as_ref().is_some_and(|travelled| !travelled.setup) {
         steps.retain(|step| matches!(step.action, Action::Worktree));
@@ -1824,8 +1846,9 @@ async fn local_base(
 }
 
 /// The setup of the workspace `id`, made of another machine's code while its launch was held,
-/// taken again from its project as the launch laid it, once allowed, before any of it ran.
-pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
+/// taken again from its project as the launch laid it, once allowed, before any of it ran; the
+/// services it starts as they were `read` when it was asked.
+pub(crate) fn resnapshot(daemon: &Daemon, id: i64, read: Option<&[String]>) -> Result<(), String> {
     let workspace = daemon
         .read(|store| store.workspace_by_id(id))
         .map_err(|error| error.to_string())?;
@@ -1839,6 +1862,7 @@ pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
     // A launch from another machine chooses no step: the defaults run.
     let chosen = chosen_setup(&project, None).map_err(|f| f.message)?;
     let mut steps = snapshot(&project, &taken, &chosen);
+    hold_services(&mut steps, &setup_services(daemon, &project, read));
     steps.retain(|step| !matches!(step.action, Action::Worktree));
     daemon
         .write(|store| {
@@ -1848,6 +1872,65 @@ pub(crate) fn resnapshot(daemon: &Daemon, id: i64) -> Result<(), String> {
         })
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// The services each task of the setup starts first, by the task, as they are now and, when an agent
+/// asked, as they were `read` (`services::held`).
+fn setup_services(
+    daemon: &Daemon,
+    project: &Project,
+    read: Option<&[String]>,
+) -> BTreeMap<String, Vec<String>> {
+    let tasks = project.setup.iter().filter_map(|step| match step.kind() {
+        StepKind::Task(name) => Some(name),
+        _ => None,
+    });
+    services_of_tasks(daemon, project, tasks, read)
+}
+
+fn services_of_tasks<'a>(
+    daemon: &Daemon,
+    project: &Project,
+    tasks: impl Iterator<Item = &'a str>,
+    read: Option<&[String]>,
+) -> BTreeMap<String, Vec<String>> {
+    tasks
+        .filter_map(|name| {
+            let now = crate::services::needs_pin(daemon, &project.tasks.get(name)?.needs);
+            Some((name.to_owned(), crate::services::held(&now, read)))
+        })
+        .collect()
+}
+
+/// Gives each step the services its task is held to.
+fn hold_services(steps: &mut [Step], held: &BTreeMap<String, Vec<String>>) {
+    for step in steps {
+        if let Action::Run {
+            task: Some(task),
+            services,
+            ..
+        } = &mut step.action
+        {
+            *services = held.get(task).cloned().unwrap_or_default();
+        }
+    }
+}
+
+/// What the setup of `project` starts first, in words, and as it is held to: for a launch of
+/// another machine, whose card says the tasks but runs the steps checked by default.
+pub(crate) fn setup_starts(daemon: &Daemon, project: &Project) -> (Vec<String>, Vec<String>) {
+    let mut needs: Vec<String> = Vec::new();
+    for step in project.setup.iter().filter(|step| step.checked) {
+        if let StepKind::Task(name) = step.kind()
+            && let Some(task) = project.tasks.get(name)
+        {
+            needs.extend(task.needs.iter().cloned());
+        }
+    }
+    (
+        crate::services::needs_said(daemon, &needs),
+        crate::services::needs_pin(daemon, &needs),
+    )
 }
 
 /// The setup steps a creation runs, one flag per step of the project's setup: those `labels`
@@ -1999,6 +2082,7 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
             args: Vec::new(),
             refused: None,
             task: None,
+            services: Vec::new(),
             time_limit,
         },
         StepKind::Task(name) => {
@@ -2011,6 +2095,7 @@ fn action_of(project: &Project, step: &SetupStep) -> Action {
                 args,
                 refused,
                 task: Some(name.into()),
+                services: Vec::new(),
                 time_limit,
             }
         }
@@ -2271,14 +2356,17 @@ fn kind_name(action: &Action) -> &'static str {
 }
 
 /// A step that runs a task first starts the services the task needs, as the project's file says
-/// now (`services.rs`); a task no longer there needs none.
+/// now (`services.rs`), only as they were read when the step was allowed; a task no longer there
+/// needs none.
 async fn services_of(
     daemon: &Arc<Daemon>,
     workspace: &Workspace,
     step: &Step,
 ) -> Result<(), String> {
     let Action::Run {
-        task: Some(name), ..
+        task: Some(name),
+        services,
+        ..
     } = &step.action
     else {
         return Ok(());
@@ -2287,10 +2375,15 @@ async fn services_of(
         .ok()
         .and_then(|project| project.tasks.get(name).map(|task| task.needs.to_vec()))
         .unwrap_or_default();
-    crate::services::start_needed(daemon, &needs, None)
-        .await
-        .map(|_| ())
-        .map_err(|why| format!("task {name} cannot run: {why}"))
+    crate::services::start_held(
+        daemon,
+        &needs,
+        services,
+        "prepare the workspace again to start it as it is now",
+    )
+    .await
+    .map(|_| ())
+    .map_err(|why| format!("task {name} cannot run: {why}"))
 }
 
 /// Does one step: done, skipped, or its failure.
@@ -2798,13 +2891,13 @@ fn last_lines(output: &str) -> String {
 
 // Resume.
 
-async fn resume(daemon: Arc<Daemon>, asked: WorkspaceName) -> Answer {
+async fn resume(daemon: Arc<Daemon>, asked: WorkspaceName, read: Option<&[String]>) -> Answer {
     let workspace = find(&daemon, &asked)?;
     // Held from the start, as a removal does, so that none starts while the steps are checked.
     if !daemon.preparing.lock().unwrap().insert(workspace.id) {
         return Err(held(&daemon, &workspace));
     }
-    let resumed = resume_held(&daemon, &workspace).await;
+    let resumed = resume_held(&daemon, &workspace, read).await;
     let preparing = resumed
         .as_ref()
         .is_ok_and(|(workspace, _)| workspace.state() == State::Preparing);
@@ -2819,20 +2912,55 @@ async fn resume(daemon: Arc<Daemon>, asked: WorkspaceName) -> Answer {
     Ok(answer)
 }
 
-/// The steps to do again put back to pending: the workspace as it is then, and `{redone, retried}`.
+/// The steps to do again put back to pending, held to the services as they are now, or as they were
+/// `read`: the workspace as it is then, and `{redone, retried}`.
 async fn resume_held(
     daemon: &Daemon,
     workspace: &Workspace,
+    read: Option<&[String]>,
 ) -> Result<(Workspace, Value), Failure> {
     let checkouts = checkouts_now(daemon, workspace).await;
     let redone = missing(workspace, &checkouts)
         .await
         .map_err(|error| Failure::new("unavailable", error))?;
     let resumed = reset(daemon, workspace, redone)?;
+    let mut steps = daemon
+        .read(|store| store.workspace_by_id(workspace.id))?
+        .steps;
+    steps.retain(|step| step.state == StepState::Pending);
+    if let Ok(project) = projects::load_project(daemon, &workspace.project) {
+        let tasks: Vec<String> = steps
+            .iter()
+            .filter_map(task_of)
+            .map(str::to_owned)
+            .collect();
+        let tasks = tasks.iter().map(String::as_str);
+        hold_services(
+            &mut steps,
+            &services_of_tasks(daemon, &project, tasks, read),
+        );
+        let actions: Vec<(u32, Action)> = steps
+            .into_iter()
+            .map(|step| (step.position, step.action))
+            .collect();
+        daemon.write(|store| {
+            store
+                .set_step_actions(workspace.id, &actions)
+                .map(|()| ((), None))
+        })?;
+    }
     Ok((
         daemon.read(|store| store.workspace_by_id(workspace.id))?,
         resumed,
     ))
+}
+
+/// The task a step runs, when it runs one.
+pub fn task_of(step: &Step) -> Option<&str> {
+    match &step.action {
+        Action::Run { task, .. } => task.as_deref(),
+        _ => None,
+    }
 }
 
 /// [`done_but_missing`] off the runtime's thread, each folder asked on its own: an error when one of

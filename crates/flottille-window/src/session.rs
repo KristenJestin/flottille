@@ -655,6 +655,8 @@ pub struct SessionPage {
     /// The launch of another machine of the tree whose link reads that output, by its row's
     /// key, for a run of its tree (#1907); none for the page's own link.
     watching_via: Option<String>,
+    /// The run whose restart was refused since its task changed, and what the next one quotes.
+    restart_read: Option<crate::runs::ChangedRestart>,
     /// The runs the page's own link read: the rail lists them with those of its launches on
     /// other machines.
     own_commands: Vec<CommandRow>,
@@ -984,6 +986,7 @@ impl SessionPage {
             run_drawer,
             watching: None,
             watching_via: None,
+            restart_read: None,
             own_commands: Vec::new(),
             requests: HashMap::new(),
             vault_asks: Vec::new(),
@@ -2490,24 +2493,32 @@ impl SessionPage {
     pub fn stop_command(&mut self, run: &str, cx: &mut Context<Self>) {
         let list = self.commands(cx);
         list.update(cx, |list, cx| list.failed(None, cx));
-        self.perform_run(run, RunAct::Stop, cx);
+        self.perform_run(run, RunAct::Stop, false, cx);
     }
 
-    /// The user runs a command again, in the same place: the daemon stops it if it runs, and
+    /// The user runs a command again (`repeated`, by a double-click's second click), in the same place: the daemon stops it if it runs, and
     /// the panel shows the new run once it answers.
-    pub fn restart_command(&mut self, run: &str, cx: &mut Context<Self>) {
+    pub fn restart_command(&mut self, run: &str, repeated: bool, cx: &mut Context<Self>) {
         let list = self.commands(cx);
         list.update(cx, |list, cx| list.failed(None, cx));
-        self.perform_run(run, RunAct::Restart, cx);
+        self.perform_run(run, RunAct::Restart, repeated, cx);
     }
 
     /// `act` asked of the machine of `run`: the page's own, or that of the launch of the tree it
     /// is listed from (#1907).
-    fn perform_run(&self, run: &str, act: RunAct, cx: &mut Context<Self>) {
+    fn perform_run(&mut self, run: &str, act: RunAct, repeated: bool, cx: &mut Context<Self>) {
+        let read = match act {
+            RunAct::Restart => self
+                .restart_read
+                .take()
+                .and_then(|kept| kept.quoted(run, repeated, cx.background_executor().now())),
+            _ => None,
+        };
         let command = Command::Run {
             session: self.opened.id.clone(),
             run: run.to_owned(),
             act,
+            read,
         };
         match self.via_of(run).and_then(|key| self.watches.get(&key)) {
             Some(watch) => watch.asks.send(command),
@@ -2680,13 +2691,22 @@ impl SessionPage {
     /// new run when it restarted one, which takes the open command's place. A refused restart is
     /// said by its toast alone.
     pub fn command_answered(&mut self, answer: RunAnswer, cx: &mut Context<Self>) {
+        let refused = answer.refusal();
         let RunAnswer {
             act,
             run,
-            refused,
             restarted,
             notice,
+            read,
+            ..
         } = answer;
+        if let Some(read) = read {
+            self.restart_read = Some(crate::runs::ChangedRestart {
+                run: run.clone(),
+                read,
+                at: cx.background_executor().now(),
+            });
+        }
         let mut listed = refused.clone();
         if let (RunAct::Restart, Some(why)) = (act, &refused) {
             toast(

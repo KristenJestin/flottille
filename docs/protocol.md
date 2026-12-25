@@ -3442,7 +3442,7 @@ already ended is answered as it is. `not-found` when there is no such run.
 
 #### `run.restart`
 
-`{"run"}`. `{"run": {...}, "notice"}`, the new run: for a block the user ran (`run.start`), its
+`{"run", "read"?}`. `{"run": {...}, "notice"}`, the new run: for a block the user ran (`run.start`), its
 commands and folders as they were kept, nothing read again. It stops the command if it runs (as `run.stop` does,
 and waits for its end), then starts the same line again in the same place (the same project,
 workspace, repository and folder, the same task if it was one, with the environment of a command
@@ -3459,7 +3459,12 @@ says so; otherwise `notice` is `null`. `not-found` when there is no such run; `r
 line cannot be started again (the task is gone, or the line holds a secret its stored form masks),
 or when the run is already being restarted (`run R is being restarted`): the command is then left as
 it was. A start that fails after the stop (the program cannot be spawned) is refused too, but then
-the command is stopped; its agent is told so. Emits `run.ended` for the first, if it ran, then `run.started` (`docs/events.md`).
+the command is stopped; its agent is told so. A task whose line, folder, variables or needs are no
+longer those the run was allowed to is refused as `changed`, the run left as it was: the message
+says what the task runs now, and the names of the variables that changed, never their values; the
+error's data holds it, `{"says": [...], "read": "<digest>"}`.
+The same call with that `read` runs it as it was said; edited again meanwhile, it is `changed`
+again. Emits `run.ended` for the first, if it ran, then `run.started` (`docs/events.md`).
 
 #### `run.dismiss`
 

@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -106,12 +107,43 @@ fn led_to(dir: &Path, at: PathBuf) {
 /// the kernel's list, never from the folder; none where there is no such list. A folder that never
 /// answered is looked up as it is written.
 fn mount_of(dir: &Path) -> Option<u64> {
+    mount_at(dir).map(|(id, _)| id)
+}
+
+/// What to ask whether it answers for each of `paths`, as they are written: the folder at the top
+/// of the mount a path is in when it is another than that of `beside`, else the path itself. The
+/// kernel's list is read once, off the runtime's thread.
+pub async fn tops(paths: Vec<PathBuf>, beside: &Path) -> Vec<PathBuf> {
+    if paths.is_empty() {
+        return paths;
+    }
+    let (asked, beside) = (paths.clone(), beside.to_owned());
+    let found = crate::timings::spawn_blocking(move || {
+        let mounts = mounts().unwrap_or_default();
+        let own = mount_in(&mounts, &beside).map(|(id, _)| id);
+        let top = |path: PathBuf| match mount_in(&mounts, &path) {
+            Some((id, point)) if Some(id) != own && point != Path::new("/") => point,
+            _ => path,
+        };
+        asked.into_iter().map(top).collect()
+    });
+    found.await.unwrap_or(paths)
+}
+
+fn mounts() -> Option<String> {
+    std::fs::read_to_string("/proc/self/mountinfo").ok()
+}
+
+fn mount_at(dir: &Path) -> Option<(u64, PathBuf)> {
+    mount_in(&mounts()?, dir)
+}
+
+fn mount_in(mounts: &str, dir: &Path) -> Option<(u64, PathBuf)> {
     let led = {
         let led = LED.lock().unwrap_or_else(PoisonError::into_inner);
         led.as_ref().and_then(|led| led.get(dir).cloned())
     };
     let dir = led.as_deref().unwrap_or(dir);
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     mounts
         .lines()
         .enumerate()
@@ -120,10 +152,10 @@ fn mount_of(dir: &Path) -> Option<u64> {
             let id = fields.next()?.parse().ok()?;
             let point = crate::pushed::unescape(fields.nth(3)?);
             dir.starts_with(&point)
-                .then(|| (point.components().count(), at, id))
+                .then(|| (point.components().count(), at, id, point))
         })
         .max()
-        .map(|(_, _, id)| id)
+        .map(|(_, _, id, point)| (id, point))
 }
 
 /// Told each time a folder of [`SILENT`] answers.
@@ -260,12 +292,61 @@ pub async fn read_in<T: Send + 'static>(
 
 /// Whether `dir` answers, there or not: an error when it does not.
 pub async fn answers(dir: &Path) -> Result<(), String> {
+    answers_in(dir, limit()).await
+}
+
+async fn answers_in(dir: &Path, limit: Duration) -> Result<(), String> {
     let of = dir.to_owned();
-    answered(dir, limit(), move || {
+    answered(dir, limit, move || {
         crate::test_time::may_hang(&of);
         let _ = std::fs::read_dir(of).map(|mut entries| entries.next().is_some());
     })
     .await
+}
+
+/// The looks that passed their limit and have not ended, and the most there may be: each holds a
+/// thread.
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+const MOST_LOOKS: usize = 64;
+
+/// `look`, which reads what a call names, `named`, in the folder `root` of every agent there: given
+/// the time of a read. Past it, what the call names is asked whether it answers, then `root`: only
+/// what does not is said silent, by its own name. A look that is long where all answers, at a huge
+/// file, says it of none, and holds its own call alone.
+pub async fn look_at<T: Send + 'static>(
+    named: &[PathBuf],
+    root: &Path,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    for path in named {
+        // Refused at once, or asked again when its time has come.
+        if silences(|silences| silences.get(path).is_some_and(|silence| silence.silent)) {
+            answers(path).await?;
+        }
+    }
+    if LOOKS.load(Ordering::Relaxed) >= MOST_LOOKS {
+        return Err(format!(
+            "{MOST_LOOKS} looks at files still wait for folders that do not answer, and there are \
+             no more: Flottille's daemon is to be restarted once those folders are back"
+        ));
+    }
+    let mut looking = crate::timings::spawn_blocking(look);
+    if let Ok(looked) = tokio::time::timeout(limit(), &mut looking).await {
+        return looked.map_err(|error| error.to_string());
+    }
+    LOOKS.fetch_add(1, Ordering::Relaxed);
+    tokio::spawn(async move {
+        let _ = looking.await;
+        LOOKS.fetch_sub(1, Ordering::Relaxed);
+    });
+    for path in named.iter().map(PathBuf::as_path).chain([root]) {
+        answers_in(path, limit() / 6).await?;
+    }
+    Err(format!(
+        "what this call names was looked at for {} s with no end, though it answers: a very large \
+         file or folder? Name less of it",
+        limit().as_secs().max(1)
+    ))
 }
 
 /// Comes back once `dir`, which did not answer, does: it is asked again now and then, as a call

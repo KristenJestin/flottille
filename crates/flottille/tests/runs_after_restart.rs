@@ -624,3 +624,61 @@ fn a_service_s_run_is_left_to_its_service() {
     let log = daemon_log(&user);
     assert!(!log.contains("was not started again"), "{log}");
 }
+
+#[test]
+fn a_task_edited_since_is_told_and_not_started_again_after_a_stop() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = session(&user);
+    let run = run_id(&done(mcp.call("run", json!({"task": "web:dev"}))));
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "web:dev", "line": "tools/api edited"}),
+    )
+    .unwrap();
+
+    stop_daemon(&user);
+    user.status();
+
+    let told = prompted(
+        &user,
+        &["[flottille:command-ended]", &format!("run {run}:")],
+    );
+    assert!(told.contains("It could not start again"), "{told}");
+    assert!(told.contains("what the task web:dev runs"), "{told}");
+    assert!(told.contains(r#"run {"task": "web:dev"}"#), "{told}");
+    assert!(going(&user, "web:dev").is_empty());
+}
+
+#[test]
+fn a_run_of_a_version_that_kept_no_line_is_started_again_only_on_the_line_it_ran() {
+    for edited in [false, true] {
+        let user = User::with_fake_agent();
+        project(&user);
+        user_runs(&user, "web:dev");
+        if edited {
+            user.call(
+                "task.edit",
+                json!({"project": "app", "name": "web:dev", "line": "tools/api edited"}),
+            )
+            .unwrap();
+        }
+        stop_daemon(&user);
+        // As 0.7.4 left it.
+        rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .execute("UPDATE runs SET allowed = NULL", [])
+            .unwrap();
+        user.status();
+
+        match edited {
+            true => {
+                std::thread::sleep(Duration::from_millis(1500));
+                assert!(going(&user, "web:dev").is_empty());
+            }
+            false => eventually("the run started again", || {
+                going(&user, "web:dev").len() == 1
+            }),
+        }
+    }
+}
