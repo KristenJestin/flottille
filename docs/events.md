@@ -733,6 +733,13 @@ state, for a few seconds (3.4 s and 3.8 s in the window). Two of one bot are thi
 It is a moment and not a state: no answer says it, and a client that reads it late (its `at`) plays
 nothing.
 
+### `bot.tidying`
+
+`{"bot", "agent", "tidying", "holds"}` (`agent` the bot's id): the bot starts to tidy its memory, or
+no longer does (`docs/bots.md`, "Its compaction"), and `holds`, whether what the user writes waits
+for it. Said when one changes, by the bot's machine alone. Its composer says it; its state and its
+face do not change. `tidying` of `agent.tree` says the same.
+
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
@@ -1198,7 +1205,8 @@ A turn starts with this message.
 |---|---|
 | `agent` | |
 | `text` | The message. |
-| `images` | The names of the images that went with it, when some did (`agent.image` gives each back), in the order of their markers in `text` (`[Image N: <name>]`, `docs/protocol.md` `agent.send`): the agent read each one right after its marker. An image that did not go is said in `text` instead. A long pasted text is a marker too (`[Pasted text N: <name> · <bytes> bytes · read it at <path>]`): the file is in the agent's folder, and `agent.image` gives it back by the name the path ends in. |
+| `images` | The names of the images that went with it, when some did (`agent.image` gives each back), in the order of their markers in `text` (`[Image N: <name>]`, `docs/protocol.md` `agent.send`): the agent read each one right after its marker. An image that did not go is said in `text` instead. A long pasted text is a marker too (`[Pasted text N: <name> · <bytes> bytes · read it at <path>]`): the file is in the agent's folder, and `agent.image` gives it back by the name the path ends in. Those of what is only given again (a brief after a compaction, a turn that was cut) are left out: the message they were sent with named them. |
+| `delivery_images` | Beside `images`: which delivery each image came with, one list of names per delivery of `text`, in order (empty for one that has none). An event written before it was kept has none: the markers of each delivery say how many of `images`, in order, are its own. A message given again under the id it had (its turn failed), or a first message given again as `brief-<agent>-<epoch>`, is the same message: a conversation shows it once. |
 | `deliveries` | The ids of the deliveries the message is made of, in order: one per delivery of `text` (the id `agent.send` answered for a message of the user). An event written before it was kept has none. A delivery that only gives a new session the conversation again after a compaction (its brief, the summary, the latest messages, or the handoff) has an id ending in `-replay` (`brief-<agent>-<epoch>-replay`): it is part of the compaction, not something anyone said, and a reader that shows what was sent leaves its section of `text` out. |
 | `typed` | When a delivery of the message used commands (`docs/commands.md`) or quoted passages (`docs/protocol.md`, `agent.send`): one entry per delivery of `text`, in order, `{"text", "commands", "quotes"?}` for one that did (what was typed, masked, the names of the commands in the order of their first use, empty when it used none, and the passages it quoted, each `{"text", "answer"?, "from"?}`, masked, which `text` of the event holds as block quotes before the typed text), `null` for the others. Left out when none did; an event written before it was kept has none. |
 
@@ -1291,6 +1299,18 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 | `used` | The tokens of the context in use when it started, as the last `agent.usage` said: Flottille compacts by itself again only past this size plus a tenth of the window. |
 | `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces; a bot's memory-first turn ended otherwise than well, wrote no checkpoint, or its process died. |
 | `source` | `bot` for a bot's compaction (`quiet`, never shown); `agent` for a handoff; absent for the compactor's. |
+
+#### `agent.compaction_cut`
+
+What the user wrote to a bot cut its memory-first turn (`docs/bots.md`, "Its compaction"): it starts
+again once they are quiet. `quiet`, never shown.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `delivery` | The message that asked for the turn. |
+| `used` | The tokens of the context in use when it started. |
+| `source` | `bot`. |
 
 #### `agent.plan`, `agent.usage`, `agent.mode_changed`, `agent.options_changed`
 
@@ -1929,6 +1949,16 @@ its id.
 | `folder` | Where it runs. |
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |
+
+#### `run.step`
+
+The next command of a block the user runs (`run.start`) starts, or fails to, the one before it having
+ended well.
+
+| Field | |
+|---|---|
+| `agent`, `project`, `run` | |
+| `begun` | How many of its commands were started, this one included. |
 
 #### `run.ready`
 

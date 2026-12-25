@@ -84,6 +84,8 @@ pub struct TreeAgent {
     pub tools_reload: bool,
     /// Flottille compacts its conversation: the compactor works, or it writes its handoff.
     pub compacting: bool,
+    /// A bot tidies its memory, and whether a message written now waits for it.
+    pub tidying: Option<bool>,
     /// The root waits for its quota's reset (`docs/design.md` §5.9).
     pub quota: Option<Quota>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
@@ -218,6 +220,9 @@ impl TreeAgent {
             tools_reload: agent["tools_reload"] == true,
             extensions: entry["extensions"].clone(),
             compacting: agent["compacting"] == true,
+            tidying: agent["tidying"]
+                .is_object()
+                .then(|| agent["tidying"]["holds"] == true),
             quota: Quota::of(&agent["quota"]),
             led_by: text(&agent["led_by"]),
             lasting: false,
@@ -830,6 +835,8 @@ const TREE_EVENTS: &[&str] = &[
     // The session waits for its quota's reset, or no longer does.
     "agent.quota",
     "agent.compaction_failed",
+    // A bot tidies its memory, or no longer does: its composer says it.
+    "bot.tidying",
     "delivery.queued",
     // A waiting message taken back leaves the queue under the conversation.
     "delivery.withdrawn",
@@ -1315,11 +1322,13 @@ impl Link {
                         Ok(Err(why)) => why,
                         Err(failed) => format!(
                             "its follow failed: {}",
-                            failed
-                                .downcast_ref::<String>()
-                                .map(String::as_str)
-                                .or_else(|| failed.downcast_ref::<&str>().copied())
-                                .unwrap_or("a panic")
+                            crate::window_log::unquoted(
+                                failed
+                                    .downcast_ref::<String>()
+                                    .map(String::as_str)
+                                    .or_else(|| failed.downcast_ref::<&str>().copied())
+                                    .unwrap_or("a panic")
+                            )
                         ),
                     }
                 }
@@ -1366,7 +1375,7 @@ impl Link {
         conn.about = format!("{}: ", self.said());
         #[cfg(feature = "test-support")]
         if self.panics.swap(false, Ordering::SeqCst) {
-            panic!("a scenario's panic");
+            panic!("a scenario panics; it is inside 'é' of `Café secret`");
         }
         let started = conn.request("events.watch", json!({"after": resume.last}))?;
         self.log.info(match resume.last {

@@ -280,7 +280,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork, it.expression)
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork, it.expression, it.unreadSince?.toLong(), it.reaction?.let { said -> BotReaction(said.error, said.nth.toLong()) })
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
@@ -302,6 +302,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
+                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },
@@ -317,6 +318,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     )
                 },
                 tasksRead = page.tasksRead,
+                tidying = page.tidying,
+                waits = page.waits,
             )
         },
         requests = requests.map {

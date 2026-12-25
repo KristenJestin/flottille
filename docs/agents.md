@@ -743,8 +743,13 @@ catalogue equal to that one never replaces a copy the server gave, unless the pr
 no copy at all and none to read, the session is refused: Codex would offer its own tools.
 One process reads at a time, under a file lock (`models.lock`): the sessions opened meanwhile wait
 and use what it read. A reading takes about a tenth of a second, 5 s when the server does not
-answer (Codex's own limit), and 30 s at most (each of its two commands is ended after 15 s). The
-bridge reads off its loop: a session stopped meanwhile ends at once.
+answer (Codex's own limit), and 30 s at most (each of its two commands is waited for 15 s). **The
+one that asks the server is not ended then**: it may be refreshing the shared login, and ended
+before a slow login server answers, it would lose the new tokens and sign the user out. Its reading
+is given up and it ends by itself, after 5 minutes at most (the daemon's sweep ends it, also when
+its bridge is gone), and with the daemon. It is named in `models-asking.json` (boot, pid, start), and while it runs
+no other asks the server. The bridge reads
+off its loop: a session stopped meanwhile ends at once.
 
 **The environment** (`codex::environment`, table-tested), set on `codex` by the bridge:
 
@@ -834,8 +839,10 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
   50 clashes out of 50 left both signed in, their next turns done, exactly as two Codexes in one
   `CODEX_HOME`. What it rests on is **the link**: with a copy of the login in its place, the
   refused one stayed signed out. Two limits, the same for two Codexes of the user's in one home:
-  - a turn the refused one starts before the other has its answer fails as `unauthorized`, and
-    Flottille says the login expired, though it is good: the next turn works, with no new sign-in;
+  - a turn the refused one starts before the other has its answer fails as `unauthorized`, though
+    the login is good. So the bridge asks a turn refused for its login **once more**, 2 s later,
+    before Flottille says the login expired; never a turn that already said, thought or called
+    anything;
   - a login server that voids the whole login when a refresh token comes twice would sign both
     out. Whether OpenAI's ever does is not known: only a real login could tell.
 - **What it keeps**: its threads, state and logs are in `<data>/agents/codex/codex`, apart from the
@@ -1490,11 +1497,12 @@ Every 5 seconds, the daemon looks at what only time decides:
   socket: its clock moves that far ahead, and the sweep runs at once. The tests see minutes pass
   this way without waiting for them. Without it, `test.advance` is an unknown method.
 - `FLOTTILLE_TEST_RELEASE_WAIT_MS`, `FLOTTILLE_TEST_SITE_WAIT_MS`, `FLOTTILLE_TEST_RUN_GRACE_MS`,
-  `FLOTTILLE_TEST_READER_MS`: in a test build (`debug_assertions`), the waits a test would
-  otherwise sit through, in milliseconds: the wait for the processes of a removed project's agents
-  (15 s), what a call to a ticket site may take (30 s), the grace a run asked to stop has before
+  `FLOTTILLE_TEST_READER_MS`, `FLOTTILLE_TEST_CODEX_READING_MS`, `FLOTTILLE_TEST_CODEX_LEFT_MS`:
+  in a test build (`debug_assertions`), the waits a test would otherwise sit through, in milliseconds:
+  the wait for the processes of a removed project's agents (15 s), what a call to a ticket site may take (30 s), the grace a run asked to stop has before
   its group is killed (5 s), and a page reader's time on the clock (25 s, with a second less of
-  CPU). A release build reads none of them (`src/test_time.rs`). The tests' wall clock for an
+  CPU), how long Codex's catalogue is waited for (15 s) and the `codex` that asks for it may run
+  (5 min). A release build reads none of them (`src/test_time.rs`). The tests' wall clock for an
   invitation's five minutes moves by `FLOTTILLE_TEST_WALL_AHEAD_FILE` (`docs/remote.md`).
 
 All of them are read by the daemon (or the bridge it starts) from its environment, which is the environment of the command that

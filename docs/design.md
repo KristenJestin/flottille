@@ -682,7 +682,8 @@ agent wrote is data.
    turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
    turn of its own that nobody sees files its memory, updates its notebook and its tasks and
    writes its checkpoint in fixed sections; its new session starts from its instructions and
-   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   notebook, the checkpoint, what Flottille holds of its work (its tasks, what waits for the user),
+   the user's most recent messages word for word within a budget (a
    share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
    and a failure changes nothing. Its cache is not let go cold on a whole context: a bot at rest
    whose context is worth it (a third of the size that compacts it) compacts the same way the
@@ -2170,7 +2171,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  agent finishes its step"; a bot's never waits so, nor the answers of its card: it takes them at once,
+  `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
+  (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
+  the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
@@ -2231,8 +2236,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   pressed however long, clickable from the first frame of its fade-in where it stands (it never
   moves under the pointer, and a press on its edge is its click), and kept while a click goes on
   a sequence (the triple click that selects the sentence after the double click that selected a
-  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
-  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). It goes with its
+  passage in the same frame, whatever moves it: a scroll, a message that comes, a step that
+  unfolds above, the window resized. It fades out where the passage leaves the conversation's view
+  and in again where it comes back, the selection kept, and stays inside that view: never over the
+  header nor the composer, under the passage when there is no room above it (#2440). Quote puts
+  the passage in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
   between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
   several are numbered in the order of the field. The selection is cleared and the caret goes
   right after the chip, ready to answer. A quote is in the message as a picture is: its chip is
@@ -2398,20 +2407,37 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
-- **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
-  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
-  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
-  run and not only the text: the program and each argument on a row of its own, as the machine it
-  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
-  out; the machine and the folder, always; that the agent sees its output; and, when the command is
-  higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
-  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
-  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
-  update it. Confirmed, it is a run of the agent of the
-  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
-  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
-  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
-  on the machine of the session, which is not the screen in hand;
+- **Run on a shell block** (#2140, #2445): a fenced block of an agent's message whose language is a shell
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Copy, then Run** at its right, two icons with
+  their tooltips. There is no dialog: the commands are read in the message, and one click is the go
+  for the whole block. Run's tooltip says where: `Run in ~/work/app/apps/api`, `Run on server, in …`
+  when it is not this machine. It is asked of the machine of the conversation once, when the reply
+  has ended (a command still arriving may be cut) and the block is drawn (`run.check`). What cannot
+  run has its Run dimmed, with the reason in the tooltip (a folder that is not there, a character
+  that does not show, a machine whose Flottille is older); it is asked again when the pointer comes
+  back to it.
+  - **The result is in the block.** A foot unfolds under the code: a spinner, `2 of 3 · <the
+    command> · 1.2s`, and what it writes under it as it comes, its last 20 lines, at a bounded
+    height that scrolls and follows its end; a click on the line folds it. It ends as `Done · 3
+    commands · 0.4s`, `Failed · <the command> · exit 1 · …` or `Stopped · …` (a quiet square). With
+    no output it is its line alone. While it runs, Run is Stop and the commands not started are
+    dimmed; they stay so after a failure or a stop. Then it is Run again. One click of a double one
+    counts, and Stop or Run again does nothing for the first 600 ms after a start or an end.
+  - A block given to a shell is one command, which ends by the shell's own rules (`docs/tools.md`).
+    What needs one in a block marked `fish`, `zsh` or `ksh` cannot run, and says so.
+  - What runs is the code the Markdown parser reads in the block, the one drawn.
+  - **A block finds its last run again**, folded, after the page is left, the window closed or the
+    daemon restarted, in another window too: the daemon keeps the block's name with the run.
+  - When the place changed between what Run said and the click, nothing runs and the foot says so;
+    Run then says the new place.
+  - It is a run of the conversation's agent, on its machine, started by the user (`docs/tools.md`,
+    "Tasks and runs"): a row in the Runs and a drawer, whole. Its end is a toast only when its block
+    is not in sight.
+  - Copy, Run and the foot are stops of the Tab key; the foot is a button that says whether it is
+    open.
+  - One written in a quote, or on the line of its list item's marker, has Copy alone. So has every
+    block on the phone: the command would act on the machine of the session, which is not the screen
+    in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's

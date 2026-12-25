@@ -7,12 +7,15 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
 
 use flottille_core::paths::{Paths, ensure_private_dir};
 use serde_json::{Value, json};
 
+use crate::children::Group;
 use crate::codex;
+use crate::test_time::tuned;
 
 /// How long a catalogue OpenAI's server gave serves before it is read again.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -20,6 +23,10 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const AGAIN: Duration = Duration::from_secs(10 * 60);
 /// `codex debug models` gives the server 5 s of its own.
 const LIMIT: Duration = Duration::from_secs(15);
+/// How long a `codex` that asks the server may run in all, its reading given up meanwhile: it may
+/// be refreshing the login, whose new tokens are lost, and the user signed out, if it is ended
+/// before a slow login server answers.
+const LEFT: Duration = Duration::from_secs(5 * 60);
 
 /// What takes Codex's own tools from a model: no `exec` and `wait`, no `apply_patch`, no clock nor
 /// message of its own, no search for tools.
@@ -84,6 +91,39 @@ pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
 
 fn stamp(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("models-read.json")
+}
+
+/// Names the last `codex` that asked the server: this boot, its pid and when it started. The bridge
+/// that started it may be gone before it.
+fn asking(paths: &Paths) -> PathBuf {
+    codex::folder(paths).join("models-asking.json")
+}
+
+/// The `codex` that still asks the server: its pid, when it started and how long it has run.
+fn still_asking(paths: &Paths) -> Option<(u32, u64, Duration)> {
+    let text = std::fs::read_to_string(asking(paths)).ok()?;
+    let (boot, pid, at): (String, u32, u64) = serde_json::from_str(&text).ok()?;
+    if boot.is_empty() || boot != crate::children::boot() {
+        return None;
+    }
+    Some((pid, at, crate::children::age(pid, at)?))
+}
+
+/// Ends the `codex` that still asks the server past its time, whoever started it.
+pub fn end_overdue(paths: &Paths) {
+    if let Some((pid, at, age)) = still_asking(paths)
+        && age >= tuned("FLOTTILLE_TEST_CODEX_LEFT_MS", LEFT)
+    {
+        eprintln!("flottille daemon: ended a codex that asked its server for too long");
+        crate::children::end_group_led(pid, at);
+    }
+}
+
+/// Ends the `codex` that still asks the server, as the daemon stops.
+pub fn end_asking(paths: &Paths) {
+    if let Some((pid, at, _)) = still_asking(paths) {
+        crate::children::end_group_led(pid, at);
+    }
 }
 
 /// Held until it is dropped; the system lets it go with a process that dies.
@@ -192,8 +232,11 @@ pub fn identity(program: &Path) -> Value {
 
 /// Codex's own catalogue, and whether OpenAI's server gave it: it is not the one Codex ships.
 fn read(paths: &Paths, program: &Path) -> Result<(Value, bool), String> {
-    let shipped = ask(paths, program, &["debug", "models", "--bundled"]);
-    match (ask(paths, program, &["debug", "models"]), shipped) {
+    let shipped = ask(paths, program, &["debug", "models", "--bundled"], output);
+    let served = ask(paths, program, &["debug", "models"], |command, said| {
+        from_server(paths, command, said)
+    });
+    match (served, shipped) {
         (Ok(models), shipped) => {
             let served = shipped.as_ref() != Ok(&models);
             Ok((models, served))
@@ -205,7 +248,12 @@ fn read(paths: &Paths, program: &Path) -> Result<(Value, bool), String> {
 
 /// Runs `codex` in a `CODEX_HOME` of its own: the agents' names the edited copy, which Codex would
 /// answer with. Its login is the agents' one, by a link.
-fn ask(paths: &Paths, program: &Path, args: &[&str]) -> Result<Value, String> {
+fn ask(
+    paths: &Paths,
+    program: &Path,
+    args: &[&str],
+    output: impl FnOnce(Command, &str) -> Result<Vec<u8>, String>,
+) -> Result<Value, String> {
     let root = codex::folder(paths);
     let home = root.join("catalogue");
     ensure_private_dir(&home).map_err(|e| e.to_string())?;
@@ -224,24 +272,65 @@ fn ask(paths: &Paths, program: &Path, args: &[&str]) -> Result<Value, String> {
 }
 
 /// What a `codex` that ends by itself prints, its whole process group ended with it.
-pub fn output(mut command: Command, said: &str) -> Result<Vec<u8>, String> {
+pub fn output(command: Command, said: &str) -> Result<Vec<u8>, String> {
+    let (group, printed) = start(command, said)?;
+    let bytes = printed
+        .recv_timeout(LIMIT)
+        .map_err(|_| format!("{said} did not end in time"))?;
+    ended(group, bytes, said)
+}
+
+/// `output`, of a `codex` that asks the server and may refresh the login: past `LIMIT` its reading
+/// is given up, and it ends by itself (`LEFT`). One at a time: none starts while another is left.
+/// Called with the lock held.
+fn from_server(paths: &Paths, command: Command, said: &str) -> Result<Vec<u8>, String> {
+    if still_asking(paths).is_some() {
+        return Err(format!("the last {said} still waits for its server"));
+    }
+    let (mut group, printed) = start(command, said)?;
+    let pid = group.child().id();
+    // Before it is waited for: this process may be ended meanwhile.
+    let named = json!([
+        crate::children::boot(),
+        pid,
+        crate::agents::start_time(pid).unwrap_or_default()
+    ]);
+    codex::replace(&asking(paths), &named.to_string())?;
+    match printed.recv_timeout(tuned("FLOTTILLE_TEST_CODEX_READING_MS", LIMIT)) {
+        Ok(bytes) => ended(group, bytes, said),
+        Err(RecvTimeoutError::Timeout) => {
+            std::thread::spawn(move || {
+                let _ = printed.recv_timeout(LEFT);
+                let _ = group.end(LIMIT);
+            });
+            Err(format!("{said} did not end in time"))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(format!("{said}: its output was not read")),
+    }
+}
+
+type Printed = std::io::Result<Vec<u8>>;
+
+/// Starts `command` in a process group of its own; all it prints comes once it closed its output.
+fn start(mut command: Command, said: &str) -> Result<(Group, Receiver<Printed>), String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut group =
-        crate::children::Group::spawn(&mut command).map_err(|e| format!("{said}: {e}"))?;
+    let mut group = Group::spawn(&mut command).map_err(|e| format!("{said}: {e}"))?;
     let mut stdout = group.child().stdout.take().expect("piped");
-    let (sender, output) = std::sync::mpsc::channel();
+    let (sender, printed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let read = stdout.read_to_end(&mut bytes);
         let _ = sender.send(read.map(|_| bytes));
     });
-    let bytes = output
-        .recv_timeout(LIMIT)
-        .map_err(|_| format!("{said} did not end in time"))?
-        .map_err(|e| format!("{said}: {e}"))?;
+    Ok((group, printed))
+}
+
+/// What it printed, once it ended well.
+fn ended(mut group: Group, printed: Printed, said: &str) -> Result<Vec<u8>, String> {
+    let bytes = printed.map_err(|e| format!("{said}: {e}"))?;
     let status = group.end(LIMIT).map_err(|e| format!("{said}: {e}"))?;
     if !status.success() {
         return Err(format!("{said} failed ({status})"));

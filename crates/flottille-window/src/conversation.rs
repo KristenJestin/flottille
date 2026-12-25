@@ -1072,6 +1072,8 @@ pub struct Conversation {
     seqs: Vec<u64>,
     /// The delivery each block of a message the agent received is, when the daemon said it.
     deliveries: Vec<Option<String>>,
+    /// The user's messages that have a row, by what names each (`same_message`).
+    said: HashSet<String>,
     /// The session each row's report comes from, when its delivery names it.
     opens: Vec<Option<Opens>>,
     /// When the event being folded came.
@@ -1239,6 +1241,7 @@ impl Conversation {
             times: Vec::new(),
             seqs: Vec::new(),
             deliveries: Vec::new(),
+            said: HashSet::new(),
             opens: Vec::new(),
             now: 0,
             last_seq: 0,
@@ -1670,16 +1673,18 @@ impl Conversation {
             "agent.prompted" => {
                 self.open_text = None;
                 let mut changes = self.close(Some(event.at));
-                let names: Vec<String> = data["images"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|name| name.as_str().map(str::to_owned))
-                    .collect();
                 let delivery = |at: usize| data["deliveries"][at].as_str().map(str::to_owned);
-                // The delivery of a picture sent alone, for the bubble its thumbnails make.
-                let mut alone = None;
-                for (at, (kind, body)) in sections(&text("text")).into_iter().enumerate() {
+                let found = sections(&text("text"));
+                // Pictures with no text at all, as a daemon of before said them.
+                if found.is_empty() {
+                    let names = data["images"].as_array().into_iter().flatten();
+                    let names = names.filter_map(|name| name.as_str().map(str::to_owned));
+                    changes.extend(self.push_pictures(names.collect(), delivery(0)));
+                }
+                // The pictures of each delivery go inside the bubble of the message they came with.
+                let mut pictures = flottille_protocol::pictures::by_section(data);
+                for (at, (kind, body)) in found.into_iter().enumerate() {
+                    let names = std::mem::take(&mut pictures[at]);
                     // What a compaction sends the new session again is the `compacted` line's
                     // business: nobody said it.
                     if delivery(at).is_some_and(|id| is_replay(&id)) {
@@ -1691,9 +1696,18 @@ impl Conversation {
                         changes.extend(self.push_answers(seq, false));
                         continue;
                     }
+                    // A message of the user's given again (its turn failed, its session was lost)
+                    // is in the conversation already.
+                    if self.parent.is_none()
+                        && matches!(kind.as_str(), "" | "user" | "brief")
+                        && let Some(id) = delivery(at)
+                        && !self.said.insert(same_message(&id).to_owned())
+                    {
+                        continue;
+                    }
                     // A picture sent alone has no words: its thumbnails are the message.
                     if body.trim().is_empty() && !names.is_empty() {
-                        alone = alone.or_else(|| delivery(at));
+                        changes.extend(self.push_pictures(names, delivery(at)));
                         continue;
                     }
                     let said = changes.len();
@@ -1729,27 +1743,14 @@ impl Conversation {
                         *quotes =
                             serde_json::from_value(entry["quotes"].clone()).unwrap_or_default();
                     }
-                }
-                if !names.is_empty() {
-                    // The pictures go inside the bubble of the user's message they came with.
                     match self.blocks.last_mut() {
                         Some(Block::Message { from, images, .. })
-                            if from == USER && images.is_empty() && !changes.is_empty() =>
+                            if from == USER && changes.len() > said =>
                         {
                             *images = names;
                         }
-                        _ => {
-                            changes.extend(self.push(Block::Message {
-                                from: USER.into(),
-                                text: String::new(),
-                                images: names,
-                                commands: None,
-                                quotes: Vec::new(),
-                            }));
-                            if let Some(last) = self.deliveries.last_mut() {
-                                *last = alone;
-                            }
-                        }
+                        // What an allowed call answered with, whose line holds no picture.
+                        _ => changes.extend(self.push_pictures(names, delivery(at))),
                     }
                 }
                 changes
@@ -2255,6 +2256,25 @@ impl Conversation {
         };
         let call = calls.iter().find(|call| call.id == id)?;
         Some(&call.name)
+    }
+
+    /// The pictures of the delivery `id` with no words of their own, if there are any: a bubble of
+    /// their thumbnails.
+    fn push_pictures(&mut self, images: Vec<String>, id: Option<String>) -> Vec<Change> {
+        if images.is_empty() {
+            return Vec::new();
+        }
+        let changes = self.push(Block::Message {
+            from: USER.into(),
+            text: String::new(),
+            images,
+            commands: None,
+            quotes: Vec::new(),
+        });
+        if let Some(last) = self.deliveries.last_mut() {
+            *last = id;
+        }
+        changes
     }
 
     fn push(&mut self, block: Block) -> Vec<Change> {
@@ -3419,6 +3439,7 @@ fn diff_of(input: &Value) -> Option<Block> {
 
 use flottille_core::prompt::is_replay;
 pub use flottille_core::prompt::sections;
+use flottille_protocol::prompt::same_message;
 
 /// Whether an event is the user's own message starting a turn of the root (not a delivery: a
 /// command that ended, a child's report, an answer to a request): a text with no marker, or one
@@ -5512,6 +5533,107 @@ mod tests {
         assert_eq!(c.blocks().len(), before + 1);
     }
 
+    /// The user's messages of a bot's conversation that was given `prompts`: the words and the
+    /// pictures of each.
+    fn said_to_a_bot(prompts: &[Value]) -> Vec<(String, Vec<String>)> {
+        let mut c = Conversation::new("Ada".into(), None);
+        c.set_bot();
+        for (at, data) in prompts.iter().enumerate() {
+            c.apply(&event(at as u64 + 1, "agent.prompted", data.clone()));
+        }
+        c.blocks()
+            .iter()
+            .filter_map(|block| match block {
+                Block::Message {
+                    from, text, images, ..
+                } if from == USER => Some((text.clone(), images.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn message(text: &str, images: &[&str]) -> (String, Vec<String>) {
+        let images = images.iter().map(|name| (*name).to_owned()).collect();
+        (text.to_owned(), images)
+    }
+
+    #[test]
+    fn a_picture_sent_to_a_bot_shows_once_after_it_compacts() {
+        // Its new session is given its messages again, then the user's new one, which a bot reads
+        // before what else waits for it.
+        let said = said_to_a_bot(&[json!({
+            "text": "[flottille:resume]\n<checkpoint>\nS\n</checkpoint>\n\n\
+                [flottille:user]\nlook [Image 1: shot.png]\n\n\
+                [flottille:child-report]\nYour session \"Export\" (agent s1) reported:\n\nDone.",
+            "deliveries": ["resume-b1-1-replay", "user-1", "report-1"],
+            "images": ["7-0.png"],
+            "delivery_images": [[], ["7-0.png"], []],
+        })]);
+        assert_eq!(said, [message("look [Image 1: shot.png]", &["7-0.png"])]);
+    }
+
+    #[test]
+    fn a_replayed_message_brings_no_picture_to_the_new_one() {
+        let said = said_to_a_bot(&[json!({
+            "text": "[flottille:user]\nold [Image 1: a.png]\n\n\
+                [flottille:user]\nnew [Image 1: b.png]\n\n[flottille:user]\nand this",
+            "deliveries": ["brief-b1-1-replay", "user-2", "user-3"],
+            "images": ["old.png", "new.png"],
+        })]);
+        assert_eq!(
+            said,
+            [
+                message("new [Image 1: b.png]", &["new.png"]),
+                message("and this", &[])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_conversation_stored_before_shows_its_pictures_once() {
+        let said = said_to_a_bot(&[
+            json!({
+                "text": "[flottille:user]\none [Image 1: a.png]\n\n\
+                    [flottille:user]\ntwo [Image 1: b.png] [Image 2: c.png]\n\n\
+                    [flottille:child-report]\nYour session \"Export\" (agent s1) reported:\n\nDone.",
+                "deliveries": ["user-1", "user-2", "report-1"],
+                "images": ["a-0.png", "b-0.png", "b-1.png"],
+            }),
+            // The turn was cut: what it held is given again.
+            json!({
+                "text": "[flottille:resume]\nYour last turn was cut. one [Image 1: a.png]",
+                "deliveries": ["resume-b1-0-cut-9"],
+                "images": ["a-0.png"],
+            }),
+        ]);
+        assert_eq!(
+            said,
+            [
+                message("one [Image 1: a.png]", &["a-0.png"]),
+                message(
+                    "two [Image 1: b.png] [Image 2: c.png]",
+                    &["b-0.png", "b-1.png"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_given_back_by_a_turn_that_failed_shows_once_with_its_picture() {
+        let prompt = |id: &str| {
+            json!({
+                "text": "[flottille:user]\nlook [Image 1: a.png]",
+                "deliveries": [id],
+                "images": ["a-0.png"],
+            })
+        };
+        let once = [message("look [Image 1: a.png]", &["a-0.png"])];
+        assert_eq!(said_to_a_bot(&[prompt("user-1"), prompt("user-1")]), once);
+        // The first message, given again to the session that replaces a lost one.
+        let again = said_to_a_bot(&[prompt("brief-b1-0"), prompt("brief-b1-1")]);
+        assert_eq!(again, once);
+    }
+
     #[test]
     fn a_picture_sent_alone_is_a_message_of_its_thumbnails_and_no_words() {
         let mut c = Conversation::new("lead".into(), None);
@@ -6611,6 +6733,8 @@ mod tests {
             needs_stopped: Vec::new(),
             stopped_by: None,
             by_user: false,
+            block: None,
+            begun: 1,
         }
     }
 

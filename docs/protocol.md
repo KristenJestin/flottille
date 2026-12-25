@@ -1035,7 +1035,7 @@ configuration folder.
 - `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
   the daemon's and the window's timings files (of their last `since` milliseconds when given):
   `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
-  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "store_ms", "store_accesses", "slow_frames", "frames", "event_waits", "carried"}` (`carried`: `{"count",
   "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
   `flottille timings` prints them.
 
@@ -3196,7 +3196,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `tidying`: only while a bot tidies its memory (`docs/bots.md`, "Its compaction"), `{"holds"}`, whether what the user writes now waits for it, and `bot.tidying` says each change; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -3342,6 +3342,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "name": "server",
   "line": "npm run dev",
   "by_user": false,
+  "block": null, "begun": 1,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3371,7 +3372,9 @@ last line of its output with something on it, masked of secrets and as the progr
 (colours included), cut at 300 characters. `needs_stopped` lists the services its task needs that
 stopped while it runs (`run.needs`). `tail` is the last 20 lines
 of its output (a list of texts, masked and as written, each cut at 300 characters), which a result
-card in the conversation shows folded, a running command's as well as one that ended.
+card in the conversation shows folded, a running command's as well as one that ended. `block` is the client's name
+for the block of a message it was run from (`run.start`), `null` for any other, and `begun` how many of
+that block's commands were started.
 
 #### `run.list`
 
@@ -3394,26 +3397,41 @@ command running, what it wrote so far. `not-found` when there is no such run.
 
 #### `run.check`
 
-`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
-dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
-`words` is the program then each argument as it is given (empty for a line that is not read),
-`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
-for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
-the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
-starts nothing. `refused` as an error for an unknown agent.
+`{"agent", "line", "language"?, "block"?}`. What `run.start` would run for the same `line`, read by the same code,
+for **Run** to say: `{"commands", "shell", "words", "folder", "project", "workspace", "machine",
+"refused", "last"}`. `line` is a shell block of a message: one command, or several with a new line or
+`&&` between two, and the `cd`s that say their folders. `commands` is those it runs, in order, each
+`{"words", "folder"}`: `words` the program then each argument as it is given, `folder` where it runs
+(`~/…` in the user's home, the real folder where a link leads elsewhere). `shell` is, for a block that
+needs one, the text it is given (`commands` is then empty), else `null`. `language` is the shell the
+block is marked with: one that needs a shell is refused unless it is `sh`, `bash` or `shell`, in any
+case, and when it is not said. `words` is that of a block of
+one command, and empty for any other, so that a client older than `commands` (#2445) never runs the
+first alone. `folder` is where the block starts, `project` and `workspace` its place (`null` for a
+bot, and where a `cd` led out of it; `workspace` also in the project folder), `machine` this machine's
+name (`null` when it has none for the user's others), and `refused` why none of it runs, in the user's
+words, `null` when it does. `last` is the last run of the block the client names `block` (a name of
+its own, the same for whoever reads the conversation), as `run.list` gives it, dismissed ones
+included; `null` with none. It starts nothing. `refused` as an error for an unknown agent.
 
 #### `run.start`
 
-`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
-conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
-them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
-and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
-dialog to check again. It is the user's word, so the gate is not
-asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
-end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+`{"agent", "line", "read", "language"?, "block"?}`. `{"run": {...}}`, answered as it starts: the user runs a block
+of the conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder",
+"machine"}` as `run.check` gave them, with its `commands` for a block of several, or its `shell`:
+when the machine now reads any of them otherwise, nothing starts and the error's code is `changed`
+(`the place changed since you read it: nothing ran`), for the client to check again. It is the user's
+word, so the gate is not asked, and the run is the agent's, with `by_user`: it is in its runs,
+`run_status` reads it, and its end is delivered to it (`command-ended`). `block` is kept with the run.
+How the block is read, when it is given to a shell, what is refused, who may ask and what environment
 it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
-a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
-be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
+a shell reads them the same, its commands joined by ` && ` with a `cd` where the folder changes, or
+the text given to a shell. A block is one run: the next command starts once the one before exited with
+0 (`run.step`), and the exit code is the last one's that ran (127 for one that could not start, which
+`begun` counts); one given to a shell ends where `-e` ends it. Of
+several, each is written as `$ <command>` above its output. `refused` with the reason `run.check`
+gives, or when the program cannot be started. Emits `run.started`, then `run.ended`
+(`docs/events.md`).
 
 #### `run.stop`
 
@@ -3424,7 +3442,8 @@ already ended is answered as it is. `not-found` when there is no such run.
 
 #### `run.restart`
 
-`{"run"}`. `{"run": {...}, "notice"}`, the new run: stops the command if it runs (as `run.stop` does,
+`{"run"}`. `{"run": {...}, "notice"}`, the new run: for a block the user ran (`run.start`), its
+commands and folders as they were kept, nothing read again. It stops the command if it runs (as `run.stop` does,
 and waits for its end), then starts the same line again in the same place (the same project,
 workspace, repository and folder, the same task if it was one, with the environment of a command
 started the same way, no shell) and answers with the new run, which keeps who started the first: a
@@ -4200,8 +4219,13 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 
-`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
-message, delivered as a session's is; its process starts in its own folder.
+`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?, "quotes"?}` → `{"bot", "after", "delivery"}`: the user's
+message, delivered as a session's is; its process starts in its own folder. Its `quotes` are
+`agent.send`'s, read, kept and drawn the same way (#2428). The window and the phone send the
+passages in the words, each a block quote where its marker stood, to a machine that refuses the
+message for `quotes` alone. The result has
+`waits_for`, `"memory"`, only when the bot reads it once it has tidied its memory (`tidying` of
+`agent.tree`), as that of `agent.answer` for a bot does: any other message or answer is taken at once, the step under way cut.
 
 #### `bot.set`
 

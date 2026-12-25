@@ -1266,6 +1266,7 @@ impl Shell {
         // The daemon sends the desktop a notification only while nobody looks, and tells the
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
+        crate::text_scope::begin(window, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
@@ -1555,6 +1556,8 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            // All that is left of one removed while it was off.
+            .chain(self.heard_there.keys())
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
@@ -1956,6 +1959,11 @@ impl Shell {
             .get(machine)
             .is_some_and(|bell| bell.read.is_some())
             && (self.ended_there.contains_key(machine) || self.unlisted.contains_key(machine))
+    }
+
+    /// Whether the window keeps what it heard of `machine` (its last event's number).
+    pub fn has_heard_of(&self, machine: &str) -> bool {
+        self.heard_there.contains_key(machine)
     }
 
     /// How many connections the bell links of `machine` made.
@@ -4753,7 +4761,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
             Outcome::LineStarted { ask, started, .. } => {
-                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                page.update(cx, |page, cx| page.line_started(ask, started, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5638,7 +5646,7 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.
@@ -8586,6 +8594,9 @@ impl Shell {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(timings) = crate::timings::of(cx) {
+            timings.frames();
+        }
         let now = now_ms();
         for row in self.sessions.values() {
             if row.read(cx).ago_changes(now) {
@@ -10086,6 +10097,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
         // A hold whose connection was lost while its dialog stays open is taken again; one whose
         // dialog went with its page (a project removed, a machine gone) is let go.
@@ -10153,6 +10165,8 @@ impl Render for Shell {
         div()
             .id("shell")
             .track_focus(&self.focus)
+            // Wherever a text selection ends (`text_scope.rs`).
+            .capture_any_mouse_up(|_, _, cx| crate::text_scope::release(cx))
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);
@@ -10167,11 +10181,10 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
+            .on_scroll_wheel(cx.listener(|this, _, window, cx| {
+                crate::sight::scrolled(cx);
+                this.tell_presence(window.is_window_active(), true)
+            }))
             .size_full()
             .relative()
             .bg(p.bg)

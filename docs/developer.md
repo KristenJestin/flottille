@@ -223,6 +223,12 @@ The window writes:
   `ms`.
 - `slow_frame`: `view` (`shell`, `main`, `conversation`, `settings`), `ms`: a view that took longer
   than 50 ms to build its frame (its elements, not their layout and paint).
+- `frames`, every 30 s: what the window drew since the last one, whatever asked it: `over_ms`,
+  `frames`, `asked` (how many times a view asked to be drawn), the time of one frame on the main
+  thread (`draw_ms`, of which `layout_ms`, `prepaint_ms`, `paint_ms`) and to present it
+  (`present_ms`), and `built`: the ten types of views built most often, `{view, count}`. A view is
+  named by its type, never by what it shows; those that are drawn again from the last frame are
+  not counted.
 - `event_wait`: `name`, `ms`, from the event's storing to the window's link handling it.
 
 Each window records on its own (several windows of one process each keep theirs) and follows this
@@ -236,7 +242,8 @@ with the time is read there, by running `flottille timings` on that machine.
 
 **`flottille timings [--since 10m] [--json]`** (`developer.timings`) reads both files and says the
 slowest actions and methods (count, p50, p95, max), the lock waits and the store time, how many
-requests went to another machine and how long they spent there, and where the time goes: for the
+requests went to another machine and how long they spent there, what the window last drew (frames
+a second, the time of one by part, the views built), and where the time goes: for the
 slowest action, the method whose round trips weigh most in it and the part of that method's time
 that weighs most ("72 % of the wait to open a session is `agent.tree` waiting for the lock"). The
 same summary is under the switch, with **Copy summary** to paste it in a message, and the file's
