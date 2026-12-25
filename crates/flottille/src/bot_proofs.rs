@@ -203,7 +203,7 @@ fn seen(daemon: &Daemon, grant: &Grant, id: &str) -> bool {
             .flatten()
             .is_some_and(|root| {
                 crate::across::parent_of(daemon, &root).as_ref() == Some(&grant.agent)
-                    || crate::bots::covers(daemon, &grant.agent, &root.project)
+                    || crate::bots::covers_session(daemon, &grant.agent, &root.id, &root.project)
                         && crate::tree::users_session(daemon, &root)
             })
 }

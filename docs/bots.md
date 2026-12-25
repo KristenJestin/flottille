@@ -165,6 +165,9 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
   sessions other machines list, `on <machine>`, and a project only another machine has may be in
   the scope.
+  **A session it launched is of the project it named**, whatever the machine it runs on calls it
+  (a project is recognised there by its repositories, `docs/remote.md`, "Which project"): it is
+  listed, read, written to and ended there while that project is of the scope (#2519).
   **A call that names such a project** (#2171: every tool above that takes `project`, or
   `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
   to the machine that lists it and is played there as it is here, in that project's main

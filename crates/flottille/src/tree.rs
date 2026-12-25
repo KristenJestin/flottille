@@ -1399,7 +1399,8 @@ pub fn session_of(
     // Across projects, even a session the caller started is written to with the user's leave,
     // once per pair (`docs/tools.md`, "Sessions that talk to each other").
     let elsewhere = session.project != caller.project;
-    let relation = if crate::bots::covers(daemon, &caller.id, &session.project) {
+    let relation = if crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+    {
         Relation::Scope
     } else if session.launched_by.as_deref() == Some(caller.id.as_str()) {
         match !elsewhere || leave()? {
@@ -2357,7 +2358,8 @@ pub fn ends_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
     };
     match stopped(daemon, &caller, &asked.agent_id) {
         Ok(Stopped::Session(session)) => {
-            !leads(&caller, &session) && crate::bots::covers(daemon, &caller.id, &session.project)
+            !leads(&caller, &session)
+                && crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
         }
         _ => false,
     }
@@ -2430,12 +2432,14 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                 return Ok(Outcome::Done(said));
             }
             // A bot of this machine by its name; one of another, as its stand-in is named.
-            let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
-                crate::bots::of_record(daemon, &caller.id)
-                    .map(|bot| bot.name)
-                    .or_else(|| crate::across::stand_in_name(caller))
-                    .unwrap_or_else(|| named(caller))
-            });
+            let bot =
+                crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+                    .then(|| {
+                        crate::bots::of_record(daemon, &caller.id)
+                            .map(|bot| bot.name)
+                            .or_else(|| crate::across::stand_in_name(caller))
+                            .unwrap_or_else(|| named(caller))
+                    });
             let reason = match (leads(caller, &session), bot) {
                 (true, _) => format!("ended by the session that led it, {}", named(caller)),
                 (false, Some(bot)) => format!("ended by the bot {bot}"),

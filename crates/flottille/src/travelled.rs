@@ -1228,15 +1228,28 @@ struct Looked {
 /// its agent ended, its workspace removed. Its folder goes with it only when it holds nothing but
 /// what the launch sent and what the vault laid for it: the user may have put their own files there
 /// meanwhile, and is told when it is kept.
+///
+/// A launch that came to a project made for one before it, whose code never came either, takes it
+/// back too: nothing was ever received in it.
 pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
-    if launch.asked["made"] != true {
+    let never_received = (launch.asked["made"] != true)
+        .then(|| projects::load_project(daemon, &launch.project).ok())
+        .flatten()
+        .filter(|project| {
+            project.from_machine.as_ref() == Some(&launch.machine)
+                && !project
+                    .repositories
+                    .iter()
+                    .any(|r| project.folder.join(&r.path).join(".git").exists())
+        });
+    if launch.asked["made"] != true && never_received.is_none() {
         return;
     }
     let made = Made {
         project: launch.project.clone(),
-        folder: launch.asked["folder"]
-            .as_str()
-            .map(PathBuf::from)
+        folder: never_received
+            .map(|project| project.folder)
+            .or_else(|| launch.asked["folder"].as_str().map(PathBuf::from))
             .unwrap_or_else(|| folder_for_others(daemon).join(&launch.project)),
         machine: launch.machine.clone(),
         launch: launch.launch.clone(),
