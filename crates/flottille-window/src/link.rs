@@ -560,7 +560,10 @@ impl Seen {
 
 /// What starts a read of the shell on the link's own thread and connection.
 #[derive(Default)]
-struct Reread(Mutex<Option<Box<dyn Fn(Lists) + Send + Sync>>>);
+struct Reread(Mutex<Option<ReadNow>>);
+
+/// Starts a read of the lists it is given.
+type ReadNow = Box<dyn Fn(Lists) + Send + Sync>;
 
 impl std::fmt::Debug for Reread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
