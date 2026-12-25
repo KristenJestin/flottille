@@ -1508,7 +1508,8 @@ impl Inner {
     }
 
     /// A list of the runner read whole, page by page, as the window reads it. What it cannot give
-    /// of it is said: a runner of before, or a page it refused, what came before it being kept.
+    /// of it is said, once: a runner of before, or a page it refused. What came before that page is
+    /// `partial`, which adds to what the phone knows and removes nothing (`View::waiting`).
     pub(crate) async fn whole(
         &self,
         machine: &str,
@@ -1524,7 +1525,6 @@ impl Inner {
                         break None;
                     }
                 }
-                Err(error @ MobileError::Unanswered { .. }) => return Err(error),
                 Err(error) => {
                     if !pages.refused(&error.to_string()) {
                         break Some(error);
@@ -1532,14 +1532,18 @@ impl Inner {
                 }
             }
         };
-        let read = pages.read();
+        let begun = pages.begun();
+        let mut read = pages.read();
         let missing = match failed {
-            Some(error) if read.is_null() => return Err(error),
-            Some(error) => pages::not_read(method, &error.to_string()),
+            Some(error) if !begun => return Err(error),
+            Some(error) => {
+                read["partial"] = json!(true);
+                pages::not_read(method, &error.to_string())
+            }
             None if read["more"] == true => pages::cut(method),
             None => return Ok(read),
         };
-        self.state().view.say(format!("{machine}: {missing}"));
+        self.state().view.say_once(format!("{machine}: {missing}"));
         Ok(read)
     }
 

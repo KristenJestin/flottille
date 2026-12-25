@@ -458,6 +458,13 @@ impl Runner {
                         Some(pages) => pages[page].clone(),
                         None => result,
                     };
+                    if let Some(why) = result["refused"].as_str() {
+                        let refused = json!({"id": accepted.id,
+                            "error": {"code": "unavailable", "message": why}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
                     let paged = runner.paged.lock().unwrap().clone();
                     let result = match paged.filter(|_| accepted.method == "agent.show") {
                         Some((agent, size)) => {
@@ -4659,6 +4666,54 @@ async fn a_list_of_several_answers_is_read_whole_on_the_phone() {
     place.served.stop().await;
 }
 
+/// #2481: a list whose second page is refused adds to the cards known and drops none, and says so
+/// once, however many times it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_refused_half_way_drops_no_card_and_is_said_once() {
+    let place = Place::new().await;
+    let card = |number: u64| {
+        json!({"number": number, "agent": "a1", "tool": "run", "call": {"line": "make"},
+            "reasons": [], "class": "base", "kind": "call", "says": [], "judgement": null,
+            "held_by": "user", "created_at": number})
+    };
+    place
+        .runner
+        .answer("approval.list", json!({"requests": [card(1), card(2)]}));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "both cards", |view| view.requests.len() == 2).await;
+
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(1), card(3)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the card it gave", |view| view.requests.len() == 3).await;
+    let said = [
+        "server: The requests that wait for you could not be read: the store is busy".to_owned(),
+    ];
+    assert_eq!(view.said, said);
+
+    // Read again, with another card: nothing more is said.
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(4)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the next card", |view| view.requests.len() == 4).await;
+    assert_eq!(view.said, said);
+    place.served.stop().await;
+}
+
 /// #2481: a runner of a released version, which cannot give the rest, is read as before, and the
 /// phone says what is missing.
 #[tokio::test(flavor = "multi_thread")]
@@ -4680,8 +4735,8 @@ async fn a_released_runner_that_cannot_give_the_rest_is_said_on_the_phone() {
     assert_eq!(
         view.said,
         [
-            "server: The sessions started last are not all shown: the Flottille of that machine \
-             is too old to give them. Update it there to see them all."
+            "server: Some sessions are not shown: the Flottille of that machine is too old to give \
+             them all. Update it there to see them."
         ]
     );
     place.served.stop().await;
