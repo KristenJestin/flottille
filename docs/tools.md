@@ -756,8 +756,9 @@ pending requests.
   - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
     Flottille starts each itself, without a shell, once the one before exited with 0; the first that
     fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
-    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
-    under way, and what those before it left open.
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**, at once: the
+    command under way, or the wait for the folder of the next one, and what those before it left open.
+    A folder that no longer answers when its command's turn comes is a command that cannot start.
   - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
     from the folder before it (the agent's place at first), and `..` out of a link is the folder the
     link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
