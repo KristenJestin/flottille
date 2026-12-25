@@ -106,6 +106,18 @@ impl Still {
         side: u32,
         mouth: bool,
     ) -> Result<Self, String> {
+        Self::named_dressed(head, colour, expression, side, mouth, Style::default())
+    }
+
+    /// The same, with the eyes, the things worn and the temper of `style`.
+    pub fn named_dressed(
+        head: &str,
+        colour: &str,
+        expression: &str,
+        side: u32,
+        mouth: bool,
+        style: Style,
+    ) -> Result<Self, String> {
         let list = |names: &[&str]| names.join(", ");
         let head = Head::ALL
             .into_iter()
@@ -141,14 +153,7 @@ impl Still {
         let [_, r, g, b] = hex.to_be_bytes();
         let rgb = [r, g, b].map(f64::from);
         let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
-        Ok(Self::of_rgb(
-            head,
-            rgb,
-            expression,
-            side,
-            mouth,
-            Style::default(),
-        ))
+        Ok(Self::of_rgb(head, rgb, expression, side, mouth, style))
     }
 
     /// The face as an SVG, `side` px square.

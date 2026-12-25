@@ -42,6 +42,11 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// The names a face takes, by family: its head, colour, eyes, what is on its head, mark, temper
+    Looks {
+        #[arg(long)]
+        json: bool,
+    },
     /// Make a bot: a name, a look and its role, which starts empty
     Create {
         name: String,
@@ -58,6 +63,8 @@ pub enum BotAction {
         /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
+        #[command(flatten)]
+        worn: crate::looks::Worn,
         /// What it may do alone, and what it asks you first
         #[arg(long)]
         role: Option<String>,
@@ -96,6 +103,8 @@ pub enum BotAction {
         /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
+        #[command(flatten)]
+        worn: crate::looks::Worn,
         /// ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
@@ -185,6 +194,20 @@ fn look_of(
     })
 }
 
+/// The looks of the user's bots, on every machine, but the one of id `but`: what a surprise is
+/// unlike.
+fn looks_of_others(client: &mut Client, but: &Value) -> Result<Vec<Value>> {
+    let listed = client.request("bot.list", json!({}))?;
+    let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+    let others = bots.iter().filter(|bot| bot["id"] != *but);
+    Ok(others.map(|bot| bot["look"].clone()).collect())
+}
+
+/// The chance of a surprise: another at each call.
+fn chance() -> Result<u32> {
+    Ok(flottille_face::seed_of(&flottille_core::agent::new_id()?))
+}
+
 pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
     let client = || Client::connect_or_start(paths);
     match action {
@@ -229,21 +252,33 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             let shown = client()?.request("bot.show", json!({"bot": bot}))?;
             say(json, &shown, || shown_text(&shown["bot"]));
         }
+        BotAction::Looks { json } => {
+            say(json, &crate::looks::families(), crate::looks::families_text);
+        }
         BotAction::Create {
             name,
             colour,
             icon,
             picture,
             look,
+            worn,
             role,
             model,
             effort,
             json,
         } => {
-            let (look, picture) = look_of(colour, icon, picture, look)?
-                .unwrap_or_else(|| (json!({"colour": "#6366f1"}), None));
-            let mut params = json!({"name": name, "look": look, "role": role.unwrap_or_default()});
-            if let Some(picture) = picture {
+            let role = role.unwrap_or_default();
+            let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client()?, &Value::Null)?,
+                    false => Vec::new(),
+                };
+                look = Some(worn.look(look.as_ref(), &Value::Null, &others, &role, chance()?)?);
+            }
+            let look = look.unwrap_or_else(|| json!({"colour": "#6366f1"}));
+            let mut params = json!({"name": name, "look": look, "role": role});
+            if let Some(picture) = picture.flatten() {
                 params["picture"] = picture.into();
             }
             if model.is_some() || effort.is_some() {
@@ -278,6 +313,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             icon,
             picture,
             look,
+            worn,
             mode,
             model,
             effort,
@@ -298,11 +334,23 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     params.insert(key.into(), json!(value));
                 }
             }
-            if let Some((look, picture)) = look_of(colour, icon, picture, look)? {
+            let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
+                let mut client = client()?;
+                let bot = client.request("bot.show", json!({"bot": bot}))?["bot"].take();
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client, &bot["id"])?,
+                    false => Vec::new(),
+                };
+                let role = params.get("role").unwrap_or(&bot["role"]);
+                let role = role.as_str().unwrap_or_default();
+                look = Some(worn.look(look.as_ref(), &bot["look"], &others, role, chance()?)?);
+            }
+            if let Some(look) = look {
                 params.insert("look".into(), look);
-                if let Some(picture) = picture {
-                    params.insert("picture".into(), json!(picture));
-                }
+            }
+            if let Some(picture) = picture.flatten() {
+                params.insert("picture".into(), json!(picture));
             }
             if [&model, &effort, &sessions_model, &helpers_model]
                 .iter()
@@ -402,12 +450,13 @@ fn still_of(
         .or_else(|| bot["expression"].as_str())
         .unwrap_or_else(|| flottille_core::bot::face_expression(state, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
-    Ok(flottille_window::face::Still::named(
+    Ok(flottille_window::face::Still::named_dressed(
         text("head"),
         text("colour"),
         expression,
         side,
         mouth,
+        flottille_window::face::style_of(&bot["look"]["face"]),
     )?)
 }
 

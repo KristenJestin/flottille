@@ -207,6 +207,45 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
     }
 }
 
+/// How many outlines the face `id` drew.
+fn outlines(id: ElementId) -> f32 {
+    let ElementId::Name(name) = id else {
+        unreachable!()
+    };
+    seen(format!("{name}-outlines")).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "dome", "teal", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its face in its row and on its page", |cx| {
+        present(cx, row_face_id(&id)) && present(cx, page_face_id(&id))
+    });
+    settle(&shell, cx);
+    let plain = [row_face_id(&id), page_face_id(&id)].map(outlines);
+
+    let set = user.run(&["bot", "set", "Ada", "--top", "wizard", "--mark", "freckles"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    until(&shell, cx, "its hat in its row and on its page", |_| {
+        outlines(row_face_id(&id)) > plain[0] && outlines(page_face_id(&id)) > plain[1]
+    });
+
+    let look = flottille_window::model::Bot::of(&bots(&user)[0])
+        .unwrap()
+        .look;
+    let flottille_window::model::BotLook::Face { style, .. } = look else {
+        panic!("a face: {look:?}")
+    };
+    assert_eq!(style.top.name(), "wizard");
+    assert_eq!(style.mark.name(), "freckles");
+}
+
 /// The left, the top, the width and the height of `id`.
 fn place(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> (f32, f32, f32, f32) {
     let id = id.into();

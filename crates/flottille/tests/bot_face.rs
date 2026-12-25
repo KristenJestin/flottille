@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_core::store::now_ms;
-use flottille_window::face::Still;
+use flottille_window::face::{Still, Style, Temper};
 use serde_json::{Value, json};
 
 /// What the bridge says of a turn its provider cut.
@@ -186,12 +186,14 @@ fn bot_list_json_gives_a_faces_head_colour_and_mouth_and_each_looks_kind() {
 
     assert_eq!(
         listed(&user, &face)["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true})
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     // A face without a mouth says so: nothing is left to guess.
     assert_eq!(
         listed(&user, &plain)["appearance"],
-        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false})
+        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     assert_eq!(
         listed(&user, &colour)["appearance"],
@@ -722,7 +724,11 @@ fn bot_face_svg_draws_the_windows_head_and_eyes_for_that_frame() {
         svg.contains("width=\"40\"") && svg.contains("height=\"40\""),
         "{svg}"
     );
-    let window = Still::named("dome", "teal", "awake", 40, true).unwrap();
+    let style = Style {
+        temper: Some(Temper::Calm),
+        ..Style::default()
+    };
+    let window = Still::named_dressed("dome", "teal", "awake", 40, true, style).unwrap();
     assert_same_outline(&path_points(&svg, "head"), &window.head, "the head");
     assert_same_outline(&path_points(&svg, "eye-0"), &window.eyes[0], "the left eye");
     assert_same_outline(

@@ -1056,10 +1056,21 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot, expression: &str) ->
             head,
             colour,
             mouth,
-        } => flottille_window::face::Still::named(head, colour, expression, FACE_SIDE, *mouth)
+            style,
+        } => {
+            let style = flottille_face::Style::named(
+                style.eyes.as_deref(),
+                style.top.as_deref(),
+                style.mark.as_deref(),
+                style.temper.as_deref(),
+            );
+            flottille_window::face::Still::named_dressed(
+                head, colour, expression, FACE_SIDE, *mouth, style,
+            )
             .ok()?
             .png()
-            .ok()?,
+            .ok()?
+        }
         Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
         _ => return None,
     };

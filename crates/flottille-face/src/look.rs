@@ -162,6 +162,24 @@ pub struct Style {
     pub temper: Option<Temper>,
 }
 
+impl Style {
+    /// The one of these names, as a bot's look keeps them: a name that is missing, or of a later
+    /// version, draws nothing in its place.
+    pub fn named(
+        eyes: Option<&str>,
+        top: Option<&str>,
+        mark: Option<&str>,
+        temper: Option<&str>,
+    ) -> Self {
+        Self {
+            eyes: eyes.and_then(Eyes::named).unwrap_or_default(),
+            top: top.and_then(Top::named).unwrap_or_default(),
+            mark: mark.and_then(Mark::named).unwrap_or_default(),
+            temper: temper.and_then(Temper::named),
+        }
+    }
+}
+
 impl Top {
     /// Whether it is a hat, which a role may suggest.
     pub fn is_hat(self) -> bool {
@@ -917,6 +935,26 @@ mod tests {
         assert_eq!(Style::default().top, Top::None);
         assert_eq!(Style::default().mark, Mark::None);
         assert_eq!(Style::default().eyes, Eyes::Round);
+    }
+
+    #[test]
+    fn a_name_of_a_later_version_draws_nothing_in_its_place() {
+        let style = Style::named(
+            Some("iris"),
+            Some("halo"),
+            Some("freckles"),
+            Some("jealous"),
+        );
+        assert_eq!(
+            style,
+            Style {
+                eyes: Eyes::Iris,
+                top: Top::None,
+                mark: Mark::Freckles,
+                temper: None,
+            }
+        );
+        assert_eq!(Style::named(None, None, None, None), Style::default());
     }
 
     #[test]
