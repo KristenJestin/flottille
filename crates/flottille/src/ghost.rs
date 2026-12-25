@@ -353,25 +353,20 @@ impl Serving {
     /// last events in place of what it holds (`reset`, and whether it has `earlier` ones) when it
     /// holds none or missed more than a ghost keeps.
     fn missed(&self, id: &str, from: u64) -> (Vec<Event>, bool, Option<bool>) {
-        let missed = match from {
-            0 => Vec::new(),
-            from => self
+        if from != 0 {
+            let missed = self
                 .daemon
-                .read(|store| store.agent_events(id, from, GHOST_EVENTS + 1))
-                .unwrap_or_default(),
-        };
-        if from != 0 && missed.len() <= GHOST_EVENTS {
-            return (missed, false, None);
+                .read(|store| store.agent_page_after(id, from, GHOST_EVENTS))
+                .unwrap_or_default();
+            if !missed.more {
+                return (missed.events, false, None);
+            }
         }
-        let mut last = self
+        let last = self
             .daemon
-            .read(|store| store.agent_events_before(id, u64::MAX, GHOST_EVENTS + 1))
+            .read(|store| store.agent_page_before(id, u64::MAX, GHOST_EVENTS))
             .unwrap_or_default();
-        let earlier = last.len() > GHOST_EVENTS;
-        if earlier {
-            last.remove(0);
-        }
-        (last, true, Some(earlier))
+        (last.events, true, Some(last.more))
     }
 
     /// What the ghost of `id` missed after its event `from`, then its tree and waits.
