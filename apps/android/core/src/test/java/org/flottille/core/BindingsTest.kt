@@ -103,6 +103,10 @@ class BindingsTest {
         assertEquals("Yesterday 6:40 PM", said("2026-12-22T12:00", "2026-12-22T18:40", twelve = true))
         // Before the clocks went back: each instant has its own offset.
         assertEquals("24 October 14:05", said("2026-10-24T12:00", "2026-10-24T14:05"))
+        // Over a message a bot told, however close to the one before.
+        fun told(at: String, twelve: Boolean = false) = FlottilleCore.timeSaid(at(at), at("2026-12-23T20:00"), zone, twelve)
+        assertEquals("16:12", told("2026-12-23T16:12"))
+        assertEquals("Yesterday 6:40 PM", told("2026-12-22T18:40", twelve = true))
     }
 
     @Test

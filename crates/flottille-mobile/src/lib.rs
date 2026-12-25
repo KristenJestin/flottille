@@ -105,13 +105,24 @@ pub struct Moment {
     pub offset: i32,
 }
 
-/// The time that stands over a message of a bot's page said at `at`, the one before it said at
-/// `before`, read at `now`: `None` when they are close. The window's rule and its words.
+impl From<Moment> for flottille_protocol::message_times::Moment {
+    fn from(moment: Moment) -> Self {
+        Self {
+            ms: moment.ms,
+            offset: moment.offset.into(),
+        }
+    }
+}
+
+/// The time that stands over a message of the user's on a bot's page, said at `at`, the one before
+/// it said at `before`, read at `now`: `None` when they are close. The window's rule and its words.
 #[uniffi::export]
 pub fn time_between(before: Moment, at: Moment, now: Moment, twelve: bool) -> Option<String> {
-    let moment = |moment: Moment| flottille_protocol::message_times::Moment {
-        ms: moment.ms,
-        offset: moment.offset.into(),
-    };
-    flottille_protocol::message_times::between(moment(before), moment(at), moment(now), twelve)
+    flottille_protocol::message_times::between(before.into(), at.into(), now.into(), twelve)
+}
+
+/// The time over a message a bot told, said at `at`, read at `now`: the window's words.
+#[uniffi::export]
+pub fn time_said(at: Moment, now: Moment, twelve: bool) -> String {
+    flottille_protocol::message_times::said(at.into(), now.into(), twelve)
 }
