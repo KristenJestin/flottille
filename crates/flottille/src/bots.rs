@@ -627,6 +627,15 @@ fn known_projects(daemon: &Daemon) -> Vec<String> {
     known
 }
 
+/// The projects `caller` may launch in on another machine: those of a bot's scope, else its own,
+/// `own`.
+pub(crate) fn launches_in(daemon: &Daemon, caller: &str, own: &str) -> Vec<String> {
+    match scope_of(daemon, caller) {
+        Some(scope) => projects_in(daemon, &scope),
+        None => vec![own.to_owned()],
+    }
+}
+
 /// The projects of `scope`, sorted: those it lists, or every project of the user's machines.
 fn projects_in(daemon: &Daemon, scope: &Scope) -> Vec<String> {
     match scope {
@@ -1209,6 +1218,19 @@ enum Where {
     Refused(String),
 }
 
+/// What a project a launch brings to `machine` gives, and what the user does to have more
+/// (`docs/remote.md`, "What travels").
+pub(crate) fn brought(machine: &str) -> String {
+    format!(
+        "A project a launch brings has no remote there: its sessions cannot push nor open a pull \
+         request, and their commits come back here, on \
+         refs/flottille/machines/{machine}/<launch>/<branch>, to be merged and pushed from here. \
+         For sessions there to open their pull requests themselves, the user adds the project on \
+         {machine}: Add a project (+ beside Projects) in the window, then On which machine?, or \
+         flottille --machine {machine} project add <folder>."
+    )
+}
+
 /// Where the call of the bot `caller` that names a project of its scope is played: on the machine
 /// it names (`machine`), otherwise on this one when it has the project, else on the one that does.
 /// Other machines that have different projects of that name (`docs/remote.md`, "The same project")
@@ -1259,10 +1281,25 @@ fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return (tool != "workspace")
                 .then(|| Where::Refused(format!("refused: no project named {project}")));
         }
-        return Some(Where::Refused(format!(
-            "refused: {machine} has no project {project}: name one that has it as machine ({})",
-            names()
-        )));
+        // A launch from here takes it to any machine that runs agents.
+        let brings = here
+            && is_bot(daemon, caller)
+            && crate::link::projects_elsewhere(daemon)
+                .iter()
+                .any(|runner| runner.name == machine);
+        return Some(Where::Refused(match brings {
+            true => format!(
+                "refused: {machine} has no project {project}. To work in it there, agent_launch \
+                 with machine {machine} takes it there at once, code and settings: nothing is to \
+                 be added by hand. For this call, name one that has it as machine ({}). {}",
+                names(),
+                brought(machine)
+            ),
+            false => format!(
+                "refused: {machine} has no project {project}: name one that has it as machine ({})",
+                names()
+            ),
+        }));
     }
     if here {
         return Some(Where::Here);
