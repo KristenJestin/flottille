@@ -3767,6 +3767,20 @@ and the gate judges. A workspace's removal
 refused once its teardown had begun is answered instead, with what stopped it: asked again, its
 steps would run twice.
 
+**What is kept of a brief is masked again once its workspace is ready (#2496).** An agent started in a
+new workspace, here or from another machine, may be given secrets that its setup writes there (a
+`.env` it copies): nobody knows them while its launch is held. Once that workspace is ready, before
+the agent is given anything, what Flottille kept of the brief is masked with the secrets of that
+place, in one write: the agent's own record, which a compaction gives again; the launch, when it
+came from another machine; and the request, the arguments of its call included, which are kept as
+they were given until the Allow played them. A daemon stopped in between does it at its next start,
+and a workspace whose secrets cannot be read fails the agent, saying so. No event holds that brief,
+which an event could not be rid of: `approval.requested` and `agent.tool_served` say its length
+([`events.md`](events.md)), and the request's notification says the launch's title. Masked with what
+was known when it was written, and not again: what an agent was told already (the parent that holds
+its child's request, the judge), the conversation of the agent that wrote the brief, what the machine
+that sent the launch keeps of it, and the developer log ([`developer.md`](developer.md)).
+
 **What a call names is what it runs, never the name alone (#2382).** A `run` of a task, a
 `services start`, and a setup that runs a task (`workspace create`, `agent_launch` with
 `new_workspace`) name a line that anyone may edit while the request waits. The card says that line,

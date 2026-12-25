@@ -1103,7 +1103,7 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
              machine, {place}: \"{title}\""
         ),
     };
-    vec![first, format!("Its first message: {}", asked.brief)]
+    vec![first, format!("{}{}", approval::FIRST_MESSAGE, asked.brief)]
 }
 
 /// The launches sent here by the machine `machine` (any, when `None`) that waited for their code

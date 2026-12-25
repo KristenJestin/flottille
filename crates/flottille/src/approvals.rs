@@ -775,6 +775,16 @@ fn already(request: &Request) -> Failure {
     ))
 }
 
+tokio::task_local! {
+    /// The number of the request whose call is performed now.
+    static PERFORMING: u64;
+}
+
+/// The request the user allowed whose call is performed now, if this is one.
+pub fn performing() -> Option<u64> {
+    PERFORMING.try_with(|number| *number).ok()
+}
+
 /// Checks an allowed request again, performs it, and stores its answer.
 ///
 /// A connection's write answers what became of the connection (`family_settled`), and how the
@@ -785,8 +795,11 @@ async fn settle(
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
     // Its card made again, its verdict and the call itself: all under the bound it was held under.
-    let (outcome, body, pictures) =
-        crate::bot_talk::under(&daemon, &request, performed(&daemon, &request, discard)).await;
+    let performed = PERFORMING.scope(
+        request.number,
+        Box::pin(performed(&daemon, &request, discard)),
+    );
+    let (outcome, body, pictures) = crate::bot_talk::under(&daemon, &request, performed).await;
     // The agent still waits: it is answered once the user is.
     if outcome != WAITS_AGAIN {
         store_answer_with(&daemon, &request, outcome, &body, &pictures);
@@ -1319,7 +1332,7 @@ async fn performed(
     } else {
         gate::Class::Judge
     };
-    let recorded = mcp::record_with(&arguments, &masks);
+    let recorded = mcp::call_recorded(tool, &arguments, &masks);
     // The agent may have ended, or its workspace begun to go, while the call was judged again.
     // Nothing waits from the comparison above to the call, which takes all it is to do before it
     // waits for anything (`runs::request_of`).

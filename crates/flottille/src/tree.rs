@@ -711,6 +711,13 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         },
     )
     .map_err(|f| stays(f.message))?;
+    // Its request keeps its brief too, masked again with it once its workspace is ready.
+    if let Some(number) = crate::approvals::performing().filter(|_| preparing)
+        && let Err(error) =
+            daemon.write(|store| Ok((store.request_started(number, &child.id)?, None)))
+    {
+        eprintln!("flottille daemon: request #{number}: what it started: {error}");
+    }
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
     // Before its first message, so that whatever it says goes to its bot's machine.
@@ -1177,16 +1184,33 @@ fn where_questions_go(starter: &str, bot: Option<&str>, led: bool) -> String {
     )
 }
 
+/// In a test build, while the file it names exists, a brief whose workspace is ready waits.
+const HELD_BRIEF: &str = "FLOTTILLE_TEST_HELD_BRIEF_FILE";
+
 /// The brief of a child whose new workspace is being prepared, once it is ready; a workspace
-/// that fails fails the child.
+/// that fails fails the child. What was kept of the brief is masked first of the secrets of that
+/// workspace, known only now: never given nor kept unmasked, a place whose secrets cannot be read
+/// fails the child too.
 pub async fn brief_once_ready(daemon: Arc<Daemon>, child: Agent) {
     let name = child.workspace.clone().unwrap_or_default();
     loop {
         let workspace = daemon.read(|store| store.workspace(&child.project, &name));
         match workspace.ok().flatten().map(|w| w.state()) {
-            Some(flottille_core::workspace::State::Ready) => return brief(&daemon, &child),
+            Some(flottille_core::workspace::State::Ready) => {
+                crate::across::held_while(HELD_BRIEF).await;
+                return match crate::across::brief_masked(&daemon, &child).await {
+                    Ok(child) => brief(&daemon, &child),
+                    Err(why) => fail_tree(
+                        &daemon,
+                        &child.id,
+                        &format!("the secrets of its workspace {name} cannot be read: {why}"),
+                    ),
+                };
+            }
             Some(flottille_core::workspace::State::Preparing) => {}
             _ => {
+                // Its setup may have written them before it failed. It fails either way.
+                let _ = crate::across::brief_masked(&daemon, &child).await;
                 return fail_tree(
                     &daemon,
                     &child.id,

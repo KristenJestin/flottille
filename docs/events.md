@@ -1352,7 +1352,7 @@ activity.
 | `agent` | |
 | `tool` | The tool's name, without the `mcp__flottille__` prefix. |
 | `call_key` | The call's key (`claudecode/toolUseId`), `null` when the call had none. |
-| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. |
+| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. The `brief` of an `agent_launch` that makes its agent's workspace (`new_workspace`, `machine`) is left out, its length said as a cut says it (`‹+N chars›`; `docs/tools.md`, "The gate"). |
 | `gate` | The gate's verdict on the call: `allow` (harmless, or allowed by the user), `judged` (to judge, allowed by the judge in Auto), `full` (to judge or base, allowed by Full mode), `deny` or `ask`; `null` for a call refused before it, because the agent has no such tool. |
 | `judgement` | The judge's verdict when one was asked, `{"by", "verdict", "reason"}` (`docs/protocol.md`, `approval.list`); else `null`. |
 | `outcome` | `ok`, `refused`, `failed`, or `held` for a call the gate held (`docs/tools.md`, "The gate"). |
@@ -1482,7 +1482,7 @@ then: nothing was done, and it waits for them again as this event says it.
 | `agent` | The agent that asked. |
 | `call_key` | The call's key, `null` when it had none. |
 | `tool` | |
-| `call` | The arguments, every text cut at 500 characters and masked. |
+| `call` | The arguments, every text cut at 500 characters and masked. The brief of a launch that makes its agent's workspace is left out here and in `says`, its length said as a cut says it (`‹+N chars›`) and counted in `cut`: `approval.list` and `approval.show` give it. |
 | `reasons` | Why it was held, one sentence each, masked. |
 | `class` | `judge` or `base` (`docs/tools.md`, "The gate"). |
 | `kind` | `call`, or `action` (a change of the project an agent asked for) (`docs/protocol.md`). |

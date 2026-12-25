@@ -1749,7 +1749,9 @@ its question cards say `· on server` after their time.
   `[cut: N more characters; …]` marker, and the end of a body of 64,000 characters, where the
   answer to a request is cut without a marker). So is every other text of another machine an
   agent here is shown: a message of its parent or pilot (`agent_send`, `session_send`), the reason
-  of a denial, the brief of a session started for it. A place that cannot be read any more (its
+  of a denial, the brief of a session started for it, what is kept of it here included, once its
+  workspace is ready (`tools.md`, "The gate"). The machine that sent the launch is told nothing of
+  what was masked. A place that cannot be read any more (its
   workspace or project was removed) holds nothing back: the text is masked of the daemon's, the
   vault's and what is left of the place's secrets, and delivered; a delivery for an agent that is
   not here is refused for good. Only a store that cannot be read is refused for now and sent again.

@@ -2137,6 +2137,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN worn TEXT;
 "#,
     ),
+    (
+        "request_started",
+        r#"
+    -- The agent a request's launch started (#2496), once it was played: what the request kept of
+    -- its brief is masked again once that agent's workspace is ready. NULL for any other request.
+    ALTER TABLE approval_requests ADD COLUMN started TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4322,7 +4330,7 @@ impl Store {
             &transaction,
             &request.agent,
             "approval.requested",
-            request.to_json(),
+            request.to_event(),
         )?;
         transaction.commit()?;
         Ok((request, Some(event)))
@@ -4484,6 +4492,89 @@ impl Store {
         Ok(Some((request, event)))
     }
 
+    /// The launch the request `number` held was played: it started `agent`.
+    pub fn request_started(&mut self, number: u64, agent: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE approval_requests SET started = ?2 WHERE number = ?1",
+            params![number, agent],
+        )?;
+        Ok(())
+    }
+
+    /// Masks with `mask`, in one transaction, what is kept of the brief of `agent`: its own
+    /// record, the launch that came from another machine for it, and the request it was held in.
+    /// The agent is there, so the call was played: nothing is to be done with its arguments any
+    /// more. No event holds the brief (`approval::without_brief`).
+    pub fn mask_brief(&mut self, agent: &str, mask: &dyn Fn(&str) -> String) -> Result<()> {
+        fn masked(value: &mut Value, mask: &dyn Fn(&str) -> String) {
+            match value {
+                Value::String(text) => *text = mask(text),
+                Value::Array(items) => items.iter_mut().for_each(|item| masked(item, mask)),
+                // How another machine's daemon names its launch is read again by its name.
+                Value::Object(map) => map
+                    .iter_mut()
+                    .filter(|(key, _)| *key != "launch")
+                    .for_each(|(_, value)| masked(value, mask)),
+                _ => {}
+            }
+        }
+        let transaction = self.connection.transaction()?;
+        let brief: Option<String> = transaction
+            .query_row(
+                "SELECT brief FROM agents WHERE id = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(brief) = brief {
+            transaction.execute(
+                "UPDATE agents SET brief = ?2 WHERE id = ?1",
+                params![agent, mask(&brief)],
+            )?;
+        }
+        let launches: Vec<(i64, String)> = {
+            let mut statement = transaction
+                .prepare("SELECT rowid, asked FROM launches WHERE way = 'in' AND agent = ?1")?;
+            let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (row, asked) in launches {
+            let mut asked: Value = serde_json::from_str(&asked)?;
+            for held in ["/asked/brief", "/says", "/reasons", "/judgement"] {
+                if let Some(held) = asked.pointer_mut(held) {
+                    masked(held, mask);
+                }
+            }
+            transaction.execute(
+                "UPDATE launches SET asked = ?2 WHERE rowid = ?1",
+                params![row, asked.to_string()],
+            )?;
+        }
+        for column in ["arguments", "shown", "says", "reasons", "judgement"] {
+            let kept: Vec<(u64, String)> = {
+                let mut statement = transaction.prepare(&format!(
+                    "SELECT number, {column} FROM approval_requests WHERE {column} IS NOT NULL \
+                     AND (started = ?1 OR number IN \
+                          (SELECT request FROM launches WHERE way = 'in' AND agent = ?1))"
+                ))?;
+                let rows =
+                    statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (number, text) in kept {
+                let mut value: Value = serde_json::from_str(&text)?;
+                masked(&mut value, mask);
+                transaction.execute(
+                    &format!("UPDATE approval_requests SET {column} = ?2 WHERE number = ?1"),
+                    params![number, value.to_string()],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// What a pending removal says is said again, in other words, of the workspace's state
     /// `digest`: its `approval.reworded` event; `None` when it waits no more or says so already.
     pub fn reword_request(
@@ -4559,7 +4650,7 @@ impl Store {
             &transaction,
             &request.agent,
             "approval.requested",
-            request.to_json(),
+            request.to_event(),
         )?;
         transaction.commit()?;
         Ok(Some(event))
@@ -12711,6 +12802,112 @@ mod tests {
             .unwrap();
         store.settle(&allowed, "done", "Done.", &[]).unwrap();
         assert_eq!(store.ask_again(&allowed).unwrap(), None);
+    }
+
+    /// A request for a launch in a new workspace, its brief holding `s3same`.
+    fn a_launch_asked(key: &str) -> Request {
+        let call = json!({"brief": "Sign with s3same.", "kind": "led", "title": "Export",
+            "new_workspace": "export"});
+        Request {
+            tool: "agent_launch".into(),
+            arguments: call.clone(),
+            shown: call,
+            reasons: vec!["it creates a workspace".into()],
+            kind: approval::Kind::Action,
+            says: vec![
+                "Create the workspace export".into(),
+                "Its first message: Sign with s3same.".into(),
+            ],
+            ..a_request(Some(key))
+        }
+    }
+
+    #[test]
+    fn the_events_of_a_request_for_a_launch_leave_its_brief_out_and_say_so() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_agent(&an_agent(), ("agent.created", json!({})))
+            .unwrap();
+        let (asked, first) = store.ask(&a_launch_asked("toolu_01")).unwrap();
+        let (allowed, _) = store
+            .decide(asked.number, Decision::Once, approval::USER)
+            .unwrap()
+            .unwrap();
+        let again = store.ask_again(&allowed).unwrap();
+
+        for event in [first.unwrap(), again.unwrap()] {
+            assert_eq!(event.name, "approval.requested");
+            assert_eq!(event.data["call"]["brief"], "‹+17 chars›");
+            assert_eq!(event.data["call"]["title"], "Export");
+            assert_eq!(
+                event.data["says"],
+                json!([
+                    "Create the workspace export",
+                    "Its first message: ‹+17 chars›"
+                ])
+            );
+            // A client offers the rest by it, and answers the words of the request itself.
+            assert_eq!(event.data["cut"], json!({"chars": 17, "items": 0}));
+            assert_eq!(event.data["words"], asked.words());
+        }
+        let read = store.request(asked.number).unwrap().unwrap();
+        assert_eq!(read.to_json()["call"]["brief"], "Sign with s3same.");
+        assert_eq!(read.to_json()["cut"], Value::Null);
+    }
+
+    #[test]
+    fn what_is_kept_of_a_brief_is_masked_for_its_agent_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_agent(&an_agent(), ("agent.created", json!({})))
+            .unwrap();
+        let started = Agent {
+            id: "started00000".into(),
+            brief: Some("Sign with s3same.".into()),
+            ..an_agent()
+        };
+        store
+            .create_agent(&started, ("agent.created", json!({})))
+            .unwrap();
+        let (its, _) = store.ask(&a_launch_asked("toolu_01")).unwrap();
+        let (other, _) = store.ask(&a_launch_asked("toolu_02")).unwrap();
+        let (sent, _) = store.ask(&a_launch_asked("launch-first")).unwrap();
+        store.request_started(its.number, &started.id).unwrap();
+        let launch = Launch {
+            asked: json!({"asked": {"brief": "Sign with s3same.", "branch": "export"},
+                "says": ["Its first message: Sign with s3same."], "from": "pc"}),
+            ..a_launch_in()
+        };
+        assert_eq!(store.add_launch(&launch, 8, 4).unwrap(), None);
+        let placed = Launch {
+            agent: Some(started.id.clone()),
+            request: Some(sent.number),
+            ..launch
+        };
+        store.place_launch(&placed, None).unwrap();
+
+        store
+            .mask_brief(&started.id, &|text| text.replace("s3same", "[masked]"))
+            .unwrap();
+
+        let brief = |id: &str| store.agent(id).unwrap().unwrap().brief.unwrap();
+        assert_eq!(brief(&started.id), "Sign with [masked].");
+        assert_eq!(brief(&an_agent().id), "hello");
+        for number in [its.number, sent.number] {
+            let request = store.request(number).unwrap().unwrap();
+            assert_eq!(request.arguments["brief"], "Sign with [masked].");
+            assert_eq!(request.shown["brief"], "Sign with [masked].");
+            assert_eq!(request.says[1], "Its first message: Sign with [masked].");
+            assert_eq!(request.arguments["new_workspace"], "export");
+        }
+        // Another call of the same agent, not played yet, is what the user will allow.
+        assert_eq!(store.request(other.number).unwrap(), Some(other));
+        let launch = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(
+            launch.asked,
+            json!({"asked": {"brief": "Sign with [masked].", "branch": "export"},
+                "says": ["Its first message: Sign with [masked]."], "from": "pc"})
+        );
     }
 
     #[test]
