@@ -645,6 +645,14 @@ work: its page shows it, folded under `Its memory, as it was given`, with Show i
 stretch See its work unfolds, never between its messages. Its notebook is not memory. Removing the bot removes its own
 memory.
 
+## Its documents
+
+What the user keeps, corrects or sends of what it writes is a **document** (`docs/documents.md`),
+which it hands with `document`, as a session does. It reads what the user corrected once, beside
+their next message, and has the list of its documents, a line each, when its context starts again.
+Removing the bot leaves them, the user's. Its rail lists them, and one opens beside its
+conversation (`docs/documents.md`, "In the window").
+
 ## Its compaction
 
 A bot lives for months, and its compaction is no part of its conversation: the user is told that
@@ -728,7 +736,7 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`,
+  `run_status`, `fs_write`, `fs_edit`), whose use is plain (`fs_read`, `search`) or now and then (`history`, `session_read`,
   `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
@@ -769,7 +777,8 @@ session resumed after its cache expired**).
   first message: its notebook ("Its notebook"), the checkpoint
   (`<checkpoint>`), what Flottille holds of its work (`<flottille_state>`), the
   messages the user wrote to it since it started, word for word with their
-  date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
+  date (`<user_messages>`), its latest messages as they were (the tokens kept of §5.8), and the
+  list of its documents (`<documents>`).
 - **The user's messages have a budget**: a tenth of its context window (20k tokens while the
   window is not known), never more than a quarter of the size that compacts it, so that a bot of
   many months does not start each session near its threshold. The most recent whole messages
@@ -1255,7 +1264,8 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **open at first, what they
+  the toggle opens the drawer, as it does while a document takes the column's room
+  (`docs/documents.md`, "In the window"). Three sections, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1272,7 +1282,7 @@ what waits for it waits there; it comes back by itself with its machine.
   above the composer, where the bot's questions alone stand. In a low window its cards scroll within
   half the window's height, so that the headings above stay in sight. A click on the row of a bot
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The two
+  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The three
   sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the

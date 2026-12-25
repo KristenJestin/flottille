@@ -176,6 +176,12 @@ impl Paths {
         self.data.join("uploads")
     }
 
+    /// The corrections of the user's to a document of another machine that were dropped, one
+    /// Markdown file each: their words, which that machine never had.
+    pub fn corrections(&self) -> PathBuf {
+        self.data.join("corrections")
+    }
+
     /// The places Review reads the pull requests it reviews in, one folder each: never a
     /// workspace's, never the project's.
     pub fn reviews(&self) -> PathBuf {

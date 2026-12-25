@@ -57,6 +57,8 @@ mod window_conversation;
 mod window_conversation_loading;
 #[path = "../window_diagrams.rs"]
 mod window_diagrams;
+#[path = "../window_documents.rs"]
+mod window_documents;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
 #[path = "../window_ghost_runs.rs"]

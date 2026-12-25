@@ -108,7 +108,7 @@ Sent only on a connection that subscribed with `events.watch`. The event's field
 
 A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
 `bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
-`subscription.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+`subscription.list`, `document.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
 counted whole (one at least), and says `more` when it left some out (`agent.trees`, `agent.messages` and
 `agent.show` page on from there; the others give a `cursor`, below): the same for every client, so that an answer read from another
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
@@ -126,8 +126,8 @@ alone: one that fails leaves the rest of that machine as it is, and a toast says
 read.
 
 **The rest of a list** (#2481). `agent.list`, `approval.list` (without `tree`), `bot.list`,
-`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`)
-and `subscription.list` that left some out say where: `cursor`, a string that means something to the
+`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`),
+`document.list` and `subscription.list` that left some out say where: `cursor`, a string that means something to the
 daemon alone. The same request with that `cursor` answers what follows, until an answer says
 `more: false` and has none. A place in a list never moves while its item is listed, whatever comes,
 ends or goes on between two pages: none is given twice, none is missed. The window, the phone and the
@@ -429,6 +429,14 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `routine.resume` | drive |
 | `routine.remove` | drive |
 | `routine.open` | drive |
+| `document.list` | read |
+| `document.show` | read |
+| `document.history` | read |
+| `document.compare` | read |
+| `document.edit` | drive |
+| `document.choose` | drive |
+| `document.restore` | drive |
+| `document.remove` | drive |
 | `usage.stats` | read |
 | `done.show` | read |
 | `memory.list` | read |
@@ -4448,6 +4456,74 @@ opened counts as opened. Emits `routine.opened`.
 
 Every change emits `routine.changed`, each run's outcome `routine.ran`, each result opened
 `routine.opened` (`docs/events.md`).
+
+### The document methods
+
+The documents bots and sessions hand their user (`docs/documents.md`). `document.list` and
+`document.show` give those of the user's other machines too, from their last copy here, with
+`machine`, its name, and `waiting`, how many of the user's writes wait for it; any other method is
+asked of the document's machine, and refused here naming it. `document.edit` with its `from`,
+`document.choose` and `document.restore` sent to a machine that is off wait here and are answered
+`{"waits": why}`; a choice its last copy here does not have is `not-found` at once. A
+**document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
+"created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
+null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
+version is `{"number", "by", "said", "at", "characters"}`, `by` `agent` or `user`. `not-found` for a
+document or a version that is not there.
+
+#### `document.list`
+
+`{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?}`, the last changed
+first; by creation, page by page, when one answer does not hold them all ("What one answer holds").
+
+#### `document.show`
+
+`{"document", "version"?}`: `{"document", "version", "text", "given", "choices"}`, the last version
+when left out. `given` is the text the agent handed when the merge made another of it, null
+otherwise. `choices`, of the last version alone: `[{"id", "at", "mine", "other", "by"}]`, a passage both
+wrote each: `id` its number, never given twice in a document, `at` its place among the text's
+passages, `mine` the user's words (several passages when they split one), null when they deleted
+it, `other` the other words, null for the passage taken out, `by` whose those are: `agent`, or
+`user` when they come from another client of theirs.
+
+#### `document.history`
+
+`{"document"}`: `{"document", "versions": [...], "dropped"}`, the first first; `dropped` counts
+those no longer kept.
+
+#### `document.compare`
+
+`{"document", "from"?, "to"?}`, two numbers, the last version and the one before it when left out:
+`{"document", "from", "to", "changes": [{"change", "before", "after", "at", "passages"}]}`, in the
+order of the text, `change` `changed`, `added`, `removed` or `moved`. `at` is its place among the
+passages of `to`, `passages` how many of them it is: one that was split is several, one taken out
+is none, `at` the passage it stood before. `from` is null for the first version kept,
+compared with nothing.
+
+#### `document.edit`
+
+`{"document", "text", "from"?, "apart"?}`: the user's correction, the whole text; `apart` true makes
+a version of it even when the last one is theirs, as a file may have been written from an older text. `from` is the text it was
+written from: when the document says something else by now, the two are merged and what both wrote
+is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
+"masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text
+looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
+when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
+machine is always `apart`.
+
+#### `document.choose`
+
+`{"document", "choice", "take"}`: `take` true puts the other words in place of the user's, as a
+version of theirs; false keeps theirs. Answers `{"document", "changed"}`.
+
+#### `document.restore`
+
+`{"document", "version"}`: a new version, the user's, of that version's text. `refused` when the
+document says it already.
+
+#### `document.remove`
+
+`{"document"}`: it goes with its versions. `{"removed": "<id>"}`.
 
 ### `usage.stats`
 

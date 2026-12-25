@@ -844,6 +844,36 @@ The user opened a run's result (`routine.open`): its routine has one result less
 | `run` | The run, with `opened` true. |
 | `project` | The routine's project. |
 
+### `agent.document_handed`
+
+An event of the agent's conversation: it handed its user a document, or a new version of one
+(`docs/documents.md`). Its card goes there.
+
+| Field | |
+|---|---|
+| `agent` | The bot or the session. |
+| `document` | The document's id. |
+| `title`, `kind` | As this version says them. |
+| `version` | Its number. |
+| `said` | What it changed, in one line. |
+| `line` | What it is about: its first paragraph, cut to a line; null when it has none. |
+
+### `document.changed`
+
+A document is no longer what it was: a version handed, a correction, one restored, a passage
+chosen, or the document removed.
+
+| Field | |
+|---|---|
+| `document` | The document, as `document.list` gives it. |
+| `removed` | `true` when the user removed it; not there otherwise. |
+
+The copy of one of another machine says it too when it reads otherwise, a correction that starts to
+wait or no longer does included: its `document` as `document.list` gives it, with `machine` and
+`waiting`; removed, `id` and `machine` alone. When several of a machine's change at once (it is back,
+or it is no longer the user's), one event says it, with `machine` (its name) and no `document`: the
+list is read again.
+
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
 The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and
@@ -894,7 +924,10 @@ machines"): that machine did not link for 30 days, or it refused the message, or
 not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the tool of a call),
 `agent` (the agent there it was for), `kept_at`, `refused` (that machine's reason, or `null`) and
 `unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
-delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
+delivery is too long; `null` otherwise). What the user wrote in a document of that machine has
+`kind` `correction`, `choice` or `restored version`, `document` (its id) and `title`, and a
+correction `file`: where the user's text was left on this machine (`docs/documents.md`, "Machines
+are one"). The inbox lists it, of kind `dropped`.
 
 ### `remote.mode_waiting`, `remote.mode_settled`
 

@@ -205,21 +205,29 @@ fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_onc
         String::from_utf8_lossy(&sent.stderr)
     );
 
-    // Back, both reach it, in order, each once, the first by the delivery it named.
+    // Another command, whose request is numbered as the first one's: kept beside it.
+    let sent = pc.on("server", &["bot", "send", &id, "hello a last time"]);
+    assert!(sent.status.success(), "{}", pc.log());
+
+    // Back, all reach it, in order, each once, the first by the delivery it named.
     server.user.status();
     eventually("the messages reach the bot", || {
         server
             .user
             .call("agent.show", json!({"agent": id}))
-            .is_ok_and(|shown| said_to(&shown).contains("hello again"))
+            .is_ok_and(|shown| said_to(&shown).contains("hello a last time"))
     });
     let shown = server
         .user
         .call("agent.show", json!({"agent": id}))
         .unwrap();
     let told = said_to(&shown);
-    assert_eq!(told.matches("hello").count(), 2, "{told}");
+    assert_eq!(told.matches("hello").count(), 3, "{told}");
     assert!(told.find("hello") < told.find("hello again"), "{told}");
+    assert!(
+        told.find("hello again") < told.find("hello a last time"),
+        "{told}"
+    );
     // The delivery it named is the one its prompt says.
     assert!(
         shown["events"]

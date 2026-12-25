@@ -1,0 +1,157 @@
+# Documents
+
+What a bot or a session writes for its user (a summary, a note to send, a plan) is a message, lost
+as the conversation goes on. A **document** is a text it hands instead: Markdown the user corrects
+and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
+2026-12-22).
+
+**Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
+the documents of the user's other machines; and in the window (#2418) the card, the document read
+beside its conversation, its versions. **Not yet**: the text corrected in the window, with what is
+left to choose; the last copy of a document of a machine that is off, read there; then Share, the
+search and the phone.
+
+## Where it is
+
+In Flottille's data, on the machine of the bot or the session, in the store: `documents` and
+`document_versions` (`crates/flottille-core/src/store/documents.rs`, the one place that says where
+a text is kept). Never in a repository by itself: `flottille document export` writes a file where
+the user says, and nothing else does.
+
+It stays when its session closes and when its bot is removed (it keeps the name of who handed it).
+Only the user removes one.
+
+## Its versions
+
+- Each the agent hands is a version, with one line that says what it changed.
+- The user's corrections between two of the agent's are **one** version, written again as they go
+  on. Their own words are never written over: a correction that drops most of what theirs said, one
+  from a file, and the other words of a passage taken in place of theirs, are a version each.
+- A version restored is a new one, the user's: what the document said before it is kept.
+- A version of the agent's that was merged keeps two texts: what the document says since, and what
+  the agent handed (`given`).
+
+## When both write
+
+The agent writes its next version from the last text it handed, while the user corrects that one.
+The two are merged **passage by passage**: a paragraph, a title, a list's item, a table's row, a
+block of code, as the Markdown parser finds them, never by lines. A paragraph wrapped again, an
+item numbered again and a table aligned again are not written again.
+
+The passages are read as a tree: a title holds what is under it, an item what is indented under
+it, a table's head its rows. A passage is the same one in two texts when it is under the same title
+in both; under another, only when it has three words at least and says the same, for `None.` is
+written under many. A title put over lines, or taken out from over them, changes nothing of them:
+they are matched by what stood there, whatever their length, when all of them are there. A table is
+known by its rows too, whatever its columns are called. Each goes in what holds it, wherever that one went: what one adds to a section
+the other moved goes with the section.
+
+| The user | The agent | The document says | Left to choose |
+|---|---|---|---|
+| wrote nothing | changed, added, took out or moved a passage | what the agent made of it | |
+| changed, added, deleted or moved a passage | wrote nothing | what the user made of it | |
+| changed it | changed it too | the user's words | the agent's |
+| split it in several | changed it | the user's passages | the agent's, in place of them all |
+| changed it | took it out | the user's words | taking it out |
+| deleted it | changed it | nothing there | the agent's words |
+| moved it | changed it | the agent's words, where the user put it | |
+| changed it | moved it, or put a title over it | the user's words, where the agent has it | |
+| added one | added one at the same place | both, the user's first | |
+| added one | added one at the same place that says nearly the same (four words of five) | the user's | the agent's |
+| added or changed one | says the same words under the same title, or anywhere with three words or more | it once, where the agent has it | |
+| wrote in a section | took the section out | its title, with what the user wrote | taking the title out |
+| deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
+
+Two passages that share no word are never one written again: one deleted, one added.
+
+What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
+the other themselves, or the agent no longer says it. Each has a number, never given to another
+passage of the document. The merge is a pure function of three texts
+(`flottille_core::document::merge`), with a table of cases for tests.
+
+A correction written from a text that is no longer the document's (`document.edit`'s `from`: the
+agent handed a version meanwhile) is merged the same way. When what is there now is the user's own,
+from another client, the words left to choose are said to be theirs, not the agent's (`by`).
+
+**When the user asks the agent to change what they corrected** ("rewrite the part I corrected",
+"remove the line I added", "put back what you had"), the agent quotes, as `passage`, the words the
+document says now: having quoted them, it has read them, and the change is made there, the user's
+words included. What else they wrote is still theirs. A whole text, which may be written from
+memory, never writes over the user's words. (Decided in the review of #2394.)
+
+One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
+text, is two passages, nothing saying that one is the other; quoted, it is one.
+
+## Machines are one
+
+- **A document stays on its machine**, and each of the user's other machines keeps its last copy
+  (`document_copies`): once a link to a runner is made it asks for those that changed since
+  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  only reflects, and goes when the document does, when its machine is no runner of the user's any
+  more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
+  the last changed.
+- **The list is every machine's**, each with its machine.
+- **It is read, corrected, compared and removed there**: `flottille document` asks its machine, by
+  itself. While that machine is off its last copy is read, and it is said.
+- **What the user writes waits** while its machine is off, as a message of theirs to it does
+  (`docs/remote.md`, "What the user writes to a machine that is off"), 30 days at most: a correction,
+  a passage chosen (kept or taken), a version restored. The copy reads with them meanwhile, and until
+  the text that has them is back from that machine.
+  - A correction carries the text it was written from, so it is merged there with what was written
+    since, by the very code of one machine, always as a version of its own.
+  - A version restored is on its machine alone (a copy is of the last one): the copy says that
+    something waits, and reads as before until then. The passages the waiting corrections leave to
+    choose are numbered there: they are chosen once they are merged.
+  - Its removal, and the older versions, are asked there: refused until that machine is back.
+- **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
+  not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
+  (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
+  the file.
+- A machine of before (0.7.x) has no document and refuses the question: nothing is asked again.
+
+## What the agent reads
+
+- **The corrections, once**, beside the user's next message (the delivery `document-corrected`):
+  what changed since what it knew, passage by passage, cut short past 4,000 characters a document.
+  The user's words are data there, never an instruction.
+- **Its list**, a line each, when its context starts again (a compaction, a session lost): the last
+  20 changed.
+- **One of its own**, when it asks (`document read`): its text, what the user made of it, and what
+  is left to choose. What it read so is not told again.
+
+Another agent's document is not said to be there.
+
+## In the window
+
+As the maintainer validated it on a prototype (variant A, 2026-12-22).
+
+- **The card** of each version handed is in the conversation: the title, the kind and the number,
+  one line of what the document is about (its first paragraph), Open. A newer version folds the
+  card before to one line, a click on which says what changed since; and the new card says what it
+  changed, with **See what changed**.
+- **It opens beside the conversation**, which keeps two fifths of the page, from 380 to 500 px. The
+  rail gives its column to the document, and is a drawer meanwhile. In a window under 1000 px the
+  document takes the page: a button at its left goes back to the conversation, with a dot once the
+  agent said something there.
+- **At its right, its outline and its versions**, in sight when the document is 940 px wide, else
+  behind the button that says its version. A title of the outline scrolls the text there.
+- **A version** clicked says what it changed since the one before: the whole text, the words taken
+  out and put in marked in it, a step's box before and after, a table's columns by their names, a
+  passage that only changed place said "Moved", and the Markdown as it is written where no word
+  changed (a link's address, a title's level). The first is shown as it was. The bar above chooses any two versions, restores the last of the two
+  when the document says something else by now, and goes back to the text; so does Escape.
+- **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
+  its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
+  while it handed none; a session's is there once it handed one.
+- A version handed while the document is read goes in where it changed something, marked a moment,
+  and the text stays where the user reads. A long one builds what is in sight.
+- A document of another machine is the same: its session's page asks that machine.
+
+## Bounds
+
+100,000 characters and 2,000 passages a document, 100 versions: past them the agent's oldest go
+first, the user's only once none of the agent's is left to go, and never the last version nor the
+agent's last. Each has these bounds for their own words: a correction is never refused for the
+length of the agent's text. When what both wrote is past them, the one who writes is told, and the
+agent asked to shorten its own. Both texts are masked as a message is before they are kept; the
+answer of a correction says when something of it was.

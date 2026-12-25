@@ -2051,8 +2051,9 @@ fn handed_body(daemon: &Daemon, agent: &str, handoff: Option<&str>, interrupted:
         .map(|found| state(daemon, &found, false))
         .unwrap_or_default();
     let state = format!(
-        "What Flottille holds of you now:\n\n<flottille_state>\n{}\n</flottille_state>",
-        escaped(&state)
+        "What Flottille holds of you now:\n\n<flottille_state>\n{}\n</flottille_state>{}",
+        escaped(&state),
+        crate::documents::held(daemon, agent)
     );
     match handoff {
         Some(handoff) => {
@@ -2182,6 +2183,7 @@ fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept
         body.push_str("\n\nYour latest messages, word for word, oldest first:\n\n");
         body.push_str(&latest.join("\n\n"));
     }
+    body.push_str(&crate::documents::held(daemon, agent));
     body.push_str(
         "\n\nGo on where you stopped. Check the real state of your place before you act again.",
     );

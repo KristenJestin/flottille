@@ -262,6 +262,8 @@ Flottille's own tools:
   most 60 characters, in its first turn and again while that turn lasts, until the user renames
   it; called in a later turn the user started it answers their request to rename the session and is
   the user's title (`docs/tools.md`, "The session's title").
+- `document {action, …}` (a root, a bot): hands its user a text to keep and correct, and its next
+  versions, merged with what the user wrote (`docs/documents.md`).
 - `agent_send {agent_id, message}`: a message to one of the caller's children.
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for
@@ -532,7 +534,7 @@ closed`, `until closed` for a ticket, or the deadline the agent gave; when a wak
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
-others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and
+others open at first, #1690; a bot's rail has Tasks, Agents and Documents alone, all open at first and
 sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
 `docs/bots.md`, "Its rail"), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
