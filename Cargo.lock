@@ -2553,6 +2553,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flottille-face"
+version = "0.1.0"
+dependencies = [
+ "flottille-core",
+]
+
+[[package]]
 name = "flottille-fake-acli"
 version = "0.1.0"
 dependencies = [
@@ -2696,6 +2703,7 @@ dependencies = [
  "base64 0.22.1",
  "flottille-client",
  "flottille-core",
+ "flottille-face",
  "flottille-link",
  "flottille-protocol",
  "futures",

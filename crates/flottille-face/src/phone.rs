@@ -1,13 +1,14 @@
 //! The phone draws this face too (`apps/android/app/src/main/java/org/flottille/app/face`, #2027).
 //! Both are held to one fixture, [`FIXTURE`]: every number of the model (its constants, its tables
 //! of heads, eyes, expressions, sizes and change lengths, the outlines they give), the acts a seed
-//! gives each expression over two minutes, and scenarios whose drawings the window makes here,
-//! frame by frame, through each expression's entry beat and its acts. This test holds the window to it; the phone's `FaceFixtureTest` holds the phone to
-//! the same file. CI runs both when either face or the fixture changes (`.github/workflows/ci.yml`,
+//! gives each expression over two minutes, and scenarios whose drawings the model makes here,
+//! frame by frame, through each expression's entry beat and its acts. This test holds
+//! the model to it; the phone's `FaceFixtureTest` holds the phone to the same file. CI runs both
+//! when either face or the fixture changes (`.github/workflows/ci.yml`,
 //! `.github/scripts/pr-tests.sh`).
 //!
 //! A change of the model is a change of the fixture: `FLOTTILLE_FACE_FIXTURE=write cargo test -p
-//! flottille-window --lib face::phone` writes it again, then the phone follows.
+//! flottille-face phone::` writes it again, then the phone follows.
 
 use std::fmt::Write as _;
 
@@ -16,7 +17,7 @@ use super::model::{self, Eye, HeadKind, MouthMotion, MouthShape, glint, timing::
 use super::{Expression, FaceSize, Head};
 
 /// The fixture, beside this file.
-const FIXTURE: &str = "src/face/phone.txt";
+const FIXTURE: &str = "src/phone.txt";
 
 const EYES: [(Eye, &str); 9] = [
     (Eye::Round, "round"),
@@ -188,11 +189,7 @@ fn numbers(out: &mut String) {
     );
     put(out, "GLANCE_EVERY", &GLANCE_EVERY);
     put(out, "GLANCE_AREA", &flat(&GLANCE_AREA));
-    put(
-        out,
-        "COVER",
-        &[gpui_design_system::motion::COVER.as_secs_f64()],
-    );
+    put(out, "COVER", &[super::COVER.as_secs_f64()]);
     put(out, "TOP", &[model::TOP as f64]);
     put(out, "EYE_POINTS", &[model::EYE_POINTS as f64]);
     put(out, "HEAD_POINTS", &[model::HEAD_POINTS as f64]);
@@ -421,7 +418,7 @@ fn count(line: &str, key: &str) -> usize {
     field(line, key).unwrap().parse().unwrap()
 }
 
-/// The frames of a scenario, as the window draws them.
+/// The frames of a scenario, as the model draws them.
 fn play(line: &str, out: &mut String) {
     let name = line.split(' ').nth(1).unwrap();
     let size = SIZES
@@ -518,12 +515,12 @@ fn rgb_of_hex(hex: &str) -> [f64; 3] {
     [(v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff].map(f64::from)
 }
 
-/// The whole fixture, as the window makes it.
+/// The whole fixture, as the model makes it.
 fn made() -> String {
     let mut out = String::from(
-        "# The face's numbers and drawings, made by the window (`crates/flottille-window/src/face/phone.rs`),\n\
+        "# The face's numbers and drawings, made by its crate (`crates/flottille-face/src/phone.rs`),\n\
          # read by the phone (`FaceFixtureTest`). Written again by\n\
-         # `FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-window --lib face::phone`.\n",
+         # `FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-face phone::`.\n",
     );
     // The heads and the palette a bot's look names, the core's, in the window's shades.
     out.push('h');
@@ -532,10 +529,10 @@ fn made() -> String {
     }
     out.push_str("\nc");
     for colour in flottille_core::bot::FACE_COLOURS {
-        let (_, _, hex) = crate::machines::COLOURS
+        let (_, hex) = crate::PALETTE
             .iter()
-            .find(|(key, _, _)| *key == colour)
-            .unwrap_or_else(|| panic!("the window has no shade of {colour}"));
+            .find(|(key, _)| *key == colour)
+            .unwrap_or_else(|| panic!("the palette has no shade of {colour}"));
         write!(out, " {colour}:{hex:06x}").unwrap();
     }
     // The rule's shade of a few free colours.
@@ -649,6 +646,7 @@ fn every_constant_of_the_model_is_in_the_fixture() {
         let line = line.trim_start();
         let Some(rest) = line
             .strip_prefix("pub(crate) const ")
+            .or_else(|| line.strip_prefix("pub const "))
             .or_else(|| line.strip_prefix("const "))
         else {
             assert!(

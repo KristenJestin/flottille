@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use flottille_face::PALETTE;
 use flottille_link::DeviceKey;
 use flottille_protocol::Request;
 use futures::channel::mpsc::UnboundedSender;
@@ -67,17 +68,17 @@ pub const ICONS: [(&str, &str); 5] = [
 ];
 
 /// The colours a device is drawn in (`docs/remote.md`, "A device's card"): the word the list
-/// signs, its name, and its shade, one for every theme: the marks they colour are small and have
+/// signs, its name, and its shade, the bots' palette's, one for every theme: the marks they colour are small and have
 /// no ink to match.
 pub const COLOURS: [(&str, &str, u32); 8] = [
-    ("grey", "Grey", 0x8b8f98),
-    ("red", "Red", 0xe5534b),
-    ("orange", "Orange", 0xf0883e),
-    ("yellow", "Yellow", 0xe3b341),
-    ("green", "Green", 0x57ab5a),
-    ("teal", "Teal", 0x39c5bb),
-    ("blue", "Blue", 0x4f8cf7),
-    ("purple", "Purple", 0xa371f7),
+    ("grey", "Grey", PALETTE[0].1),
+    ("red", "Red", PALETTE[1].1),
+    ("orange", "Orange", PALETTE[2].1),
+    ("yellow", "Yellow", PALETTE[3].1),
+    ("green", "Green", PALETTE[4].1),
+    ("teal", "Teal", PALETTE[5].1),
+    ("blue", "Blue", PALETTE[6].1),
+    ("purple", "Purple", PALETTE[7].1),
 ];
 
 /// The shade of a colour's word; grey for one it does not know.
