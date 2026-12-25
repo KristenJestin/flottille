@@ -4,7 +4,7 @@
 //! at all; a reaction plays once; a new head morphs from the old; a list of faces builds a face
 //! again only when it moved. On GPUI's test platform, with a desktop of temporary files. The
 //! geometry (nothing leaves the head, the glints, the prototype's numbers) is held by the unit
-//! tests of `crates/flottille-window/src/face`.
+//! tests of `crates/flottille-face`.
 
 use crate::kit_common;
 

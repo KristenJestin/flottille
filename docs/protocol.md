@@ -1621,7 +1621,7 @@ door alone reaches them: no tool of an agent does.
 `sessions.show` and `sessions.set` read and keep after how many days without activity the daemon
 ends a root session (`docs/design.md` §5.7): `end_inactive_days` in `sessions.toml` of Flottille's
 configuration folder; and whether a session waiting for its quota's reset is resumed at it
-(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, false when it is absent; and after
+(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, true when it is absent; and after
 how many minutes an agent is reminded of what it asked that is still unanswered (`docs/design.md`
 §5.2): `remind_unanswered_minutes`, 3 when it is absent. A key left out follows all machines'
 value (`sessions.remind_unanswered_minutes`, as the other two).
@@ -1634,8 +1634,8 @@ value (`sessions.remind_unanswered_minutes`, as the other two).
   30.
 - `sessions.set {days?, resume?, remind?}` takes a number of days or `"off"`, a boolean, a number
   of minutes or `"off"`, or several, keeps what it is not given as the file says, writes the file
-  (`end_inactive_days = 7`, or `end_inactive_days = "off"`, then `resume_at_reset = true` when it
-  is on, then `remind_unanswered_minutes = 10` or `"off"` once chosen) and answers as
+  (`end_inactive_days = 7`, or `end_inactive_days = "off"`, then `resume_at_reset = false` or
+  `true` once chosen, then `remind_unanswered_minutes = 10` or `"off"` once chosen) and answers as
   `sessions.show`; `invalid-params` for anything else, a number out of the range and no field
   given included (a client leaves null fields out, so `"off"` is a word). The window sends 7 when
   the user first turns the ending on, and 3 when they turn reminders on again.
@@ -3971,6 +3971,7 @@ not offered is absent, and `{}` is only opened:
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
 | `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, ended, or its machine was removed (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
+| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 

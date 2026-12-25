@@ -1086,7 +1086,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   are a `session_info_update` with `_meta.flottille.limits`, said again at the end of a turn when an
   `account/rateLimits/updated` changed them. A Codex that refuses the read (`-32600`, `-32601`), or
   gives no window, says an empty list; a read that fails otherwise says nothing, and what was known
-  stays. A session of one question (the judge, the compactor, the memory writer:
+  stays. While something waits for that account's limit, the daemon reads them again every 15 minutes
+  from a `codex app-server` started for that alone (`design.md` §5.9). A session of one question (the judge, the compactor, the memory writer:
   `_meta.flottille.one_question`) reads none. The daemon keeps them for the provider, not for the
   session, in memory (`limits` of `provider.list`), until the user signs that provider in or out
   from Flottille: the provider's row in Settings, `flottille provider list` and the phone's New
