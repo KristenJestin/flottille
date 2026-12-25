@@ -18,10 +18,7 @@ use serde_json::{Value, json};
 
 use crate::actions::Outcome;
 use crate::conversation::sections;
-use crate::model::{self, Answers, OpenQuestion, Snapshot};
-
-/// The open questions of each root asking the user, by its id.
-type Questions = HashMap<String, Vec<OpenQuestion>>;
+use crate::model::{self, Answers, Snapshot};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -1307,7 +1304,7 @@ struct Known {
     /// The generation of the machine they are of (`Seen::aimed`).
     aimed: u64,
     lists: HashMap<&'static str, Value>,
-    needs: Option<(HashSet<String>, Questions)>,
+    needs: Option<HashSet<String>>,
 }
 
 impl Known {
@@ -1466,7 +1463,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
         "notifications.list",
         json!({"limit": 1000}),
     )?;
-    let (needs_user, questions) = needing_the_user(conn, &briefs.known, &mut unread)?;
+    let needs_user = needing_the_user(conn, &briefs.known, &mut unread)?;
     let roots: Vec<&str> = agents["agents"]
         .as_array()
         .into_iter()
@@ -1502,7 +1499,6 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
         vault_asks: &vault_asks,
         needs_user: &needs_user,
         briefs: &briefs.texts,
-        questions: &questions,
         commands: &commands,
         subscriptions: &subscriptions,
     });
@@ -1545,7 +1541,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
             ("bot.list", bots),
             ("routine.list", routines),
         ]),
-        needs: Some((needs_user, questions)),
+        needs: Some(needs_user),
     };
     Ok(snapshot)
 }
@@ -1584,25 +1580,44 @@ fn read_wanted(conn: &mut Conn, agents: &mut Value, seen: &Seen) -> Result<()> {
     Ok(())
 }
 
-/// The roots the daemon says need the user, and the open questions of each, as `agent.trees`
-/// gives them (the live roots, a page of them at a time): the window does not decide this
-/// itself.
-/// The sessions that need the user and their open questions, page by page; a page that cannot be
-/// read is said in `unread` and leaves what the pages before it found.
+/// The sessions the daemon says need the user, by their ids: the window does not decide this
+/// itself. What cannot be read is said in `unread` and leaves those known.
 fn needing_the_user(
     conn: &mut Conn,
     known: &Known,
     unread: &mut Vec<String>,
-) -> Result<(HashSet<String>, Questions)> {
+) -> Result<HashSet<String>> {
+    let why = match conn.ask("agent.trees", json!({"needs_user": true}))? {
+        Ok(needing) => {
+            return Ok(needing["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect());
+        }
+        Err(why) if unknown_argument(&why) => return needing_in_the_trees(conn, known, unread),
+        Err(why) => why,
+    };
+    unread.push(pages::not_read("agent.trees", &why));
+    Ok(known.needs.clone().unwrap_or_default())
+}
+
+/// The same, read in the whole trees of the live roots, a page of them at a time: what a daemon
+/// of before #2485 gives. A page that cannot be read leaves what the pages before it found.
+fn needing_in_the_trees(
+    conn: &mut Conn,
+    known: &Known,
+    unread: &mut Vec<String>,
+) -> Result<HashSet<String>> {
     let mut found = HashSet::new();
-    let mut questions = Questions::new();
     let mut before: Option<String> = None;
     loop {
         let page = match conn.ask("agent.trees", json!({"before": before}))? {
             Ok(page) => page,
             Err(why) => {
                 unread.push(pages::not_read("agent.trees", &why));
-                return Ok(known.needs.clone().unwrap_or((found, questions)));
+                return Ok(known.needs.clone().unwrap_or(found));
             }
         };
         let trees = page["trees"]
@@ -1621,13 +1636,9 @@ fn needing_the_user(
             )
         });
         for entry in sessions {
-            let id = entry["agent"]["id"].as_str().unwrap_or_default();
             if entry["needs_user"] == true {
+                let id = entry["agent"]["id"].as_str().unwrap_or_default();
                 found.insert(id.to_owned());
-            }
-            let open = OpenQuestion::of_entry(entry);
-            if !open.is_empty() {
-                questions.insert(id.to_owned(), open);
             }
         }
         before = trees
@@ -1635,7 +1646,7 @@ fn needing_the_user(
             .and_then(|tree| tree["status"]["agent"]["id"].as_str())
             .map(str::to_owned);
         if page["more"] != true || before.is_none() {
-            return Ok((found, questions));
+            return Ok(found);
         }
     }
 }
@@ -1856,7 +1867,6 @@ pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
         vault_asks: &nothing,
         needs_user: &HashSet::new(),
         briefs: &briefs,
-        questions: &HashMap::new(),
         commands: &nothing,
         subscriptions: &nothing,
     });

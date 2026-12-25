@@ -486,7 +486,8 @@ pub struct AgentFile {
     pub length: Option<u64>,
 }
 
-/// The parameters of `agent.trees`: a page of root agents with their trees, newest first.
+/// The parameters of `agent.trees`: a page of root agents with their trees, newest first, or with
+/// `needs_user` the sessions of the live trees that need the user, by their ids alone.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTrees {
@@ -498,6 +499,10 @@ pub struct AgentTrees {
     /// Read on: only the roots created before this one (a root id, the last of the page before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Only the ids of the sessions that need the user (#2485), what an open window reads again at
+    /// each event. Left out when false: a released daemon does not know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_user: bool,
 }
 
 /// The parameters of `agent.show`, `agent.read`, `agent.status`, `agent.cancel`, `agent.stop` and

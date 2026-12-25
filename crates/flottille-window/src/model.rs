@@ -1470,8 +1470,6 @@ pub struct Answers<'a> {
     pub needs_user: &'a HashSet<String>,
     /// Each root's first message, by id.
     pub briefs: &'a HashMap<String, String>,
-    /// The open questions of each root asking the user, by id, the oldest first (`agent.trees`).
-    pub questions: &'a HashMap<String, Vec<OpenQuestion>>,
     /// `run.list`: the commands running.
     pub commands: &'a Value,
     /// `subscription.list`: what the agents wait for outside Flottille.
@@ -1605,7 +1603,7 @@ fn session_title(root: &Value, id: &str, brief: Option<&String>) -> String {
         .unwrap_or_else(|| format!("agent {id}"))
 }
 
-/// A question a root asked the user that waits for the answer, as `agent.trees` gives it.
+/// A question a root asked the user that waits for the answer, as `agent.tree` gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OpenQuestion {
     /// The number of its `agent.asked` event: the card at its place in the conversation.
@@ -1743,7 +1741,6 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         vault_asks: &empty,
         needs_user: &HashSet::new(),
         briefs: &HashMap::new(),
-        questions: &HashMap::new(),
         commands: &empty,
         subscriptions: &json!({"subscriptions": listed.subscriptions}),
     })
@@ -3067,7 +3064,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &needs_user.iter().map(|id| id.to_string()).collect(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([("r1".into(), "\n  Fix the login\nmore".into())]),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4121,7 +4117,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([("r2".into(), "Hello".into())]),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4178,7 +4173,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([
                 ("r1".into(), "Lead the work".into()),
                 ("r2".into(), "Write the docs\nwith care".into()),
@@ -4269,7 +4263,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4358,7 +4351,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4402,7 +4394,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4449,7 +4440,6 @@ mod tests {
                 approvals: &json!({"requests": []}),
                 vault_asks: &json!({"asks": []}),
                 needs_user,
-                questions: &HashMap::new(),
                 briefs: &HashMap::new(),
                 commands: &json!({"commands": []}),
                 subscriptions: &subscriptions,
@@ -4497,15 +4487,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &asking,
-            questions: &HashMap::from([(
-                "r2".to_owned(),
-                vec![OpenQuestion {
-                    seq: 7,
-                    text: "Which one?".to_owned(),
-                    at: 40,
-                    questions: Vec::new(),
-                }],
-            )]),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4555,7 +4536,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4582,7 +4562,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4609,7 +4588,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &commands,
             subscriptions: &json!({"subscriptions": []}),
@@ -4948,7 +4926,6 @@ mod tests {
             approvals: &json!({}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": wake}),
@@ -5095,7 +5072,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &needs.iter().map(|id| id.to_string()).collect(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({ "subscriptions": follows }),
