@@ -30,7 +30,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
 use crate::modals::Modals;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::providers::Providers;
 
 /// The ids of its dialogs in the window's host.
@@ -115,6 +115,10 @@ pub struct MemorySettings {
     global_loading: bool,
     global: Option<Vec<Entry>>,
     global_rows: Listing<Entry>,
+    /// What was saved and is not read again, on which Edit waits: `keep` and `digest`, and the
+    /// types.
+    unread: Unread,
+    unread_types: Unread,
     keep_form: Opened,
     keep_fields: Option<KeepFields>,
     keep_problem: Option<SharedString>,
@@ -181,6 +185,8 @@ impl MemorySettings {
             global_loading: false,
             global: None,
             global_rows: Listing::default(),
+            unread: Unread::default(),
+            unread_types: Unread::default(),
             keep_form: Opened::default(),
             keep_fields: None,
             keep_problem: None,
@@ -310,11 +316,21 @@ impl MemorySettings {
     }
 
     /// What the daemon answered to a request of the tab.
-    pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
+    pub fn answered(
+        &mut self,
+        then: Then,
+        answer: Result<Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match then {
             Then::Settings { asked } => {
                 if asked == self.asked {
+                    let known = answer.is_ok();
                     self.settings = Some(answer);
+                    if known {
+                        self.settings_known(window, cx);
+                    }
                     self.switching = None;
                     self.writer_pending = false;
                     cx.notify();
@@ -335,6 +351,12 @@ impl MemorySettings {
                     self.kinds = Some(kinds_of(&answer));
                     // A row's menu holds the type as it was: made again from what is read now.
                     self.menus.clear();
+                    if let Some([name, _]) = self.unread_types.read(asked) {
+                        let mut kinds = self.kinds.iter().flatten();
+                        if let Some(kind) = kinds.find(|kind| kind.name == name).cloned() {
+                            self.open_type(Some(kind), window, cx);
+                        }
+                    }
                     cx.notify();
                 }
             }
@@ -365,13 +387,28 @@ impl MemorySettings {
             Then::Set(asked) => {
                 self.switching = None;
                 self.writer_pending = false;
-                let keep = self.keep_form.answered(&asked, answer.is_ok());
-                let given = self.given_form.answered(&asked, answer.is_ok());
+                let kept = answer.is_ok();
+                let keep = self.keep_form.answered(&asked, kept);
+                let given = self.given_form.answered(&asked, kept);
                 match answer {
                     Ok(settings) => self.settings = Some(Ok(settings)),
                     Err(why) if keep => self.keep_problem = Some(why.into()),
                     Err(why) if given => self.given_problem = Some(why.into()),
-                    Err(why) => toast(Toast::failure("The memory was not changed").detail(why), cx),
+                    Err(why) => {
+                        let said = match asked.what {
+                            "keep" => "How long the memory is kept was not changed",
+                            "digest" => "What a session is given was not changed",
+                            "writer" => "The memory writer was not changed",
+                            _ => "The memory was not turned on or off",
+                        };
+                        toast(Toast::failure(said).detail(why), cx)
+                    }
+                }
+                self.unread.answered(asked.what, self.asked);
+                self.read_settings(cx);
+                // What the daemon answers a save it kept is what it has now.
+                if kept {
+                    self.settings_known(window, cx);
                 }
                 cx.notify();
             }
@@ -386,6 +423,8 @@ impl MemorySettings {
             Then::TypeSaved { asked, added } => {
                 let its = self.type_form.answered(&asked, answer.is_ok());
                 let name = asked.what;
+                self.unread_types.answered(&name, self.types_asked);
+                self.read_types(cx);
                 match answer {
                     Ok(_) => {
                         let said = match added {
@@ -393,7 +432,6 @@ impl MemorySettings {
                             false => format!("{name} is kept"),
                         };
                         toast(Toast::success(said), cx);
-                        self.read_types(cx);
                     }
                     Err(why) if its => self.type_problem = Some(why.into()),
                     Err(why) => toast(
@@ -543,8 +581,35 @@ impl MemorySettings {
             .unwrap_or(Value::Null)
     }
 
+    /// The settings held are the last asked: a dialog asked while they were being saved opens.
+    fn settings_known(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .unread
+            .read(self.asked)
+            .as_ref()
+            .map(|[what, _]| what.as_str())
+        {
+            Some("keep") => self.open_keep(window, cx),
+            Some(_) => self.open_given(window, cx),
+            None => {}
+        }
+    }
+
+    /// Nothing asked before opens over the dialog asked now.
+    fn forget_asked(&mut self) {
+        self.unread.forget();
+        self.unread_types.forget();
+    }
+
     /// Opens how long the memory keeps what it holds, its fields made as it opens.
+    /// Saved and not read again yet, it opens once it is: filled with what it was, it would be
+    /// saved back so. So do the two others.
     pub fn open_keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_asked();
+        if self.unread.waits("keep") {
+            self.read_settings(cx);
+            return;
+        }
         if self.keep_fields.is_none() {
             self.keep_fields = Some(KeepFields {
                 recorded: line_field("365", window, cx),
@@ -601,6 +666,7 @@ impl MemorySettings {
                 }
             }
         }
+        self.unread.saving("keep", "keep");
         let asked = self.keep_form.ask("keep");
         self.ask("memory.set", json!({"keep": keep}), Then::Set(asked), cx);
         cx.notify();
@@ -608,6 +674,11 @@ impl MemorySettings {
 
     /// Opens what a session is given, its field made as it opens.
     pub fn open_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_asked();
+        if self.unread.waits("digest") {
+            self.read_settings(cx);
+            return;
+        }
         if self.given_field.is_none() {
             self.given_field = Some(line_field("600", window, cx));
         }
@@ -636,6 +707,7 @@ impl MemorySettings {
             cx.notify();
             return;
         };
+        self.unread.saving("digest", "digest");
         let asked = self.given_form.ask("digest");
         self.ask(
             "memory.set",
@@ -648,6 +720,14 @@ impl MemorySettings {
 
     /// Opens a type's form, `kind` to edit or a new one, its fields made as it opens.
     pub fn open_type(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_asked();
+        if kind
+            .as_ref()
+            .is_some_and(|kind| self.unread_types.waits(&kind.name))
+        {
+            self.read_types(cx);
+            return;
+        }
         if self.type_fields.is_none() {
             self.type_fields = Some(TypeFields {
                 name: line_field("runbook", window, cx),
@@ -734,8 +814,11 @@ impl MemorySettings {
                 .collect();
             params["fields"] = json!(named);
         }
-        let asked = self.type_form.ask(name);
         let added = self.type_editing.is_none();
+        if !added {
+            self.unread_types.saving(&name, &name);
+        }
+        let asked = self.type_form.ask(name);
         self.ask(
             "memory.type_set",
             params,

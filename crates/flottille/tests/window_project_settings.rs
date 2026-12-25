@@ -1775,3 +1775,83 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
     });
     assert_eq!(held, (true, "crew".to_owned()));
 }
+
+#[gpui_kit::test]
+fn a_late_refusal_does_not_reach_a_project_s_dialog_opened_since(cx: &mut TestAppContext) {
+    use flottille_window::project_settings::{Dialog, ForgeKind};
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    let said = |title: &'static str, cx: &mut VisualTestContext| {
+        until(&shell, cx, title, |cx| {
+            shell.read_with(cx, |s, cx| {
+                let mut toasts = s.toasts().read(cx).toasts();
+                toasts.any(|toast| toast.title() == title)
+            })
+        });
+    };
+    // A forge with no repository is refused; the window reads it only as it is polled.
+    page.update_in(cx, |page, window, cx| {
+        page.open_repository(".", window, cx);
+        page.choose_forge(ForgeKind::Github, cx);
+        page.save_dialog(window, cx);
+        page.close_dialog(cx);
+        page.open_tracker(window, cx);
+    });
+    said("Repository app was not saved", cx);
+    let dialog = page.read_with(cx, |page, _| page.dialog().cloned());
+    assert_eq!(dialog, Some(Dialog::Tracker));
+    settle(cx);
+    assert!(!visible(cx, "settings-modal-error"));
+
+    // A prefix with a space is refused.
+    let field = page.update_in(cx, |page, window, cx| {
+        page.close_dialog(cx);
+        page.edit_branch_prefix(window, cx);
+        page.branch_prefix_field().cloned().unwrap()
+    });
+    field.update_in(cx, |f, window, cx| f.set_value("my app", window, cx));
+    page.update_in(cx, |page, window, cx| {
+        page.save_branch_prefix(cx);
+        page.close_branch_prefix(cx);
+        page.edit_branch_prefix(window, cx);
+    });
+    said("The branch prefix was not saved", cx);
+    settle(cx);
+    assert!(page.read_with(cx, |page, _| page.is_editing_branch_prefix()));
+    assert!(!visible(cx, "branch-prefix-input-field-app-error"));
+}
+
+#[gpui_kit::test]
+fn a_repository_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("base = "))
+        .unwrap();
+    let text = text.replacen(line, "base = [\"develop\", \"main\"]", 1);
+    user.write_project_file("app", &text);
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    let base = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.bases().to_vec());
+    page.update_in(cx, |page, window, cx| page.open_repository(".", window, cx));
+    assert_eq!(base(cx), ["develop", "main"]);
+    // The window reads an answer only as it is polled.
+    page.update_in(cx, |page, window, cx| {
+        page.remove_base(0, cx);
+        page.save_dialog(window, cx);
+        page.close_dialog(cx);
+        page.open_repository(".", window, cx);
+    });
+    until(&shell, cx, "the repository is opened again", |cx| {
+        page.read_with(cx, |page, _| page.dialog().is_some())
+            && shell.read_with(cx, |s, cx| {
+                let mut toasts = s.toasts().read(cx).toasts();
+                toasts.any(|toast| toast.title() == "Repository app saved")
+            })
+    });
+    assert_eq!(base(cx), ["main"], "the one removed does not come back");
+}

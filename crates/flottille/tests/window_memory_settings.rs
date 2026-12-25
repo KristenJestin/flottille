@@ -570,16 +570,23 @@ fn a_late_save_does_not_close_a_dialog_of_the_memory_opened_since(cx: &mut TestA
         })
     };
 
-    // How long it is kept.
+    // How long it is kept, then what a session is given opened before the answer; and the other
+    // way round.
     memory.update_in(cx, |m, window, cx| m.open_keep(window, cx));
     set(&shell, cx, "memory-keep-recorded-days", "90");
     save("memory-keep-save", cx);
     memory.update_in(cx, |m, window, cx| {
         assert!(m.keep_is_open(), "the answer waits");
-        m.open_keep(window, cx);
+        m.open_given(window, cx);
     });
-    set(&shell, cx, "memory-keep-recorded-days", "30");
+    set(&shell, cx, "memory-given-tokens", "700");
     shows(&shell, cx, "memory-keep-recorded", "90 days");
+    assert!(memory.read_with(cx, |m, _| m.given_is_open()));
+    assert_eq!(typed("memory-given-tokens", cx), "700");
+    save("memory-given-save", cx);
+    memory.update_in(cx, |m, window, cx| m.open_keep(window, cx));
+    set(&shell, cx, "memory-keep-recorded-days", "30");
+    shows(&shell, cx, "memory-given-size", "700");
     assert!(memory.read_with(cx, |m, _| m.keep_is_open()));
     assert_eq!(typed("memory-keep-recorded-days", cx), "30");
 
@@ -607,4 +614,32 @@ fn a_late_save_does_not_close_a_dialog_of_the_memory_opened_since(cx: &mut TestA
         assert_eq!(typed("memory-type-name", cx), "incident");
         assert!(!present(cx, "memory-type-problem"));
     }
+}
+
+#[gpui_kit::test]
+fn what_a_session_is_given_opened_again_before_its_answer_shows_what_was_saved(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = memory_tab(&user, cx);
+    let memory = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).settings_page().unwrap().read(cx);
+        page.memory().clone()
+    });
+    memory.update_in(cx, |m, window, cx| m.open_given(window, cx));
+    set(&shell, cx, "memory-given-tokens", "700");
+    // The window reads an answer only as it is polled.
+    cx.update(|window, cx| window.click("memory-given-save", cx));
+    memory.update_in(cx, |m, window, cx| {
+        assert!(m.given_is_open(), "the answer waits");
+        m.open_given(window, cx);
+    });
+    until(&shell, cx, "it shows what was saved", |cx| {
+        memory.read_with(cx, |m, cx| {
+            let typed = m.input("memory-given-tokens").unwrap();
+            settings(&user)["digest"] == 700 && m.given_is_open() && typed.read(cx).value() == "700"
+        })
+    });
+    settle(cx);
+    assert!(memory.read_with(cx, |m, _| m.given_is_open()));
 }

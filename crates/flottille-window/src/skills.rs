@@ -29,7 +29,7 @@ use crate::claude::{Found, found_block};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 
 /// How many entries of a folder the picker lists.
 const LISTED: usize = 200;
@@ -138,7 +138,7 @@ impl Writing {
         match self {
             Writing::Added(name) => format!("The skill {name} was not added"),
             Writing::Saved(name) => format!("The skill {name} was not saved"),
-            Writing::Removed(_) => "The skill was not removed".to_owned(),
+            Writing::Removed(name) => format!("The skill {name} was not removed"),
         }
     }
 }
@@ -160,7 +160,9 @@ pub struct SkillsSection {
     /// A text Flottille keeps, rather than a path of the project.
     as_text: bool,
     /// The skill being read to be edited.
-    reading: Option<String>,
+    reading: Opened<String>,
+    /// The skills saved and not answered, on which Edit waits.
+    unread: Unread,
     fields: Option<Fields>,
     /// The folder the picker shows, relative to the project's.
     browsing: PathBuf,
@@ -188,7 +190,8 @@ impl SkillsSection {
             form: Opened::default(),
             editing: None,
             as_text: false,
-            reading: None,
+            reading: Opened::default(),
+            unread: Unread::default(),
             fields: None,
             browsing: PathBuf::new(),
             form_error: None,
@@ -399,34 +402,46 @@ impl SkillsSection {
             .map(Path::to_owned)
             .unwrap_or_default();
         self.form.open(());
+        self.close_reading();
         self.form_error = None;
         cx.notify();
     }
 
+    /// Another form is opened: the skill being read to be edited no longer opens over it.
+    fn close_reading(&mut self) {
+        self.reading.close();
+        self.unread.forget();
+    }
+
     /// Reads the skill whole (a text skill's text), then opens it for editing.
+    /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.reading = Some(name.to_owned());
+        if self.unread.waits(name) {
+            return;
+        }
+        self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::SkillRead {
             project: self.project.clone(),
             name: name.to_owned(),
+            asked: self.reading.ask(()),
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
-    /// The daemon's reading of the skill to edit.
+    /// The daemon's reading of the skill to edit. Another form opened since it was asked stays.
     pub fn read_whole(
         &mut self,
+        asked: &For,
         name: &str,
         read: Result<SkillInfo, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.reading.as_deref() != Some(name) {
+        if !self.reading.answered(asked, true) {
             return;
         }
-        self.reading = None;
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
@@ -521,6 +536,9 @@ impl SkillsSection {
                 Writing::Added(name),
             ),
         };
+        if let Writing::Saved(name) = &writing {
+            self.unread.saving(name, name);
+        }
         let command = Command::SkillWrite {
             project: self.project.clone(),
             write,
@@ -561,6 +579,13 @@ impl SkillsSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, 0);
+            // Read from here on, it is as saved.
+            if let Some([name, _]) = self.unread.read(1) {
+                self.edit(&name, cx);
+            }
+        }
         match refused {
             None => {
                 let said = match asked.what {
@@ -615,7 +640,7 @@ impl SkillsSection {
         .line(SharedString::from(skill.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if this.reading.is_none() {
+            if !this.reading.is_open() {
                 this.edit(&name, cx)
             }
         }))

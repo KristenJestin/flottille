@@ -31,7 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
@@ -535,6 +535,8 @@ pub struct ServicesPage {
     /// Each service's mark, kept while it is listed: it turns as its state changes.
     marks: HashMap<String, (Entity<Status>, Entity<StateIcon>)>,
     form: Entity<ServiceForm>,
+    /// The services saved and not read again, on which Edit waits.
+    unread: Unread,
     /// The service whose removal is asked.
     confirming: Option<String>,
     /// The service whose stop is asked, since something running needs it.
@@ -576,6 +578,7 @@ impl ServicesPage {
             menus: HashMap::new(),
             marks: HashMap::new(),
             form,
+            unread: Unread::default(),
             confirming: None,
             asked: String::new(),
             stopping: None,
@@ -796,7 +799,14 @@ impl ServicesPage {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<ServiceInfo>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<ServiceInfo>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 self.problem = None;
@@ -806,11 +816,20 @@ impl ServicesPage {
             }
             Err(why) => self.problem = Some(why.into()),
         }
+        if known && let Some([name, _]) = self.unread.read(read) {
+            self.edit(Some(&name), window, cx);
+        }
         cx.notify();
     }
 
-    /// Opens the form on a new service, or on one.
+    /// Opens the form on a new service, or on one. One whose save is not read again yet opens once
+    /// it is: filled with what it was, it would be saved back so.
     pub fn edit(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.unread.forget();
+        if name.is_some_and(|name| self.unread.waits(name)) {
+            self.read(cx);
+            return;
+        }
         let listed = self.listed.clone().unwrap_or_default();
         let info = name.and_then(|name| listed.iter().find(|s| s.name == name));
         let services = listed
@@ -821,7 +840,10 @@ impl ServicesPage {
             .update(cx, |form, cx| form.open(info, services, window, cx));
     }
 
-    fn write(&self, method: &'static str, params: Value, asked: For<Writing>, cx: &mut App) {
+    fn write(&mut self, method: &'static str, params: Value, asked: For<Writing>, cx: &mut App) {
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.saving(name, name);
+        }
         let command = Command::ServiceWrite {
             method,
             params,
@@ -841,6 +863,10 @@ impl ServicesPage {
         let its = self
             .form
             .update(cx, |form, cx| form.written(&asked, refused.as_deref(), cx));
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, crate::providers::next_read());
+        }
+        self.read(cx);
         match refused {
             None => {
                 let said = match asked.what {
@@ -851,7 +877,6 @@ impl ServicesPage {
                     Writing::Removed(name) => Toast::success(format!("Service {name} removed")),
                 };
                 toast(said, cx);
-                self.read(cx);
             }
             Some(why) if !its => {
                 let said = match asked.what {

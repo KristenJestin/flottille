@@ -31,7 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
 
@@ -470,7 +470,7 @@ impl Writing {
         match self {
             Writing::Added(name) => format!("The task {name} was not added"),
             Writing::Saved(name) => format!("The task {name} was not saved"),
-            Writing::Removed(_) => "The task was not removed".to_owned(),
+            Writing::Removed(name) => format!("The task {name} was not removed"),
             Writing::Copied(name, to) => format!("Task {name} was not copied to {to}"),
         }
     }
@@ -490,6 +490,8 @@ pub struct TasksSection {
     problem: Option<SharedString>,
     /// The form, open on a new task (`None`) or the one named.
     form: Opened<Option<String>>,
+    /// The tasks saved and not read again, on which Edit waits.
+    unread: Unread,
     /// The flags and the repository the form shows.
     flags: TaskInfo,
     fields: Option<Fields>,
@@ -525,6 +527,7 @@ impl TasksSection {
             repositories: Vec::new(),
             problem: None,
             form: Opened::default(),
+            unread: Unread::default(),
             flags: TaskInfo::default(),
             fields: None,
             services: None,
@@ -674,7 +677,14 @@ impl TasksSection {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<TaskInfo>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<TaskInfo>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 self.problem = None;
@@ -683,6 +693,9 @@ impl TasksSection {
                 }
             }
             Err(why) => self.problem = Some(why.into()),
+        }
+        if known && let Some([name, _]) = self.unread.read(read) {
+            self.edit(&name, window, cx);
         }
         cx.notify();
     }
@@ -739,6 +752,19 @@ impl TasksSection {
         self.fields.as_ref().expect("made above")
     }
 
+    /// "Edit" on a task. One whose save is not read again yet opens once it is: filled with what
+    /// it was, it would be saved back so.
+    pub fn edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.waits(name) {
+            self.read(cx);
+            return;
+        }
+        let mut listed = self.listed.iter().flatten();
+        if let Some(info) = listed.find(|task| task.name == name).cloned() {
+            self.open(Some(&info), window, cx);
+        }
+    }
+
     /// "New task", or "Edit" on one: the form, filled with it.
     pub fn open(&mut self, info: Option<&TaskInfo>, window: &mut Window, cx: &mut Context<Self>) {
         self.fields(window, cx);
@@ -760,6 +786,7 @@ impl TasksSection {
         perform_later(&self.shell, Command::Services, cx);
         self.flags = shown;
         self.form.open(info.map(|info| info.name.clone()));
+        self.unread.forget();
         self.form_error = None;
         self.param_editing = None;
         self.param_error = None;
@@ -844,7 +871,10 @@ impl TasksSection {
         };
         params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
-            Some(_) => ("task.edit", Writing::Saved(name)),
+            Some(_) => {
+                self.unread.saving(&name, &name);
+                ("task.edit", Writing::Saved(name))
+            }
             None => ("task.add", Writing::Added(name)),
         };
         let asked = self.form.ask(writing);
@@ -1281,6 +1311,10 @@ impl TasksSection {
             return;
         }
         let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, crate::providers::next_read());
+        }
+        self.read(cx);
         match refused {
             None => {
                 let said = match asked.what {
@@ -1292,7 +1326,6 @@ impl TasksSection {
                     Writing::Copied(..) => Toast::success("Tasks saved"),
                 };
                 toast(said, cx);
-                self.read(cx);
             }
             Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
@@ -1358,18 +1391,8 @@ impl TasksSection {
                 "Edit",
                 None,
                 move |window, cx| {
-                    edit.update(cx, |this, cx| {
-                        let info = this
-                            .listed
-                            .iter()
-                            .flatten()
-                            .find(|t| t.name == to_edit)
-                            .cloned();
-                        if let Some(info) = info {
-                            this.open(Some(&info), window, cx);
-                        }
-                    })
-                    .ok();
+                    edit.update(cx, |this, cx| this.edit(&to_edit, window, cx))
+                        .ok();
                 },
             )
             .entry(
@@ -1429,8 +1452,8 @@ impl TasksSection {
                 .child(SharedString::from(said)),
             );
         }
-        let edit = info.clone();
-        row.on_click(cx.listener(move |this, _, window, cx| this.open(Some(&edit), window, cx)))
+        let edit = info.name.clone();
+        row.on_click(cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)))
     }
 
     /// The confirmation of a removal.

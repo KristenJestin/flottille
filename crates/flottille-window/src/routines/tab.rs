@@ -54,10 +54,12 @@ pub enum Then {
         what: &'static str,
         name: String,
     },
-    /// The form's save, of a routine made or edited, with the opening it was asked from.
+    /// The form's save, of a routine made or of the one `editing`, with the opening it was asked
+    /// from.
     Saved {
         project: String,
         name: String,
+        editing: Option<String>,
         asked: For,
     },
 }
@@ -252,13 +254,20 @@ impl RoutinesTab {
     }
 
     /// What the daemon answered to a request of the tab.
-    pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
+    pub fn answered(
+        &mut self,
+        then: Then,
+        answer: Result<Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match then {
             Then::Listed { asked, .. } => {
                 if asked < self.applied {
                     return;
                 }
                 self.applied = asked;
+                let known = answer.is_ok();
                 if let Ok(answer) = &answer {
                     let zone = answer["zone"].as_str().map(str::to_owned);
                     self.form.update(cx, |form, _| form.machine_zone(zone));
@@ -276,6 +285,11 @@ impl RoutinesTab {
                     cx.notify();
                 }
                 self.open_waiting(cx);
+                if known
+                    && let Some([id, _]) = self.form.update(cx, |form, _| form.unread.read(asked))
+                {
+                    self.edit_routine(&id, window, cx);
+                }
             }
             Then::Shown { routine, asked, .. } => {
                 if asked < self.history_asked {
@@ -304,21 +318,34 @@ impl RoutinesTab {
                     toast(Toast::failure(title).detail(why), cx);
                 }
             }
-            Then::Saved { name, asked, .. } => match answer {
-                Ok(_) => {
+            Then::Saved {
+                name,
+                editing,
+                asked,
+                ..
+            } => {
+                if let Some(id) = &editing {
+                    let read = self.asked;
                     self.form
-                        .update(cx, |form, cx| form.answered(&asked, true, cx));
-                    toast(Toast::success(format!("{name} is kept")), cx);
+                        .update(cx, |form, _| form.unread.answered(id, read));
                 }
-                Err(why) => {
-                    self.form
-                        .update(cx, |form, cx| form.answered(&asked, false, cx));
-                    toast(
-                        Toast::failure(format!("{name} was not kept")).detail(why),
-                        cx,
-                    );
+                self.read(cx);
+                match answer {
+                    Ok(_) => {
+                        self.form
+                            .update(cx, |form, cx| form.answered(&asked, true, cx));
+                        toast(Toast::success(format!("{name} is kept")), cx);
+                    }
+                    Err(why) => {
+                        self.form
+                            .update(cx, |form, cx| form.answered(&asked, false, cx));
+                        toast(
+                            Toast::failure(format!("{name} was not kept")).detail(why),
+                            cx,
+                        );
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -529,7 +556,17 @@ impl RoutinesTab {
         let (Where::Routine(id) | Where::Result(id, _)) = self.at.clone() else {
             return;
         };
-        if let Some(routine) = self.routine(&id).cloned() {
+        self.edit_routine(&id, window, cx);
+    }
+
+    /// One whose save is not read again yet opens once it is: filled with what it was, it would be
+    /// saved back so.
+    fn edit_routine(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.update(cx, |form, _| form.unread.waits(id)) {
+            self.read(cx);
+            return;
+        }
+        if let Some(routine) = self.routine(id).cloned() {
             self.form
                 .update(cx, |form, cx| form.open_edit(&routine, window, cx));
         }

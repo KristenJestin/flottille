@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::shell::Shell;
 
 /// A command as the daemon shows it (`docs/protocol.md`, "The command methods").
@@ -309,7 +309,7 @@ impl Writing {
         match self {
             Writing::Added(name) => format!("The command {name} was not added"),
             Writing::Saved(name) => format!("The command {name} was not saved"),
-            Writing::Removed(_) => "The command was not removed".to_owned(),
+            Writing::Removed(name) => format!("The command {name} was not removed"),
         }
     }
 }
@@ -328,7 +328,9 @@ pub struct CommandsSection {
     fields: Option<Fields>,
     form_error: Option<SharedString>,
     /// The command being read to be edited.
-    reading: Option<String>,
+    reading: Opened<String>,
+    /// The commands saved and not answered, on which Edit waits.
+    unread: Unread,
     confirming: Option<String>,
     /// The command the confirmation names, kept while it fades away.
     asked: String,
@@ -351,7 +353,8 @@ impl CommandsSection {
             form: Opened::default(),
             fields: None,
             form_error: None,
-            reading: None,
+            reading: Opened::default(),
+            unread: Unread::default(),
             confirming: None,
             asked: String::new(),
             found: None,
@@ -494,8 +497,15 @@ impl CommandsSection {
     /// "New command": what a command is, the templates, and a blank one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         self.form.open(Form::Choosing);
+        self.close_reading();
         self.form_error = None;
         cx.notify();
+    }
+
+    /// Another form is opened: the command being read to be edited no longer opens over it.
+    fn close_reading(&mut self) {
+        self.reading.close();
+        self.unread.forget();
     }
 
     fn blank(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -522,6 +532,7 @@ impl CommandsSection {
         });
         self.form
             .open(Form::Editing(info.map(|info| info.name.clone())));
+        self.close_reading();
         self.form_error = None;
         let focus = if info.is_some() { description } else { name }
             .read(cx)
@@ -531,29 +542,34 @@ impl CommandsSection {
     }
 
     /// Reads the command whole, then opens it for editing.
+    /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.reading = Some(name.to_owned());
+        if self.unread.waits(name) {
+            return;
+        }
+        self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::CommandRead {
             project: self.project.clone(),
             name: name.to_owned(),
+            asked: self.reading.ask(()),
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
-    /// The daemon's reading of the command to edit.
+    /// The daemon's reading of the command to edit. Another form opened since it was asked stays.
     pub fn read_whole(
         &mut self,
+        asked: &For,
         name: &str,
         read: Result<CommandInfo, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.reading.as_deref() != Some(name) {
+        if !self.reading.answered(asked, true) {
             return;
         }
-        self.reading = None;
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
@@ -629,6 +645,9 @@ impl CommandsSection {
                 Writing::Added(name),
             ),
         };
+        if let Writing::Saved(name) = &writing {
+            self.unread.saving(name, name);
+        }
         let asked = self.form.ask(writing);
         self.write(write, asked, cx);
     }
@@ -660,6 +679,13 @@ impl CommandsSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, 0);
+            // Read from here on, it is as saved.
+            if let Some([name, _]) = self.unread.read(1) {
+                self.edit(&name, cx);
+            }
+        }
         match refused {
             None => {
                 let said = match asked.what {
@@ -715,7 +741,7 @@ impl CommandsSection {
         .line(SharedString::from(info.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if this.reading.is_none() {
+            if !this.reading.is_open() {
                 this.edit(&name, cx)
             }
         }))

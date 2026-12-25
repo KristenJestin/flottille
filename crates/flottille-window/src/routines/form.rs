@@ -24,7 +24,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::project::input_frame;
 use crate::project_settings::styled_input;
 
@@ -85,6 +85,8 @@ pub struct RoutineForm {
     form: Opened,
     /// The routine edited, by its id; none for a new one.
     editing: Option<String>,
+    /// The routines saved and not read again, on which Edit waits: the tab numbers its reads.
+    pub(super) unread: Unread,
     /// Its fields, made the first time the form opens (they need the window).
     fields: Option<Fields>,
     /// The time zone of the routine edited, when it names one; the machine's otherwise.
@@ -114,6 +116,7 @@ impl RoutineForm {
             machine_zone: None,
             form: Opened::default(),
             editing: None,
+            unread: Unread::default(),
             fields: None,
             model: Chosen::First,
             effort: None,
@@ -233,6 +236,7 @@ impl RoutineForm {
         self.mode = 0;
         self.rings = 0;
         self.form.open(());
+        self.unread.forget();
         cx.notify();
     }
 
@@ -431,6 +435,10 @@ impl RoutineForm {
                 "routine.add"
             }
         };
+        let editing = self.editing.clone();
+        if let Some(id) = &editing {
+            self.unread.saving(id, id);
+        }
         let asked = self.form.ask(());
         cx.notify();
         perform_later(
@@ -441,6 +449,7 @@ impl RoutineForm {
                 then: Extension::Routines(Then::Saved {
                     project: self.project.clone(),
                     name,
+                    editing,
                     asked,
                 }),
             },

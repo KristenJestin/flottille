@@ -14963,6 +14963,14 @@ fn a_late_copy_does_not_close_the_copy_of_another_task(cx: &mut TestAppContext) 
     });
     toast_said(&shell, "Task test copied to beacon", cx);
     assert!(section.read_with(cx, |s, _| s.is_copying()));
+    // It is there already: refused, which closes no other copy either.
+    section.update(cx, |s, cx| {
+        s.copy("test", cx);
+        s.copy_to("beacon", cx);
+        s.copy("lint", cx);
+    });
+    toast_said(&shell, "Task test was not copied to beacon", cx);
+    assert!(section.read_with(cx, |s, _| s.is_copying()));
 }
 
 #[gpui_kit::test]
@@ -15058,4 +15066,129 @@ fn a_refusal_whose_page_is_gone_is_said(cx: &mut TestAppContext) {
         s.open(Selection::ProjectSettings("beacon".into()), window, cx)
     });
     toast_said(&shell, "The task test was not added", cx);
+}
+
+#[gpui_kit::test]
+fn a_late_refusal_does_not_reach_an_add_project_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = repository_at(&user, "work/beta");
+    let (shell, form, cx) = add_project_open(&user, cx);
+    cx.simulate_input(folder.to_str().unwrap());
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "the repositories are detected", |cx| {
+        form.read_with(cx, |f, _| f.detected().is_some())
+    });
+    settle(cx);
+    // Added from the command line meanwhile: refused. The window reads it only as it is polled.
+    user.call("project.add", json!({"folder": folder, "name": "beta"}))
+        .unwrap();
+    cx.update(|window, cx| window.click("add-project-next", cx));
+    form.update_in(cx, |f, window, cx| {
+        assert!(f.is_open(), "the answer waits");
+        f.close(cx);
+        f.open(false, None, window, cx);
+    });
+    let field = form.read_with(cx, |f, _| f.folder_field().clone());
+    field.update_in(cx, |f, window, cx| f.set_value("/work/gamma", window, cx));
+    toast_said(&shell, "The project beta was not added", cx);
+    let held = form.read_with(cx, |f, cx| {
+        let typed = field.read(cx).value().to_string();
+        (f.is_open(), typed, f.error().map(str::to_owned))
+    });
+    assert_eq!(held, (true, "/work/gamma".to_owned(), None));
+}
+
+#[gpui_kit::test]
+fn a_command_read_late_does_not_replace_a_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "command.add",
+        json!({"project": "atlas", "template": "close"}),
+    )
+    .unwrap();
+    let (connect, held) = holding_answers(&user, &["command.show"]);
+    let (shell, cx) = window(&user, connect, 1280., cx);
+    sections_of(&shell, "atlas", "commands", cx);
+    let section = commands_section(&shell, cx);
+    section.update(cx, |s, cx| {
+        s.edit("close", cx);
+        s.add(cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("blank-command", cx));
+    settle(cx);
+    let name = section.read_with(cx, |s, _| s.name_field().unwrap().clone());
+    name.update_in(cx, |f, window, cx| f.set_value("ship", window, cx));
+    held.lock().unwrap().clear();
+    let since = Instant::now();
+    until(&shell, cx, "the reading came", |_| {
+        since.elapsed() > Duration::from_millis(500)
+    });
+    let kept = name.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(kept, "ship");
+}
+
+#[gpui_kit::test]
+fn a_skill_read_late_does_not_replace_a_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "skill.add",
+        json!({"project": "atlas", "name": "style", "description": "writing code",
+            "path": "README.md"}),
+    )
+    .unwrap();
+    let (connect, held) = holding_answers(&user, &["skill.show"]);
+    let (shell, cx) = window(&user, connect, 1280., cx);
+    sections_of(&shell, "atlas", "skills", cx);
+    let section = skills_section(&shell, cx);
+    section.update(cx, |s, cx| s.edit("style", cx));
+    cx.update(|window, cx| window.click("add-skill", cx));
+    settle(cx);
+    let name = section.read_with(cx, |s, _| s.name_field().unwrap().clone());
+    name.update_in(cx, |f, window, cx| f.set_value("tests", window, cx));
+    held.lock().unwrap().clear();
+    let since = Instant::now();
+    until(&shell, cx, "the reading came", |_| {
+        since.elapsed() > Duration::from_millis(500)
+    });
+    let kept = name.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(kept, "tests");
+}
+
+#[gpui_kit::test]
+fn a_task_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "task.add",
+        json!({"project": "atlas", "name": "test", "line": "cargo test"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    until(&shell, cx, "the task is listed", |cx| {
+        !tasks_listed(&shell, cx).is_empty()
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("task-test", cx));
+    let line = section.read_with(cx, |s, _| s.line_field().unwrap().clone());
+    line.update_in(cx, |f, window, cx| {
+        f.set_value("cargo test --all", window, cx)
+    });
+    // The window reads an answer only as it is polled.
+    section.update(cx, |s, cx| {
+        s.save(cx);
+        s.close(cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("task-test", cx));
+    until(&shell, cx, "the task is opened again", |cx| {
+        toasts(&shell, cx).contains(&"Task test saved".to_owned())
+            && section.read_with(cx, |s, _| s.is_open())
+    });
+    let shown = line.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(shown, "cargo test --all");
 }

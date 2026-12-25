@@ -29,7 +29,7 @@ use crate::commands::{
 };
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 
 /// What the section says the vault is for.
 pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, without seeing them \
@@ -257,7 +257,11 @@ struct Fields {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Writing {
     Added(String),
-    Saved(String),
+    /// Its name before, and the one it is saved under.
+    Saved {
+        was: String,
+        name: String,
+    },
     Removed(String),
 }
 
@@ -293,6 +297,10 @@ pub struct VaultSection {
     /// Why the list cannot be read.
     problem: Option<SharedString>,
     form: Opened<Option<String>>,
+    /// The entries saved and not read again, on which Edit waits.
+    unread: Unread,
+    /// Edit was asked from a project's Vault tab while it waits.
+    next_of_project: bool,
     /// Made when the dialog first opens, which is when a window is at hand.
     fields: Option<Fields>,
     /// The project the entry is for, chosen in the dialog; every project's when `None`.
@@ -449,6 +457,8 @@ impl VaultSection {
             menus: HashMap::new(),
             problem: None,
             form: Opened::default(),
+            unread: Unread::default(),
+            next_of_project: false,
             fields: None,
             project: None,
             bound: Vec::new(),
@@ -685,7 +695,14 @@ impl VaultSection {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<VaultEntry>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<VaultEntry>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 self.problem = None;
@@ -694,6 +711,15 @@ impl VaultSection {
                 }
             }
             Err(why) => self.problem = Some(why.into()),
+        }
+        if known && let Some(names) = self.unread.read(read) {
+            let entry = names.iter().find(|name| {
+                let mut listed = self.listed.iter().flatten();
+                listed.any(|entry| entry.name == **name)
+            });
+            if let Some(name) = entry {
+                self.edit(name, self.next_of_project, window, cx);
+            }
         }
         cx.notify();
     }
@@ -763,10 +789,7 @@ impl VaultSection {
     /// A row of a project's Vault tab: the entry in the same dialog, over the tab. An entry of
     /// every project says so on the form.
     pub fn replace_of_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace(name, window, cx);
-        if self.is_open() {
-            self.every_project = self.project.is_none();
-        }
+        self.edit(name, true, window, cx);
     }
 
     /// "New entry" from an agent's request (`vault_ask.rs`): `entry` prefilled, `why` under what it
@@ -845,6 +868,18 @@ impl VaultSection {
 
     /// "Edit": the dialog on the entry's metadata, its secret left empty to keep it.
     pub fn replace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(name, false, window, cx);
+    }
+
+    /// "Edit" from Settings, or from a project's tab (`of_project`). An entry whose save is not
+    /// read again yet opens once it is: filled with what it was, it would be saved back so, a use
+    /// just removed given back.
+    fn edit(&mut self, name: &str, of_project: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.waits(name) {
+            self.next_of_project = of_project;
+            self.read(cx);
+            return;
+        }
         let entry = self
             .listed
             .iter()
@@ -853,6 +888,7 @@ impl VaultSection {
             .cloned();
         if let Some(entry) = entry {
             self.fill(Some(&entry), true, window, cx);
+            self.every_project = of_project && self.project.is_none();
         }
     }
 
@@ -936,6 +972,7 @@ impl VaultSection {
         );
         let text =
             |f: fn(&VaultEntry) -> Option<&String>| entry.and_then(f).cloned().unwrap_or_default();
+        secret.update(cx, |f, cx| f.set_disabled(false, cx));
         for (field, value) in [
             (&name, entry.map(|e| e.name.clone()).unwrap_or_default()),
             (&secret, String::new()),
@@ -960,6 +997,7 @@ impl VaultSection {
             .filter(|entry| !entry.every_project_only)
             .and_then(|entry| entry.project.clone());
         self.form.open(editing);
+        self.unread.forget();
         self.form_error = None;
         let focus = if entry.is_some_and(|entry| !entry.name.is_empty()) {
             secret
@@ -985,18 +1023,27 @@ impl VaultSection {
         self.form.close();
         self.form_error = None;
         self.sent_secret = None;
-        self.clear_secret(window, cx);
+        self.clear_secret(false, window, cx);
         // Closed unsaved, the request's dialog under it has nothing to read again.
         self.request_back = None;
         cx.notify();
     }
 
-    /// The secret leaves the field as soon as it is sent, or the dialog closed.
-    fn clear_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The secret leaves the field as soon as it is sent, or the dialog closed. `sent`: nothing is
+    /// typed in its place while the save waits, as no answer would send it.
+    fn clear_secret(&mut self, sent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_secret("", window, cx);
         if let Some(fields) = &self.fields {
-            fields
-                .secret
-                .update(cx, |f, cx| f.set_value("", window, cx));
+            fields.secret.update(cx, |f, cx| f.set_disabled(sent, cx));
+        }
+    }
+
+    fn set_secret(&mut self, secret: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fields) = &self.fields {
+            fields.secret.update(cx, |f, cx| {
+                f.set_disabled(false, cx);
+                f.set_value(secret.to_owned(), window, cx);
+            });
         }
     }
 
@@ -1049,10 +1096,14 @@ impl VaultSection {
             rename: rename.clone(),
         };
         let writing = match original {
-            Some(_) => Writing::Saved(rename.unwrap_or(name)),
+            Some(was) => {
+                let name = rename.unwrap_or(name);
+                self.unread.saving(&was, &name);
+                Writing::Saved { was, name }
+            }
             None => Writing::Added(name),
         };
-        self.clear_secret(window, cx);
+        self.clear_secret(true, window, cx);
         if let VaultWrite::Set { secret, .. } = &write {
             self.sent_secret = secret.clone();
         }
@@ -1090,32 +1141,37 @@ impl VaultSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, refused.is_none());
+        if its {
+            // Put back below if it is refused.
+            self.clear_secret(false, window, cx);
+        }
         let sent = self.sent_secret.take_if(|_| its);
+        if let Writing::Saved { was, .. } = &asked.what {
+            self.unread.answered(was, crate::providers::next_read());
+        }
+        self.read(cx);
         match refused {
             None => {
                 let said = match asked.what {
                     Writing::Added(name) => Toast::success(format!("Entry {name} added"))
                         .detail("Its secret is in your keyring."),
-                    Writing::Saved(name) => Toast::success(format!("Entry {name} saved")),
+                    Writing::Saved { name, .. } => Toast::success(format!("Entry {name} saved")),
                     Writing::Removed(name) => Toast::success(format!("Entry {name} removed"))
                         .detail("Its secret is gone from your keyring."),
                 };
                 toast(said, cx);
-                self.read(cx);
             }
             Some(why) if !its => {
                 let said = match asked.what {
                     Writing::Added(name) => format!("The entry {name} was not added"),
-                    Writing::Saved(name) => format!("The entry {name} was not saved"),
-                    Writing::Removed(_) => "The entry was not removed".to_owned(),
+                    Writing::Saved { was, .. } => format!("The entry {was} was not saved"),
+                    Writing::Removed(name) => format!("The entry {name} was not removed"),
                 };
                 toast(Toast::failure(said).detail(why), cx)
             }
             Some(why) => {
-                if let (Some(secret), Some(fields)) = (sent, &self.fields) {
-                    fields
-                        .secret
-                        .update(cx, |f, cx| f.set_value(secret, window, cx));
+                if let Some(secret) = sent {
+                    self.set_secret(&secret, window, cx);
                 }
                 self.form_error = Some(why.into());
             }

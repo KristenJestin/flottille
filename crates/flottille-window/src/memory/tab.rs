@@ -520,9 +520,16 @@ impl MemoryTab {
                             entries.iter().any(|e| e.id == *id && e.pinned != *pinned)
                         });
                     }
+                    let known = read.is_ok();
                     if self.read.as_ref() != Some(&read) {
                         self.read = Some(read);
                         cx.notify();
+                    }
+                    if known
+                        && let Some([id, _]) =
+                            self.form.update(cx, |form, _| form.unread.read(asked))
+                    {
+                        self.edit(&id, window, cx);
                     }
                 }
             }
@@ -589,30 +596,41 @@ impl MemoryTab {
                 }
                 Ok(_) => {}
             },
-            Then::Saved { editing, asked } => match answer {
-                Ok(answer) => {
+            Then::Saved { editing, asked } => {
+                if let Some(id) = &editing {
+                    let read = self.asked;
                     self.form
-                        .update(cx, |form, cx| form.answered(&asked, None, cx));
-                    let id = answer["entry"]["id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let said = match editing {
-                        Some(_) => format!("{id} is kept as you wrote it"),
-                        None => format!("{id} is in the memory"),
-                    };
-                    toast(Toast::success(said), cx);
-                    self.read(cx);
+                        .update(cx, |form, _| form.unread.answered(id, read));
                 }
-                Err(why) => {
-                    let open = self
-                        .form
-                        .update(cx, |form, cx| form.answered(&asked, Some(&why), cx));
-                    if !open {
-                        toast(Toast::failure("The entry was not kept").detail(why), cx);
+                self.read(cx);
+                match answer {
+                    Ok(answer) => {
+                        self.form
+                            .update(cx, |form, cx| form.answered(&asked, None, cx));
+                        let id = answer["entry"]["id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        let said = match editing {
+                            Some(_) => format!("{id} is kept as you wrote it"),
+                            None => format!("{id} is in the memory"),
+                        };
+                        toast(Toast::success(said), cx);
+                    }
+                    Err(why) => {
+                        let open = self
+                            .form
+                            .update(cx, |form, cx| form.answered(&asked, Some(&why), cx));
+                        if !open {
+                            let said = match editing {
+                                Some(id) => format!("{id} was not kept as you wrote it"),
+                                None => "The entry was not kept".to_owned(),
+                            };
+                            toast(Toast::failure(said).detail(why), cx);
+                        }
                     }
                 }
-            },
+            }
             Then::Moved { id, asked } => match answer {
                 Ok(answer) => {
                     self.mover
@@ -742,7 +760,13 @@ impl MemoryTab {
         );
     }
 
+    /// An entry whose save is not read again yet opens once it is: filled with what it was, it
+    /// would be saved back so.
     fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.update(cx, |form, _| form.unread.waits(id)) {
+            self.read(cx);
+            return;
+        }
         if let Some(entry) = self.entry(id).cloned() {
             self.form
                 .update(cx, |form, cx| form.open_edit(&entry, window, cx));

@@ -2275,3 +2275,34 @@ fn a_late_pairing_does_not_close_a_connect_opened_since(cx: &mut TestAppContext)
     });
     assert_eq!(held, (true, "typed since".to_owned()));
 }
+
+#[gpui_kit::test]
+fn a_late_refusal_of_a_pairing_does_not_reach_a_connect_opened_since(cx: &mut TestAppContext) {
+    let _hub = TestHub::new();
+    let pc = Machine::new();
+    let (shell, cx) = window(&pc, cx);
+    machines_tab(&shell, cx);
+    until(&shell, cx, "the one way in is offered", |cx| {
+        present(cx, "connect-hub")
+    });
+    click(&shell, cx, "connect-hub");
+    let section = shell.read_with(cx, |s, _| s.machines().clone());
+    let code = section.read_with(cx, |s, _| s.connect_code_field().unwrap().clone());
+    cx.update(|window, cx| {
+        code.update(cx, |f, cx| f.set_value("7KQ2-M4XP-9TRW-H3CD", window, cx));
+        // The window reads an answer only as it is polled.
+        section.update(cx, |s, cx| {
+            s.connect(cx);
+            s.open_connect(window, cx);
+        });
+        code.update(cx, |f, cx| f.set_value("typed since", window, cx));
+    });
+    until(&shell, cx, "the refusal is said", |cx| {
+        toasts(&shell, cx).contains(&"This machine was not connected to your hub".to_owned())
+    });
+    let held = section.read_with(cx, |s, cx| {
+        let typed = code.read(cx).value().to_string();
+        (s.connect_is_open(), typed, s.connect_error().cloned())
+    });
+    assert_eq!(held, (true, "typed since".to_owned(), None));
+}

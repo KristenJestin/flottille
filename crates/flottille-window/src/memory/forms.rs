@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::tab::Then;
 use super::{Entry, Kind, Owner, field_label};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced, stack};
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 
 fn ask(
     shell: &ShellOf,
@@ -50,6 +50,8 @@ pub struct EntryForm {
     form: Opened,
     /// The entry edited; none for a new one.
     editing: Option<Entry>,
+    /// The entries saved and not read again, on which Edit waits: the tab numbers its reads.
+    pub(super) unread: Unread,
     fields: Option<Fields>,
     /// The fields of each type, by their names, made as a type needs them.
     own: HashMap<String, Entity<InputState>>,
@@ -72,6 +74,7 @@ impl EntryForm {
             owner,
             form: Opened::default(),
             editing: None,
+            unread: Unread::default(),
             fields: None,
             own: HashMap::new(),
             kinds: Vec::new(),
@@ -193,6 +196,7 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.form.open(());
+        self.unread.forget();
         cx.notify();
     }
 
@@ -215,6 +219,7 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.form.open(());
+        self.unread.forget();
         cx.notify();
     }
 
@@ -303,6 +308,9 @@ impl EntryForm {
                 ("memory.write", None)
             }
         };
+        if let Some(id) = &editing {
+            self.unread.saving(id, id);
+        }
         let asked = self.form.ask(());
         self.problem = None;
         ask(

@@ -106,6 +106,84 @@ impl<F> Opened<F> {
     }
 }
 
+/// What a form saved and that is not read again since. The list still says the values of before the
+/// save: a form opened on them would show them, and save them back. So Edit on one waits, and opens
+/// once a read asked after the answer says what it is now.
+#[derive(Debug, Default)]
+pub struct Unread {
+    saved: Vec<Saved>,
+    /// Edit was asked on it meanwhile.
+    next: Option<String>,
+}
+
+#[derive(Debug)]
+struct Saved {
+    was: String,
+    /// Its name once saved.
+    now: String,
+    /// The number of the last read asked when its answer came; none until it does.
+    answered: Option<u64>,
+}
+
+impl Unread {
+    /// A save of `was` is sent, which names it `now`.
+    pub fn saving(&mut self, was: &str, now: &str) {
+        self.saved.push(Saved {
+            was: was.to_owned(),
+            now: now.to_owned(),
+            answered: None,
+        });
+    }
+
+    /// The save of `was` is answered, `read` being the last read asked: only one asked since says
+    /// what it is now. A refusal too: a machine that stopped answering may have saved it.
+    pub fn answered(&mut self, was: &str, read: u64) {
+        if let Some(saved) = self
+            .saved
+            .iter_mut()
+            .find(|saved| saved.was == was && saved.answered.is_none())
+        {
+            saved.answered = Some(read);
+        }
+    }
+
+    /// Edit is asked on `on`: whether it waits. It is then what [`Self::read`] gives back.
+    pub fn waits(&mut self, on: &str) -> bool {
+        let waits = self.holds(on);
+        self.next = waits.then(|| on.to_owned());
+        waits
+    }
+
+    fn holds(&self, on: &str) -> bool {
+        self.saved
+            .iter()
+            .any(|saved| saved.was == on || saved.now == on)
+    }
+
+    /// The read numbered `read` came. What Edit was asked on, if it waits for nothing more: the
+    /// name it has, or had if the save was refused.
+    pub fn read(&mut self, read: u64) -> Option<[String; 2]> {
+        let (known, saved): (Vec<_>, _) = std::mem::take(&mut self.saved)
+            .into_iter()
+            .partition(|saved| saved.answered.is_some_and(|answered| answered < read));
+        self.saved = saved;
+        if self.next.as_ref().is_some_and(|next| self.holds(next)) {
+            return None;
+        }
+        let was = self.next.take()?;
+        let now = known
+            .into_iter()
+            .rfind(|saved| saved.was == was)
+            .map_or_else(|| was.clone(), |saved| saved.now);
+        Some([now, was])
+    }
+
+    /// Another form is opened: what Edit was asked on no longer opens over it.
+    pub fn forget(&mut self) {
+        self.next = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +228,33 @@ mod tests {
         again.open(());
         assert!(!again.answered(&late, true));
         assert!(again.is_open());
+    }
+
+    #[test]
+    fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer() {
+        let mut unread = Unread::default();
+        assert!(!unread.waits("tracker"));
+        unread.saving("tracker", "tickets");
+        assert!(unread.waits("tracker") && !unread.waits("wiki"));
+        assert!(unread.waits("tracker"));
+        assert_eq!(unread.read(1), None, "not answered yet");
+        unread.answered("tracker", 2);
+        assert_eq!(unread.read(2), None, "asked before the answer");
+        assert_eq!(
+            unread.read(3),
+            Some(["tickets".to_owned(), "tracker".to_owned()])
+        );
+        assert!(!unread.waits("tracker"));
+        assert_eq!(unread.read(4), None);
+    }
+
+    #[test]
+    fn edit_waiting_does_not_open_over_another_form() {
+        let mut unread = Unread::default();
+        unread.saving("tracker", "tracker");
+        assert!(unread.waits("tracker"));
+        unread.forget();
+        unread.answered("tracker", 1);
+        assert_eq!(unread.read(2), None);
     }
 }

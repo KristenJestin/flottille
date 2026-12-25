@@ -560,6 +560,7 @@ pub enum Command {
     CommandRead {
         project: String,
         name: String,
+        asked: For,
     },
     CommandWrite {
         project: String,
@@ -731,6 +732,7 @@ pub enum Command {
     SkillRead {
         project: String,
         name: String,
+        asked: For,
     },
     SkillWrite {
         project: String,
@@ -1489,6 +1491,7 @@ pub enum Outcome {
     CommandRead {
         project: String,
         name: String,
+        asked: For,
         read: Result<CommandInfo, String>,
     },
     /// The programs, as `signin.list` answers them, or why they cannot be read: each says it is
@@ -1510,8 +1513,10 @@ pub enum Outcome {
         what: &'static str,
         refused: Option<String>,
     },
-    /// The vault's entries, or why they cannot be read.
+    /// The vault's entries, or why they cannot be read, with the read's number
+    /// (`providers::next_read`).
     Vault {
+        read: u64,
         listed: Result<Vec<crate::vault::VaultEntry>, String>,
     },
     /// A change to the vault was made, or refused with why.
@@ -1552,6 +1557,7 @@ pub enum Outcome {
     SkillRead {
         project: String,
         name: String,
+        asked: For,
         read: Result<SkillInfo, String>,
     },
     /// The values of all machines as the daemon says them, after a read (`written` none), a save
@@ -1710,8 +1716,10 @@ pub enum Outcome {
         asked: For<crate::skills::Writing>,
         refused: Option<String>,
     },
+    /// The tasks, with the read's number (`providers::next_read`).
     Tasks {
         project: String,
+        read: u64,
         listed: Result<Vec<TaskInfo>, String>,
     },
     Items {
@@ -1763,7 +1771,9 @@ pub enum Outcome {
         project: String,
         answer: RunAnswer,
     },
+    /// The services, with the read's number (`providers::next_read`).
     Services {
+        read: u64,
         listed: Result<Vec<crate::services::ServiceInfo>, String>,
     },
     /// A change to the services was made, or refused with why.
@@ -4150,7 +4160,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 project,
             }
         }
-        Command::CommandRead { project, name } => {
+        Command::CommandRead {
+            project,
+            name,
+            asked,
+        } => {
             let read = ask_alone(
                 connect,
                 "command.show",
@@ -4158,6 +4172,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::CommandRead {
+                asked,
                 read: read
                     .and_then(|read| read)
                     .map(|read| CommandInfo::of(&read)),
@@ -4221,8 +4236,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             bounds.quick,
         ),
         Command::Vault => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(connect, "vault.list", json!({}), bounds.quick);
             Outcome::Vault {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["entries"]
                         .as_array()
@@ -4546,7 +4563,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 kind,
             }
         }
-        Command::SkillRead { project, name } => {
+        Command::SkillRead {
+            project,
+            name,
+            asked,
+        } => {
             let read = ask_alone(
                 connect,
                 "skill.show",
@@ -4554,6 +4575,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::SkillRead {
+                asked,
                 read: read.and_then(|read| read).map(|read| SkillInfo::of(&read)),
                 project,
                 name,
@@ -4576,6 +4598,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::Tasks { project } => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(
                 connect,
                 "task.list",
@@ -4583,6 +4606,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::Tasks {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["tasks"]
                         .as_array()
@@ -4749,8 +4773,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::Services => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(connect, "service.list", json!({}), bounds.quick);
             Outcome::Services {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["services"]
                         .as_array()

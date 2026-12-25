@@ -711,13 +711,17 @@ fn the_sign_in_toast_s_action_after_switching_goes_to_the_machine_that_shared(
 #[gpui_kit::test]
 fn a_late_share_does_not_close_the_sharing_of_another_connection(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server(User::new());
-    for name in ["notes", "wiki"] {
+    // The second is this machine's own: its share is refused.
+    for (name, url) in [
+        ("notes", "https://notes.example.com/mcp"),
+        ("wiki", "https://localhost:9443/mcp"),
+    ] {
         // Off, so that nothing reaches its address from here.
         pc.user
             .call(
                 "connection.add",
                 json!({"name": name, "about": "The user's notes.", "enabled": false,
-                    "url": "https://notes.example.com/mcp"}),
+                    "url": url}),
             )
             .unwrap();
     }
@@ -749,6 +753,20 @@ fn a_late_share_does_not_close_the_sharing_of_another_connection(cx: &mut TestAp
         toasts(&shell, cx)
             .iter()
             .any(|t| t.starts_with("Connection notes shared with server"))
+    });
+    assert!(section.read_with(cx, |s, _| s.is_sharing()));
+
+    // A refusal that comes late does not close it either.
+    until(&shell, cx, "the machines are read again", |cx| {
+        section.read_with(cx, |s, _| s.share_machines().is_some())
+    });
+    settle(cx);
+    click("connection-share-to-server", cx);
+    section.update(cx, |s, cx| s.share_with("notes", cx));
+    until(&shell, cx, "the toast says it was not shared", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t.starts_with("Connection wiki was not shared"))
     });
     assert!(section.read_with(cx, |s, _| s.is_sharing()));
 }

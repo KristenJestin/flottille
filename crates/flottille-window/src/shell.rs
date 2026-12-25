@@ -5803,8 +5803,9 @@ impl Shell {
                     && page.read(cx).name() == project
                 {
                     page.update(cx, |page, cx| page.answered(read, saved, window, cx));
-                } else if let (Some(_), Err(why)) = (saved, read) {
-                    toast(Toast::failure("Not saved").detail(why), cx);
+                } else if let (Some(asked), Err(why)) = (saved, read) {
+                    let said = asked.what.refused(&project);
+                    toast(Toast::failure(said).detail(why), cx);
                 }
             }
             Outcome::Convention {
@@ -6001,12 +6002,13 @@ impl Shell {
             Outcome::CommandRead {
                 project,
                 name,
+                asked,
                 read,
             } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).commands().clone();
                     section.update(cx, |section, cx| {
-                        section.read_whole(&name, read, window, cx)
+                        section.read_whole(&asked, &name, read, window, cx)
                     });
                 }
             }
@@ -6045,13 +6047,13 @@ impl Shell {
                     section.answered(&program, what, refused, cx)
                 });
             }
-            Outcome::Vault { listed } => {
+            Outcome::Vault { read, listed } => {
                 // A project's Tracker offers the entries it sees to log time with.
                 if let (Some(page), Ok(entries)) = (self.project_settings.clone(), &listed) {
                     page.update(cx, |page, cx| page.vault_listed(entries, cx));
                 }
                 let section = self.settings.read(cx).vault().clone();
-                section.update(cx, |section, cx| section.listed(listed, cx));
+                section.update(cx, |section, cx| section.listed(read, listed, window, cx));
             }
             Outcome::FeatureKeySet { feature, refused } => {
                 self.settings.update(cx, |page, cx| {
@@ -6060,8 +6062,9 @@ impl Shell {
                 self.actions.send(Command::FeatureKeys);
             }
             Outcome::FeatureKeys { listed } => {
-                if let (Some(page), Ok(keys)) = (self.project_settings.clone(), &listed) {
-                    page.update(cx, |page, cx| page.keys_listed(keys, cx));
+                if let Some(page) = self.project_settings.clone() {
+                    let keys = listed.as_deref().ok();
+                    page.update(cx, |page, cx| page.keys_listed(keys, window, cx));
                 }
                 let section = self.settings.read(cx).vault().clone();
                 section.update(cx, |section, cx| section.keys_listed(listed, cx));
@@ -6158,7 +6161,9 @@ impl Shell {
                 answer,
             } => {
                 if let Some(routines) = self.project_routines_of(then.project(), cx) {
-                    routines.update(cx, |routines, cx| routines.answered(then, answer, cx));
+                    routines.update(cx, |routines, cx| {
+                        routines.answered(then, answer, window, cx)
+                    });
                 }
             }
             Outcome::RunStatus {
@@ -6516,12 +6521,13 @@ impl Shell {
             Outcome::SkillRead {
                 project,
                 name,
+                asked,
                 read,
             } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).skills().clone();
                     section.update(cx, |section, cx| {
-                        section.read_whole(&name, read, window, cx)
+                        section.read_whole(&asked, &name, read, window, cx)
                     });
                 }
             }
@@ -6574,10 +6580,16 @@ impl Shell {
                     toast(Toast::failure(asked.what.refused()).detail(why), cx);
                 }
             }
-            Outcome::Tasks { project, listed } => {
+            Outcome::Tasks {
+                project,
+                read,
+                listed,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).tasks().clone();
-                    section.update(cx, |section, cx| section.listed(listed.clone(), cx));
+                    section.update(cx, |section, cx| {
+                        section.listed(read, listed.clone(), window, cx)
+                    });
                 }
                 // The rail of a session of the project offers them to run.
                 if let Some(page) = self.session_page.clone()
@@ -6670,7 +6682,7 @@ impl Shell {
                     tasks.update(cx, |tasks, cx| tasks.run_answered(answer, cx));
                 }
             }
-            Outcome::Services { listed } => {
+            Outcome::Services { read, listed } => {
                 // The open task form offers them as what a task may need, or says why it cannot.
                 if let Some(page) = self.project_settings.clone() {
                     let names = listed
@@ -6685,7 +6697,8 @@ impl Shell {
                     let section = page.read(cx).tasks().clone();
                     section.update(cx, |section, cx| section.set_services(names, cx));
                 }
-                self.services.update(cx, |page, cx| page.listed(listed, cx));
+                self.services
+                    .update(cx, |page, cx| page.listed(read, listed, window, cx));
             }
             Outcome::ServiceWritten { asked, refused } => {
                 self.services
@@ -6807,7 +6820,7 @@ impl Shell {
         match then {
             crate::memory::Then::Settings(then) => {
                 let memory = self.settings.read(cx).memory().clone();
-                memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
+                memory.update(cx, |memory, cx| memory.answered(then, answer, window, cx));
             }
             crate::memory::Then::Tab(project, then) => {
                 if let Some(tab) = self.project_memory_of(&project, cx) {

@@ -418,6 +418,20 @@ pub enum Saving {
     Windows,
 }
 
+impl Saving {
+    /// What says it was refused, in a toast: no form of the project `name` is there to say it.
+    pub fn refused(&self, name: &str) -> String {
+        match self {
+            Saving::Forge { path, .. } => {
+                format!("Repository {} was not saved", repository_label(name, path))
+            }
+            Saving::Tracker => "The tracker was not saved".to_owned(),
+            Saving::BranchPrefix => "The branch prefix was not saved".to_owned(),
+            Saving::Windows => "The switch of the windows was not saved".to_owned(),
+        }
+    }
+}
+
 /// The dialogs' fields, made once a window is at hand.
 #[derive(Clone)]
 struct Fields {
@@ -542,8 +556,13 @@ pub struct ProjectSettingsPage {
     delete_branch: bool,
     fields: Option<Fields>,
     dialog_error: Option<SharedString>,
-    /// A save the daemon has not answered yet: one at a time, as each sends the settings whole.
-    saving: bool,
+    /// The save the daemon has not answered yet: one at a time, as each sends the settings whole.
+    saving: Option<Saving>,
+    /// The tracker was saved and its key not listed again since.
+    key_unread: bool,
+    /// A dialog asked again while what it shows is being saved: opened once it is known, never
+    /// filled with what it was, which its Save would write back.
+    next: Option<Dialog>,
     /// The confirmation of its removal, which reads what the removal would do.
     removal: Entity<ProjectRemoval>,
     narrow: bool,
@@ -709,7 +728,9 @@ impl ProjectSettingsPage {
             delete_branch: false,
             fields: None,
             dialog_error: None,
-            saving: false,
+            saving: None,
+            key_unread: false,
+            next: None,
             removal,
             narrow: false,
             machine_menu: false,
@@ -802,7 +823,7 @@ impl ProjectSettingsPage {
     /// Whether Save has something to write: the field differs from what is kept. Empty is a
     /// prefix like another (`docs/projects.md`).
     pub fn branch_prefix_savable(&self, cx: &App) -> bool {
-        !self.saving
+        self.saving.is_none()
             && self
                 .branch_prefix
                 .as_deref()
@@ -819,6 +840,7 @@ impl ProjectSettingsPage {
         window.focus(&focus, cx);
         self.prefix_error = None;
         self.prefix_form.open(());
+        self.next = None;
         cx.notify();
     }
 
@@ -892,7 +914,7 @@ impl ProjectSettingsPage {
     /// The switch of the windows: it moves at once and the file follows; a refused save puts it
     /// back.
     pub fn toggle_windows(&mut self, cx: &mut Context<Self>) {
-        if self.saving || !self.loaded {
+        if self.saving.is_some() || !self.loaded {
             return;
         }
         self.windows = !self.windows;
@@ -1030,7 +1052,12 @@ impl ProjectSettingsPage {
         let saves = saved.is_some();
         let mut wrote_prefix = false;
         if let Some(asked) = saved {
-            self.saving = false;
+            self.saving = None;
+            if asked.what == Saving::Tracker {
+                // Its account and state are listed apart, by the keys.
+                self.key_unread = true;
+                crate::commands::perform_later(&self.shell, Command::FeatureKeys, cx);
+            }
             if asked.what == Saving::Windows && read.is_err() {
                 self.windows = !self.windows;
             }
@@ -1048,7 +1075,10 @@ impl ProjectSettingsPage {
                 Err(why) if dialog => self.dialog_error = Some(why.clone().into()),
                 // A prefix refused is said under its field, and its dialog stays (rule 3).
                 Err(why) if prefix => self.prefix_error = Some(why.clone().into()),
-                Err(why) => toast(Toast::failure("Not saved").detail(why.clone()), cx),
+                Err(why) => toast(
+                    Toast::failure(asked.what.refused(&self.name)).detail(why.clone()),
+                    cx,
+                ),
             }
         }
         let settings = match read {
@@ -1057,6 +1087,7 @@ impl ProjectSettingsPage {
                 if !saves {
                     self.error = Some(why);
                 }
+                self.open_next(window, cx);
                 cx.notify();
                 return;
             }
@@ -1121,7 +1152,27 @@ impl ProjectSettingsPage {
         }
         self.branch_prefix = kept;
         self.windows = settings["windows"] == true;
+        self.open_next(window, cx);
         cx.notify();
+    }
+
+    /// Whether what `dialog` shows is being saved.
+    fn is_saving(&self, dialog: &Dialog) -> bool {
+        match (dialog, &self.saving) {
+            (Dialog::Repository(shown), Some(Saving::Forge { path, .. })) => shown == path,
+            (Dialog::Tracker, saving) => *saving == Some(Saving::Tracker) || self.key_unread,
+            _ => false,
+        }
+    }
+
+    /// The dialog asked again during a save opens, once what it shows is known.
+    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.next.take() {
+            Some(next) if self.is_saving(&next) => self.next = Some(next),
+            Some(Dialog::Repository(path)) => self.open_repository(&path, window, cx),
+            Some(Dialog::Tracker) => self.open_tracker(window, cx),
+            None => {}
+        }
     }
 
     fn toast_saved(&self, saving: Saving, settings: &Value, cx: &mut App) {
@@ -1236,10 +1287,10 @@ impl ProjectSettingsPage {
     }
 
     fn send(&mut self, settings: Value, asked: For<Saving>, cx: &mut Context<Self>) {
-        if self.saving || !self.loaded {
+        if self.saving.is_some() || !self.loaded {
             return;
         }
-        self.saving = true;
+        self.saving = Some(asked.what.clone());
         self.dialog_error = None;
         let command = Command::SaveProjectSettings {
             project: self.name.clone(),
@@ -1326,6 +1377,10 @@ impl ProjectSettingsPage {
     /// A click on a repository's row: its dialog, on the forge declared, or the one its remote
     /// proposes.
     pub fn open_repository(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.next = Some(Dialog::Repository(path.to_owned())).filter(|next| self.is_saving(next));
+        if self.next.is_some() {
+            return;
+        }
         let Some(form) = self.forms.iter().find(|form| form.path == path).cloned() else {
             return;
         };
@@ -1444,6 +1499,13 @@ impl ProjectSettingsPage {
 
     /// A click on the tracker's row: its dialog, on what the file declares.
     pub fn open_tracker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.next = Some(Dialog::Tracker).filter(|next| self.is_saving(next));
+        if self.next.is_some() {
+            if self.key_unread {
+                crate::commands::perform_later(&self.shell, Command::FeatureKeys, cx);
+            }
+            return;
+        }
         let (site, keys) = match &self.tracker {
             Some(ProjectTracker::Jira { site, projects, .. }) => {
                 (site.clone(), projects.join(", "))
@@ -1516,10 +1578,23 @@ impl ProjectSettingsPage {
         self.fields.as_ref().map(|f| &f.lend_name)
     }
 
-    /// The keys of the features, as the daemon lists them: the dialog says its tracker's.
-    pub fn keys_listed(&mut self, keys: &[FeatureKeyRow], cx: &mut Context<Self>) {
+    /// The keys of the features, as the daemon lists them: the dialog says its tracker's. Not
+    /// listed (`None`), its account is not known: left as it shows, its Save changes nothing of it.
+    pub fn keys_listed(
+        &mut self,
+        keys: Option<&[FeatureKeyRow]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let feature = flottille_core::vault::tracker(&self.name);
-        self.tracker_key = keys.iter().find(|key| key.feature == feature).cloned();
+        self.tracker_key = keys
+            .iter()
+            .copied()
+            .flatten()
+            .find(|key| key.feature == feature)
+            .cloned();
+        self.key_unread = false;
+        self.open_next(window, cx);
         cx.notify();
     }
 
@@ -1712,10 +1787,10 @@ impl ProjectSettingsPage {
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
                 let settings = self.params(None, None, Some(tracker));
-                if self.saving || !self.loaded {
+                if self.saving.is_some() || !self.loaded {
                     return;
                 }
-                self.saving = true;
+                self.saving = Some(Saving::Tracker);
                 self.dialog_error = None;
                 let command = Command::SaveTracker {
                     project: self.name.clone(),
@@ -2560,7 +2635,7 @@ impl ProjectSettingsPage {
         let worklog = s.key_field(section.downgrade(), &fields, cx);
         let error = problem_line("settings-modal-error", s.dialog_error.clone(), px(0.), cx);
         let save = Button::primary("save-settings-modal", "Save")
-            .disabled(s.saving)
+            .disabled(s.saving.is_some())
             .on_click(
                 window.listener_for(section, |this, _, window, cx| this.save_dialog(window, cx)),
             );

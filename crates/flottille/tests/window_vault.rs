@@ -220,6 +220,12 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
     });
     settle(cx);
     click("vault-jira", cx);
+    until(
+        &shell,
+        cx,
+        "the entry just saved is read, and opens",
+        |cx| section.read_with(cx, |s, _| s.is_open()),
+    );
     settle(cx);
     type_in(
         &section,
@@ -762,6 +768,12 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
 
     // One removed: its row folds away, and the entry keeps the other.
     click("vault-tracker", cx);
+    until(
+        &shell,
+        cx,
+        "the entry just saved is read, and opens",
+        |cx| section.read_with(cx, |s, _| s.is_open()),
+    );
     settle(cx);
     click("vault-use-remove-connection:jira_api", cx);
     cx.executor().advance_clock(Duration::from_millis(48));
@@ -1579,6 +1591,110 @@ fn a_secret_typed_never_comes_back_for_a_refusal_that_comes_later(cx: &mut TestA
         ]
         .iter()
         .all(|toast| said.iter().any(|title| title == toast))
+    });
+    let (open, _, secret, error) = entry_held(&section, cx);
+    assert_eq!((open, secret.as_str(), error), (false, "", None));
+}
+
+/// The entry `tracker`, given to two connections, its form open with the first use removed and
+/// its save asked: the window reads the answer only as it is polled.
+fn a_use_removed(section: &Entity<VaultSection>, cx: &mut VisualTestContext) {
+    section.update_in(cx, |s, window, cx| s.replace("tracker", window, cx));
+    settle(cx);
+    click("vault-use-remove-connection:notes", cx);
+    settle(cx);
+    click("save-vault-entry", cx);
+    assert!(
+        section.read_with(cx, |s, _| s.is_open()),
+        "the answer waits"
+    );
+}
+
+#[gpui_kit::test]
+fn a_use_removed_does_not_come_back_when_the_entry_is_opened_again_before_the_answer(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET,
+            "for": ["connection:notes", "connection:jira_api"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    a_use_removed(&section, cx);
+    section.update_in(cx, |s, window, cx| {
+        s.close(window, cx);
+        s.replace("tracker", window, cx);
+    });
+    until(&shell, cx, "the entry is opened again", |cx| {
+        let said = toasts(&shell, cx).contains(&"Entry tracker saved".to_owned());
+        said && section.read_with(cx, |s, _| s.is_open())
+    });
+    settle(cx);
+    assert!(!shown("vault-use-item-connection:notes", cx), "it is gone");
+    assert!(shown("vault-use-item-connection:jira_api", cx));
+    type_in(&section, VaultSection::description_field, "Logs time", cx);
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the second save is kept", |cx| {
+        let kept = listed(&user)[0]["description"] == "Logs time";
+        kept && !section.read_with(cx, |s, _| s.is_open())
+    });
+    let uses = listed(&user)[0]["uses"].clone();
+    assert!(!uses.to_string().contains("notes"), "{uses}");
+    assert!(uses.to_string().contains("jira_api"), "{uses}");
+}
+
+#[gpui_kit::test]
+fn nothing_typed_as_a_secret_while_a_save_waits_is_kept(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // Kept, then refused: its name is no name.
+    for (name, secret) in [("tracker", ""), ("not a name", SECRET)] {
+        section.update_in(cx, |s, window, cx| s.add(window, cx));
+        type_in(&section, VaultSection::name_field, name, cx);
+        type_in(&section, VaultSection::secret_field, SECRET, cx);
+        settle(cx);
+        // The window reads an answer only as it is polled.
+        click("save-vault-entry", cx);
+        settle(cx);
+        let field = section.read_with(cx, |s, _| s.secret_field().unwrap().clone());
+        cx.update(|window, cx| {
+            let focus = field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_input("typed meanwhile");
+        until(&shell, cx, "the save is answered", |cx| {
+            section.read_with(cx, |s, _| !s.is_open() || s.form_error().is_some())
+        });
+        let kept = field.read_with(cx, |f, _| f.value().to_string());
+        assert_eq!(kept, secret, "{name}");
+    }
+    // The secret is typed again as before.
+    cx.simulate_input("x");
+    let field = section.read_with(cx, |s, _| s.secret_field().unwrap().clone());
+    let typed = field.read_with(cx, |f, _| f.value().to_string());
+    assert!(typed.contains('x'), "the field takes what is typed again");
+}
+
+#[gpui_kit::test]
+fn a_secret_is_gone_with_its_form_when_its_save_is_refused_later(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    section.update_in(cx, |s, window, cx| s.add(window, cx));
+    type_in(&section, VaultSection::name_field, "not a name", cx);
+    type_in(&section, VaultSection::secret_field, SECRET, cx);
+    section.update_in(cx, |s, window, cx| {
+        s.save(window, cx);
+        s.close(window, cx);
+    });
+    let said = "The entry not a name was not added".to_owned();
+    until(&shell, cx, "the refusal is said", |cx| {
+        toasts(&shell, cx).contains(&said)
     });
     let (open, _, secret, error) = entry_held(&section, cx);
     assert_eq!((open, secret.as_str(), error), (false, "", None));

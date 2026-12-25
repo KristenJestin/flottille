@@ -34,7 +34,7 @@ use crate::commands::{
     spaced, stack,
 };
 use crate::modals::Modals;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -969,6 +969,8 @@ pub struct ConnectionsSection {
     asked: u64,
     listed_at: u64,
     form: Opened<Option<String>>,
+    /// The servers saved and not read again, on which Edit waits.
+    unread: Unread,
     fields: Option<FormFields>,
     reach: Reach,
     variables: Vec<Variable>,
@@ -1032,6 +1034,7 @@ impl ConnectionsSection {
             asked: 0,
             listed_at: 0,
             form: Opened::default(),
+            unread: Unread::default(),
             fields: None,
             reach: Reach::Command,
             variables: Vec::new(),
@@ -1365,6 +1368,9 @@ impl ConnectionsSection {
                         if self.listed.as_ref() != Some(&list) {
                             self.listed = Some(list);
                         }
+                        if let Some([name, _]) = self.unread.read(asked) {
+                            self.edit(&name, window, cx);
+                        }
                     }
                     Err(why) => self.problem = Some(why.into()),
                 }
@@ -1544,6 +1550,10 @@ impl ConnectionsSection {
     ) {
         let its = self.form.answered(&asked, answer.is_ok());
         let writing = asked.what;
+        if let Writing::Edited(name) = &writing {
+            self.unread.answered(name, self.asked);
+        }
+        self.read(cx);
         match answer {
             Ok(saved) => {
                 // The daemon says whether this very write gave the tool to agents (it pins what a
@@ -1614,7 +1624,6 @@ impl ConnectionsSection {
                     _ => said,
                 };
                 toast(said, cx);
-                self.read(cx);
             }
             Err(why) if its => self.form_error = Some(why.into()),
             Err(why) => match writing {
@@ -1741,7 +1750,13 @@ impl ConnectionsSection {
     }
 
     /// "Edit", or a click on its row: the dialog on its declaration.
+    /// One whose save is not read again yet opens once it is: filled with what it was, it would be
+    /// saved back so.
     pub fn edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.waits(name) {
+            self.read(cx);
+            return;
+        }
         if let Some(server) = self.server(name) {
             self.fill(Some(&server), window, cx);
         }
@@ -1816,6 +1831,7 @@ impl ConnectionsSection {
         self.secret_rows = RefCell::new(Listing::default().at_rest());
         self.limit_rows = RefCell::new(Listing::default().at_rest());
         self.form.open(server.map(|s| s.name.clone()));
+        self.unread.forget();
         self.form_error = None;
         self.url_fault = server
             .and_then(|s| s.url_fault.clone())
@@ -1973,6 +1989,9 @@ impl ConnectionsSection {
                     Some(_) => "connection.edit",
                     None => "connection.add",
                 };
+                if let Writing::Edited(name) = &writing {
+                    self.unread.saving(name, name);
+                }
                 let asked = self.form.ask(writing);
                 self.form_error = None;
                 self.ask(method, params, Then::Written(asked), cx);
