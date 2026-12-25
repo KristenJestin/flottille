@@ -526,7 +526,10 @@ impl DocumentPage {
                     cx,
                 );
                 if of_this {
-                    self.to_text(cx);
+                    // Another comparison asked since is not the one it was asked from: it stays.
+                    if then.asked == self.compares {
+                        self.to_text(cx);
+                    }
                     self.read_again(cx);
                 }
             }

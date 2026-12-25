@@ -433,6 +433,39 @@ fn two_versions_are_compared_and_one_is_restored(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_late_restore_does_not_close_the_comparison_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let second = WEEK.replace("two incidents", "three incidents");
+    change(&mcp, &id, &second, "The third incident.");
+    let third = second.replace("2. Write the notes.\n", "");
+    change(&mcp, &id, &third, "No notes this time.");
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &id, 3);
+    opened(&shell, cx, &id, 3);
+    click(&shell, cx, version_id(2));
+    until(&shell, cx, "Restore", |cx| present(cx, page::RESTORE));
+    settle(&shell, cx);
+
+    // Asked, and another comparison before it is answered.
+    let documents = session_page(&shell, cx).read_with(cx, |page, _| page.documents().clone());
+    cx.update(|window, cx| {
+        window.click(page::RESTORE, cx);
+        documents.update(cx, |documents, cx| documents.compare(Some(1), 3, cx));
+    });
+
+    until(&shell, cx, "a fourth version", |cx| {
+        present(cx, version_id(4))
+    });
+    settle(&shell, cx);
+    until(&shell, cx, "the comparison asked since", |cx| {
+        documents.read_with(cx, |documents, _| documents.compared()) == Some((Some(1), 3))
+    });
+    assert!(present(cx, page::BAR), "it stays");
+}
+
+#[gpui_kit::test]
 fn a_narrow_window_shows_the_document_alone_and_the_conversation_is_one_click_away(
     cx: &mut TestAppContext,
 ) {
