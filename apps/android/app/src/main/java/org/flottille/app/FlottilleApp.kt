@@ -169,6 +169,14 @@ fun FlottilleApp(
         }
         // What of a share could not be taken is said once, as the other results are.
         LaunchedEffect(sharedNote) { if (sharedNote != null) toast = sharedNote }
+        // What the core says is on the join screen until the phone is joined, then a toast, each
+        // sentence once.
+        var heard by rememberSaveable { mutableStateOf(emptyList<String>()) }
+        LaunchedEffect(view.said, joining) {
+            val fresh = view.said - heard.toSet()
+            if (!joining && fresh.isNotEmpty()) toast = fresh.joinToString("\n")
+            heard = view.said
+        }
         LaunchedEffect(toast) {
             if (toast != null) {
                 delay(TOAST_MILLIS)

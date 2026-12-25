@@ -862,8 +862,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Look**: a colour (one of the palette's or any, `#rrggbb`), an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
-  teal, blue, purple) or any colour, `#rrggbb`, with a mouth or not (none by default), drawn by
-  the window ("Its face"). The dialogs offer any colour in a last, custom swatch after the
+  teal, blue, purple) or any colour, `#rrggbb`, with a mouth or not (none by default), its eyes,
+  what is on its head, its mark and its temper ("Its look"), drawn by the window ("Its face"). The dialogs offer any colour in a last, custom swatch after the
   palette's, which opens a colour picker; the colour picked stays on it while a colour of the
   palette is chosen.
 - **Role**: what it may do alone, and what it asks first, as text.
@@ -902,8 +902,9 @@ expression is the first of these that holds:
 A bot whose process is not running because it rests (released, or not started since Flottille was)
 is at rest, and dozes after ten minutes: it is never offline.
 
-**A face says its state by its expression and its moves alone**: the head, the eyes and the mouth
-are all that is drawn, with no sign nor object added to them, at any size, for any client (#2381).
+**A face says its state by its expression and its moves alone**, with no sign nor object added to
+them, at any size, for any client (#2381). What it may wear (below) says who the bot is, never what
+it does.
 What a row, a header or the bell says beside it is theirs.
 
 The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by
@@ -986,7 +987,40 @@ points, so each morphs into the next as the eyes do; it moves with the head, a b
 a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
 eyes rise or sink by one unit.
 
-The phone draws the same faces (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
+**What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
+(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): twelve eyes, thirty-four
+things on the head (thirteen of its own, ears, plants or hair, and twenty-one hats), fifteen marks
+and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
+look"). A look that is chosen always has a temper, `calm` when nothing else is; `none` is a value of
+the other two families only. A face that says none of them has round eyes, nothing worn and no
+temper, and is drawn as it always was.
+
+- The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
+  those that look at the user.
+- What is on the head trails its moves on a small spring and stands up or droops with the
+  expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
+  head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
+  in every expression and on every head: lower, then smaller when that is not enough (`fit` in
+  `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
+  the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
+  rose of the cheeks, petals, an iris and the dab of paint.
+- A mark is drawn under what is on the head, under the eyes and the mouth.
+- A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
+  and at work only. In every other expression it changes nothing: the state is read first. No choice
+  changes when an act or a blink comes in those.
+- A change eases in: the eyes over 0.4 s, the posture over 0.6 s; what was worn shrinks away in
+  0.14 s, then what is worn grows in 0.36 s.
+- **"Surprise me"** (`Surprise`) keeps what is locked, never gives the same look twice, and never
+  one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
+  what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
+- **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
+  in French, a word whole or a plural, those that say something else as often left out; none when
+  nothing is found. No model is asked.
+
+A face that is off lets what is behind it show: with something worn, its layers are laid first and
+dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).
+
+The phone draws the same heads, colours, mouths and expressions, and nothing worn yet (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
 #2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number
 for number, drawn with Compose on a canvas in a layer of its own. Both are held to one fixture the
 crate makes (`crates/flottille-face/src/phone.txt`: every number of the model, the acts
@@ -999,6 +1033,31 @@ bot's page (its header, 30 dp) and, still, in its notifications; a screen reader
 once, in its row's description. A frame of a face draws its own layer again and recomposes nothing
 around it, and it keeps its drawing and its paths while what they are built from does not change.
 With the system's animations off it is a still, and it stops when they are turned off while it lives.
+
+## Its look
+
+The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
+store and in the protocol, by the names `flottille bot looks` lists (those of
+`flottille-face`, written nowhere else). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
+`--mark`, `--temper`, or `--surprise` with what `--keep` names), and `bot_create` takes them. The
+window draws them and does not choose them yet (#2429).
+
+- **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
+  the command line or by a bot says all four, and so does one of which any is chosen. A face that
+  says none of them is a bot's of before, or one made in the window, which does not choose them yet.
+- **What a look does not say, the bot keeps**: a client of before that saves another head says a
+  head, a colour and a mouth alone, and loses nothing of the rest. The mouth is the exception: left
+  out it is none, as that client says it.
+- **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
+  Only a name set here is refused, with those that exist; one the bot has already is not.
+- **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
+  characters at most in another machine's list of bots and refuses the whole list for a longer one:
+  the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone.
+- **A bot of before gets a face of its own once**: a face with no temper is given its eyes and its
+  temper, drawn from its id, and the hat of its role, at the start of its daemon; its head, its
+  colour and its mouth are kept. They are written then, so never again.
+  A look that is no face is left alone. **Off** until the window lets the user change it
+  (`OWN_FACES`, `crates/flottille/src/bots.rs`; #2429).
 
 ## Machines are one
 

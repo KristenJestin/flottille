@@ -23,6 +23,8 @@ mod compaction;
 mod conversation;
 #[path = "../cross_project.rs"]
 mod cross_project;
+#[path = "../far_calls.rs"]
+mod far_calls;
 #[path = "../far_folders.rs"]
 mod far_folders;
 #[path = "../inactive.rs"]

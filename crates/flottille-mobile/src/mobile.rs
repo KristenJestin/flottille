@@ -23,6 +23,7 @@ use flottille_link::{
 };
 use flottille_protocol::attached;
 use flottille_protocol::offers::Offers;
+use flottille_protocol::pages::{self, Pages};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -109,6 +110,8 @@ pub struct Reply {
 const PICTURES_MOST: usize = 20;
 const PICTURE_MOST: usize = 5 * 1024 * 1024;
 const PICTURE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// How many of the sessions that ended last a runner lists, as the window asks.
+const ENDED: usize = 50;
 /// What a machine says of an answer a link cannot carry (`docs/remote.md`).
 const PAST_A_LINK: &str = "more than a link to another machine carries";
 
@@ -1037,7 +1040,9 @@ impl Core {
             .on(async move {
                 let asked = json!({"project": project});
                 let providers = inner.call(&machine, "provider.list", asked.clone()).await?;
-                let workspaces = inner.call(&machine, "workspace.list", asked).await?;
+                let workspaces = inner
+                    .whole(&machine, &inner.link_of(&machine)?, "workspace.list", asked)
+                    .await?;
                 // What a new workspace's bases propose: no list leaves the form without them.
                 let repositories = inner
                     .call(&machine, "project.repositories", json!({"name": project}))
@@ -1502,16 +1507,61 @@ impl Inner {
         }
     }
 
+    /// A list of the runner read whole, page by page, as the window reads it. What it cannot give
+    /// of it is said, once: a runner of before, or a page it refused. What came before that page is
+    /// `partial`, which adds to what the phone knows and removes nothing (`View::waiting`).
+    pub(crate) async fn whole(
+        &self,
+        machine: &str,
+        link: &Link,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, MobileError> {
+        let mut pages = Pages::new(method, params);
+        let failed = loop {
+            match self.call_on(machine, link, method, pages.params()).await {
+                Ok(answer) => {
+                    if !pages.add(answer) {
+                        break None;
+                    }
+                }
+                Err(error) => {
+                    if !pages.refused(&error.to_string()) {
+                        break Some(error);
+                    }
+                }
+            }
+        };
+        let begun = pages.begun();
+        let mut read = pages.read();
+        let missing = match failed {
+            Some(error) if !begun => return Err(error),
+            Some(error) => {
+                read["partial"] = json!(true);
+                pages::not_read(method, &error.to_string())
+            }
+            None if read["more"] == true => pages::cut(method),
+            None => return Ok(read),
+        };
+        self.state().view.say_once(format!("{machine}: {missing}"));
+        Ok(read)
+    }
+
     /// What the runner lists when it links: its sessions, the requests that wait and its
     /// projects.
     async fn load(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
-        let agents = self.call_on(machine, link, "agent.list", json!({})).await?;
+        // The live trees and the sessions that ended last, as the window reads them: not every
+        // agent that ever ran. A runner of before lists them all.
+        let live = json!({"live": true, "ended": ENDED});
+        let agents = match self.whole(machine, link, "agent.list", live).await {
+            Err(error) if error.to_string().contains("unknown field") => {
+                self.whole(machine, link, "agent.list", json!({})).await?
+            }
+            read => read?,
+        };
         // A machine of before may hold a request larger than the link: its sessions still show,
         // with the requests the phone knew, and the app says so (#2217).
-        let requests = match self
-            .call_on(machine, link, "approval.list", json!({}))
-            .await
-        {
+        let requests = match self.whole(machine, link, "approval.list", json!({})).await {
             Ok(requests) => requests,
             Err(error) if error.to_string().contains(PAST_A_LINK) => {
                 self.state().view.say(format!(
@@ -1533,10 +1583,7 @@ impl Inner {
             .await
             .ok();
         // The bots, which head the Sessions destination; their events keep them up from then on.
-        let bots = self
-            .call_on(machine, link, "bot.list", json!({}))
-            .await
-            .ok();
+        let bots = self.whole(machine, link, "bot.list", json!({})).await.ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
@@ -1576,8 +1623,7 @@ impl Inner {
                 {
                     let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
                     tokio::spawn(async move {
-                        if let Ok(bots) =
-                            inner.call_on(&machine, &link, "bot.list", json!({})).await
+                        if let Ok(bots) = inner.whole(&machine, &link, "bot.list", json!({})).await
                         {
                             inner.note(Note::Bots { machine, bots });
                         }
@@ -1589,7 +1635,7 @@ impl Inner {
                     let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
                     tokio::spawn(async move {
                         if let Ok(requests) = inner
-                            .call_on(&machine, &link, "approval.list", json!({}))
+                            .whole(&machine, &link, "approval.list", json!({}))
                             .await
                         {
                             inner.note(Note::Requests { machine, requests });

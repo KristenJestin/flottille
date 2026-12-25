@@ -3001,6 +3001,24 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The `limit` agents of [`Store::agents`] (of `project`) that follow the one made at `after`
+    /// (`(created_at, id)`, from the first when `None`): a page of a long history reads its own rows.
+    pub fn agents_after(
+        &self,
+        project: Option<&str>,
+        after: Option<(u64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<Agent>> {
+        let (at, id) = after.unwrap_or((0, ""));
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             AND (?1 IS NULL OR project = ?1) AND (created_at, id) > (?2, ?3) \
+             ORDER BY created_at, id LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(params![project, at, id, limit as u64], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents not in a final state: what the daemon's sweep looks after, every few seconds,
     /// without reading the whole history (each agent holds its instructions).
     /// The agents that have not ended, the stand-ins of other machines' agents among them.
@@ -6324,7 +6342,9 @@ impl Store {
         // What the machine says beside its sessions stays until it says it again: its bots too,
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words", "bots", "cards"] {
+        for part in [
+            "projects", "pilots", "routines", "words", "bots", "looks", "cards",
+        ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -14823,12 +14843,17 @@ mod tests {
         store
             .keep_machine_part("aa", "server", "bots", &bots, 1)
             .unwrap();
+        let looks = json!([{"bot": "b1", "wears": "{}"}]);
+        store
+            .keep_machine_part("aa", "server", "looks", &looks, 1)
+            .unwrap();
         // A session that needs the user now: the machine lists its sessions again.
         store
             .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
             .unwrap();
         let kept = store.machine_sessions().unwrap();
         assert_eq!(kept[0].2["bots"], bots, "its bots are not forgotten");
+        assert_eq!(kept[0].2["looks"], looks, "nor what they wear");
         assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
     }
 

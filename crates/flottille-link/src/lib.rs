@@ -67,8 +67,9 @@ pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;
 pub use sessions::{
     BotList, BotReaction, CARD_ROLE_LIMIT, CardList, FaceList, InFront, LightBot, LightCard,
-    LightFace, LightPilot, LightProject, LightRoutines, LightSession, MOST_BOTS, MOST_SESSIONS,
-    PilotList, ProjectList, ProjectWords, RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
+    LightFace, LightLook, LightPilot, LightProject, LightRoutines, LightSession, LookList,
+    MOST_BOTS, MOST_SESSIONS, PilotList, ProjectList, ProjectWords, RoutineList, STATES,
+    SessionList, TITLE_LIMIT, WordList,
 };
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,

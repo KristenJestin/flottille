@@ -208,6 +208,9 @@ pub struct Remote {
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
     /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
     bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
+    /// What the faces of this machine's bots have beside their head, their colour and their mouth,
+    /// while its member is a runner: a message of its own (`docs/bots.md`, "Its look").
+    looks: tokio::sync::watch::Sender<Option<flottille_link::LookList>>,
     /// What the face of each of this machine's bots shows, while its member is a runner: a message
     /// of its own, which changes in a turn where the bots do not (`docs/bots.md`, "Its face").
     faces: tokio::sync::watch::Sender<Option<flottille_link::FaceList>>,
@@ -481,6 +484,7 @@ impl Remote {
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
+            looks: tokio::sync::watch::Sender::new(None),
             faces: tokio::sync::watch::Sender::new(None),
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
@@ -862,6 +866,16 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.looks.subscribe(),
+            MachineMessage::Looks,
+            Some((
+                name.to_owned(),
+                "what the faces of this machine's bots wear: they are drawn there by their head \
+                 and their colour",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.faces.subscribe(),
             // A build before 0.7.4 has no face for what is new since, and refuses a list whose
             // faces say since when.
@@ -1142,7 +1156,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, faces, cards)) =
+        let (offers, sessions, projects, pilots, routines, words, (bots, looks, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1175,7 +1189,14 @@ impl Remote {
                     remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
-                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon), cards_of(&daemon)))
+                        .map(|daemon| {
+                            (
+                                bots_of(&daemon),
+                                looks_of(&daemon),
+                                faces_of(&daemon),
+                                cards_of(&daemon),
+                            )
+                        })
                         .unwrap_or_default(),
                 )
             })
@@ -1221,6 +1242,13 @@ impl Remote {
             self.bots.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&bots);
                 *current = Some(bots);
+                changed
+            });
+        }
+        if let Some(looks) = looks.filter(|_| !holding_bots_offer()) {
+            self.looks.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&looks);
+                *current = Some(looks);
                 changed
             });
         }
@@ -1314,6 +1342,53 @@ impl Remote {
             said["bot"] = bot.into();
         }
         let _ = daemon.emit("bot.updated", said);
+        Ok(json!({}))
+    }
+
+    /// What the faces of the bots of the machine of key `key` wear, said over its link: kept beside
+    /// its bots under the same conditions as them (`took_bots`).
+    fn took_looks(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::LookList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists looks",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let looks = serde_json::to_value(&list.looks).map_err(|error| error.to_string())?;
+        let same = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default()
+            .iter()
+            .any(|(kept, _, list, _)| *kept == machine && list["looks"] == looks);
+        // Said again at each link: nothing changed for a client then.
+        if same {
+            return Ok(json!({}));
+        }
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&machine, &member.name, "looks", &looks, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
         Ok(json!({}))
     }
 
@@ -1991,7 +2066,12 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
             .map(|bot| flottille_link::LightBot {
                 id: bot.id.clone(),
                 name: bot.name.clone(),
-                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                look: serde_json::to_string(
+                    &bot.look
+                        .clone()
+                        .with_style(flottille_core::bot::FaceStyle::default()),
+                )
+                .unwrap_or_default(),
                 state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
                 home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
                 mode: bot.mode.as_str().to_owned(),
@@ -1999,6 +2079,24 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
                 show_work: bot.show_work,
             })
             .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// What the faces of this machine's bots have beside what `bots_of` says of their look; `None` when
+/// the store cannot be read.
+fn looks_of(daemon: &Daemon) -> Option<flottille_link::LookList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::LookList {
+        looks: bots
+            .iter()
+            .take(flottille_link::MOST_BOTS)
+            .map(|bot| (bot, bot.look.style()))
+            .filter(|(_, style)| *style != flottille_core::bot::FaceStyle::default())
+            .map(|(bot, style)| flottille_link::LightLook {
+                bot: bot.id.clone(),
+                wears: serde_json::to_string(&style).unwrap_or_default(),
+            })
             .collect(),
     })
 }
@@ -2179,10 +2277,21 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             serde_json::from_value(list["bots"].clone()).unwrap_or_default();
         let faces: Vec<flottille_link::LightFace> =
             serde_json::from_value(list["faces"].clone()).unwrap_or_default();
+        let looks: Vec<flottille_link::LightLook> =
+            serde_json::from_value(list["looks"].clone()).unwrap_or_default();
         for bot in listed {
-            let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            let mut look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            // What its face wears came apart, but for a machine of before, whose faces wear nothing.
+            if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+                && let Some(worn) = looks.iter().find(|look| look.bot == bot.id)
+                && let Ok(Value::Object(wears)) = serde_json::from_str(&worn.wears)
+            {
+                for (key, value) in wears {
+                    face.entry(key).or_insert(value);
+                }
+            }
             // Null for a look of a machine of after, which this one does not know.
-            let appearance = serde_json::from_str::<flottille_core::bot::Look>(&bot.look)
+            let appearance = serde_json::from_value::<flottille_core::bot::Look>(look.clone())
                 .map_or(Value::Null, |look| look.appearance());
             let state = if linked {
                 bot.state.as_str()
@@ -2660,6 +2769,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 .unwrap_or_else(|_| Err("the bots could not be taken".to_owned()));
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the bots {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Looks(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_looks(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the looks could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the looks {name} lists were not kept: {why}");
                 }
                 received.answer(answer);
             }

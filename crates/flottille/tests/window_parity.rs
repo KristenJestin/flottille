@@ -215,6 +215,12 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "bot face",
         Script("draws a bot's face as an image for another program: the window draws it live"),
     ),
+    (
+        "bot looks",
+        Script(
+            "lists the names a script gives a face: the window's place to choose them is #2429's",
+        ),
+    ),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),
@@ -390,12 +396,13 @@ fn every_cli_command_has_its_place_in_the_window() {
     }
 
     // The script-only list stays short: a command is for scripts when it is not a user's act.
+    // `bot looks` leaves it once the window chooses what a face wears (#2429).
     let scripts = COMMANDS
         .iter()
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 13,
+        scripts <= 14,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

@@ -68,8 +68,23 @@ for the child to enter it. An agent whose folder does not is not ended (`docs/ag
 turn"). Two messages to one agent are delivered as each is read, so one whose command's file is slow
 comes after a plain one sent later, as one with a big picture does.
 
-What the agents' own tool calls read, `routine.*`, the specs' sessions, the connections, `items.*`,
-`remote.*`, `tunnel.*` and `signin.*` still read them on the thread (#2259). The test
+**A tool call of an agent** has its place's secret files read aside twice: as it arrives, before
+anything of it is recorded, and once it is done, before its answer is masked, recorded and shown
+(`mcp::Masks`). The calls of one agent take that turn in the order they came (`Server::arrives`). A
+place that does not answer refuses the call, before any tool reads there in its turn, and its record
+leaves its arguments out; a result that cannot be masked is said done, its words left out. The judge
+and a request read them once each. Its answer is masked of what was a secret as it arrived and as it
+ended. `report` and `ask` go through all the same: they name no file, and why the agent can do
+nothing else is to be heard.
+
+The gate looks at a call aside too, as long as a folder is waited for (`mcp::looked_at`). Past it,
+the folders the call names are asked whether they answer (`held::look_at`): one that does not is
+said silent by its own name, never the place, which every agent there works in; a look that is long
+at a huge file says it of none.
+
+What a tool reads for itself once its call has arrived, `routine.*`, the specs' sessions, the
+connections, `items.*`, `remote.*`, `tunnel.*` and `signin.*` still read them on the thread (#2259).
+The test
 `the_families_off_the_thread_read_no_folder_on_it` refuses such a read written in the files of the
 first ones, outside the functions it names; it does not follow a call into another file, nor sees a
 decision made before a wait: that is the review's.
