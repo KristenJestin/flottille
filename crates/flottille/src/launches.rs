@@ -1293,7 +1293,14 @@ async fn with_agent(
     let asked: LaunchAsk = serde_json::from_value(launch.asked["asked"].clone())
         .map_err(|error| format!("the launch cannot be read: {error}"))?;
     let workspace = placed["workspace"].as_str().unwrap_or_default().to_owned();
-    let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
+    // Read first: all that follows is decided and written with no wait between.
+    let ready = agents::ready(daemon, &launch.project, Some(&workspace), true)
+        .await
+        .map_err(|failure| failure.message)?;
+    if open(daemon, &launch.machine, &launch.launch).is_none() {
+        return Err(format!("launch {} was forgotten meanwhile", launch.launch));
+    }
+    let project = ready.project.clone();
     let child = launch.kind == "child";
     // A bot's child is one of its agents, here as on its machine (`docs/bots.md`, "Its agents").
     let bot_child = child && asked.bot.is_some();
@@ -1322,7 +1329,7 @@ async fn with_agent(
     };
     let agent = agents::create(
         daemon,
-        &project,
+        ready,
         New {
             id: None,
             workspace: Some(workspace.clone()),

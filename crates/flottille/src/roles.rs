@@ -350,16 +350,16 @@ pub fn notebook_given(notebook: &str) -> String {
 pub fn project_files(
     project_folder: &Path,
     repositories: &[(String, PathBuf, PathBuf)],
-) -> Vec<File> {
+) -> Result<Vec<File>, String> {
     // Frozen in the agent's instructions, which its clients show: masked like anything else.
     let env = std::env::vars_os().collect();
-    files_found(project_folder, repositories)
+    Ok(files_found(project_folder, repositories)?
         .into_iter()
         .map(|(heading, text)| File {
             heading,
             text: secrets::mask(&text, &env),
         })
-        .collect()
+        .collect())
 }
 
 /// The names of the instruction files a session of the project is given ([`project_files`]), by
@@ -370,37 +370,45 @@ pub fn rule_files(project_folder: &Path, repositories: &[(String, PathBuf)]) -> 
         .map(|(path, folder)| (path.clone(), folder.clone(), folder.clone()))
         .collect();
     files_found(project_folder, &repositories)
+        .unwrap_or_default()
         .into_iter()
         .map(|(heading, _)| heading)
         .collect()
 }
 
-/// The files of [`project_files`], by their path in the project, their text as it is.
+/// The files of [`project_files`], by their path in the project, their text as it is: an error for
+/// one that is a pipe nobody writes.
 fn files_found(
     project_folder: &Path,
     repositories: &[(String, PathBuf, PathBuf)],
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, String> {
+    use crate::git::held::{pipe_wait, text_of};
     let mut files = Vec::new();
     let mut add = |prefix: &str, folders: &[&Path]| {
         for names in [
             ["CLAUDE.md", "AGENTS.md"],
             ["CLAUDE.local.md", "AGENTS.local.md"],
         ] {
-            let found = names.iter().find_map(|name| {
-                folders.iter().find_map(|folder| {
-                    let text = std::fs::read_to_string(folder.join(name)).ok()?;
-                    Some((*name, text))
-                })
-            });
+            let mut found = None;
+            for (name, folder) in names
+                .iter()
+                .flat_map(|name| folders.iter().map(move |folder| (*name, folder)))
+            {
+                if let Some(text) = text_of(&folder.join(name), pipe_wait())? {
+                    found = Some((name, text));
+                    break;
+                }
+            }
             if let Some((name, text)) = found
                 && !text.trim().is_empty()
             {
                 files.push((format!("{prefix}{name}"), text));
             }
         }
+        Ok::<_, String>(())
     };
     if !repositories.iter().any(|(path, _, _)| path == ".") {
-        add("", &[project_folder]);
+        add("", &[project_folder])?;
     }
     for (path, here, original) in repositories {
         let prefix = if path == "." {
@@ -408,9 +416,9 @@ fn files_found(
         } else {
             format!("{path}/")
         };
-        add(&prefix, &[here.as_path(), original.as_path()]);
+        add(&prefix, &[here.as_path(), original.as_path()])?;
     }
-    files
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -942,7 +950,7 @@ mod tests {
             ("web".to_owned(), place.join("web"), project.join("web")),
         ];
 
-        let files = project_files(&project, &repositories);
+        let files = project_files(&project, &repositories).unwrap();
 
         let headings: Vec<&str> = files.iter().map(|f| f.heading.as_str()).collect();
         assert_eq!(
@@ -969,7 +977,7 @@ mod tests {
         std::fs::write(dir.path().join("CLAUDE.local.md"), "mine").unwrap();
         let repositories = vec![(".".to_owned(), dir.path().to_owned(), dir.path().to_owned())];
 
-        let files = project_files(dir.path(), &repositories);
+        let files = project_files(dir.path(), &repositories).unwrap();
 
         let headings: Vec<&str> = files.iter().map(|f| f.heading.as_str()).collect();
         assert_eq!(headings, ["CLAUDE.md", "CLAUDE.local.md"]);
@@ -985,7 +993,7 @@ mod tests {
         .unwrap();
         let repositories = vec![(".".to_owned(), dir.path().to_owned(), dir.path().to_owned())];
 
-        let files = project_files(dir.path(), &repositories);
+        let files = project_files(dir.path(), &repositories).unwrap();
 
         assert_eq!(files[0].text, "deploy with token=[masked] please");
     }
