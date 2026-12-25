@@ -13,10 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_design_system::motion;
 use gpui_kit::{AnyWeakEntity, App, EntityId, Global, Task, Window, WindowId};
 
-/// The time between two ticks, in ns: thirty a second.
-const TICK: u64 = 33_333_334;
+/// The time between two ticks, in ns: the kit's, on which its skeletons and labels pulse too.
+const TICK: u64 = motion::TICK.as_nanos() as u64;
 /// A tick this close is the one being drawn: a timer may fire a little early.
 const SLACK: Duration = Duration::from_millis(1);
 
@@ -59,7 +60,7 @@ struct Ask {
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Clocks(Rc::new(RefCell::new(Kept {
-        epoch: cx.background_executor().now(),
+        epoch: motion::epoch(cx.background_executor().now()),
         windows: HashMap::new(),
     }))));
 }
@@ -75,14 +76,11 @@ fn tick_at(epoch: Instant, now: Instant, due: Instant, pace: u64) -> u64 {
 /// How long until the next tick: what comes many times a second (the pieces of a reply) waits for
 /// it, to be drawn in its one frame.
 pub(crate) fn until_tick(cx: &App) -> Duration {
-    let epoch = cx.global::<Clocks>().0.borrow().epoch;
-    let now = cx.background_executor().now();
     let pace = match cx.active_window() {
         Some(_) => EACH,
         None => EVERY_OTHER,
     };
-    (epoch + Duration::from_nanos(tick_at(epoch, now, now, pace) * TICK))
-        .saturating_duration_since(now)
+    motion::until_tick(cx.background_executor().now(), pace as u32)
 }
 
 /// Draws `view` again at the first tick at or after `due`, in place of what `by` asked before.
