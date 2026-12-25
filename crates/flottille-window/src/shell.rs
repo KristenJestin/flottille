@@ -8,7 +8,7 @@ use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -31,6 +31,7 @@ use gpui_kit::{
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
 use crate::arrange::{Arrangement, Change, Listed};
+use crate::chosen::{Chosen, LISTED_WITHIN};
 use crate::composer::{Choice, Composer, PlaceChoice};
 use crate::end_led::LedEnd;
 use crate::extensions::Registry;
@@ -341,6 +342,11 @@ pub struct Shell {
     /// How many hides and shows of a bot wait for their answer: the daemon's list an answer
     /// carries is taken once none does, or an older answer would undo a newer hide.
     bot_hides_pending: usize,
+    /// The same for the projects.
+    project_hides_pending: usize,
+    /// "Show its work" of each bot as the user just chose it, by the bot's id, until a read says
+    /// it: an older read never undoes it (#2517).
+    work_chosen: HashMap<String, Chosen>,
     /// How many times the user showed or hid a project or a bot: a read of `hidden` asked before
     /// the last one may answer after it, with the list as it was.
     hidden_serial: u64,
@@ -1368,6 +1374,8 @@ impl Shell {
             hidden: Vec::new(),
             hidden_bots: Vec::new(),
             bot_hides_pending: 0,
+            project_hides_pending: 0,
+            work_chosen: HashMap::new(),
             hidden_serial: 0,
             grouped: false,
             ended: None,
@@ -1675,7 +1683,13 @@ impl Shell {
     /// `read`, this machine's, with the sessions this machine's agents started on others under
     /// their pilots and those of every other machine (`docs/remote.md`, "One list of every
     /// machine"): the list is this machine's, whichever machine a page shows.
-    fn with_elsewhere(&self, read: Snapshot, cx: &App) -> Snapshot {
+    fn with_elsewhere(&self, mut read: Snapshot, cx: &App) -> Snapshot {
+        // What the user just chose stays over what a read says until one begun since says it.
+        for bot in &mut read.bots {
+            if let Some(chosen) = self.work_chosen.get(&bot.id) {
+                bot.show_work = chosen.shown();
+            }
+        }
         let Some(machines) = self.machines.read(cx).machines() else {
             return read;
         };
@@ -4384,6 +4398,7 @@ impl Shell {
         self.rearrange(window, cx);
         self.hidden_changed(window, cx);
         // This machine's own daemon keeps it, whichever machine's page is in front.
+        self.project_hides_pending += 1;
         self.perform_here(Command::HideProject {
             name: name.to_owned(),
             hide,
@@ -4984,6 +4999,7 @@ impl Shell {
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
                 self.read = Some(snapshot.clone());
+                self.settle_work_chosen();
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
                 self.sync_bots(window, cx);
@@ -5520,6 +5536,7 @@ impl Shell {
             }
             Outcome::ProjectHidden { name, hide, result } => match result {
                 Ok(hidden) => {
+                    self.project_hides_pending = self.project_hides_pending.saturating_sub(1);
                     gpui_design_system::toast(
                         match hide {
                             true => gpui_design_system::Toast::success("Hidden on this machine")
@@ -5529,14 +5546,16 @@ impl Shell {
                         },
                         cx,
                     );
-                    // The daemon's list is the truth (another window may have hidden another).
-                    if self.hidden != hidden {
+                    // The daemon's list is the truth (another window may have hidden another),
+                    // once no hide or show of this window waits for its answer.
+                    if self.project_hides_pending == 0 && self.hidden != hidden {
                         self.hidden = hidden;
                         self.rearrange(window, cx);
                         self.hidden_changed(window, cx);
                     }
                 }
                 Err(why) => {
+                    self.project_hides_pending = self.project_hides_pending.saturating_sub(1);
                     // What the window showed at once is taken back.
                     match hide {
                         true => self.hidden.retain(|hidden| *hidden != name),
@@ -5560,8 +5579,11 @@ impl Shell {
                 hidden,
                 bots,
             } => {
-                let projects = hidden.filter(|hidden| *hidden != self.hidden);
-                let bots = bots.filter(|bots| *bots != self.hidden_bots);
+                // While a hide or a show waits for its answer, that answer gives the list.
+                let projects = hidden
+                    .filter(|hidden| self.project_hides_pending == 0 && *hidden != self.hidden);
+                let bots =
+                    bots.filter(|bots| self.bot_hides_pending == 0 && *bots != self.hidden_bots);
                 if serial == self.hidden_serial && (projects.is_some() || bots.is_some()) {
                     if let Some(hidden) = projects {
                         self.hidden = hidden;
@@ -5837,6 +5859,8 @@ impl Shell {
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {
+                    // A read asked before this answer may say the mode of before: it is not taken.
+                    self.providers_read = crate::providers::next_read();
                     self.actions.send(Command::ReadProviders);
                 }
                 self.settings
@@ -12359,13 +12383,79 @@ impl Shell {
         };
         let shown = !bot.show_work;
         self.show_bot_work(id, shown, cx);
+        let ask = match self.work_chosen.get_mut(id) {
+            Some(chosen) => chosen.choose(shown),
+            None => {
+                self.work_chosen.insert(id.to_owned(), Chosen::new(shown));
+                true
+            }
+        };
+        if ask {
+            self.ask_bot_work(id, shown, cx);
+        }
+    }
+
+    fn ask_bot_work(&mut self, id: &str, shown: bool, cx: &mut Context<Self>) {
+        let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "show_work": shown}),
             crate::bots::Then::ShowWork(id.to_owned()),
-            bot.machine.clone(),
+            machine,
             cx,
         );
+    }
+
+    /// The daemon answered a choice of "Show its work": one made meanwhile is asked now, and one
+    /// refused goes back.
+    fn bot_work_answered(
+        &mut self,
+        id: String,
+        kept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chosen) = self.work_chosen.get_mut(&id) else {
+            return;
+        };
+        let at = Instant::now();
+        let ask = chosen.answered(kept, at);
+        let shown = chosen.shown();
+        if ask {
+            self.ask_bot_work(&id, shown, cx);
+            return;
+        }
+        if !kept {
+            self.show_bot_work(&id, shown, cx);
+        }
+        // Another client may have changed it since: what was last read is shown by then.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LISTED_WITHIN).await;
+            this.update_in(cx, |shell, window, cx| {
+                if let Some(chosen) = shell.work_chosen.get_mut(&id) {
+                    chosen.listed(at);
+                    shell.settle_work_chosen();
+                    if !shell.work_chosen.contains_key(&id) {
+                        shell.show_merged(window, cx);
+                        shell.sync_bots(window, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lets go of the choices of "Show its work" the last read settles, and of a bot that is gone.
+    fn settle_work_chosen(&mut self) {
+        let Some(read) = &self.read else { return };
+        let Some(begun) = read.bots_read_at else {
+            return;
+        };
+        self.work_chosen.retain(|id, chosen| {
+            read.bot(id)
+                .is_some_and(|bot| !chosen.settled(begun, bot.show_work))
+        });
     }
 
     /// The bot's page and its menu say whether its work is shown.
@@ -12434,9 +12524,8 @@ impl Shell {
             }
             // Refused: its page and its menu go back to what the bot keeps.
             crate::bots::Then::ShowWork(id) => {
+                self.bot_work_answered(id, refused.is_none(), window, cx);
                 if let Some(why) = refused {
-                    let kept = self.snapshot.bot(&id).is_some_and(|bot| !bot.show_work);
-                    self.show_bot_work(&id, kept, cx);
                     toast(
                         Toast::failure("Its work could not be shown").detail(why),
                         cx,
