@@ -603,7 +603,11 @@ mod tests {
             "runs.rs",
             include_str!("runs.rs"),
             &[
+                "entered",
+                "is_program",
+                "look_at_block",
                 "not_runnable",
+                "placed",
                 "request_of",
                 "restart",
                 "run_for_user",

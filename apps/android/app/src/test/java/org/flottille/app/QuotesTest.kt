@@ -8,14 +8,19 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -28,6 +33,7 @@ import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
+import org.flottille.core.Part
 import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.Quote
@@ -248,14 +254,14 @@ class QuotesTest {
 
         assertEquals(listOf(Quote("Merged", "", "b1", 2)), phone.sentToBots.single().quotes)
         assertEquals("[Quote 1]", phone.sentToBots.single().text)
-        // While it is sent, it reads as the bot will read it: the passage, never its marker.
-        rule.onNode(hasText("> Merged") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
+        // While it is sent, it shows its chip already, as the message will.
+        chip(1, "sending:0").assertContentDescriptionEquals("Quote 1: Merged")
         assertEquals(0, phone.sent.size)
     }
 
     @Test
-    fun a_word_right_after_a_chip_reads_after_a_blank_line() {
-        // A bot's page: what is being sent is drawn as the bot will read it.
+    fun an_answer_stands_right_after_its_chip_while_it_is_sent() {
+        // A bot's page: what is being sent is drawn as its conversation will show it.
         val phone = FakePhone(
             PhoneView(
                 role = "controller",
@@ -283,7 +289,99 @@ class QuotesTest {
         send()
 
         assertEquals("[Quote 1] thanks", phone.sentToBots.single().text)
-        rule.onNode(hasText("> Merged\n\nthanks") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
+        chip(1, "sending:0").assertExists()
+        rule.onNode(hasText("Quote 1 thanks") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
+    }
+
+    /** The chip of the quote [number] in what is tagged [within]. */
+    private fun chip(number: Int, within: String): SemanticsNodeInteraction =
+        rule.onNode(hasTestTag("sent-quote:$number") and hasAnyAncestor(hasTestTag(within)))
+
+    /** Ada's page, open at start as the default bot's, with [entries]. */
+    private fun ada(entries: List<Entry>, more: Boolean = false): FakePhone {
+        val phone = FakePhone(
+            PhoneView(
+                role = "controller",
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, Instant.parse("2026-12-21T09:00:00Z").toEpochMilli())),
+                bots = listOf(Bot("server", "b1", "Ada", colour = "#4f8cf7", default = true)),
+            ),
+        )
+        phone.pages["b1"] = Conversation(
+            "server", "b1", "Ada", "ask", false, child = false, ended = false, more = more,
+            entries = entries, children = emptyList(), bot = true,
+        )
+        return phone
+    }
+
+    private fun open(phone: FakePhone) {
+        rule.setContent {
+            CompositionLocalProvider(LocalMenuPresenter provides menus) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    /** The user's message [seq] that quotes the message [of] of [agent], as the core gives it. */
+    private fun quoting(seq: Long, agent: String, of: Long, passage: String) = Entry(
+        seq, "user", "I agree with\n> $passage\n\nbut not yet",
+        parts = listOf(Part("I agree with "), Part("", 1, passage, agent, of), Part(" but not yet")),
+    )
+
+    @Test
+    fun a_quote_sent_to_a_bot_shows_its_chip_in_the_message() {
+        open(ada(listOf(Entry(1, "user", "Where is the export"), Entry(2, "agent", "Merged this morning."), quoting(3, "b1", 2, "Merged this morning."))))
+
+        // Its passage whole for a screen reader, its first words on it.
+        chip(1, "entry:3").assertIsDisplayed().assertContentDescriptionEquals("Quote 1: Merged this morning.")
+        words(3, "I agree with Quote 1 but not yet").assertIsDisplayed()
+        rule.onNode(hasText("> Merged", substring = true)).assertDoesNotExist()
+    }
+
+    @Test
+    fun a_quote_sent_to_a_session_shows_its_chip_in_the_message() {
+        start(phone(entries = messages() + quoting(4, "a1", 2, "Migrations")))
+        chip(1, "entry:4").assertIsDisplayed()
+        words(4, "I agree with Quote 1 but not yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_tap_on_a_quote_sent_to_a_bot_goes_back_to_its_passage() {
+        // The passage is on the page before the one read.
+        fun told(from: Long, to: Long) = (from..to).map { Entry(it, "agent", "Told $it.") }
+        val asked = quoting(161, "b1", 40, "Told 40.")
+        val phone = ada(told(100, 160) + asked, more = true)
+        phone.earlier["b1"] = phone.pages.getValue("b1").copy(entries = told(1, 160) + asked, more = false)
+        open(phone)
+        rule.onNodeWithTag("line:m:40").assertDoesNotExist()
+
+        rule.mainClock.autoAdvance = false
+        chip(1, "entry:161").performClick()
+        repeat(40) { rule.mainClock.advanceTimeBy(50); rule.waitForIdle() }
+        assertEquals("the page before is read once", 1, phone.olders.size)
+        rule.onNodeWithTag("line:m:40").assertIsDisplayed()
+    }
+
+    @Test
+    fun the_passage_a_tap_goes_back_to_lights_up_then_fades() {
+        open(ada(listOf(Entry(2, "agent", "Merged this morning."), quoting(3, "b1", 2, "Merged this morning."))))
+        rule.mainClock.autoAdvance = false
+        chip(1, "entry:3").performClick()
+        rule.mainClock.advanceTimeBy(400)
+        rule.onNodeWithTag("line:m:2").assertIsSelected()
+        rule.mainClock.autoAdvance = true
+        rule.mainClock.advanceTimeBy(2_000)
+        rule.onNode(hasTestTag("line:m:2") and isSelected()).assertDoesNotExist()
+    }
+
+    @Test
+    fun a_quote_whose_message_is_gone_says_so() {
+        open(ada(listOf(Entry(2, "agent", "Merged this morning."), quoting(3, "b1", 1, "Older words"))))
+        rule.mainClock.autoAdvance = false
+        chip(1, "entry:3").performClick()
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText(QUOTED_GONE).assertExists()
     }
 
     @Test
