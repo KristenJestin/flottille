@@ -472,6 +472,42 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_wears_the_same_on_the_phone_and_in_the_window() {
+        use flottille_core::bot::{FaceStyle, Look};
+        for (i, wears) in looks().iter().enumerate() {
+            // As the daemon keeps it and lists it to the phone; the last is a bot's of before.
+            let said = |name: &String| (!name.is_empty()).then(|| name.clone());
+            let kept = Look::Face {
+                head: wears.head.clone(),
+                colour: wears.colour.clone(),
+                mouth: i % 2 == 0,
+                style: FaceStyle {
+                    eyes: said(&wears.eyes),
+                    top: said(&wears.top),
+                    mark: said(&wears.mark),
+                    temper: said(&wears.temper),
+                },
+            };
+            let mut view = crate::view::View::default();
+            view.bots(
+                "server",
+                &serde_json::json!({"bots": [{"id": "b1", "name": "Ada", "look": kept}]}),
+            );
+            let bot = view.state().bots.remove(0);
+            let face = FaceLife::new("ada", "awake", &bot.face.expect("a face"));
+            let ours = read(&face.tick(36.0, 0.0, true, 0));
+
+            let window_s = FaceLook {
+                mouth: i % 2 == 0,
+                ..wears.clone()
+            };
+            let mut life = window("ada", Expression::Awake, &window_s, FaceSize::Row);
+            let sketch = life.sketch(0.0, true);
+            assert_draws(&ours, &life.build(&sketch), &format!("{wears:?}"));
+        }
+    }
+
+    #[test]
     fn a_face_that_did_not_move_crosses_nothing_but_its_times() {
         let face = FaceLife::new("ada", "offline", &look("egg", "blue"));
         let first = read(&face.tick(22.0, 0.0, false, 0));
