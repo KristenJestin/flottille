@@ -145,6 +145,12 @@ pub enum MachineMessage {
     /// with its own and says them `offline` while the sender is off. A message of its own for the
     /// reason of `projects`. Answered `{}`, or refused.
     Bots(crate::BotList),
+    /// What the face of each of the sender's bots has beside its head, its colour and its mouth
+    /// (`docs/bots.md`, "Its look"): sent by a runner after its bots and again when one changes,
+    /// kept by the receiver beside them. A message of its own for the reason of `projects`: a
+    /// machine of before refuses it alone, and draws the head and the colour. Answered `{}`, or
+    /// refused.
+    Looks(crate::LookList),
     /// What the face of each of the sender's bots shows now, as its daemon says it (`docs/bots.md`,
     /// "Its face"): sent by a runner after its bots and again when one changes, kept by the
     /// receiver beside them. A message of its own for the reason of `projects`: a machine of

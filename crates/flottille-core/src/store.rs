@@ -2118,6 +2118,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
             FROM quota_waits w JOIN agents a ON a.id = w.agent GROUP BY 1, 2);
 "#,
     ),
+    (
+        "runs_allowed",
+        r#"
+    -- What a run of a task was allowed to run (#2392), as the digests of its line, its folder and
+    -- the services it needs, in JSON: a restart runs nothing else without the user. NULL for a
+    -- line, and for a run of a version before it.
+    ALTER TABLE runs ADD COLUMN allowed TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2685,6 +2694,19 @@ impl Store {
         Ok(event)
     }
 
+    /// Writes again what these steps do, by their positions, in one transaction.
+    pub fn set_step_actions(&mut self, workspace: i64, actions: &[(u32, Action)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (position, action) in actions {
+            transaction.execute(
+                "UPDATE workspace_steps SET action = ?3 WHERE workspace = ?1 AND position = ?2",
+                params![workspace, position, serde_json::to_string(action)?],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// The workspace's preparation ended: when, kept with it, and its `workspace.ready` event, in
     /// one transaction.
     pub fn workspace_ready(&mut self, workspace: i64, data: Value) -> Result<Event> {
@@ -2976,6 +2998,24 @@ impl Store {
              ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The `limit` agents of [`Store::agents`] (of `project`) that follow the one made at `after`
+    /// (`(created_at, id)`, from the first when `None`): a page of a long history reads its own rows.
+    pub fn agents_after(
+        &self,
+        project: Option<&str>,
+        after: Option<(u64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<Agent>> {
+        let (at, id) = after.unwrap_or((0, ""));
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             AND (?1 IS NULL OR project = ?1) AND (created_at, id) > (?2, ?3) \
+             ORDER BY created_at, id LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(params![project, at, id, limit as u64], agent_row)?;
         rows.map(|row| row?).collect()
     }
 
@@ -3805,6 +3845,38 @@ impl Store {
             )
             .optional()?;
         Ok(given.flatten())
+    }
+
+    /// Keeps what a run of a task was allowed to run, as a JSON list of digests.
+    pub fn set_run_allowed(&mut self, id: &str, allowed: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET allowed = ?2 WHERE id = ?1",
+            params![id, allowed],
+        )?;
+        Ok(())
+    }
+
+    /// What a run of a task was allowed to run, as a JSON list of digests; none for a line, and
+    /// for a run of a version that kept none.
+    pub fn run_allowed(&self, id: &str) -> Result<Option<String>> {
+        let allowed = self
+            .connection
+            .query_row(
+                "SELECT allowed FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(allowed.flatten())
+    }
+
+    /// Adds `said` to the end of the output of a run that ended.
+    pub fn add_run_output(&mut self, id: &str, said: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET output = output || ?2 WHERE id = ?1 AND state != 'running'",
+            params![id, said],
+        )?;
+        Ok(())
     }
 
     /// Keeps the block of a message the user ran the run from.
@@ -6248,7 +6320,9 @@ impl Store {
         // What the machine says beside its sessions stays until it says it again: its bots too,
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words", "bots", "cards"] {
+        for part in [
+            "projects", "pilots", "routines", "words", "bots", "looks", "cards",
+        ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -10131,6 +10205,7 @@ mod tests {
                         args: Vec::new(),
                         refused: None,
                         task: None,
+                        services: Vec::new(),
                         time_limit: 1800,
                     },
                     state: StepState::Pending,
@@ -10249,6 +10324,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("worktree".into()),
+                services: Vec::new(),
                 time_limit: 60,
             },
         ));
@@ -10293,6 +10369,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: None,
+                services: Vec::new(),
                 time_limit: 60,
             },
             state,
@@ -11547,6 +11624,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("build".into()),
+                services: Vec::new(),
                 time_limit: 60
             }
         );
@@ -14743,12 +14821,17 @@ mod tests {
         store
             .keep_machine_part("aa", "server", "bots", &bots, 1)
             .unwrap();
+        let looks = json!([{"bot": "b1", "wears": "{}"}]);
+        store
+            .keep_machine_part("aa", "server", "looks", &looks, 1)
+            .unwrap();
         // A session that needs the user now: the machine lists its sessions again.
         store
             .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
             .unwrap();
         let kept = store.machine_sessions().unwrap();
         assert_eq!(kept[0].2["bots"], bots, "its bots are not forgotten");
+        assert_eq!(kept[0].2["looks"], looks, "nor what they wear");
         assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
     }
 

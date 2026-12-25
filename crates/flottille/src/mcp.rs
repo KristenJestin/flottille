@@ -1042,9 +1042,10 @@ const SERVED: [Definition; 44] = [
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
-                    flottille_core::bot::FACE_HEADS.join(", "),
-                    flottille_core::bot::FACE_COLOURS.join(", ")
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}}, {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}. A face takes, each by its name: {}; its colour may be \"#rrggbb\", \"top\" is what is on its head, \"mouth\": true gives it a mouth.",
+                    flottille_core::bot::face_families()
+                        .map(|(family, names)| format!("\"{family}\" ({})", names.join(", ")))
+                        .join("; ")
                 )},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},
                 "machine": {"type": "string", "description": "Another machine to create it on, as project machines names it."}
@@ -4855,9 +4856,12 @@ fn verdict_of(
     let mut base = Vec::new();
     let mut judge = Vec::new();
     let set = crate::actions::asked("setup");
-    for (number, step, frozen) in &steps {
+    let project = projects::load_project(daemon, &grant.place.project).ok();
+    for played in &steps {
+        let (step, frozen) = (&played.step, &played.args);
         let said = format!(
-            "step {number} {}, {}",
+            "step {} {}, {}",
+            played.number,
             crate::actions::SETUP_REASON,
             crate::actions::played_said(step, frozen)
         );
@@ -4867,13 +4871,13 @@ fn verdict_of(
             write["frozen"] = json!(frozen);
         }
         let verdict = classified(daemon, grant, "setup", &write);
-        let verdict = match step.kind() {
-            flottille_core::project::StepKind::Task(task) => {
-                let run = json!({"task": task, "params": step.params});
-                let first = crate::services::started_first(daemon, &grant.place, "run", &run);
-                with_services(daemon, grant, "run", &run, &first, verdict)
+        let task = played.task.as_ref();
+        let verdict = match task.and_then(|task| project.as_ref()?.tasks.get(task)) {
+            Some(task) => {
+                let first = crate::services::needed_first(daemon, &task.needs);
+                with_services(daemon, grant, "run", &Value::Null, &first, verdict)
             }
-            _ => verdict,
+            None => verdict,
         };
         match verdict {
             gate::Verdict::Allow => {}
@@ -5805,9 +5809,9 @@ async fn performed_once(
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
-        tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,
+        tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args, pinned).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
-            crate::actions::perform(daemon, grant, tool, args).await
+            crate::actions::perform(daemon, grant, tool, args, pinned).await
         }
         _ => {
             // The file tools read and write the disk: off the daemon's thread.

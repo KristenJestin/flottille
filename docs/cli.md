@@ -1786,7 +1786,7 @@ Showing Ada again on this machine.
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
 on (with its effort), the models of what it launches, and its role (`(empty)` until written).
 
-### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>] [--model M] [--effort E]`
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--role <text>] [--model M] [--effort E]`
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
@@ -1794,12 +1794,22 @@ the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `e
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
-refused with the list. Its role starts empty, its scope all projects,
+refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
+`--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
+`flottille bot looks`, refused with the list for another; `none` for no top or no mark.
+`--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
+come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
 one its provider offers, the provider's default when left out, and `--effort` that model's
 effort, the model's own when left out; once the provider's models are known, a model or an effort
 it does not offer is refused, naming what it offers. It runs in a folder of its own
 under Flottille's data, in no project (`docs/bots.md`, "Its process").
+
+### `flottille bot looks`
+
+Lists what a face takes, a line a family: `head`, `colour`, `eyes`, `top`, `mark` and `temper`, each
+with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. For scripts, until the
+window chooses them (#2429).
 
 ### `flottille bot send <bot> <message>`
 
@@ -1807,9 +1817,12 @@ Writes to the bot. Its process starts when it has something to answer; `flottill
 its answer, which is its conversation. When the bot reads it only once it has tidied its memory
 (`docs/bots.md`, "Its compaction"), the command says so.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
 
-Changes what is given and nothing else. `--default` marks the bot the window opens at start and
+Changes what is given and nothing else: another head keeps the eyes, the hat, the mark and the
+temper, and `--top none` takes the hat off alone. `--surprise` gives its face another look, but for
+what `--keep` names (`head`, `colour`, `eyes`, `top`, `mark`, `temper`, comma-separated) and what the
+other flags give. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role is taken by its next process, on its same
 conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
 other models stay), checked as `bot create` checks them. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
@@ -1829,7 +1842,7 @@ Removes the bot, its conversation and its settings.
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
-and their glints, and its mouth when its look has one, in the expression it shows now
+and their glints, its mouth when its look has one, and what it wears, in the expression it shows now
 (`expression` of `bot show --json`) or the one `--expression` names (`awake`, `asleep`, `busy`,
 `waiting`, `unread`, `asking`, `error`, `blocked`, `loading`, `offline`, `done`; `thinking`, of
 before 0.7.4, is `busy`). It is the frame the window
@@ -2222,11 +2235,12 @@ Stop one with `flottille runs stop <run>`.
 Stops the command and everything it started, and tells the agent that started it, if one did,
 that you did (`run.stop`).
 
-### `flottille runs restart <run>`
+### `flottille runs restart <run> [--read <digest>]`
 
 Stops the command if it runs and starts the same line again in the same place, as a new run that
 stays the agent's, if an agent started it; the agent is told (`run.restart`). A command of an agent
-that ended restarts as yours, which the command says.
+that ended restarts as yours, which the command says. A task that changed since is not run: the
+command says what it runs now, and the `--read` that runs it so.
 
 ### `flottille service list`
 

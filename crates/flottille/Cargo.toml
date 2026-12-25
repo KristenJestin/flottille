@@ -21,6 +21,8 @@ encoding_rs = "0.8.42"
 flate2 = "1.1.10"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
+# Already built for the window: the names a face takes, "Surprise me" and the hat of a role.
+flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 flottille-window = { version = "0.1.0", path = "../flottille-window" }

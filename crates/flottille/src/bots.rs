@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
-use flottille_core::bot::{self, Bot, BotState, Look, Models, Scope};
+use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, now_ms};
 
@@ -123,6 +123,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(made)
         }
         "bot.list" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::named_place(cursor.as_deref())?;
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;
             let elsewhere = {
@@ -137,8 +139,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 bot["hidden"] = hidden.iter().any(|id| bot["id"] == id.as_str()).into();
             }
             // This machine's first, as many as fit in one answer (`fits`).
-            let more = crate::fits::fit(&mut bots, 0, crate::fits::Keep::First);
-            Ok(json!({"bots": bots, "more": more}))
+            let page = crate::fits::page(
+                bots,
+                cursor.as_deref(),
+                |bot| {
+                    let text = |key: &str| bot[key].as_str().unwrap_or_default();
+                    crate::fits::named(text("machine"), text("id"))
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("bots", page))
         }
         "bot.show" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -674,6 +684,34 @@ pub fn settle(daemon: &Arc<Daemon>) {
     }
 }
 
+/// Whether each bot of before is given a face of its own (`docs/bots.md`, "Its look"): off until
+/// the window lets the user change it (#2429).
+const OWN_FACES: bool = false;
+
+/// Gives each bot whose face has no temper its eyes, its temper and the hat of its role, once: they
+/// are written, so it has a temper at the next start. A test build gives them while
+/// `FLOTTILLE_TEST_OWN_FACES` is set.
+pub fn give_own_faces(daemon: &Daemon) {
+    let tested = cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_OWN_FACES").is_some();
+    if !(OWN_FACES || tested) {
+        return;
+    }
+    for mut bot in daemon.read(|store| store.bots()).unwrap_or_default() {
+        let Some(look) = crate::looks::of_its_own(&bot) else {
+            continue;
+        };
+        bot.look = look;
+        let written = daemon.write(|store| {
+            store.update_bot(&bot, None)?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        });
+        match written {
+            Ok(()) => updated(daemon, Some(&bot)),
+            Err(error) => eprintln!("flottille daemon: the face of bot {}: {error}", bot.id),
+        }
+    }
+}
+
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
     match asked {
         Some(text) => GateMode::parse(text).ok_or_else(|| {
@@ -697,8 +735,14 @@ fn picture_of(data: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|_| Failure::refused("the picture cannot be read"))
 }
 
-fn look_checked(look: &Look, picture: Option<&str>) -> Result<Option<Vec<u8>>, Failure> {
-    if let Some(why) = look.refusal() {
+/// The picture `look` comes with, once the look is checked: a face's names are those that exist, or
+/// what the bot `had` already.
+fn look_checked(
+    look: &Look,
+    had: &FaceStyle,
+    picture: Option<&str>,
+) -> Result<Option<Vec<u8>>, Failure> {
+    if let Some(why) = look.refusal_over(had) {
         return Err(Failure::new("invalid-params", why));
     }
     match (look, picture) {
@@ -1701,7 +1745,8 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
     if let Some(why) = bot::name_refusal(&asked.name) {
         return Err(Failure::new("invalid-params", why));
     }
-    let picture = look_checked(&asked.look, asked.picture.as_deref())?;
+    let none = FaceStyle::default();
+    let picture = look_checked(&asked.look, &none, asked.picture.as_deref())?;
     let scope = scope_checked(daemon, asked.scope)?;
     let now = now_ms();
     let id =
@@ -1714,7 +1759,10 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         role: asked.role,
         look: match asked.look {
             Look::Picture(_) => Look::Picture(true),
-            look => look,
+            look => {
+                let style = look.style().over(&none);
+                look.with_style(style)
+            }
         },
         mode: mode_of(daemon, asked.mode.as_deref())?,
         models: asked.models.unwrap_or_default(),
@@ -1761,10 +1809,16 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     }
     let picture = match asked.look {
         Some(look) => {
-            let picture = look_checked(&look, asked.picture.as_deref())?;
+            // What it does not say of a face is kept: a client of before says a head, a colour and
+            // a mouth alone.
+            let had = bot.look.style();
+            let picture = look_checked(&look, &had, asked.picture.as_deref())?;
             bot.look = match look {
                 Look::Picture(_) => Look::Picture(true),
-                look => look,
+                look => {
+                    let style = look.style().over(&had);
+                    look.with_style(style)
+                }
             };
             Some(picture)
         }
@@ -2489,6 +2543,9 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
                 .into(),
         );
     }
+    // A whole face: only a bot of before has no temper.
+    let style = look.style().over(&FaceStyle::plain());
+    let look = look.with_style(style);
     let params = json!({
         "name": asked.name,
         "look": look,

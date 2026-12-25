@@ -66,6 +66,8 @@ struct Known {
     outside: bool,
     /// Why its last start failed before it ran.
     failed: Option<String>,
+    /// The digest of what its last start ran (`digest_of`).
+    started: Option<String>,
 }
 
 impl Live {
@@ -639,16 +641,34 @@ pub fn started_first(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -
         return Vec::new();
     };
     let (needs, own) = match tool {
-        "run" => (runs::needs_of(daemon, place, args), None),
+        "run" => return first_of(daemon, &services, &runs::needs_of(daemon, place, args)),
         "services" if args["action"] == "start" => match args["name"].as_str() {
             Some(name) if services.contains_key(name) => (vec![name.to_owned()], Some(name)),
             _ => return Vec::new(),
         },
         _ => return Vec::new(),
     };
-    service::in_order(&services, &needs)
+    let mut first = first_of(daemon, &services, &needs);
+    first.retain(|name| Some(name.as_str()) != own);
+    first
+}
+
+/// The services a task that `needs` them starts first, as [`started_first`] says those of a call.
+pub fn needed_first(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    load(daemon).map_or_else(
+        |_| Vec::new(),
+        |services| first_of(daemon, &services, needs),
+    )
+}
+
+fn first_of(
+    daemon: &Daemon,
+    services: &BTreeMap<String, Service>,
+    needs: &[String],
+) -> Vec<String> {
+    service::in_order(services, needs)
         .into_iter()
-        .filter(|name| Some(name.as_str()) != own && !flottille_runs(daemon, name))
+        .filter(|name| !flottille_runs(daemon, name))
         .collect()
 }
 
@@ -840,6 +860,53 @@ pub async fn start_needed(
         return Ok(Vec::new());
     }
     let services = load(daemon).map_err(|failure| failure.message)?;
+    start_among(daemon, &services, needs, judged).await
+}
+
+/// [`start_needed`] with nobody asked now (a setup step, a run started again): the services as they
+/// are are compared with what was `held`, and one that would start and is not of it starts nothing;
+/// `again` says what starts it as it is now.
+pub async fn start_held(
+    daemon: &Arc<Daemon>,
+    needs: &[String],
+    held: &[String],
+    again: &str,
+) -> Result<Vec<String>, String> {
+    if needs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let services = load(daemon).map_err(|failure| failure.message)?;
+    let now = pin(daemon, &services, &Value::Null, needs);
+    let why: Vec<String> = unread(held, &now)
+        .map(|each| {
+            let name = named_by(each);
+            match held.iter().find(|held| named_by(held) == name) {
+                Some(held) if held.strip_suffix(UP) == Some(each.as_str()) => {
+                    format!("the service {name} ran when this was allowed, and stopped since")
+                }
+                Some(_) => format!("the service {name} changed since this was allowed"),
+                None => format!("the service {name} was not read when this was allowed"),
+            }
+        })
+        .collect();
+    if !why.is_empty() {
+        return Err(format!("{}: nothing was started; {again}", why.join(", ")));
+    }
+    let judged: Vec<String> = now
+        .iter()
+        .map(|each| each.strip_suffix(UP).unwrap_or(each))
+        .filter(|each| held.iter().any(|held| held == each))
+        .map(|each| named_by(each).to_owned())
+        .collect();
+    start_among(daemon, &services, needs, Some(&judged)).await
+}
+
+async fn start_among(
+    daemon: &Arc<Daemon>,
+    services: &BTreeMap<String, Service>,
+    needs: &[String],
+    judged: Option<&[String]>,
+) -> Result<Vec<String>, String> {
     if let Some(unknown) = needs.iter().find(|need| !services.contains_key(*need)) {
         return Err(format!(
             "it needs the service {unknown}, which {} does not hold",
@@ -847,8 +914,8 @@ pub async fn start_needed(
         ));
     }
     let mut started = Vec::new();
-    for name in service::in_order(&services, needs) {
-        if start_one(daemon, &services, &name, true, judged).await? {
+    for name in service::in_order(services, needs) {
+        if start_one(daemon, services, &name, true, judged).await? {
             started.push(name);
         }
     }
@@ -925,9 +992,9 @@ async fn start_one(
                 daemon.services.set(
                     name,
                     Known {
-                        run: known.run,
                         outside: true,
                         failed: None,
+                        ..known
                     },
                 );
                 let _ = daemon.emit(
@@ -946,6 +1013,7 @@ async fn start_one(
                             run: Some(id.clone()),
                             outside: false,
                             failed: None,
+                            started: Some(digest_of(service)),
                         },
                     );
                     let _ = daemon.emit(
@@ -1369,6 +1437,14 @@ pub fn starts_said(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -> 
     }
 }
 
+/// What a task that `needs` these services starts first, in words, as [`starts_said`].
+pub fn needs_said(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    match load(daemon) {
+        Ok(services) => said_first(daemon, &services, first_of(daemon, &services, needs)),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// What a call of `run` or `services start` runs that it names rather than writes, as it is now: its
 /// line, where it runs and what it needs, in words, and their `pin`. `None` for a call that writes
 /// its line, or that does not fit (the tool refuses it); an error when its folder does not answer.
@@ -1498,27 +1574,38 @@ pub fn pin(
     what: &Value,
     needs: &[String],
 ) -> Vec<String> {
-    let digest = |value: Value| crate::files::sha256(value.to_string().as_bytes());
     let needed = service::in_order(services, needs).into_iter().map(|name| {
-        let service = &services[&name];
-        let digest = digest(json!([
-            service.line,
-            service.folder,
-            service.ready,
-            service.url
-        ]));
-        let up = match flottille_runs(daemon, &name) {
-            true => UP,
-            false => "",
-        };
-        format!("{name} {digest}{up}")
+        let now = digest_of(&services[&name]);
+        match flottille_runs(daemon, &name) {
+            // What runs is what it was started with, whatever its file says since.
+            true => {
+                let started = daemon.services.known(&name).started.unwrap_or(now);
+                format!("{name} {started}{UP}")
+            }
+            false => format!("{name} {now}"),
+        }
     });
-    std::iter::once(digest(json!([what, needs])))
+    std::iter::once(digest(&json!([what, needs])))
         .chain(needed)
         .collect()
 }
 
 const UP: &str = " up";
+
+/// A digest is kept by the store from one version to the next: what it is made of never changes.
+fn digest(value: &Value) -> String {
+    crate::files::sha256(value.to_string().as_bytes())
+}
+
+/// The digest of what a start of the service runs.
+fn digest_of(service: &Service) -> String {
+    digest(&json!([
+        service.line,
+        service.folder,
+        service.ready,
+        service.url
+    ]))
+}
 
 /// Whether what was `read` (a `pin`) is what the call would run `now`: the same lines, and those of
 /// the services it would start. One that is up is not started, and compares nothing; one that was up
@@ -1528,11 +1615,78 @@ pub fn same(read: &[String], now: &[String]) -> bool {
         let own = pin.iter().filter(|each| !each.contains(' '));
         own.cloned().collect()
     };
-    own(read) == own(now)
-        && now
+    own(read) == own(now) && unread(read, now).next().is_none()
+}
+
+/// The services of `now` that would start and are not as they were `read`.
+fn unread<'a>(read: &'a [String], now: &'a [String]) -> impl Iterator<Item = &'a String> {
+    now.iter()
+        .filter(move |each| each.contains(' ') && !each.ends_with(UP) && !read.contains(each))
+}
+
+fn named_by(entry: &str) -> &str {
+    entry.split(' ').next().unwrap_or_default()
+}
+
+/// The services of the pin `now`, for what starts them later with nobody asked again: each by its
+/// line, up or not. With a `read`, each as it was read: one that was up then keeps its mark, since
+/// its line was not said, and starts nothing.
+pub fn held(now: &[String], read: Option<&[String]>) -> Vec<String> {
+    now.iter()
+        .filter(|each| each.contains(' '))
+        .filter_map(|each| {
+            let line = each.strip_suffix(UP).unwrap_or(each);
+            match read {
+                None => Some(line.to_owned()),
+                Some(read) => as_read(read, line),
+            }
+        })
+        .collect()
+}
+
+/// The entry of what was `read` for the service of the entry `line`: that very line when it is
+/// there, else what was read of it.
+fn as_read(read: &[String], line: &str) -> Option<String> {
+    let of = |each: &&String| named_by(each) == named_by(line);
+    let same = read.iter().find(|each| *each == line);
+    same.or_else(|| read.iter().find(of)).cloned()
+}
+
+/// What a run of a task was allowed to run, kept with it, from its pin `now`: a service that is up
+/// stays on the line allowed `before`, since nobody read another.
+pub fn allowed(now: &[String], before: &[String]) -> Vec<String> {
+    now.iter()
+        .map(|each| match each.strip_suffix(UP) {
+            Some(line) => as_read(before, line).unwrap_or_else(|| line.to_owned()),
+            None => each.clone(),
+        })
+        .collect()
+}
+
+/// The variables of a place, as `$<name> <digest>`: kept beside what a run was allowed, to say
+/// which changed. No service has such a name.
+pub fn variables(place: &Place) -> Vec<String> {
+    let each = |(name, value): (&String, &String)| format!("${name} {}", digest(&json!(value)));
+    place.variables.iter().map(each).collect()
+}
+
+/// The names of the variables of a place that are not as they were `before`, never their values.
+pub fn variables_changed(before: &[String], now: &[String]) -> Vec<String> {
+    let of = |all: &[String], other: &[String]| -> Vec<String> {
+        let gone = all
             .iter()
-            .filter(|each| each.contains(' ') && !each.ends_with(UP))
-            .all(|each| read.contains(each))
+            .filter(|each| each.starts_with('$') && !other.contains(each));
+        gone.map(|each| named_by(each)[1..].to_owned()).collect()
+    };
+    let names: std::collections::BTreeSet<String> =
+        of(before, now).into_iter().chain(of(now, before)).collect();
+    names.into_iter().collect()
+}
+
+/// The pin of the services `needs` names, as they are now.
+pub fn needs_pin(daemon: &Daemon, needs: &[String]) -> Vec<String> {
+    let services = load(daemon).unwrap_or_default();
+    pin(daemon, &services, &Value::Null, needs)
 }
 
 /// How the line begins that says the services a call starts before what it names.
@@ -1730,4 +1884,71 @@ fn show_text(daemon: &Daemon, services: &BTreeMap<String, Service>, name: &str) 
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use flottille_core::project::{Ready, TaskUrl};
+
+    use super::*;
+
+    /// The store keeps these digests from one version to the next (`runs.allowed`, a setup step's
+    /// `services`, a request's `digest`): one that changes makes every run, step and request of the
+    /// version before read as edited.
+    #[tokio::test]
+    async fn what_was_allowed_keeps_its_digest_from_one_version_to_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        std::fs::create_dir_all(daemon.paths.config.clone()).unwrap();
+        std::fs::write(
+            daemon.paths.config.join(service::FILE),
+            "[services.db]\nline = \"mongod --port 1\"\nfolder = \"~/db\"\n\
+             ready = { command = \"true\" }\nurl = { command = \"port\" }\n",
+        )
+        .unwrap();
+        let place = Place {
+            project: "app".into(),
+            workspace: None,
+            root: "/work/app".into(),
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: BTreeMap::from([("TARGET".to_owned(), "here".to_owned())]),
+            home: None,
+        };
+        let task = runs::NamedTask {
+            name: "api".into(),
+            words: vec!["sleep".into(), "300".into()],
+            folder: crate::place::Resolved {
+                shown: ".".into(),
+                path: "/work/app".into(),
+                inside: true,
+                written: "/work/app".into(),
+                unfollowed: None,
+                up_from_missing: false,
+            },
+            service: Service {
+                folder: None,
+                line: "sleep 300".into(),
+                needs: vec!["db".into()],
+                ready: Some(Box::new(Ready::Line("listening".into()))),
+                url: Some(Box::new(TaskUrl::Address("http://127.0.0.1:1".into()))),
+                ask_before_running: false,
+            },
+            restarts: vec!["web".into()],
+        };
+
+        let (_, pin) = task_said(&daemon, &place, &task);
+
+        assert_eq!(
+            pin,
+            [
+                "3acf3189f6ea983228b5c953044fa2629fc03c3af6b9049d4e1df17c8fd0b13b",
+                "db 5a634f60664f641260a1a8930da0e059362e1dd3863dd20a3b2a673bc2556d4f"
+            ]
+        );
+        assert_eq!(
+            variables(&place),
+            ["$TARGET 9509a71b99f0d0066ce21bd44e17bf6b00b91fe0fb8b1d5066fd1b12c9f7d141"]
+        );
+    }
 }
