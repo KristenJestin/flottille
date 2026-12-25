@@ -824,6 +824,10 @@ async fn opened(daemon: &Daemon, id: &str) -> Option<Agent> {
             if agent.native_id.is_some() || agent.state.is_final() {
                 return Some(agent);
             }
+            // It opens once its account's usage limit is over.
+            if crate::quota::waits(daemon, id) {
+                return None;
+            }
             loop {
                 match live.recv().await {
                     Ok(event) if event.data["agent"] == id => break,
@@ -1843,6 +1847,9 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
             "waiting for its lead's answer".into()
         }
         _ if agent.waiting_on_answer => "waiting for the user's answer".into(),
+        _ if crate::quota::waits(daemon, &agent.id) => {
+            "waiting for its account's usage limit to be over".into()
+        }
         _ => match crate::subscriptions::waiting_for(daemon, &agent.id) {
             Some(waiting) => waiting,
             None => format!("idle for {}", ago(now.saturating_sub(agent.updated_at))),
@@ -3696,6 +3703,19 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     }
     // A cancelled turn is followed by what cancelled it.
     if stop_reason != "end_turn" {
+        return;
+    }
+    // Its usage limit stopped it: it goes on by itself, and its parent is told, unless the limit
+    // is its own too.
+    if crate::quota::waits(daemon, id) {
+        let parent = agent
+            .parent_here()
+            .and_then(|parent| daemon.read(|store| store.agent(parent)).ok().flatten());
+        if !parent.is_some_and(|parent| crate::quota::limited(daemon, &parent))
+            && let Some(told) = crate::quota::told(daemon, &agent)
+        {
+            tell_parent(daemon, &agent, "child-idle", &told, approval::BETWEEN_TURNS);
+        }
         return;
     }
     let queued = daemon

@@ -932,11 +932,11 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
     }
 }
 
-/// When the quota of the routine's provider resets, plus a margin, while a session of that
-/// provider waits for it: the provider's name with it.
+/// When the usage limit its run would hit resets, plus a margin, while it is reached: the
+/// provider's name with it.
 fn quota_reset(daemon: &Daemon, routine: &Routine, now: u64) -> Option<(u64, &'static str)> {
     let project = crate::projects::load_project(daemon, &routine.project).ok()?;
-    let (provider, _) = providers::choose(
+    let (provider, choices) = providers::choose(
         daemon,
         &project,
         providers::Asked {
@@ -946,17 +946,11 @@ fn quota_reset(daemon: &Daemon, routine: &Routine, now: u64) -> Option<(u64, &'s
         },
     )
     .ok()?;
-    let waits = daemon.read(Store::quota_waits).ok()?;
-    waits
-        .iter()
-        .filter_map(|wait| {
-            let until = wait.reset_at?.saturating_add(crate::quota::MARGIN_MS);
-            let agent = daemon.read(|store| store.agent(&wait.agent)).ok()??;
-            (until > now && agent.provider == provider.name && !agent.state.is_final())
-                .then_some(until)
-        })
-        .max()
-        .map(|until| (until, provider.name))
+    let active = crate::accounts::active(&daemon.paths).ok();
+    let account = crate::accounts::counted(provider.name, active.as_deref());
+    let reset = crate::quota::reset_of(daemon, provider.name, &account, choices.model.as_ref())?;
+    let until = reset.saturating_add(crate::quota::MARGIN_MS);
+    (until > now).then_some((until, provider.name))
 }
 
 /// The runs under way whose session ended or failed without giving its result failed.

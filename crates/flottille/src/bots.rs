@@ -427,25 +427,14 @@ fn failed(daemon: &Daemon, agent: &Agent) -> bool {
     }
 }
 
-/// Whether the bot's last turn ended on its usage limit, and the limit still holds: until the reset
-/// its provider's windows give, else the one the turn said; until it works again when neither says
-/// one.
+/// Whether the bot waits for a usage limit to be over (`quota::waits`, the one reading of it); on a
+/// provider whose limits are not read, whether its last turn ended on one, until it works again.
 fn limited(daemon: &Daemon, agent: &Agent) -> bool {
-    if agent.state != AgentState::Idle {
-        return false;
-    }
-    let said = match crate::quota::reads(&agent.provider) {
-        // Its wait for the reset, which ends with it.
-        true => match daemon.read(|store| store.quota_wait(&agent.id)) {
-            Ok(Some(wait)) => wait.reset_at,
-            _ => return false,
-        },
-        false if cut_last(daemon, &agent.id, "agent.provider_limit") => None,
-        false => return false,
-    };
-    crate::providers::spent_until(daemon, &agent.provider, agent.account.as_deref())
-        .or(said)
-        .is_none_or(|reset| now_ms() < reset)
+    agent.state == AgentState::Idle
+        && match crate::quota::reads(&agent.provider) {
+            true => crate::quota::waits(daemon, &agent.id),
+            false => cut_last(daemon, &agent.id, "agent.provider_limit"),
+        }
 }
 
 fn last_event(daemon: &Daemon, id: &str, name: &str) -> Option<flottille_core::protocol::Event> {
