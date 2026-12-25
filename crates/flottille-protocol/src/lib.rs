@@ -11,6 +11,7 @@ pub mod models;
 pub mod offers;
 pub mod pictures;
 pub mod prompt;
+pub mod quote;
 pub mod routines;
 pub mod talk;
 pub mod words;

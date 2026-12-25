@@ -30,6 +30,9 @@ use crate::{VERSION, claude, codex};
 
 /// The least time between two usage updates of a turn.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
+/// How long after a turn refused for its login it is asked again: another Codex that refreshed the
+/// same login first has its answer, and has written it, by then.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 const NOT_FOUND: i64 = -32601;
 /// What `codex` answers a request it does not take.
 const REFUSED: i64 = -32600;
@@ -83,6 +86,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
         waiting: HashMap::new(),
         next: 0,
         turn: None,
+        again: None,
         breach: None,
         streamed: HashSet::new(),
         calls: Vec::new(),
@@ -104,6 +108,8 @@ struct Bridge {
     waiting: HashMap<u64, Waiting>,
     next: u64,
     turn: Option<Turn>,
+    /// When the turn, refused for its login, is asked again, and its `turn/start`.
+    again: Option<(tokio::time::Instant, Value)>,
     /// Why the thread is no bare one: a tool of Codex's own started outside a prompt.
     breach: Option<String>,
     /// The replies under way whose text came as deltas, by item id.
@@ -140,6 +146,9 @@ struct Turn {
     id: Value,
     /// Codex's id of the turn, once `turn/started` said it or `turn/start` answered.
     turn: Option<String>,
+    /// Its `turn/start`, while Codex did nothing of it: what is asked once more should Codex
+    /// refuse it for its login.
+    start: Option<Value>,
     cancelled: bool,
     /// Why the turn is no bare one: a tool of Codex's own started.
     breach: Option<String>,
@@ -218,6 +227,7 @@ impl Bridge {
                     }
                 },
                 ready = prepared(&mut self.preparing) => self.start(ready).await,
+                start = due(&self.again) => self.ask_again(start).await,
                 _ = terminate.recv() => break,
             }
         }
@@ -522,6 +532,7 @@ impl Bridge {
         self.turn = Some(Turn {
             id: id.clone(),
             turn: None,
+            start: Some(turn.clone()),
             cancelled: false,
             breach: None,
             used: None,
@@ -533,7 +544,27 @@ impl Bridge {
         Ok(None)
     }
 
+    /// Asks Codex the refused turn again.
+    async fn ask_again(&mut self, start: Value) {
+        self.again = None;
+        let Some(turn) = &mut self.turn else { return };
+        turn.turn = None;
+        let id = turn.id.clone();
+        // An answer to the first one that would come now does not name this one.
+        self.waiting
+            .retain(|_, waiting| !matches!(waiting, Waiting::Turn(prompt) if *prompt == id));
+        self.request("turn/start", start, Waiting::Turn(id)).await;
+    }
+
     async fn cancel(&mut self) {
+        // Between its two tries, Codex plays none.
+        if self.again.take().is_some()
+            && let Some(turn) = self.turn.take()
+        {
+            return self
+                .answer(turn.id, json!({"stopReason": "cancelled"}))
+                .await;
+        }
         let Some(turn) = self.turn.as_mut().filter(|t| !t.cancelled) else {
             return;
         };
@@ -596,6 +627,13 @@ impl Bridge {
                 .await;
         }
         let params = &message["params"];
+        // Anything of a turn but its prompt.
+        if method.starts_with("item/")
+            && params["item"]["type"] != "userMessage"
+            && let Some(turn) = &mut self.turn
+        {
+            turn.start = None;
+        }
         match method {
             "item/agentMessage/delta" => {
                 if let Some(item) = params["itemId"].as_str() {
@@ -820,9 +858,22 @@ impl Bridge {
         if self.turn.as_ref().and_then(|t| t.turn.as_deref()) != ended["id"].as_str() {
             return;
         }
-        let Some(turn) = self.turn.take() else { return };
-        if let Some(breach) = turn.breach {
+        let Some(mut turn) = self.turn.take() else {
+            return;
+        };
+        if let Some(breach) = turn.breach.take() {
             return self.fail(turn.id, (INTERNAL, breach)).await;
+        }
+        // Another Codex may have refreshed the login first: this one's was refused, and it reads
+        // the other's at its next turn. Asked once more before the login is said to be gone.
+        if ended["status"] == "failed"
+            && signed_out(&ended["error"]["codexErrorInfo"])
+            && !turn.cancelled
+            && let Some(start) = turn.start.take()
+        {
+            self.again = Some((tokio::time::Instant::now() + ASK_AGAIN, start));
+            self.turn = Some(turn);
+            return;
         }
         if let Some((used, size)) = turn
             .used
@@ -842,13 +893,8 @@ impl Bridge {
                     .to_owned();
                 let info = &error["codexErrorInfo"];
                 // Signed out: the agent cannot go on until the user signs in again.
-                // Tagged: the daemon reads the code, never the text. With no login at all,
-                // Codex 0.166.0 ends the turn with the 401 its request got, as the connection's
-                // failure (`httpConnectionFailed`), not as `unauthorized`.
-                let refused = info
-                    .as_object()
-                    .is_some_and(|kinds| kinds.values().any(|kind| kind["httpStatusCode"] == 401));
-                if info == "unauthorized" || refused {
+                // Tagged: the daemon reads the code, never the text.
+                if signed_out(info) {
                     return self
                         .send(
                             json!({"jsonrpc": "2.0", "id": turn.id, "error": {"code": INTERNAL,
@@ -1360,6 +1406,27 @@ async fn prepared(preparing: &mut Option<Preparing>) -> Result<(), String> {
             .unwrap_or_else(|error| Err(error.to_string())),
         None => std::future::pending().await,
     }
+}
+
+/// The `turn/start` to ask again, once it is time; never, when there is none.
+async fn due(again: &Option<(tokio::time::Instant, Value)>) -> Value {
+    match again {
+        Some((at, start)) => {
+            tokio::time::sleep_until(*at).await;
+            start.clone()
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether a failed turn's `codexErrorInfo` is of a login refused. With no login at all, Codex
+/// 0.166.0 ends the turn with the 401 its request got, as the connection's failure
+/// (`httpConnectionFailed`), not as `unauthorized`.
+fn signed_out(info: &Value) -> bool {
+    info == "unauthorized"
+        || info
+            .as_object()
+            .is_some_and(|kinds| kinds.values().any(|kind| kind["httpStatusCode"] == 401))
 }
 
 async fn next(receiver: &mut Option<mpsc::UnboundedReceiver<Value>>) -> Option<Value> {

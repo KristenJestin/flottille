@@ -2043,6 +2043,51 @@ async fn a_message_says_the_ask_in_sight() {
     place.served.stop().await;
 }
 
+/// #2428: a bot takes the phone's quotes as a session does, and a machine of before, whose
+/// `bot.send` knows none, gets the passage in the words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let send = || {
+        phone.send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            "I agree with [Quote 1] but not yet".to_owned(),
+            vec![],
+            vec![],
+            vec![Quote {
+                text: "Merged this morning.".to_owned(),
+                answer: String::new(),
+                agent: "b1".to_owned(),
+                seq: 4,
+            }],
+        )
+    };
+    send().await.unwrap();
+    let sent = params_of(&place.runner.taken("bot.send")[0]);
+    assert_eq!(sent["message"], "I agree with [Quote 1] but not yet");
+    assert_eq!(
+        sent["quotes"],
+        json!([{"text": "Merged this morning.", "from": {"agent": "b1", "seq": 4}}])
+    );
+
+    place.runner.refuse_as(
+        "bot.send",
+        "invalid-params",
+        "unknown field `quotes`, expected one of `agent`, `message`",
+    );
+    // Refused both times by this one; the second has the passage in its words.
+    send().await.unwrap_err();
+    let sent = place.runner.taken("bot.send");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        params_of(&sent[2]),
+        json!({"bot": "b1", "message": "I agree with\n> Merged this morning.\n\nbut not yet"})
+    );
+    place.served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_with_a_picture_is_sent() {
     let place = Place::new().await;

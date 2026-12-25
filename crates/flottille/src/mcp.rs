@@ -959,16 +959,20 @@ const SERVED: [Definition; 44] = [
         name: "notebook",
         title: "Your notebook",
         description: "Your own working state, free text for yourself: what you are in the middle \
-            of, why, what you wait for, your next steps. write replaces the whole text, 8,000 \
-            characters at most: prune what is done rather than pile on. It is given back to you \
-            when your context starts again (a restart, a compaction); read gives it as it is now. \
-            The user may read it.",
+            of, why, what you wait for, your next steps. edit corrects it where it changed: each old \
+            text, found exactly once, becomes new, every edit made or none. write replaces the \
+            whole text. 8,000 characters at most: prune what is done rather than pile on. It is \
+            given back to you when your context starts again (a restart, a compaction); read gives \
+            it as it is now. The user may read it.",
         read_only: false,
-        idempotent: true,
+        idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["read", "write"]},
+                "action": {"type": "string", "enum": ["read", "edit", "write"]},
+                "edits": {"type": "array", "items": {"type": "object", "properties": {
+                    "old": {"type": "string"}, "new": {"type": "string"}
+                }, "required": ["old", "new"], "additionalProperties": false}},
                 "text": {"type": "string"}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -1699,8 +1703,8 @@ const BOT_ON_DEMAND: [(&str, &str); 12] = [
     ),
     (
         "notebook",
-        "Your own working state, for yourself: read it, or write it whole, 8,000 characters at \
-         most.",
+        "Your own working state, 8,000 characters at most: read it, edit it where it changed, or \
+         write it whole.",
     ),
     (
         "history",
