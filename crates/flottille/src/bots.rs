@@ -1492,11 +1492,11 @@ pub struct CheckedIn {
 
 impl CheckedIn {
     /// `place`, in the deepest of its repositories that holds `at`, else at its top.
-    fn of(place: crate::place::Place, at: &Path) -> CheckedIn {
+    fn of(place: crate::place::Place, at: &Path, led: &crate::git::held::Led) -> CheckedIn {
         let (repository, folder) = place
             .repositories
             .iter()
-            .filter(|(_, folder)| at.starts_with(real(folder)))
+            .filter(|(_, folder)| at.starts_with(led.at(folder)))
             .max_by_key(|(_, folder)| folder.components().count())
             .cloned()
             .unwrap_or_else(|| (".".to_owned(), place.root.clone()));
@@ -1527,14 +1527,16 @@ pub async fn checked_in(
 ) -> Result<Vec<CheckedIn>, String> {
     use crate::message_checks::{commits_after_all, makes_no_commit, pushes};
     let mut found: Vec<CheckedIn> = Vec::new();
-    let gits: Vec<_> = crate::gate::gits(own, from, words)
+    const NOTHING: &str = "nothing was committed nor pushed";
+    let gits: Vec<_> = crate::message_checks::gits(own, from, words)
+        .await
+        .map_err(|why| format!("refused: {why}; {NOTHING}"))?
         .into_iter()
         .filter(|git| pushes(git) || !makes_no_commit(git))
         .collect();
     if gits.is_empty() {
         return Ok(found);
     }
-    const NOTHING: &str = "nothing was committed nor pushed";
     let unread = |why: String| {
         format!(
             "refused: the user's projects cannot be read, so their checks cannot run ({why}); {NOTHING}"
@@ -1548,6 +1550,11 @@ pub async fn checked_in(
         .map_err(|error| unread(error.to_string()))?;
     let scope = scope_of(daemon, bot).unwrap_or(Scope::All);
     let env = crate::runs::environment(daemon, own, ".").map_err(unread)?;
+    let folders = loaded.projects.iter().map(|project| project.folder.clone());
+    let led = crate::git::held::Led::of(
+        folders.chain(workspaces.iter().map(|workspace| workspace.folder.clone())),
+    )
+    .await;
     for git in gits {
         // Its folder says nothing of a commit or a push another program, an option or a variable
         // leads elsewhere.
@@ -1556,12 +1563,14 @@ pub async fn checked_in(
             false if !commits_after_all(&git, &env).await => continue,
             false => crate::commit_checks::doubt(&git).is_some(),
         };
-        let at = real(&git.folder);
+        let at = crate::message_checks::in_folder(&git.folder, |at| Ok(real(at)))
+            .await
+            .map_err(|why| format!("refused: {why}; {NOTHING}"))?;
         let within = |at: &Path| {
             loaded
                 .projects
                 .iter()
-                .filter(|project| at.starts_with(real(&project.folder)))
+                .filter(|project| at.starts_with(led.at(&project.folder)))
                 .max_by_key(|project| project.folder.components().count())
                 .map(|project| crate::place::Place::main(project, project.folder.clone()))
         };
@@ -1570,7 +1579,7 @@ pub async fn checked_in(
             false => {
                 let workspace = workspaces
                     .iter()
-                    .filter(|workspace| at.starts_with(real(&workspace.folder)))
+                    .filter(|workspace| at.starts_with(led.at(&workspace.folder)))
                     .max_by_key(|workspace| workspace.folder.components().count())
                     .map(|workspace| {
                         crate::place::Place::of_workspace(workspace, workspace.folder.clone())
@@ -1585,6 +1594,14 @@ pub async fn checked_in(
                 }
             }
         };
+        // It may be in one that does not answer, whose checks would not run.
+        if place.is_none()
+            && !astray
+            && let Some(silent) = led.silent()
+        {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let place = place.or_else(|| {
             let only = projects_in(daemon, &scope);
             let [only] = only.as_slice() else {
@@ -1615,7 +1632,14 @@ pub async fn checked_in(
             }
             continue;
         };
-        let checked = CheckedIn::of(place, &at);
+        let led =
+            crate::git::held::Led::of(place.repositories.iter().map(|(_, folder)| folder.clone()))
+                .await;
+        if let Some(silent) = led.silent() {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
+        let checked = CheckedIn::of(place, &at, &led);
         if !found.iter().any(|known| {
             (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)
         }) {

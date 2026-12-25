@@ -82,8 +82,36 @@ the folders the call names are asked whether they answer (`held::look_at`): one 
 said silent by its own name, never the place, which every agent there works in; a look that is long
 at a huge file says it of none.
 
-What a tool reads for itself once its call has arrived, `routine.*`, the specs' sessions, the
-connections, `items.*`, `remote.*`, `tunnel.*` and `signin.*` still read them on the thread (#2259).
+**What a tool masks itself** is masked with what was read as its call arrived (`mcp::secrets_of`):
+it reads nothing of its place again on the thread. The other folders a tool looks at are read
+aside in their turn: the path `show_link` shows, the place of the session `session_read` reads, the
+folders a git line names before its checks, those of every project when a bot commits (one that
+does not answer holds none of the others). `skills` and `commands` are played as the requests
+`skill.*` and `command.*` are (`daemon::aside_as`).
+
+**A routine's run** is under way as soon as it is due, or asked: its row is written at once, so that
+no other starts, and its session is made aside once the project's rules were read. The routine is
+then taken as it is by then; one removed starts nothing. The sweep and the events wait for none of
+it: an event that comes meanwhile is held, and given to the session once it is there. A project
+that does not answer fails the run, which says so. The other `routine.*` methods read Flottille's
+own files alone. A session Specs starts reads the rules the same way (`extensions::start_session`),
+and what it is started for is checked again after.
+
+What another machine says to an agent here is masked with the secrets of that agent's place, read
+aside first (`across::giving`), and so is the last message of a turn told to the lead of a session,
+read as the turn ends (`Recorder::settle`). When they do not answer, the agent is told so in the
+place of the words, and nothing behind it waits. A report was masked as it was made.
+
+**The other families.** What masks a page of a connection's browser and the files an upload sends are
+read aside; so are, for a launch from another machine, the project it is recognised in, what that
+one lacks, and where the repositories of every project are (`projects::led`: one that does not
+answer is taken as it is written, and holds no launch into another), before its card and once more
+before its answer is done (`launches::looked_at`). The vault reads the file it makes an entry of,
+and `signin.*` looks for the programs, the same way. `items.*` read the user's repositories by
+git alone, and `tunnel.*` `/proc`: neither had a folder to take aside. A `copy`, `link` or
+`root_entries` step has the time of a walk (30 min) once both folders were seen to answer; past it the
+step fails, and is done again with the workspace prepared again.
+
 The test
 `the_families_off_the_thread_read_no_folder_on_it` refuses such a read written in the files of the
 first ones, outside the functions it names; it does not follow a call into another file, nor sees a

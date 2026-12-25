@@ -333,7 +333,7 @@ fn machine_with_project_keeps_what_workspace_says_of_it() {
 }
 
 /// A PNG of `side` by `side` pixels, each its own colour so that it does not compress to nothing.
-fn png(side: u32) -> Vec<u8> {
+pub(crate) fn png(side: u32) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     let mut seed = 7_u32;
     image::RgbImage::from_fn(side, side, |_, _| {

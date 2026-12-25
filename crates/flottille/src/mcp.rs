@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -98,7 +99,7 @@ const LEAVE_WITHDRAWN: &str = "refused: the user withdrew your leave to write to
 
 /// A `session_read` of another project's session the judge allowed while the user withdrew the
 /// leave it was judged under.
-const READ_LEAVE_WITHDRAWN: &str = "refused: the user withdrew your leave to read and write to \
+pub const READ_LEAVE_WITHDRAWN: &str = "refused: the user withdrew your leave to read and write to \
     that session while this read was judged; read it again to ask them";
 
 /// An `agent_stop` allowed as the end of a session the caller leads, which it no longer leads:
@@ -2142,9 +2143,62 @@ pub fn full_detail(tool: &str, detail: Option<&str>) -> Result<bool, Outcome> {
     }
 }
 
-/// A text masked of the daemon's secrets and of those of the place's secret files.
+/// A text masked of the daemon's secrets and of those of the place's secret files ([`secrets_of`]);
+/// why it cannot be said, in its place, when they do not answer.
 pub fn masked(text: &str, place: &Place) -> String {
-    secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
+    match secrets_of(place) {
+        Ok(values) => secrets::mask_also(text, &std::env::vars_os().collect(), &values),
+        Err(why) => unshown(&why),
+    }
+}
+
+/// What stands for a text whose secrets could not be read, for `why`.
+pub fn unshown(why: &str) -> String {
+    format!("what it says cannot be shown, as its secrets cannot be read: {why}")
+}
+
+/// What was read aside of a place before its texts are masked: the folders looked in, and the
+/// values of their secret files, or why they do not answer.
+pub type Arrived = (Vec<PathBuf>, Result<Vec<String>, String>);
+
+tokio::task_local! {
+    /// That of the place of the call in progress, once it was read as the call arrived, or of what
+    /// masks texts outside of any call ([`with_secrets`]).
+    static ARRIVED: Mutex<Option<Arrived>>;
+}
+
+/// The values of the secret files of `place`: those read aside before ([`ARRIVED`]), so that
+/// nothing of it is read again on the runtime's thread. Else they are read here, by a thread that
+/// may wait.
+pub fn secrets_of(place: &Place) -> Result<Vec<String>, String> {
+    let read = |arrived: &Mutex<Option<Arrived>>| {
+        let arrived = arrived.lock().unwrap();
+        let (tops, values) = arrived.as_ref()?;
+        (place.tops() == *tops).then(|| values.clone())
+    };
+    let arrived = ARRIVED.try_with(read).ok().flatten();
+    arrived.unwrap_or_else(|| Ok(place.secret_values()))
+}
+
+/// Reads the secrets of `place` aside, for [`with_read`].
+pub async fn read_of(place: &Place) -> Arrived {
+    (place.tops(), place.secrets().await)
+}
+
+/// `then`, which masks texts of a place, with what was `read` of it ([`read_of`]): nothing waits
+/// in it.
+pub fn with_read<T>(read: Arrived, then: impl FnOnce() -> T) -> T {
+    ARRIVED.sync_scope(Mutex::new(Some(read)), then)
+}
+
+/// `then`, which masks texts of `place`, its secrets read first, off the runtime's thread.
+pub async fn with_secrets<T>(place: &Place, then: impl FnOnce() -> T) -> T {
+    with_read(read_of(place).await, then)
+}
+
+/// [`with_read`] for what waits in its turn.
+pub async fn within_read<T>(read: Arrived, then: impl Future<Output = T>) -> T {
+    ARRIVED.scope(Mutex::new(Some(read)), then).await
 }
 
 /// What masks the texts of a place, its secret files read once: `masked`, for several texts, and
@@ -2195,7 +2249,7 @@ impl Masks {
 pub async fn masked_aside(text: &str, place: &Place) -> String {
     match Masks::read(place).await {
         Ok(masks) => masks.text(text),
-        Err(why) => format!("what it says cannot be shown, as its secrets cannot be read: {why}"),
+        Err(why) => unshown(&why),
     }
 }
 
@@ -3753,6 +3807,7 @@ async fn played_whole(
 ) -> Played {
     // Boxed, as the performing below is: the call's future is deep (`played`).
     let playing = Box::pin(played_through(daemon, grant, tool, args, key, cancelled));
+    let playing = ARRIVED.scope(Mutex::default(), playing);
     caught(tool, playing).await.unwrap_or_else(|why| Played {
         text: format!("the call failed: {why}"),
         error: true,
@@ -3849,13 +3904,16 @@ async fn played_through(
             let outcome = match stale(daemon, grant, tool) {
                 Some(refused) => refused,
                 None if speaks(tool) && !given_up.is_cancelled() => {
-                    Box::pin(spoken(daemon, grant, tool, args, cancelled, key)).await
+                    Box::pin(spoken(daemon, grant, tool, args, cancelled, (key, why))).await
                 }
                 None => Outcome::Failed(why),
             };
             return answered_plainly(daemon, grant, tool, key, started, outcome);
         }
     };
+    ARRIVED.with(|arrived| {
+        *arrived.lock().unwrap() = Some((grant.place.tops(), Ok(masks.values.clone())));
+    });
     // Given up while it waited for its turn: no one reads its answer, and nothing of it is done.
     if given_up.is_cancelled() {
         let outcome = Outcome::Failed("the call was stopped before it began".into());
@@ -4402,7 +4460,7 @@ async fn spoken(
     tool: &str,
     args: Value,
     cancelled: CancellationToken,
-    key: Option<&str>,
+    (key, why): (Option<&str>, String),
 ) -> Outcome {
     let tool = match tool {
         "ask_user" | "ask_parent" if grant.tools.contains(&"ask") => "ask",
@@ -4422,7 +4480,7 @@ async fn spoken(
         ..Grant::clone(grant)
     });
     let reads = Reads::default();
-    perform(
+    let performing = perform(
         daemon,
         &nowhere,
         tool,
@@ -4433,8 +4491,10 @@ async fn spoken(
         &[],
         key,
         &reads,
-    )
-    .await
+    );
+    // What it says is marked as masked of no secret of the place (`subscriptions::UNREAD`).
+    let unread = (nowhere.place.tops(), Err(why));
+    ARRIVED.scope(Mutex::new(Some(unread)), performing).await
 }
 
 /// The answer of a call that was not masked, `outcome` in Flottille's own words: its record says
@@ -4510,7 +4570,7 @@ fn no_longer_led(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> bo
 /// Why a call that waited (a read, a preparation, the judge) can no longer be performed: its
 /// session was replaced or ended, or its workspace is being removed meanwhile. Asked right before
 /// it is.
-fn stale(daemon: &Daemon, grant: &Grant, tool: &str) -> Option<Outcome> {
+pub fn stale(daemon: &Daemon, grant: &Grant, tool: &str) -> Option<Outcome> {
     if is_replaced(daemon, grant) {
         return Some(Outcome::Refused(REPLACED.into()));
     }
@@ -5490,26 +5550,31 @@ pub async fn performed(
     let started = Instant::now();
     let reads_a_result = reads_a_result(tool, &args);
     let cancelled = CancellationToken::new();
-    let outcome = match discarding {
-        Some((losses, digest)) => {
-            crate::actions::remove_discarding(daemon, grant, args, &losses, &digest).await
-        }
-        None => {
-            perform(
-                daemon,
-                grant,
-                tool,
-                args,
-                cancelled,
-                Some(class),
-                pinned,
-                first,
-                None,
-                &Reads::default(),
-            )
-            .await
+    let performing = async {
+        match discarding {
+            Some((losses, digest)) => {
+                crate::actions::remove_discarding(daemon, grant, args, &losses, &digest).await
+            }
+            None => {
+                perform(
+                    daemon,
+                    grant,
+                    tool,
+                    args,
+                    cancelled,
+                    Some(class),
+                    pinned,
+                    first,
+                    None,
+                    &Reads::default(),
+                )
+                .await
+            }
         }
     };
+    // Read by its caller a moment before.
+    let arrived = Mutex::new(Some((grant.place.tops(), Ok(masks.values.clone()))));
+    let outcome = ARRIVED.scope(arrived, performing).await;
     // What it kept of a file it read, allowed: its place was read a moment before.
     daemon.mcp.kept.mark(&grant.agent, &masks.values);
     // A long result is masked whole before it is cut, off the runtime's thread.
@@ -5802,7 +5867,7 @@ async fn performed_once(
     call: Option<&str>,
 ) -> Outcome {
     match tool {
-        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args, approved),
+        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args, approved).await,
         "web" => crate::web::web(daemon, grant, args).await,
         "services" if crate::findings::is(&args) => crate::findings::tool(daemon, grant, args),
         "services" => crate::services::tool(daemon, grant, args, first).await,
@@ -5840,7 +5905,7 @@ async fn performed_once(
         crate::bot_talk::LIST => crate::bot_talk::list(daemon, grant),
         crate::bot_talk::SEND => crate::bot_talk::send(daemon, grant, args).await,
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
-        crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
+        crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args).await,
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }

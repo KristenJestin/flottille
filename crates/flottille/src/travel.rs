@@ -966,17 +966,24 @@ fn received_before(folder: &Path) -> Result<bool, String> {
     }
 }
 
+/// [`received_before`] of the repository at `path` of the project folder `root`, looked at off the
+/// runtime's thread, refused when it leads out of it.
+async fn received_inside(root: &Path, folder: &Path, path: &str) -> Result<bool, String> {
+    let (of, at, path) = (root.to_owned(), folder.to_owned(), path.to_owned());
+    git::held::read_in(root, Class::Read, move || {
+        if !projects::stays_inside(&of, &path) {
+            return Err(format!("{path} leads outside the project folder"));
+        }
+        received_before(&at)
+    })
+    .await?
+}
+
 /// `Has`: the commits of the repository's branches and of `refs/flottille/machines/*`.
 async fn has(daemon: &Daemon, asked: &GitRepository) -> Result<Value, String> {
     let (root, folder) = repository_of(daemon, &asked.project, &asked.repository)?;
     // A repository behind a link out of the project is not one of it: its commits are not listed.
-    if !projects::stays_inside(&root, &asked.repository) {
-        return Err(format!(
-            "{} leads outside the project folder",
-            asked.repository
-        ));
-    }
-    if !received_before(&folder)? {
+    if !received_inside(&root, &folder, &asked.repository).await? {
         return Ok(json!({"commits": null}));
     }
     let listed = git::output(
@@ -1026,28 +1033,25 @@ async fn offered(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    // Waited for before the lock every launch needs.
+    git::held::answers(&root).await?;
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
-    if !projects::stays_inside(&root, &offer.repository) {
-        return Err(format!(
-            "{} leads outside the project folder",
-            offer.repository
-        ));
-    }
-    let before = received_before(&folder)?;
+    let before = received_inside(&root, &folder, &offer.repository).await?;
     if playing_slow_receive() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let received = if before {
         bundle::receive(&folder, &file, &machine, &offer.launch).await?
     } else {
-        if folder.exists() {
-            std::fs::remove_dir(&folder)
-                .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
-        } else {
-            folders_inside(&root, &offer.repository)?;
-        }
+        let (at, of, path) = (folder.clone(), root.clone(), offer.repository.clone());
+        let room = move || match at.exists() {
+            true => std::fs::remove_dir(&at)
+                .map_err(|error| format!("cannot make {}: {error}", at.display())),
+            false => folders_inside(&of, &path),
+        };
+        git::held::read_in(&root, Class::Read, room).await??;
         bundle::clone(&folder, &file, &machine, &offer.launch).await?
     };
     eprintln!(
@@ -1147,6 +1151,11 @@ async fn placed(
     launch: Option<crate::launches::Launch>,
 ) -> Result<Value, String> {
     let machine = hex(from.as_bytes());
+    // A workspaces' folder that does not answer is waited for before the lock every launch needs, and
+    // refused at once under it.
+    if let Ok(project) = projects::load_project(daemon, &place.project) {
+        let _ = git::held::answers(&project.workspaces_root).await;
+    }
     let placing = PLACING.lock().await;
     let travels = stored(daemon.read(|store| store.travels("in", Some(&machine), &place.launch)))?;
     let made = place_travels(daemon, &machine, name, &place, &travels, launch.as_ref()).await;
@@ -1197,7 +1206,7 @@ async fn place_travels(
         folders.push(PathBuf::from(&travel.folder));
     }
     let branch = free_everywhere(&folders, &place.branch).await?;
-    let workspace = free_name(daemon, &place.project, &branch)?;
+    let workspace = free_name(daemon, &place.project, &branch).await?;
     let asked = flottille_core::protocol::WorkspaceCreate {
         project: place.project.clone(),
         name: workspace.clone(),
@@ -1291,7 +1300,7 @@ async fn free_everywhere(folders: &[PathBuf], wanted: &str) -> Result<String, St
 /// A workspace name of the project made of `branch`, free: its letters, digits, dots, dashes and
 /// underscores, the others dashes, `-2`, `-3`… when it is taken, or names the project folder
 /// (`main`, which a project just made for a launch has no branch of).
-fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, String> {
+async fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, String> {
     let mut base: String = branch
         .chars()
         .map(|c| match c {
@@ -1312,9 +1321,12 @@ fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, Str
             1 => base.clone(),
             n => format!("{base}-{n}"),
         };
-        let taken = flottille_core::workspace::reserved(&name).is_some()
-            || stored(daemon.read(|store| store.workspace(project, &name)))?.is_some()
-            || std::fs::symlink_metadata(root.join(&name)).is_ok();
+        let at = root.join(&name);
+        let there = move || std::fs::symlink_metadata(at).is_ok();
+        let there = git::held::read_in(&root, Class::Read, there).await?;
+        let taken = there
+            || flottille_core::workspace::reserved(&name).is_some()
+            || stored(daemon.read(|store| store.workspace(project, &name)))?.is_some();
         if !taken && flottille_core::project::valid_name(&name) {
             return Ok(name);
         }

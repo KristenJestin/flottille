@@ -386,6 +386,9 @@ pub(super) async fn sweep(daemon: &Daemon, keep: &[String]) {
     }
 }
 
+/// How long the projects' folders are waited for as the daemon starts.
+const AT_START: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Deletes the refs of a fetch a daemon that died left in the projects' repositories. They carry a
 /// fetch to its place only, and no review is fetching at the daemon's start: none is held.
 pub(super) async fn sweep_refs(daemon: &Daemon) {
@@ -394,15 +397,26 @@ pub(super) async fn sweep_refs(daemon: &Daemon) {
     if !daemon.paths.reviews().is_dir() {
         return;
     }
-    for project in crate::projects::all(daemon) {
-        for repository in &project.repositories {
-            let folder = match repository.path.as_str() {
-                "." => project.folder.clone(),
-                path => project.folder.join(path),
+    // One that does not answer is left as it is, and all are waited for at once: the daemon starts.
+    let looks = crate::projects::all(daemon)
+        .into_iter()
+        .map(|project| async move {
+            let paths = project.repositories.iter().map(|r| r.path.clone());
+            let paths: Vec<String> = paths.collect();
+            let of = project.folder.clone();
+            let there = move || {
+                let folders = paths.into_iter().map(|path| match path.as_str() {
+                    "." => of.clone(),
+                    path => of.join(path),
+                });
+                folders.filter(|at| at.is_dir()).collect::<Vec<_>>()
             };
-            if !folder.is_dir() {
-                continue;
-            }
+            let there = git::held::read_in(&project.folder, Class::Read, there);
+            let there = tokio::time::timeout(AT_START, there).await;
+            there.ok().and_then(Result::ok).unwrap_or_default()
+        });
+    for folders in futures::future::join_all(looks).await {
+        for folder in folders {
             let Ok(refs) = git::output(
                 &folder,
                 &["for-each-ref", "--format=%(refname)", REFS],

@@ -343,9 +343,10 @@ impl Place {
         self.aside(Place::read_secrets).await?
     }
 
-    fn tops(&self) -> Vec<&Path> {
-        let mut folders: Vec<&Path> = vec![&self.root];
-        folders.extend(self.repositories.iter().map(|(_, folder)| folder.as_path()));
+    /// The folders whose secret files are read: the place's and each of its repositories'.
+    pub fn tops(&self) -> Vec<PathBuf> {
+        let mut folders = vec![self.root.clone()];
+        folders.extend(self.repositories.iter().map(|(_, folder)| folder.clone()));
         folders.dedup();
         folders
     }
@@ -372,13 +373,13 @@ impl Place {
 
 /// The values of the secret files at the top of `folders`, read on a thread aside
 /// ([`Place::read_secrets`]).
-pub fn read_secrets_of(folders: &[&Path]) -> Result<Vec<String>, String> {
+pub fn read_secrets_of(folders: &[PathBuf]) -> Result<Vec<String>, String> {
     use crate::git::held::{pipe_wait, text_of};
     secrets_in(folders, |file| text_of(file, pipe_wait()))
 }
 
 fn secrets_in(
-    folders: &[&Path],
+    folders: &[PathBuf],
     text: impl Fn(&Path) -> Result<Option<String>, String>,
 ) -> Result<Vec<String>, String> {
     let mut values = Vec::new();
@@ -584,17 +585,17 @@ mod tests {
 
     /// The files whose requests read the user's folders off the runtime's thread
     /// (`docs/reference/daemon.md`), each with the functions of it that read them all the same:
-    /// played aside (`Place::aside`, `git::held::read_in`), of a tool's own part of a call, not off it yet
-    /// (#2259), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
+    /// played aside (`Place::aside`, `git::held::read_in`), masking with what was read as the call
+    /// arrived (`mcp::secrets_of`), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 11] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 22] = [
         (
             "mcp.rs",
             include_str!("mcp.rs"),
             &[
-                "masked",
                 "of",
                 "masked_cut",
+                "secrets_of",
                 "judged_off",
                 "decided",
                 "with_services",
@@ -608,7 +609,7 @@ mod tests {
         (
             "agents.rs",
             include_str!("agents.rs"),
-            &["ready", "files_here", "start_time"],
+            &["ready", "start_time"],
         ),
         (
             "bots.rs",
@@ -639,6 +640,52 @@ mod tests {
             &["load", "named", "reaches", "rewrite"],
         ),
         ("tasks.rs", include_str!("tasks.rs"), &[]),
+        ("routines.rs", include_str!("routines.rs"), &[]),
+        ("launches.rs", include_str!("launches.rs"), &[]),
+        (
+            "sign_in.rs",
+            include_str!("sign_in.rs"),
+            &["line", "runs", "said_by", "status", "unread_row"],
+        ),
+        (
+            "travel.rs",
+            include_str!("travel.rs"),
+            &[
+                "folders_inside",
+                "free_name",
+                "offered",
+                "playing_held_receive",
+                "playing_slow_receive",
+                "received_before",
+            ],
+        ),
+        ("bot_tasks.rs", include_str!("bot_tasks.rs"), &["tool"]),
+        ("events.rs", include_str!("routines/events.rs"), &[]),
+        ("routine_tool.rs", include_str!("routine_tool.rs"), &[]),
+        ("session_read.rs", include_str!("session_read.rs"), &[]),
+        ("subscriptions.rs", include_str!("subscriptions.rs"), &[]),
+        (
+            "specs",
+            include_str!("extensions/specs/mod.rs"),
+            &["masked", "tool_call_now", "tool_new"],
+        ),
+        (
+            "show.rs",
+            include_str!("show.rs"),
+            &[
+                "found",
+                "masked_whole",
+                "message_roots",
+                "of_place",
+                "path_of",
+                "picture_of",
+                "read_chunk",
+                "secrets_around",
+                "serve_attached",
+                "serve_file",
+                "show",
+            ],
+        ),
     ];
 
     /// Whether the line calls `masked` of `mcp`, by any path: not a method, nor another function

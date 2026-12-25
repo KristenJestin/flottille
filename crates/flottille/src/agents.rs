@@ -1436,27 +1436,15 @@ pub fn create(daemon: &Arc<Daemon>, ready: Ready, new: New) -> Result<Agent, Fai
             "agent {starter}, which starts it, ended meanwhile"
         )));
     }
-    let agent = made(daemon, &ready.project, new, ready.files)?;
+    let agent = made_of(daemon, ready, new)?;
     write_new(daemon, &agent)?;
     Ok(agent)
 }
 
-/// The instruction files of the place `new` starts in, read on the caller's thread: for the
-/// sessions a routine and the specs start, which are not off it yet (#2259).
-pub fn files_here(
-    daemon: &Daemon,
-    project: &Project,
-    new: &New,
-) -> Result<Vec<roles::File>, Failure> {
-    let starts = starts_in(
-        daemon,
-        project,
-        new.workspace.as_deref(),
-        new.preparing,
-        None,
-    )?;
-    roles::project_files(&project.folder, &starts.repositories)
-        .map_err(|why| Failure::new("unavailable", why))
+/// The agent `new` of `ready`, not written yet ([`made`]): its caller writes it with no wait
+/// between.
+pub fn made_of(daemon: &Arc<Daemon>, ready: Ready, new: New) -> Result<Agent, Failure> {
+    made(daemon, &ready.project, new, ready.files)
 }
 
 /// Where a new agent starts.
@@ -2501,6 +2489,7 @@ async fn process(
         env,
         started_at: Mutex::new(None),
         checks: Mutex::new(Vec::new()),
+        read_at_end: Arc::default(),
         showing: Mutex::new(None),
     });
     let events = recorder.clone();
@@ -3110,6 +3099,8 @@ struct Recorder {
     started_at: Mutex<Option<u64>>,
     /// The checks of the pictures of its messages still running.
     checks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The secrets that mask what the end of the turn tells its lead, read as it ends (`settle`).
+    read_at_end: Arc<Mutex<Option<crate::mcp::Arrived>>>,
     /// What the agent was shown of its files once the turn under way is taken.
     showing: Mutex<Option<attached::Given>>,
 }
@@ -3713,7 +3704,16 @@ impl acp::Events for Recorder {
 
     fn settle(&self) -> Vec<tokio::task::JoinHandle<()>> {
         self.said();
-        std::mem::take(&mut *self.checks.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut checks =
+            std::mem::take(&mut *self.checks.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(place) = crate::subscriptions::read_at_end(&self.daemon, &self.agent) {
+            let kept = self.read_at_end.clone();
+            checks.push(tokio::spawn(async move {
+                let read = crate::mcp::read_of(&place).await;
+                *kept.lock().unwrap() = Some(read);
+            }));
+        }
+        checks
     }
 
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>) {
@@ -3747,7 +3747,12 @@ impl acp::Events for Recorder {
                 json!({"stop_reason": stop_reason, "usage": usage}),
             )),
         );
-        tree::after_turn(&self.daemon, &self.agent, stop_reason);
+        let after = || tree::after_turn(&self.daemon, &self.agent, stop_reason);
+        let read = self.read_at_end.lock().unwrap().take();
+        match read {
+            Some(read) => crate::mcp::with_read(read, after),
+            None => after(),
+        }
         // Past its threshold, or asked during the turn: summarised before its next prompt.
         crate::compaction::turn_ended(&self.daemon, &self.agent);
     }

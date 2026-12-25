@@ -634,6 +634,7 @@ pub async fn run_outside<S: AsRef<OsStr>>(
     env: &BTreeMap<OsString, OsString>,
     input: Option<Vec<u8>>,
 ) -> Result<Output, String> {
+    held::answers(dir).await?;
     let command = read_in(dir, words, env, input.is_some());
     let limit = Class::Read.limit();
     bounded(command, dir, &words[1..], limit, OUTPUT_LIMIT, input).await

@@ -3854,6 +3854,8 @@ does so, so that a row says it is being checked until its own result arrives, an
 another. `problem` is why a forge's or a tracker's check could not be made: the command line's first
 error line, masked, or `no answer in N s` (`signed_in` is `null` then, and a sign-in is never
 offered: `docs/forges.md`, "The programs it needs"), else `null`.
+A program that could not be looked for, since a folder of the `PATH` does not answer, is `found` with
+no `path`, its `problem` starting with `no answer in`: it is never said not installed.
 `kind` is `agent` or `forge`; `host` the one a forge program is checked for (the first a project
 names, else `github.com`, `gitlab.com` or `bitbucket.org`; the Jira site for `acli`, `null` when no
 project names one), `null` for an agent. `signed_in` is what the program's own status says

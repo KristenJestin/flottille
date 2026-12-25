@@ -241,11 +241,11 @@ impl Store {
         )?)
     }
 
-    /// The run's session, once it started.
-    pub fn set_routine_run_session(&self, run: u64, session: &str) -> Result<()> {
+    /// The run's session, once it started, and the mode it started in.
+    pub fn set_routine_run_session(&self, run: u64, session: &str, mode: &str) -> Result<()> {
         self.connection.execute(
-            "UPDATE routine_runs SET session = ?2 WHERE id = ?1",
-            params![run, session],
+            "UPDATE routine_runs SET session = ?2, mode = ?3 WHERE id = ?1",
+            params![run, session, mode],
         )?;
         Ok(())
     }

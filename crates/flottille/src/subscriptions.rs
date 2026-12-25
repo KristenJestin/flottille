@@ -610,8 +610,11 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         }
         format!("{WAITS_FOR_THE_USER}\n{}", lines.join("\n"))
     });
-    let mask = masked_of(daemon, session);
-    let last = format!("Its last message:\n\n{}", cut_said(&mask(&last)));
+    let values = values_of(daemon, session);
+    let last = format!(
+        "Its last message:\n\n{}",
+        cut_said(&masked_of(daemon, session)(&last))
+    );
     // What its lead `pilot` wrote to it is that lead's alone: each is told what the report answers.
     let said_to = |pilot: Option<&str>| {
         let answers = pilot
@@ -620,7 +623,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         user_spoke
             .then(|| USER_SPOKE.to_owned())
             .into_iter()
-            .chain(reports_said(&reports, &mask))
+            .chain(reports_said(&reports, &values))
             .chain(answers)
             .chain(asked.iter().cloned())
             .chain(waits.clone())
@@ -685,9 +688,41 @@ pub fn tell_late_reports(daemon: &Arc<Daemon>, session: &Agent, now: u64) {
     if leads.is_empty() && !remote {
         return;
     }
-    let reports = take_reports(daemon, &session.id, turn.seq);
-    let mask = masked_of(daemon, session);
-    let (Some(last), Some(said)) = (reports.last(), reports_said(&reports, &mask)) else {
+    // One made while its place did not answer is masked of its secrets first, read off this thread.
+    if reports_left(daemon, &session.id, turn.seq)
+        .iter()
+        .any(|report| report.data[UNREAD] == true)
+        && let Ok(grant) = crate::mcp::grant_of(daemon, session)
+    {
+        let (daemon, session) = (daemon.clone(), session.clone());
+        tokio::spawn(async move {
+            let values = grant.place.secrets().await;
+            tell_reports(&daemon, &session, turn.seq, &values);
+        });
+        return;
+    }
+    tell_reports(daemon, session, turn.seq, &Err(NOT_READ.to_owned()));
+}
+
+/// The reports of `session` no wake said, made before `before`, told now to the agents that lead
+/// it: once, whoever asks ([`take_reports`]). `values` are the secrets of its place.
+fn tell_reports(
+    daemon: &Arc<Daemon>,
+    session: &Agent,
+    before: u64,
+    values: &Result<Vec<String>, String>,
+) {
+    let leads: Vec<Subscription> = followers(daemon, &session.id)
+        .into_iter()
+        .filter(|s| s.seen["paused"] != true)
+        .collect();
+    let remote =
+        crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session);
+    if leads.is_empty() && !remote {
+        return;
+    }
+    let reports = take_reports(daemon, &session.id, before);
+    let (Some(last), Some(said)) = (reports.last(), reports_said(&reports, values)) else {
         return;
     };
     let user_spoke = followed_the_user(daemon, &session.id);
@@ -966,14 +1001,25 @@ fn take_reports(
 
 /// The reports as a wake says them, whole up to [`REPORTS_CHARS`] in all, the cut said; `None`
 /// when there is none. Their words are data: only the daemon names a ref commits came back into.
-/// Masked by `mask` before they are cut.
+/// Masked of `values`, the secrets of its place, before they are cut. When these could not be read,
+/// a report masked of them as it was made is said all the same, and one made while its place did not
+/// answer ([`UNREAD`]) is not: `session_read` reads it later.
 fn reports_said(
     reports: &[flottille_core::protocol::Event],
-    mask: &dyn Fn(&str) -> String,
+    values: &Result<Vec<String>, String>,
 ) -> Option<String> {
+    let env = std::env::vars_os().collect();
     let said: Vec<String> = reports
         .iter()
         .map(|report| {
+            let mask = |text: &str| match values {
+                Ok(values) => secrets::mask_also(text, &env, values),
+                Err(why) if report.data[UNREAD] == true => format!(
+                    "{}. session_read reads it once its place answers.",
+                    crate::mcp::unshown(why)
+                ),
+                Err(_) => secrets::mask(text, &env),
+            };
             let text = mask(report.data["text"].as_str().unwrap_or_default());
             let mut said = format!("Its report:\n\n{}", flottille_core::prompt::unforged(&text));
             // The bot's own act it waits for, said here once (`bot_sessions`).
@@ -997,17 +1043,45 @@ pub(crate) fn reports_at_end(daemon: &Daemon, session: &Agent) -> Option<String>
     if reports.is_empty() {
         return None;
     }
-    reports_said(&reports, &masked_of(daemon, session))
+    reports_said(&reports, &Err(NOT_READ.to_owned()))
+}
+
+/// The secrets of the place of `agent`, read before ([`read_at_end`]), or why they were not.
+fn values_of(daemon: &Daemon, agent: &Agent) -> Result<Vec<String>, String> {
+    match crate::mcp::grant_of(daemon, agent) {
+        Ok(grant) => crate::mcp::secrets_of(&grant.place),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 /// What masks a text of `agent` told to its lead: of the daemon's secrets and of those of the
 /// agent's place (its `.env` files), as `session_read` does.
+/// They are read before, off the runtime's thread ([`read_at_end`]).
 pub(crate) fn masked_of(daemon: &Daemon, agent: &Agent) -> impl Fn(&str) -> String + use<> {
-    let values = crate::mcp::grant_of(daemon, agent)
-        .map(|grant| grant.place.secret_values())
-        .unwrap_or_default();
+    let values = values_of(daemon, agent);
     let env = std::env::vars_os().collect();
-    move |text| secrets::mask_also(text, &env, &values)
+    move |text| match &values {
+        Ok(values) => secrets::mask_also(text, &env, values),
+        Err(why) => crate::mcp::unshown(why),
+    }
+}
+
+/// Marks a report (`agent.reported`) made while its place did not answer: masked of the daemon's
+/// secrets alone, never of those of its place.
+pub(crate) const UNREAD: &str = "unread";
+
+/// Why the secrets of a place were not looked for, where nothing may wait.
+const NOT_READ: &str = "its place did not answer as it was made";
+
+/// The place whose secrets mask what the end of a turn of `agent` tells its lead of its last
+/// message ([`masked_of`]): to read as the turn ends. None for one that tells no one.
+pub(crate) fn read_at_end(daemon: &Daemon, agent: &str) -> Option<crate::place::Place> {
+    let agent = daemon.read(|store| store.agent(agent)).ok()??;
+    let told = crate::bots::is_bot_child(daemon, &agent)
+        || !followers(daemon, &agent.id).is_empty()
+        || crate::across::remote_led(daemon, &agent);
+    let grant = told.then(|| crate::mcp::grant_of(daemon, &agent).ok())??;
+    Some(grant.place)
 }
 
 /// The messages of its lead a wake quotes at most, and how much of each, in characters.

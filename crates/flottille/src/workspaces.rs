@@ -2397,18 +2397,22 @@ async fn run_step(
             .map_err(fail)?,
         Action::Copy { globs } => {
             let globs = globs.clone();
-            blocking(move || copy(&source, &target, &globs))
+            let project = checkouts.project(workspace, &place);
+            blocking(workspace, project, move || copy(&source, &target, &globs))
                 .await
                 .map_err(fail)?
         }
         Action::Link { path } => {
             let (from, to) = (source.join(path), target.join(path));
-            blocking(move || link(&from, &to)).await.map_err(fail)?
+            let project = checkouts.project(workspace, &place);
+            blocking(workspace, project, move || link(&from, &to))
+                .await
+                .map_err(fail)?
         }
         Action::RootEntries { except } => {
             let (folder, root, except) =
                 (checkouts.of("."), workspace.folder.clone(), except.clone());
-            blocking(move || {
+            blocking(workspace, checkouts.project(workspace, "."), move || {
                 for entry in root_entries(&folder, &root, &except)? {
                     link(&folder.join(&entry), &root.join(&entry))?;
                 }
@@ -2480,12 +2484,16 @@ async fn guard_line(
     Ok((guard, about))
 }
 
+/// `work`, a step that takes from `project` what it puts in the workspace, off the runtime's thread:
+/// once both answer, it is given as long as a walk of a folder. A project's folder that does not
+/// answer fails the step, which is done again with the workspace prepared again.
 async fn blocking(
+    workspace: &Workspace,
+    project: &Path,
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    crate::timings::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|error| Err(format!("the step stopped: {error}")))
+    git::held::answers(&workspace.folder).await?;
+    git::held::read_in(project, Class::Work, work).await?
 }
 
 async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> Result<(), String> {

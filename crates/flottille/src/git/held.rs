@@ -56,7 +56,7 @@ struct Silence {
 const MOST_STUCK: usize = 4;
 
 /// How long a silent folder is refused before a call asks it again.
-fn before_again() -> Duration {
+pub fn before_again() -> Duration {
     crate::test_time::tuned("FLOTTILLE_TEST_AGAIN_MS", Duration::from_secs(60))
 }
 
@@ -288,6 +288,37 @@ pub async fn read_in<T: Send + 'static>(
         read()
     })
     .await
+}
+
+/// Where folders of the user's really are, their links followed, looked at together off the
+/// runtime's thread: one that does not answer ([`Led::silent`]), or that was not looked at, is where
+/// it is written, and holds none of the others.
+#[derive(Default)]
+pub struct Led(HashMap<PathBuf, Option<PathBuf>>);
+
+impl Led {
+    pub async fn of(folders: impl Iterator<Item = PathBuf>) -> Led {
+        let looks = folders.map(|folder| async move {
+            let of = folder.clone();
+            // One that is not there answers all the same.
+            let look = move || of.canonicalize().unwrap_or(of);
+            let at = read_in(&folder, super::Class::Read, look).await;
+            (folder, at.ok())
+        });
+        let found = futures::future::join_all(looks).await;
+        Led(found.into_iter().collect())
+    }
+
+    /// One of the folders that did not answer.
+    pub fn silent(&self) -> Option<&Path> {
+        let mut found = self.0.iter().filter(|(_, at)| at.is_none());
+        found.next().map(|(folder, _)| folder.as_path())
+    }
+
+    pub fn at<'a>(&'a self, folder: &'a Path) -> &'a Path {
+        let at = self.0.get(folder).and_then(Option::as_deref);
+        at.unwrap_or(folder)
+    }
 }
 
 /// Whether `dir` answers, there or not: an error when it does not.

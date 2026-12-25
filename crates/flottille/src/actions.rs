@@ -698,7 +698,18 @@ async fn written_says(
             tasks_says(&project, &call)
         }
         "setup" => setup_says(&project, &arguments(tool, args.clone())?),
-        "skills" => skills_says(daemon, &project, &arguments(tool, args.clone())?),
+        "skills" => {
+            let call: SkillsCall = arguments(tool, args.clone())?;
+            if call.path.is_none() {
+                return skills_says(daemon, &project, &call);
+            }
+            // Its path is looked at in the project's folder.
+            let (of, folder) = (daemon.clone(), project.folder.clone());
+            let says = move || skills_says(&of, &project, &call);
+            crate::git::held::read_in(&folder, crate::git::Class::Read, says)
+                .await
+                .map_err(Outcome::Failed)?
+        }
         "commands" => commands_says(&project, &arguments(tool, args.clone())?),
         _ => {
             let call: ProjectCall = arguments(tool, args.clone())?;
@@ -2027,17 +2038,19 @@ async fn performed(
                     params[key] = value.clone().into();
                 }
             }
-            let answer = |method: &str, params: Value| {
-                crate::skills::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call = move |daemon: &Arc<Daemon>| crate::skills::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(skills_text(&project)),
                 "show" => {
-                    let shown = answer("skill.show", params)?;
+                    let shown = answer("skill.show", params).await?;
                     Ok(skill_text(&shown))
                 }
                 "add" => {
-                    answer("skill.add", params)?;
+                    answer("skill.add", params).await?;
                     Ok(format!(
                         "Skill {} added: skill_read reads it now, and the agents started from now \
                          on see it in their instructions.",
@@ -2045,14 +2058,14 @@ async fn performed(
                     ))
                 }
                 "edit" => {
-                    answer("skill.edit", params)?;
+                    answer("skill.edit", params).await?;
                     Ok(format!(
                         "Skill {} changed: skill_read reads it as it is now.",
                         call.name.unwrap_or_default()
                     ))
                 }
                 "remove" => {
-                    answer("skill.remove", params)?;
+                    answer("skill.remove", params).await?;
                     Ok(format!("Skill {} removed.", call.name.unwrap_or_default()))
                 }
                 other => Err(unknown("skills", other, ACTIONS)),
@@ -2193,14 +2206,17 @@ async fn performed(
         }
         "commands" => {
             let call: CommandsCall = arguments(tool, args)?;
-            let answer = |method: &str, params: Value| {
-                crate::commands::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call =
+                    move |daemon: &Arc<Daemon>| crate::commands::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(commands_text(&project)),
                 "show" => {
                     let shown =
-                        answer("command.show", json!({"project": name, "name": call.name}))?;
+                        answer("command.show", json!({"project": name, "name": call.name})).await?;
                     Ok(command_text(&shown))
                 }
                 "add" => {
@@ -2213,7 +2229,7 @@ async fn performed(
                             params["instructions"] = call.instructions.clone().into();
                         }
                     }
-                    answer("command.add", params)?;
+                    answer("command.add", params).await?;
                     Ok(format!(
                         "Command {command} added: /{command} at the start of a message sends it."
                     ))
@@ -2226,7 +2242,7 @@ async fn performed(
                     if let Some(instructions) = &call.instructions {
                         params["instructions"] = instructions.clone().into();
                     }
-                    answer("command.edit", params)?;
+                    answer("command.edit", params).await?;
                     Ok(format!(
                         "Command {} changed.",
                         call.name.unwrap_or_default()
@@ -2236,7 +2252,8 @@ async fn performed(
                     answer(
                         "command.remove",
                         json!({"project": name, "name": call.name}),
-                    )?;
+                    )
+                    .await?;
                     Ok(format!(
                         "Command {} removed.",
                         call.name.unwrap_or_default()

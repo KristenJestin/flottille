@@ -1596,6 +1596,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.set_commit_checks",
                 "project.progress",
                 "task.run",
+                "routine.run",
                 "developer.report_issues",
                 // They read from git whether each entry is stale.
                 "memory.list",
@@ -1675,6 +1676,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         tickets::progress::call(daemon, request.params).await
                     } else if request.method == "task.run" {
                         tasks::run(&daemon, request.params).await
+                    } else if request.method == "routine.run" {
+                        crate::routines::run(&daemon, request.params).await
                     } else if request.method == "developer.report_issues" {
                         crate::finding_issues::call(daemon, request.params).await
                     } else if request.method.starts_with("memory.") {
@@ -1789,7 +1792,6 @@ fn on_the_runtime(method: &str) -> bool {
             | "notifications.status"
             | "routine.add"
             | "routine.edit"
-            | "routine.run"
             | "routine.pause"
             | "routine.resume"
             | "routine.remove"
@@ -1951,6 +1953,29 @@ async fn aside(daemon: &Arc<Daemon>, request: Request, asked_by: Option<Arc<Aske
             )
         }
     }
+}
+
+/// `serve`, a change or a read an agent's tool makes as the request `method` does, answered as that
+/// request is: off the runtime's thread, in its turn when it changes something.
+pub(crate) async fn aside_as(
+    daemon: &Arc<Daemon>,
+    method: &str,
+    serve: impl FnOnce(&Arc<Daemon>) -> std::result::Result<Value, projects::Failure> + Send + 'static,
+) -> std::result::Result<Value, projects::Failure> {
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", SYSTEM_WAIT);
+    let (served, asked_by) = (daemon.clone(), ASKED_BY.try_with(Arc::clone).ok());
+    let serve = move || match asked_by {
+        Some(asked) => ASKED_BY.sync_scope(asked, || serve(&served)),
+        None => serve(&served),
+    };
+    let answer = off_the_runtime(daemon, method, wait, !only_reads(method), serve).await;
+    answer.unwrap_or_else(|why| {
+        let panicked = || format!("Flottille failed while answering {method}");
+        Err(projects::Failure::new(
+            "unavailable",
+            why.unwrap_or_else(panicked),
+        ))
+    })
 }
 
 /// `serving`, which reads files and runs programs, played whole off the runtime's thread, which
