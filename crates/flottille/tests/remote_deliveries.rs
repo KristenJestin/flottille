@@ -1302,7 +1302,6 @@ fn a_message_sent_from_another_machine_is_masked_with_the_receiver_s_place() {
     );
 }
 
-<<<<<<< ours
 /// The user of `server` allows the launch it holds: its setup writes a `.env`, which only the user
 /// allows, in Auto too, as for a new workspace on one machine (#2407). Its brief is given to no one
 /// before.
@@ -1314,7 +1313,8 @@ fn allow_its_setup(server: &Machine) {
     assert_eq!(prompts_with(server, "Sign the export tests"), 0);
     let number = json!({"number": requests[0]["number"]});
     server.user.call("approval.approve", number).unwrap();
-=======
+}
+
 /// The user's request `number` on `server` says `said`, and holds the secret of its project nowhere:
 /// not where the user reads it, in the store, in its events, nor in the notification of it.
 fn request_masked(server: &Machine, number: &Value, said: &str) {
@@ -1378,7 +1378,6 @@ fn a_request_for_a_launch_from_another_machine_is_masked_with_the_receiver_s_pla
     let again = server.user.asked_again(number.as_u64().unwrap());
     assert!(again["says"].to_string().contains("git log -1"), "{again}");
     request_masked(&server, &number, "Sign the export tests with [masked].");
->>>>>>> theirs
 }
 
 #[test]
