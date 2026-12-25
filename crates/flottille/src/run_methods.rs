@@ -44,6 +44,9 @@ struct List {
     /// With `project`: only the tasks the user ran there, none of the agents' runs.
     #[serde(default)]
     user: bool,
+    /// Without `ended`: the page after this place.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -167,7 +170,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
         let Some(project) = &asked.project else {
             return Err(Failure::refused("user goes with project"));
         };
-        return Ok(answer(shown(daemon, users(project, asked.ended)?)?));
+        return Ok(answer(&asked, shown(daemon, users(project, asked.ended)?)?));
     }
     let mut commands: Vec<Found> = Vec::new();
     match (&asked.tree, &asked.project) {
@@ -225,7 +228,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
             }
         }
     }
-    Ok(answer(shown(daemon, commands)?))
+    Ok(answer(&asked, shown(daemon, commands)?))
 }
 
 /// The root of `agent`'s tree and the ids of its agents, ended ones too, in one query; `None`
@@ -259,8 +262,23 @@ fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, 
 
 /// The runs found as a list gives them: what they need of their agents and of the store, read at
 /// once.
-/// The runs listed, as many as fit in one answer (`fits`).
-fn answer(mut commands: Vec<Value>) -> Value {
+/// The runs listed, as many as fit in one answer (`fits`): the running ones by pages, by their
+/// start.
+fn answer(asked: &List, mut commands: Vec<Value>) -> Value {
+    if !asked.ended {
+        let page = crate::fits::page(
+            commands,
+            asked.cursor.as_deref(),
+            |run| {
+                crate::fits::made_at(
+                    run["started_at"].as_u64().unwrap_or(0),
+                    run["run"].as_str().unwrap_or_default(),
+                )
+            },
+            Value::clone,
+        );
+        return crate::fits::answer("commands", page);
+    }
     let more = crate::fits::fit(&mut commands, 0, crate::fits::Keep::First);
     json!({"commands": commands, "more": more})
 }

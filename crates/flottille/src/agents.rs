@@ -689,11 +689,15 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 live: bool,
                 #[serde(default)]
                 ended: usize,
+                /// The page after this place, by creation, oldest first; empty for the first.
+                #[serde(default)]
+                cursor: Option<String>,
             }
             let List {
                 project,
                 live,
                 ended,
+                cursor,
             } = match params {
                 Value::Null => List::default(),
                 params => serde_json::from_value(params)?,
@@ -719,10 +723,26 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             // What each row says, read for all of them at once.
             let known = tree::Known::of_summaries(daemon, &agents)?;
-            let mut listed: Vec<Value> = agents
-                .iter()
-                .map(|agent| tree::summary_known(daemon, agent, &elsewhere, &known))
-                .collect();
+            let row = |agent: &Agent| tree::summary_known(daemon, agent, &elsewhere, &known);
+            if cursor.is_some() {
+                // By creation, which no end and no resume moves (`fits::page`).
+                let page = crate::fits::page(
+                    agents.iter().collect(),
+                    cursor.as_deref(),
+                    |agent| crate::fits::made_at(agent.created_at, &agent.id),
+                    |agent| {
+                        let mut row = row(agent);
+                        // What every open window reads again at each event: a client that asks
+                        // for pages reads what is not there as `null`.
+                        if live && let Some(row) = row.as_object_mut() {
+                            row.retain(|_, value| !value.is_null());
+                        }
+                        row
+                    },
+                );
+                return Ok(crate::fits::answer("agents", page));
+            }
+            let mut listed: Vec<Value> = agents.iter().map(row).collect();
             // As many as fit in one answer (`fits`): of the live list (its live trees, then the
             // roots that ended last, the latest first) the first; of every agent (by creation,
             // oldest first) the newest.

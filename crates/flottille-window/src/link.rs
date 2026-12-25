@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use flottille_client::Connection;
 use flottille_protocol::Event;
+use flottille_protocol::pages::{self, Pages};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 
@@ -1309,7 +1310,7 @@ impl Briefs {
                 Ok(shown) => shown,
                 Err(why) => {
                     self.scanned.insert(id.to_owned(), after);
-                    return Ok(Err(format!("agent.show: {why}")));
+                    return Ok(Err(pages::not_read("agent.show", &why)));
                 }
             };
             for event in shown["events"].as_array().into_iter().flatten() {
@@ -1335,26 +1336,39 @@ impl Briefs {
     }
 }
 
-/// One list of the read of a machine, asked alone: a failure (an answer past what a link
-/// carries) is said in `unread` and reads as nothing, and one cut to fit one answer (`more`) is
-/// said too; only the connection's own failure ends the read. A method a daemon of before does
-/// not know reads as nothing, unsaid.
-fn part(conn: &mut Conn, unread: &mut Vec<String>, method: &str, params: Value) -> Result<Value> {
-    match conn.ask(method, params)? {
-        Ok(answer) => {
-            if answer["more"] == true {
-                unread.push(format!(
-                    "{method}: more than one answer holds, the rest is not shown"
-                ));
+/// A list read whole, page by page: what was read of it (`Null` when nothing was), and why the rest
+/// was not when the daemon refused it. Only the connection's own failure is an error.
+fn whole(conn: &mut Conn, method: &str, params: Value) -> Result<(Value, Option<String>)> {
+    let mut pages = Pages::new(method, params);
+    loop {
+        match conn.ask(method, pages.params())? {
+            Ok(answer) => {
+                if !pages.add(answer) {
+                    return Ok((pages.read(), None));
+                }
             }
-            Ok(answer)
-        }
-        Err(why) if why.starts_with("unknown method") => Ok(Value::Null),
-        Err(why) => {
-            unread.push(format!("{method}: {why}"));
-            Ok(Value::Null)
+            Err(why) => {
+                if !pages.refused(&why) {
+                    return Ok((pages.read(), Some(why)));
+                }
+            }
         }
     }
+}
+
+/// One list of the read of a machine, asked alone: a failure (an answer past what a link
+/// carries) is said in `unread` and leaves what was read of it, and one whose rest its daemon
+/// cannot give (`more`) is said too; only the connection's own failure ends the read. A method a
+/// daemon of before does not know reads as nothing, unsaid.
+fn part(conn: &mut Conn, unread: &mut Vec<String>, method: &str, params: Value) -> Result<Value> {
+    let (read, failed) = whole(conn, method, params)?;
+    match failed {
+        Some(why) if why.starts_with("unknown method") => {}
+        Some(why) => unread.push(pages::not_read(method, &why)),
+        None if read["more"] == true => unread.push(pages::cut(method)),
+        None => {}
+    }
+    Ok(read)
 }
 
 fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
@@ -1367,13 +1381,18 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let workspaces = part(conn, &mut unread, "workspace.list", json!({}))?;
     // The live trees and the sessions that ended last, as many as another machine's "Ended"
     // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
-    let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
-        Ok(agents) => agents,
-        Err(_) => part(conn, &mut unread, "agent.list", json!({}))?,
+    let live = json!({"live": true, "ended": ENDED_THERE});
+    let mut agents = match whole(conn, "agent.list", live)? {
+        (Value::Null, Some(_)) => part(conn, &mut unread, "agent.list", json!({}))?,
+        (agents, failed) => {
+            if let Some(why) = failed {
+                unread.push(pages::not_read("agent.list", &why));
+            } else if agents["more"] == true {
+                unread.push(pages::cut("agent.list"));
+            }
+            agents
+        }
     };
-    if agents["more"] == true {
-        unread.push("agent.list: more than one answer holds, the rest is not shown".into());
-    }
     if agents["agents"].is_null() {
         agents = json!({"agents": []});
     }
@@ -1403,7 +1422,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
             let shown = match conn.ask("agent.show", json!({"agent": id, "after": now}))? {
                 Ok(shown) => shown,
                 Err(why) => {
-                    unread.push(format!("agent.show: {why}"));
+                    unread.push(pages::not_read("agent.show", &why));
                     continue;
                 }
             };
@@ -1506,7 +1525,7 @@ fn needing_the_user(
         let page = match conn.ask("agent.trees", json!({"before": before}))? {
             Ok(page) => page,
             Err(why) => {
-                unread.push(format!("agent.trees: {why}"));
+                unread.push(pages::not_read("agent.trees", &why));
                 return Ok((found, questions));
             }
         };
@@ -1637,15 +1656,15 @@ fn follow_bell(
             None => {
                 if stale.take().is_some() {
                     // A list that cannot be read keeps the bell as it was: the link goes on.
-                    match conn.ask("notifications.list", json!({"limit": 1000}))? {
-                        Ok(notifications) => {
+                    match whole(&mut conn, "notifications.list", json!({"limit": 1000}))? {
+                        (notifications, None) => {
                             let mut read = Snapshot::default();
                             read.set_notifications(&notifications);
                             if updates.unbounded_send(Update::Bell(read)).is_err() {
                                 return Ok(());
                             }
                         }
-                        Err(why) => eprintln!("flottille: the bell was not read: {why}"),
+                        (_, Some(why)) => eprintln!("flottille: the bell was not read: {why}"),
                     }
                     *retry = FIRST_RETRY;
                 }

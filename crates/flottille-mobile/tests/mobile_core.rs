@@ -441,6 +441,23 @@ impl Runner {
                         .get(&accepted.method)
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    // A list of several pages, each asked for by its number, or one of a runner of
+                    // a version before the pages, which knows no `cursor`.
+                    let cursor = accepted.params["cursor"].as_str();
+                    if result["released"] == true && cursor.is_some() {
+                        let refused = json!({"id": accepted.id, "error": {"code": "invalid-params",
+                            "message": "unknown field `cursor`, expected `project`"}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
+                    let page = cursor
+                        .and_then(|cursor| cursor.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let result = match result["pages"].as_array() {
+                        Some(pages) => pages[page].clone(),
+                        None => result,
+                    };
                     let paged = runner.paged.lock().unwrap().clone();
                     let result = match paged.filter(|_| accepted.method == "agent.show") {
                         Some((agent, size)) => {
@@ -4612,6 +4629,60 @@ async fn the_phone_starts_a_session_in_a_project_with_no_session_yet_on_this_mac
             shop.sessions[0].agent.as_str()
         ),
         ("laptop", "l1")
+    );
+    place.served.stop().await;
+}
+
+/// #2481: a runner with more sessions than one answer holds shows them all on the phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_several_answers_is_read_whole_on_the_phone() {
+    let place = Place::new().await;
+    let session = |id: &str| {
+        json!({"id": id, "depth": 0, "title": id, "project": "atlas", "state": "idle",
+            "created_at": 100})
+    };
+    place.runner.answer(
+        "agent.list",
+        json!({"pages": [
+            {"agents": [session("a1"), session("a2")], "more": true, "cursor": "1"},
+            {"agents": [session("a3")], "more": false},
+        ]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "every session", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 3)
+    })
+    .await;
+    assert!(view.said.is_empty(), "{:?}", view.said);
+    place.served.stop().await;
+}
+
+/// #2481: a runner of a released version, which cannot give the rest, is read as before, and the
+/// phone says what is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_runner_that_cannot_give_the_rest_is_said_on_the_phone() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "agent.list",
+        json!({"released": true, "more": true, "agents": [{"id": "a1", "parent": null,
+            "depth": 0, "title": "Notes", "project": "atlas", "state": "idle",
+            "created_at": 100}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "the session it gave", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 1)
+    })
+    .await;
+    assert_eq!(
+        view.said,
+        [
+            "server: The sessions started last are not all shown: the Flottille of that machine \
+             is too old to give them. Update it there to see them all."
+        ]
     );
     place.served.stop().await;
 }

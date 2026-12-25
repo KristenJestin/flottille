@@ -70,6 +70,8 @@ struct List {
     limit: Option<usize>,
     #[serde(default)]
     unread: bool,
+    /// Without `after`: of the last `limit`, those before this one.
+    cursor: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -130,12 +132,18 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (rows, (needs_you, new)) = daemon.read(|store| {
+    let (mut rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
+    if let Some(cursor) = &asked.cursor {
+        let before: u64 = cursor
+            .parse()
+            .map_err(|_| Failure::new("invalid-params", format!("no page after {cursor}")))?;
+        rows.retain(|row| row.id < before);
+    }
     // The bots' names, masked once for all their messages.
     let bots: std::collections::HashMap<String, String> =
         match rows.iter().any(|row| row.kind == "told") {
@@ -176,10 +184,16 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         None => crate::fits::Keep::Last,
     };
     let more = crate::fits::fit(&mut rows, 0, keep);
-    Ok(
-        json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new},
-        "more": more}),
-    )
+    let next = rows
+        .first()
+        .filter(|_| more && asked.after.is_none())
+        .map(|row| row["id"].to_string());
+    let mut answer = json!({"notifications": rows,
+        "unread": {"needs_you": needs_you, "new": new}, "more": more});
+    if let Some(next) = next {
+        answer["cursor"] = next.into();
+    }
+    Ok(answer)
 }
 
 fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {

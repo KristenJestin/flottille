@@ -29,7 +29,7 @@ pub fn run(paths: &Paths, action: RunsAction) -> Result<()> {
     let mut client = Client::connect_or_start(paths)?;
     match action {
         RunsAction::List { project, json } => {
-            let listed = client.request("run.list", json!({"project": project}))?;
+            let listed = client.whole("run.list", json!({"project": project}))?;
             if json {
                 println!("{listed}");
             } else {

@@ -560,8 +560,13 @@ pub async fn call(
             for ask in &open {
                 listed.push(ask_said(&daemon, ask).await);
             }
-            let more = crate::fits::fit(&mut listed, 0, crate::fits::Keep::First);
-            Ok(json!({"asks": listed, "more": more}))
+            let page = crate::fits::page(
+                listed,
+                params["cursor"].as_str(),
+                |ask| crate::fits::made_at(ask["ask"].as_u64().unwrap_or(0), ""),
+                Value::clone,
+            );
+            Ok(crate::fits::answer("asks", page))
         }
         "vault.merge" => {
             let Merge { keep, remove } = serde_json::from_value(params)?;
