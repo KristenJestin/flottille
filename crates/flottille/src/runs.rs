@@ -2499,7 +2499,7 @@ fn start(
             writer: cloned(&writer)?,
         }),
     };
-    let mut command = command(&words, &run.folder, &env, &run.id, writer)?;
+    let mut command = command(daemon, &words, &run.folder, &env, &run.id, writer)?;
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
         crate::landlock::confined_but(&mut command, display.as_ref());
@@ -2625,6 +2625,7 @@ fn cloned(writer: &std::io::PipeWriter) -> Result<std::io::PipeWriter, String> {
 
 /// A command of the run `id`, ready to spawn: in a session of its own, writing to `writer`.
 fn command(
+    daemon: &Daemon,
     words: &[String],
     folder: &Path,
     env: &BTreeMap<OsString, OsString>,
@@ -2637,6 +2638,7 @@ fn command(
         .env_clear()
         .envs(env)
         .env(crate::children::MARKER, id)
+        .env(crate::children::OWNER, &daemon.paths.state)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(cloned(&writer)?)
@@ -2670,7 +2672,14 @@ fn next_command(
         .err()
         .or_else(|| crate::workspaces::no_run_in(daemon, agent, &next.folder));
     let writer = cloned(&left.writer)?;
-    let mut command = command(&next.words, &next.folder, &going.env, &going.run.id, writer)?;
+    let mut command = command(
+        daemon,
+        &next.words,
+        &next.folder,
+        &going.env,
+        &going.run.id,
+        writer,
+    )?;
     let spawn = |command: &mut tokio::process::Command| -> Result<_, String> {
         let child = crate::children::spawn(command)
             .map_err(|e| format!("cannot run {}: {e}", next.words[0]))?;
