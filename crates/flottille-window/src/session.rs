@@ -1381,6 +1381,10 @@ impl SessionPage {
     /// Reads what became of the notes the session's agents took: the entries filed from them and
     /// the notes still waiting (`docs/memory.md`, "In the window").
     pub fn read_memory(&mut self, _: &mut Context<Self>) {
+        // A bot is of no project: its notes are its own memory's, which its page does not list.
+        if self.opened.project.is_empty() {
+            return;
+        }
         self.memory_asked += 1;
         let asked = self.memory_asked;
         let (session, project) = (self.opened.id.clone(), self.opened.project.clone());
@@ -17751,6 +17755,10 @@ impl Reply {
     /// Asks the daemon for the project's commands: the `/` list offers them, and the chips know
     /// them.
     fn list_commands(&self, _: &mut Context<Self>) {
+        // A bot is of no project: it has no commands to offer.
+        if self.project.is_empty() {
+            return;
+        }
         let command = Command::Commands {
             project: self.project.clone(),
         };

@@ -1018,8 +1018,10 @@ impl Shell {
         let (sender, updates) = unbounded();
         // Every connection the window dials says it is this window's (`timings::dialling`).
         let connect = crate::timings::dialling(connect, crate::timings::window(cx));
-        // Its links write what happens to their connections to the window's log (#2143).
+        // Its links write what happens to their connections to the window's log (#2143), and each
+        // connection the first refusal of each kind (#2508).
         let log = crate::window_log::of(cx);
+        let connect = crate::window_log::dialling(connect, log.clone());
         let logged = link::Updates::from(sender.clone()).logging(log.clone());
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.

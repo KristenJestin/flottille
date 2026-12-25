@@ -2236,6 +2236,11 @@ impl Link {
     /// read, which stay shown while they are asked again), then the forge's part, then the
     /// ticket's. `known` keeps the ticket for [`TICKET_FRESH`].
     fn read_place(&self, conn: &mut Conn, known: &mut Known) -> Result<(), String> {
+        // A bot is of no project: its page has no place to ask for.
+        if self.place.project.is_empty() {
+            self.send(SessionUpdate::Place(None));
+            return Ok(());
+        }
         let Some(name) = &self.place.workspace else {
             let Ok(shown) = conn.ask("project.show", json!({"name": self.place.project}))? else {
                 self.send(SessionUpdate::Place(None));

@@ -107,6 +107,8 @@ mod window_one_list;
 mod window_open_bot;
 #[path = "../window_open_session.rs"]
 mod window_open_session;
+#[path = "../window_page_reads.rs"]
+mod window_page_reads;
 #[path = "../window_pasted_text.rs"]
 mod window_pasted_text;
 #[path = "../window_pictures.rs"]
