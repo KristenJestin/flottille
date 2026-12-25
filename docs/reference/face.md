@@ -51,10 +51,12 @@ repeat:
     scene = one of others, by chance, each as likely as its weight
 ```
 
+- **A weight of 0** is a scene that is only the first: what a face does as the expression comes
+  (`error`, `blocked`), never drawn again.
 - **Each face draws its own chances**, so that two of them never move together.
 - **the expression to ask for** is the bot's own (`expression` of `bot list --json`, each change of
-  it said by `bot.state`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a sheet; for
-  any other the command ends with exit code 4: show the still (`--png`). An expression is played for
+  it said by `bot.state`). Every one has a sheet, `offline` too: it is still in the window, so its
+  sheet is one picture and one scene played once, with nothing special to do. An expression is played for
   as long as it is the bot's: at the next `bot.state` that says another, that one takes its place,
   from its first scene.
 - **a reaction plays over it, once**: `bot.reaction` says `done` or `error`, a moment and not a
@@ -66,12 +68,23 @@ repeat:
   every change of a look; that of a bot of another machine says its `machine`), and when Flottille's
   version changes.
 
-What a face does there is written once for each expression (`told.rs`, "score"), out of the acts of
-its life, and calmer than in the window, for a face that may stay shown for long. Played so, it is
-still at least two thirds of the time over a while, moves at 30 pictures a second at most, and has
-150 pictures at most (about 3.5 MB in memory at 76 px). A face that would leave its picture hops
-lower, sinks less or sways less, so that no edge cuts it. A change from one expression to another is
-not in them: the program goes from one resting face to the other as it likes.
+What a face does there is written once for each expression (`told.rs`), out of the acts of its life:
+**all that the window plays of it** by one of its ways, each temper its own at rest and at work.
+Three things are left to the window. An unread message's rocking at full swing and its huff, two long
+quick acts, would take the sheet past its bound. Its peek goes under the edge of a picture, which
+would cut it. And a bot nobody gave a temper says its line at one pace, where the window has five, and
+never sneezes at work.
+
+Played so, a face is still at least two thirds of the time over a while, moves at 30 pictures a
+second at most, and has 220 pictures at most (about 5 MB in memory at 76 px: a program that finds it
+too much asks for a smaller `--size`). A face that would leave its picture hops lower, sinks less or
+sways less, so that no edge cuts it. A change from one expression to another is not in them: the
+program goes from one resting face to the other as it likes.
+
+**A face asleep costs little**, for bots that sleep most of the time: it breathes as often as in the
+window, a picture of a breath stays a seventh of a second, and only the start of a snore, one scene
+in twelve, is quicker than ten a second. One draws two pictures a second on average, six side by
+side thirteen.
 
 **A program written for the first answer**, which had one `play` for the whole expression, changes
 this:
@@ -80,10 +93,11 @@ this:
 2. Play `scenes[0].play` first, its times multiplied by a number drawn in `tempo`.
 3. At its end, instead of starting again, wait a time drawn in `pause` (milliseconds) and draw
    another scene by its `weight`, never the one just played.
-4. `loops` false (`done`) still means once: `scenes[0]`, then stop. `error` as a reaction is its
+4. `loops` false (`done`, `offline`) still means once: `scenes[0]`, then stop. `error` as a reaction is its
    `scenes[0]` too, no longer "until picture 0 comes back".
-5. Nothing else changes: `width`, `height`, `columns`, `frames`, `expression`, `loops`, the PNG, the
-   exit codes and when to ask again. A sheet kept from before is asked for again.
+5. Exit code 4 ("no sheet") no longer comes: every expression has its sheet. Nothing else changes:
+   `width`, `height`, `columns`, `frames`, `expression`, `loops`, the PNG and when to ask again. A
+   sheet kept from before is asked for again.
 
 ## The file
 
