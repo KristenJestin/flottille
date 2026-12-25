@@ -1626,6 +1626,16 @@ const MIGRATIONS: &[&str] = &[
     -- `run.start`).
     ALTER TABLE runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- The block of a message the user ran it from, by the window's own name for it, and how many
+    -- of its commands were started (`docs/protocol.md`, `run.check`): the block finds its last run
+    -- again. `commands` is what it ran, the words and the folder of each command, as JSON: what a
+    -- restart runs, its line never read a second time.
+    ALTER TABLE runs ADD COLUMN block TEXT;
+    ALTER TABLE runs ADD COLUMN commands TEXT;
+    ALTER TABLE runs ADD COLUMN begun INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX runs_by_block ON runs (agent, block) WHERE block IS NOT NULL;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -3263,12 +3273,18 @@ impl Store {
 
     /// At most `limit` events of the agent numbered after `after`, oldest first.
     pub fn agent_events(&self, agent: &str, after: u64, limit: usize) -> Result<Vec<Event>> {
+        Ok(self.agent_page_after(agent, after, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered after `after`, oldest first.
+    pub fn agent_page_after(&self, agent: &str, after: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![agent, after, limit as u64], numbered_event_row)?;
-        readable_events(rows)
+        let rows =
+            statement.query_map(params![agent, after, limit as u64 + 1], numbered_event_row)?;
+        event_page(rows, limit)
     }
 
     /// At most `limit` events of the agent numbered before `before`, the last ones, oldest first.
@@ -3278,16 +3294,23 @@ impl Store {
         before: u64,
         limit: usize,
     ) -> Result<Vec<Event>> {
+        Ok(self.agent_page_before(agent, before, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered before `before`, the last ones,
+    /// oldest first.
+    pub fn agent_page_before(&self, agent: &str, before: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq < ?2 ORDER BY a.seq DESC LIMIT ?3",
         )?;
         // SQLite's integers are signed: a bound past them is every event.
         let before = i64::try_from(before).unwrap_or(i64::MAX);
-        let rows = statement.query_map(params![agent, before, limit as u64], numbered_event_row)?;
-        let mut events = readable_events(rows)?;
-        events.reverse();
-        Ok(events)
+        let rows =
+            statement.query_map(params![agent, before, limit as u64 + 1], numbered_event_row)?;
+        let mut page = event_page(rows, limit)?;
+        page.events.reverse();
+        Ok(page)
     }
 
     /// [`Store::agent_events_before`], for the messages of the conversation alone: every event is
@@ -3700,6 +3723,80 @@ impl Store {
             )
             .optional()?;
         Ok(given.flatten())
+    }
+
+    /// Keeps the block of a message the user ran the run from.
+    pub fn set_run_block(&mut self, id: &str, block: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET block = ?2 WHERE id = ?1",
+            params![id, block],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps what a run of the user's ran, which a restart runs again: a JSON list.
+    pub fn set_run_commands(&mut self, id: &str, commands: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET commands = ?2 WHERE id = ?1",
+            params![id, commands],
+        )?;
+        Ok(())
+    }
+
+    /// What [`set_run_commands`](Self::set_run_commands) kept, none for any other run.
+    pub fn run_commands(&self, id: &str) -> Result<Option<String>> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT commands FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(kept.flatten())
+    }
+
+    /// The `begun`th command of the run starts, with its event, in one transaction.
+    pub fn begin_run_command(
+        &mut self,
+        id: &str,
+        begun: usize,
+        event: (&str, Value),
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE runs SET begun = ?2 WHERE id = ?1",
+            params![id, begun as u64],
+        )?;
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// The block of a message the user ran the run from, none for any other, and how many of its
+    /// commands were started.
+    pub fn run_block(&self, id: &str) -> Result<(Option<String>, usize)> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT block, begun FROM runs WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get::<_, u64>(1)? as usize)),
+            )
+            .optional()?;
+        Ok(kept.unwrap_or((None, 1)))
+    }
+
+    /// The last run of a block of a message of `agent`, whoever dismissed it since.
+    pub fn last_run_of_block(&self, agent: &str, block: &str) -> Result<Option<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE agent = ?1 AND block = ?2 \
+             ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        ))?;
+        let run = statement
+            .query_row(params![agent, block], run_row)
+            .optional()?;
+        run.transpose()
     }
 
     /// Who stopped the run, when it was stopped.
@@ -8586,6 +8683,17 @@ fn agents_below_sql(seeds: &str) -> String {
     )
 }
 
+/// A page of an agent's events. What it says of the page is of the rows read: one that cannot be
+/// read is not among its `events`, and counts all the same.
+#[derive(Debug, Default)]
+pub struct EventPage {
+    pub events: Vec<Event>,
+    /// Whether there are others past it.
+    pub more: bool,
+    /// The number of its last row in the order it was read: where the next page starts.
+    pub end: Option<u64>,
+}
+
 /// An event's row with its number, for [`readable_events`].
 fn numbered_event_row(row: &rusqlite::Row) -> rusqlite::Result<(u64, Result<Event>)> {
     Ok((row.get(0)?, event_row(row)?))
@@ -8606,6 +8714,25 @@ fn readable_events(
         }
     }
     Ok(events)
+}
+
+/// The first `limit` rows of `rows`, asked with one more: those that can be read, as
+/// [`readable_events`], and what the rows say of the page.
+fn event_page(
+    mut rows: impl Iterator<Item = rusqlite::Result<(u64, Result<Event>)>>,
+    limit: usize,
+) -> Result<EventPage> {
+    let mut end = None;
+    let events = readable_events(rows.by_ref().take(limit).inspect(|row| {
+        if let Ok((seq, _)) = row {
+            end = Some(*seq);
+        }
+    }))?;
+    Ok(EventPage {
+        events,
+        more: rows.next().transpose()?.is_some(),
+        end,
+    })
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {

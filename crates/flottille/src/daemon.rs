@@ -265,6 +265,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .map_err(Into::into);
+    // Nothing the daemon or its bridges started stays behind it.
+    crate::codex_catalogue::end_asking(paths);
     // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
     // daemon that no longer runs needs, the next one copies them again.
     let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));

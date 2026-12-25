@@ -696,12 +696,12 @@ pub struct SessionPage {
     rail_waits: bool,
     /// The confirmation of ending the session is open.
     ending: bool,
-    /// The command of a message the user asked to run, and its dialog (#2140).
-    run_line: Option<crate::run_line::RunLine>,
-    /// How many commands were asked about: each dialog's question has its number.
+    /// How many times a shell block of a message asked its machine something (#2140), and the
+    /// blocks whose answer is waited for, by its number.
     lines_asked: u64,
-    /// The runs started from it whose end is still to be said in a toast.
-    lines_started: HashSet<String>,
+    blocks_asking: HashMap<u64, WeakEntity<MarkdownPiece>>,
+    /// The runs started from it whose end is still to be said, and the block of each.
+    lines_started: HashMap<String, WeakEntity<MarkdownPiece>>,
     /// The led sessions that end with it, as the daemon read them when the confirmation opened.
     led: Vec<LedEnd>,
     /// What the daemon said when it refused to end the session.
@@ -1001,9 +1001,9 @@ impl SessionPage {
             needs_you,
             rail_waits: false,
             ending: false,
-            run_line: None,
             lines_asked: 0,
-            lines_started: HashSet::new(),
+            blocks_asking: HashMap::new(),
+            lines_started: HashMap::new(),
             led: Vec::new(),
             end_error: None,
             by_said: (SharedString::default(), "session-started-by"),
@@ -2702,123 +2702,104 @@ impl SessionPage {
         list.update(cx, |list, cx| list.failed(listed, cx));
     }
 
-    /// **Run** on a shell block of a message: asks first, with what would run and where, which the
-    /// machine of the conversation shown says.
-    pub fn ask_run_line(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = cx.focus_handle();
-        let focused = focus.clone();
-        window.defer(cx, move |window, cx| window.focus(&focused, cx));
-        self.lines_asked += 1;
-        let machine = match &self.aside {
+    /// The machine of the conversation shown, by its name; none for this one.
+    pub(crate) fn machine_there(&self) -> Option<String> {
+        match &self.aside {
             Some(aside) => aside.machine.clone(),
             None => self.machine.clone(),
-        };
-        // The answers of a launch of another machine name it, not the page (`Shell`).
-        let session = match &self.aside {
-            Some(aside) => aside.launch.agent.clone(),
-            None => self.opened.id.clone(),
-        };
-        let (asks, agent) = self.shown_there();
-        let to = (asks.clone(), agent, machine);
-        self.run_line = Some(crate::run_line::RunLine::ask(
-            (line, self.lines_asked),
-            session,
-            to,
-            focus,
-        ));
-        cx.notify();
+        }
     }
 
-    /// What the machine asked says the command of the dialog would run.
+    /// What the answers to what the conversation shown asks name: the page, or the launch of
+    /// another machine it shows (`Shell`).
+    pub(crate) fn answers_name(&self) -> String {
+        match &self.aside {
+            Some(aside) => aside.launch.agent.clone(),
+            None => self.opened.id.clone(),
+        }
+    }
+
+    /// The number of a question the block `piece` asks its machine: its answer finds it by it.
+    pub(crate) fn ask_of(&mut self, piece: WeakEntity<MarkdownPiece>) -> u64 {
+        self.lines_asked += 1;
+        self.blocks_asking.insert(self.lines_asked, piece);
+        self.lines_asked
+    }
+
+    /// What the machine asked says a block would run.
     pub(crate) fn line_checked(
         &mut self,
         ask: u64,
         read: Result<crate::run_line::LineRead, String>,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .run_line
-            .as_mut()
-            .is_some_and(|asked| asked.answered(ask, read))
-        {
-            cx.notify();
+        if let Some(piece) = self.blocks_asking.remove(&ask) {
+            // Kept by the block: one that read the page to draw would be drawn again as it is.
+            let machine = self.machine_there();
+            piece
+                .update(cx, |piece, cx| piece.run_checked(read, machine, cx))
+                .ok();
         }
     }
 
-    /// Escape, Cancel and the scrim: nothing runs.
-    pub(crate) fn cancel_run_line(&mut self, cx: &mut Context<Self>) {
-        if let Some(asked) = &mut self.run_line {
-            asked.open = false;
-            cx.notify();
-        }
-    }
-
-    /// Runs the command asked about, on the machine of the conversation shown, as its agent's.
-    pub(crate) fn confirm_run_line(&mut self, cx: &mut Context<Self>) {
-        if let Some(asked) = &mut self.run_line {
-            asked.run();
-            cx.notify();
-        }
-    }
-
-    /// What the daemon answered to a command of the conversation: its row unfolds in the Runs, or
-    /// its drawer opens where they are not in sight, and its end is a toast; or why it did not
-    /// start.
+    /// What the daemon answered to the click on a block: its run, whose row unfolds in the Runs
+    /// and which the block follows, or why there is none, which the block says.
     pub fn line_started(
         &mut self,
         ask: u64,
         started: Result<String, crate::run_line::NotStarted>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::run_line::NotStarted;
-        match started {
-            Ok(run) => {
-                self.lines_started.insert(run.clone());
-                let in_sight = self.bot.is_none() && self.layout == Layout::Wide;
-                if !in_sight && self.aside.is_none() {
-                    self.open_command(&run, cx);
-                }
-                self.say_lines_ended(cx);
-            }
-            // It would run elsewhere, or something else: the dialog reads it again and asks again.
-            Err(NotStarted::Changed) => {
-                self.lines_asked += 1;
-                let again = self.lines_asked;
-                match self
-                    .run_line
-                    .as_mut()
-                    .and_then(|asked| asked.again(ask, again))
-                {
-                    Some(focus) => {
-                        window.defer(cx, move |window, cx| window.focus(&focus, cx));
-                        cx.notify();
-                    }
-                    None => toast(
-                        Toast::failure("The command did not start")
-                            .detail(crate::run_line::CHANGED),
-                        cx,
-                    ),
-                }
-            }
-            Err(NotStarted::Refused(why)) => {
-                toast(Toast::failure("The command did not start").detail(why), cx)
-            }
+        let Some(piece) = self.blocks_asking.remove(&ask) else {
+            return;
+        };
+        if let Ok(run) = &started {
+            self.lines_started.insert(run.clone(), piece.clone());
         }
+        piece
+            .update(cx, |piece, cx| piece.run_started(started, cx))
+            .ok();
+        self.sync_run_blocks(cx);
+        self.say_lines_ended(cx);
+    }
+
+    /// Brings the shell blocks of the conversation up to the runs listed: each follows its last.
+    fn sync_run_blocks(&self, cx: &mut Context<Self>) {
+        let rows: Vec<runs::CommandRow> = (self.commands(cx).read(cx).rows().iter())
+            .filter(|row| row.by_user)
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let (_, agent) = self.shown_there();
+        self.conversation
+            .clone()
+            .update(cx, |view, cx| view.runs_changed(&rows, &agent, cx));
     }
 
     /// The commands started from the page that ended since: a toast each, but for one the user
-    /// stopped.
+    /// stopped or whose block, which says it, is in sight.
     fn say_lines_ended(&mut self, cx: &mut Context<Self>) {
         if self.lines_started.is_empty() {
             return;
         }
         let ended: Vec<runs::CommandRow> = (self.commands(cx).read(cx).rows().iter())
-            .filter(|row| !row.running() && self.lines_started.contains(&row.run))
+            .filter(|row| !row.running() && self.lines_started.contains_key(&row.run))
             .cloned()
             .collect();
         for row in ended {
-            self.lines_started.remove(&row.run);
+            let block = self.lines_started.remove(&row.run);
+            let now = cx.background_executor().now();
+            let in_sight = block
+                .and_then(|block| block.upgrade())
+                .is_some_and(|block| {
+                    let block = block.read(cx).run_block();
+                    block.is_some_and(|block| block.in_sight(now))
+                });
+            if in_sight {
+                continue;
+            }
             let ending = row.ending();
             let said = match ending {
                 Ending::Exited(0) => Toast::success("The command ended"),
@@ -3023,7 +3004,7 @@ impl SessionPage {
 
     /// The actions that reach the agent shown, and its id there: those of its machine for a
     /// launch of another machine, the page's own otherwise.
-    fn shown_there(&self) -> (&crate::actions::Actions, String) {
+    pub(crate) fn shown_there(&self) -> (&crate::actions::Actions, String) {
         match &self.aside {
             Some(aside) => (&aside.asks, aside.launch.agent.clone()),
             None => (&self.asks, self.shown.clone()),
@@ -4648,6 +4629,7 @@ impl SessionPage {
             let changes = view.model.update_commands(&rows, crate::shell::now_ms());
             view.changed(&changes, self, cx);
         });
+        self.sync_run_blocks(cx);
     }
 
     /// Brings the rows that show the tree or the requests up to what the page knows: the
@@ -5398,7 +5380,6 @@ impl Render for SessionPage {
             .when(!wide, |d| d.child(self.drawer.clone()))
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
-            .child(crate::run_line::dialog(self.run_line.as_ref(), cx))
             // Under the viewer Show all opens.
             .children(self.removal_dialog(cx))
             .child(self.viewer.clone())
@@ -7516,7 +7497,7 @@ impl ConversationView {
         let pictures = Some(self.pictures.clone());
         let paths = Some(self.paths.clone());
         let row = Row::view(
-            at,
+            (at, self.model.seq_of(at)),
             block,
             when,
             me,
@@ -7704,6 +7685,22 @@ impl ConversationView {
                 .ok();
             })
             .detach();
+        }
+    }
+
+    /// The runs the user started of the conversation of `agent` changed: each shell block follows
+    /// its last. A block is read first: an update builds it again even when it changes nothing.
+    fn runs_changed(&self, runs: &[runs::CommandRow], agent: &str, cx: &mut Context<Self>) {
+        for row in &self.rows {
+            let newer: Vec<_> = (row.read(cx).markdown.iter())
+                .filter_map(|piece| {
+                    let run = piece.read(cx).run_block()?.newer(runs, agent)?;
+                    Some((piece.clone(), run))
+                })
+                .collect();
+            for (piece, run) in newer {
+                piece.update(cx, |piece, cx| piece.follow_run(run, cx));
+            }
         }
     }
 
@@ -8807,6 +8804,8 @@ pub(crate) fn thumbnails(
 /// thinking timer, the call marks, the card's answer in flight).
 pub struct Row {
     at: usize,
+    /// The number of the event that made its block: 0 for one the daemon has not said.
+    seq: u64,
     /// The agent whose conversation it is, as the page names it.
     me: String,
     /// It is the root's: a conversation with one agent needs no name over its replies.
@@ -8910,7 +8909,7 @@ const QUIET: f32 = 0.6;
 impl Row {
     #[allow(clippy::too_many_arguments)]
     fn view(
-        at: usize,
+        (at, seq): (usize, u64),
         block: Block,
         when: Option<u64>,
         me: String,
@@ -8936,6 +8935,7 @@ impl Row {
         cx.new(|cx| {
             let mut row = Row {
                 at,
+                seq,
                 me,
                 root,
                 page: weak,
@@ -8996,7 +8996,7 @@ impl Row {
             quotes: pending.quotes.clone(),
         };
         let row = Row::view(
-            0,
+            (0, 0),
             block.clone(),
             None,
             String::new(),
@@ -9368,10 +9368,12 @@ impl Row {
 
     /// What the user selected in the text the row shows.
     pub fn selected_text(&self, cx: &gpui_kit::App) -> String {
-        self.markdown
-            .iter()
+        let pieces = self.markdown.iter();
+        let selected: Vec<String> = pieces
             .map(|piece| piece.read(cx).state.read(cx).selected_text())
-            .collect()
+            .filter(|text| !text.is_empty())
+            .collect();
+        selected.join("\n\n")
     }
 
     /// Every Markdown piece it draws.
@@ -9390,8 +9392,32 @@ impl Row {
     /// Shows `text` as Markdown: each piece that did not change keeps its parse, and one that
     /// grew parses what it gained.
     fn set_markdown(&mut self, text: &str, muted: bool, chips: bool, cx: &mut Context<Self>) {
-        let pieces = markdown_pieces(text);
-        for (at, &piece) in pieces.iter().enumerate() {
+        // A shell block of a reply is a piece of its own, which its foot goes under.
+        let cuts = match self.pictured {
+            true => crate::run_block::cut(text),
+            false => vec![crate::run_block::Cut {
+                text: text.into(),
+                at: 0,
+                depth: 0,
+                block: None,
+            }],
+        };
+        let pieces: Vec<(&str, usize, &crate::run_block::Cut)> = (cuts.iter())
+            .flat_map(|cut| {
+                let mut from = cut.at;
+                let whole = match cut.block {
+                    Some(_) => vec![&*cut.text],
+                    None => markdown_pieces(&cut.text),
+                };
+                whole.into_iter().map(move |piece| {
+                    let at = from;
+                    from += piece.len();
+                    (piece, at, cut)
+                })
+            })
+            .collect();
+        for (at, &(piece, offset, cut)) in pieces.iter().enumerate() {
+            let (depth, block) = (cut.depth, cut.block.clone());
             // Only the end of a reply still arriving is not what it will be.
             let arriving = self.arriving && at + 1 == pieces.len();
             let piece = match arriving {
@@ -9413,7 +9439,6 @@ impl Row {
                 .pictures
                 .clone()
                 .filter(|_| self.pictured && piece.contains("!["));
-            let runs = self.pictured && crate::run_line::has_shell_block(piece);
             match self.markdown.get(at) {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, cx| {
@@ -9429,10 +9454,11 @@ impl Row {
                             markdown.draws = true;
                             cx.notify();
                         }
-                        if markdown.runs != runs {
-                            markdown.runs = runs;
+                        if (markdown.offset, markdown.depth) != (offset, depth) {
+                            (markdown.offset, markdown.depth) = (offset, depth);
                             cx.notify();
                         }
+                        markdown.set_block(self.seq, block, cx);
                         // Once given, it keeps it: its configuration changes once at most.
                         if markdown.pictures.is_none() && pictures.is_some() {
                             markdown.pictures = pictures;
@@ -9467,7 +9493,9 @@ impl Row {
                         bytes: piece.len(),
                         pictures,
                         paths,
-                        runs,
+                        offset,
+                        depth,
+                        run: block.map(|block| crate::run_block::RunBlock::new(self.seq, block)),
                         renders: 0,
                     }));
                 }
@@ -9986,7 +10014,9 @@ impl MarkdownText {
                     bytes: piece.len(),
                     pictures: None,
                     paths: None,
-                    runs: false,
+                    offset: 0,
+                    depth: 0,
+                    run: None,
                     renders: 0,
                 })
             })
@@ -10041,7 +10071,7 @@ pub struct MarkdownPiece {
     highlighter: Option<(crate::highlight::Made, crate::highlight::Highlighter)>,
     /// The page of the conversation it is in, whose picture viewer opens a block it draws larger.
     /// A text outside a conversation (a pull request's description, a comment) draws no block.
-    page: Option<WeakEntity<SessionPage>>,
+    pub(crate) page: Option<WeakEntity<SessionPage>>,
     /// Its text may hold a block the window draws: only then is it given the plugin, so that the
     /// others are never parsed again for it.
     draws: bool,
@@ -10053,13 +10083,37 @@ pub struct MarkdownPiece {
     /// The paths of the conversation the daemon said, when its text writes one as a link: drawn
     /// by their plugin (`crate::inline_paths`).
     paths: Option<crate::inline_paths::Paths>,
-    /// It is a piece of an agent's reply with a shell block, which has Run beside Copy (#2140).
-    runs: bool,
+    /// Where it starts in its text: what tells its blocks from those of the other pieces.
+    offset: usize,
+    /// How many lists deep it is in the reply it was cut from.
+    depth: usize,
+    /// It is a shell block of an agent's reply, which the user may run (#2140).
+    pub(crate) run: Option<crate::run_block::RunBlock>,
     /// How many times it was drawn.
     renders: usize,
 }
 
 impl MarkdownPiece {
+    /// It is the shell block `block` of the message `seq`, or none.
+    fn set_block(
+        &mut self,
+        seq: u64,
+        block: Option<crate::run_block::ShellBlock>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match (&mut self.run, block) {
+            (Some(run), Some(block)) => run.set_block(block),
+            (None, None) => false,
+            (run, block) => {
+                *run = block.map(|block| crate::run_block::RunBlock::new(seq, block));
+                true
+            }
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
     pub fn draws_pictures(&self) -> bool {
         self.pictures.is_some()
@@ -10106,11 +10160,27 @@ impl Render for MarkdownPiece {
         let ink = if self.muted { p.mute } else { p.text };
         let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
-        if self.runs {
-            style = style.with_code_block(code_block_style(CODE_ACTIONS_ROOM + RUN_ROOM));
+        let (offset, arriving) = (self.offset, self.arriving);
+        let (mut highlighter, mut corner, mut foot) = (highlighter, None, None);
+        if self.run.is_some() {
+            // Its ground and its frame are the foot's too, around both.
+            let room = code_block_style(CODE_ACTIONS_ROOM + RUN_ROOM).border_0();
+            style = style
+                .with_code_background(gpui_kit::transparent_black())
+                .with_code_block(room);
         }
-        // A command still arriving may be cut: Run waits for the reply's end.
-        let run = (self.page.clone().filter(|_| self.runs)).map(|page| (page, self.arriving));
+        if let Some(run) = &mut self.run {
+            // A command still arriving may be cut: it is read once the reply ended.
+            if !arriving && run.unread() {
+                let piece = cx.weak_entity();
+                cx.defer(move |cx| {
+                    piece.update(cx, |piece, cx| piece.check_run(cx)).ok();
+                });
+            }
+            highlighter = run.dimmed(highlighter, (ink, p.card2), window, cx);
+            corner = Some(run.corner(offset, arriving, cx.weak_entity()));
+            foot = Some((run.foot(offset, &p, window, cx), run.seen()));
+        }
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
                 color: Some(p.acc),
@@ -10151,7 +10221,10 @@ impl Render for MarkdownPiece {
                 let view = view
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
-                    .code_block_actions(move |block, _, _| code_actions(block, run.clone(), &p));
+                    .code_block_actions(move |block, window, cx| match &corner {
+                        Some(corner) => crate::run_block::corner(corner.clone(), window, cx),
+                        None => code_actions(block, offset, &p).into_any_element(),
+                    });
                 match self.pictures.clone() {
                     Some(pictures) => {
                         let machine = crate::machines::shown_machine(cx);
@@ -10164,6 +10237,18 @@ impl Render for MarkdownPiece {
                     None => view,
                 }
             });
+        let depth = self.depth;
+        let text = match foot {
+            Some((foot, seen)) => crate::run_block::ground(depth, &p, window)
+                .child(seen)
+                .child(text)
+                .child(foot),
+            None if depth > 0 => {
+                let body = window.text_style().font_size.to_pixels(window.rem_size());
+                div().pl(crate::run_block::indent(depth, body)).child(text)
+            }
+            None => text,
+        };
         // In its scope only while a text of another message is being selected (`text_scope.rs`).
         match crate::text_scope::scoped(scope, cx) {
             true => text.text_selection_scope(scope).into_any_element(),
@@ -10202,25 +10287,23 @@ const RUN_ROOM: Pixels = px(36.);
 
 /// A code block's text: its right edge is the room of its buttons, which sit in the corner over it.
 fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {
-    gpui_kit::StyleRefinement::default().mono(12.).pr(room)
+    gpui_kit::StyleRefinement::default()
+        .mono(12.)
+        .rounded(px(8.))
+        .pr(room)
 }
 
 /// The corner of a fenced code block: its language, which the view stops drawing once it is given
 /// actions, and Copy, which puts the block's text, as it is shown (masked already), on the
-/// clipboard and says it in a toast. A shell block of an agent's reply has Run before it (`run`:
-/// its page, and whether the reply still arrives), which asks first. The ids carry where the block
-/// starts in its piece.
+/// clipboard and says it in a toast; a shell block of an agent's reply has its own
+/// (`run_block.rs`). The ids carry where the block starts in its text, whose piece is at `offset`.
 fn code_actions(
     block: &gpui_kit::base::text::CodeBlock,
-    run: Option<(WeakEntity<SessionPage>, bool)>,
+    offset: usize,
     p: &Palette,
 ) -> impl IntoElement + use<> {
-    let at = block.span.map_or(0, |span| span.start);
+    let at = offset + block.span.map_or(0, |span| span.start);
     let code = block.code().to_string();
-    let run = run.filter(|_| {
-        let lang = block.lang();
-        lang.is_some_and(|lang| crate::run_line::is_shell(&lang))
-    });
     div()
         .flex()
         .items_center()
@@ -10233,19 +10316,6 @@ fn code_actions(
                 .reads(lang.clone())
                 .child(lang)
                 .test_support()
-        }))
-        .children(run.map(|(page, arriving)| {
-            let line = code.trim().to_owned();
-            Button::icon(
-                ElementId::Name(format!("run-code-{at}").into()),
-                Icon::Play,
-                "Run",
-            )
-            .disabled(arriving)
-            .on_click(move |_, window, cx| {
-                page.update(cx, |page, cx| page.ask_run_line(line.clone(), window, cx))
-                    .ok();
-            })
         }))
         .child(
             Button::icon(

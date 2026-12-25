@@ -590,9 +590,11 @@ fn a_page_whose_follow_panics_starts_it_again_and_shows_the_conversation(cx: &mu
     bot_page(&shell, &proxy, cx);
     let log = log_of(&user);
     assert!(
-        log.contains("its follow failed: a scenario's panic"),
+        log.contains("its follow failed: a scenario panics; it is inside…;"),
         "{log}"
     );
+    // A panic may quote what it worked on: a piece of the conversation.
+    assert!(!log.contains("Café"), "{log}");
 }
 
 #[gpui_kit::test]

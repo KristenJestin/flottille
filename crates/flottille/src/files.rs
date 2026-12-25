@@ -1423,7 +1423,7 @@ struct EditArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
+pub struct Change {
     old: String,
     new: String,
 }
@@ -1464,16 +1464,8 @@ pub fn fs_edit(cx: &Context, args: Value) -> Outcome {
         Ok(args) => args,
         Err(refusal) => return refusal,
     };
-    if !(1..=EDITS_MAX).contains(&args.edits.len()) {
-        return Outcome::Refused(format!(
-            "refused: an fs_edit holds 1 to {EDITS_MAX} edits: split it"
-        ));
-    }
-    if let Some(n) = args.edits.iter().position(|e| e.old.is_empty()) {
-        return Outcome::Refused(format!(
-            "refused: the anchor of edit {} is empty: give the text it replaces",
-            n + 1
-        ));
+    if let Some(refused) = edits_refusal("an fs_edit", &args.edits) {
+        return Outcome::Refused(refused);
     }
     let path = match cx.path(args.repository.as_deref(), &args.path, true) {
         Ok(path) => path,
@@ -1486,23 +1478,14 @@ pub fn fs_edit(cx: &Context, args: Value) -> Outcome {
     if let Err(refusal) = fresh(cx, &path) {
         return refusal;
     }
-    let mut text = match text_of(&path) {
+    let text = match text_of(&path) {
         Ok(text) => text,
         Err(refusal) => return refusal,
     };
-    for (n, change) in args.edits.iter().enumerate() {
-        let (count, at) = occurrences(&text, &change.old);
-        let Some(at) = at.filter(|_| count == 1) else {
-            return Outcome::Refused(format!(
-                "refused: the anchor of edit {} appears {count} time(s) in {}; it must appear \
-                 exactly once. Nothing was changed",
-                n + 1,
-                path.shown
-            ));
-        };
-        // Spliced: the new text is taken as it is, never as a pattern.
-        text.replace_range(at..at + change.old.len(), &change.new);
-    }
+    let text = match edited(text, &args.edits, &path.shown) {
+        Ok(text) => text,
+        Err(refused) => return Outcome::Refused(refused),
+    };
     match write(cx, &path, text) {
         Ok(_) => Outcome::Done(format!(
             "edited {}: {} change(s)",
@@ -1511,6 +1494,38 @@ pub fn fs_edit(cx: &Context, args: Value) -> Outcome {
         )),
         Err(outcome) => outcome,
     }
+}
+
+/// Why `edits` cannot be made whatever the text, when they cannot: `what` holds them.
+pub fn edits_refusal(what: &str, edits: &[Change]) -> Option<String> {
+    if !(1..=EDITS_MAX).contains(&edits.len()) {
+        return Some(format!(
+            "refused: {what} holds 1 to {EDITS_MAX} edits: split it"
+        ));
+    }
+    let empty = edits.iter().position(|e| e.old.is_empty())?;
+    Some(format!(
+        "refused: the anchor of edit {} is empty: give the text it replaces",
+        empty + 1
+    ))
+}
+
+/// `text`, which is `shown`, with every one of `edits` made in order, each anchor found exactly
+/// once; else the refusal, nothing changed.
+pub fn edited(mut text: String, edits: &[Change], shown: &str) -> Result<String, String> {
+    for (n, change) in edits.iter().enumerate() {
+        let (count, at) = occurrences(&text, &change.old);
+        let Some(at) = at.filter(|_| count == 1) else {
+            return Err(format!(
+                "refused: the anchor of edit {} appears {count} time(s) in {shown}; it must appear \
+                 exactly once. Nothing was changed",
+                n + 1,
+            ));
+        };
+        // Spliced: the new text is taken as it is, never as a pattern.
+        text.replace_range(at..at + change.old.len(), &change.new);
+    }
+    Ok(text)
 }
 
 /// Refuses a path `fs_edit` cannot change: missing, or neither a file nor a folder.
