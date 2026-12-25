@@ -1444,6 +1444,7 @@ fn handed(daemon: &Arc<Daemon>, agent: &str) {
                     by_agent: true,
                     interrupted: handoff.interrupted,
                     digest: None,
+                    unfiled: Vec::new(),
                 })),
             );
         }
@@ -1494,6 +1495,7 @@ pub fn handoff_failed(daemon: &Daemon, agent: &str, reason: &str) -> Option<Comp
         by_agent: true,
         interrupted: handoff.interrupted,
         digest: None,
+        unfiled: Vec::new(),
     })
 }
 
@@ -1574,6 +1576,9 @@ pub struct Compacted {
     /// The digest of the memory built for the new session, in place of the one given at the
     /// start: a bot's, built again at each compaction (`docs/memory.md`, "A bot's memory").
     pub digest: Option<String>,
+    /// A bot's notes that were not filed yet before that digest was built: what the new session is
+    /// given beside it, so that one filed meanwhile is not in neither.
+    pub unfiled: Vec<flottille_core::memory::Note>,
 }
 
 /// `agent.compacting`: the compaction began, `source` writing the summary (`compactor`, or the
@@ -1751,6 +1756,7 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         by_agent: false,
         interrupted: false,
         digest: None,
+        unfiled: Vec::new(),
     })
 }
 
@@ -2004,7 +2010,9 @@ fn compacts_at(window: Option<u64>, settings: &Settings) -> Option<u64> {
 pub fn resumed(daemon: &Daemon, agent: &str, compacted: &Compacted, kept: u64) -> (String, u64) {
     let bot = crate::bots::is_bot(daemon, agent);
     let body = match (compacted.by_agent, &compacted.summary) {
-        (true, Some(checkpoint)) if bot => bot::body(daemon, agent, checkpoint, kept),
+        (true, Some(checkpoint)) if bot => {
+            bot::body(daemon, agent, checkpoint, &compacted.unfiled, kept)
+        }
         (true, summary) => handed_body(daemon, agent, summary.as_deref(), compacted.interrupted),
         (false, summary) => {
             compactor_body(daemon, agent, summary.as_deref().unwrap_or_default(), kept)
