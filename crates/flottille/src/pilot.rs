@@ -883,6 +883,7 @@ fn trees(
             project: listing.project.clone(),
             ended: listing.ended,
             before: before.clone(),
+            needs_user: false,
         },
     )
     .map_err(|outcome| match &before {

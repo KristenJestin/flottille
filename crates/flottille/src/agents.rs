@@ -690,6 +690,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Value::Null => AgentTrees::default(),
                 params => serde_json::from_value(params)?,
             };
+            if asked.needs_user {
+                return tree::needing_the_user(daemon, &asked);
+            }
             Ok(tree::trees(daemon, &asked)?)
         }
         "agent.list" => {

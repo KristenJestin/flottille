@@ -5,7 +5,7 @@
 //! parent is told everything that matters as deliveries (`deliveries`). Stopping an agent stops
 //! its tree, deepest first.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
@@ -4345,6 +4345,75 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     Ok(json!({"trees": trees, "more": more, "hidden": hidden}))
 }
 
+/// The sessions of the live trees that need the user, the oldest first, by their ids alone: those
+/// [`trees`] marks `needs_user`, in one read of the store and no tree built (#2485). An agent that
+/// asks the user marks its session, and each session whose agents lead that one.
+pub fn needing_the_user(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
+    if asked.ended || asked.before.is_some() {
+        return Err(Failure::new(
+            "invalid-params",
+            "`needs_user` gives every session that needs the user at once, and one that ended \
+             needs nothing: leave `ended` and `before` out",
+        ));
+    }
+    let (all, asking) = daemon.read(|store| {
+        let all = store.live_tree_agents()?;
+        let requests: HashSet<String> = store
+            .pending_requests(approval::USER)?
+            .into_iter()
+            .map(|request| request.agent)
+            .collect();
+        let asking: Vec<usize> = (0..all.len())
+            .filter(|at| {
+                let agent = &all[*at];
+                !agent.state.is_final()
+                    && (requests.contains(&agent.id) || asks_the_user_in(store, agent))
+            })
+            .collect();
+        Ok((all, asking))
+    })?;
+    let by_id: HashMap<&str, &Agent> = all.iter().map(|a| (a.id.as_str(), a)).collect();
+    // The agent it sits under in a tree, as `tree` places it: its parent, else what leads it.
+    let above = |agent: &Agent| {
+        let held = |id: &str| by_id.get(id).copied();
+        let launcher = agent.launched_by.as_deref();
+        agent.parent.as_deref().and_then(held).or_else(|| {
+            launcher
+                .filter(|launcher| launched_lasting(agent, launcher))
+                .and_then(held)
+        })
+    };
+    // A live session of what is asked: the trees `trees` lists are those under one.
+    let listed = |agent: &Agent| {
+        agent.parent_here().is_none()
+            && !agent.state.is_final()
+            && !agent.id.contains('@')
+            && asked.project.as_ref().is_none_or(|p| &agent.project == p)
+    };
+    let mut needing: HashSet<&str> = HashSet::new();
+    for at in asking {
+        let mut path = vec![&all[at]];
+        while let Some(up) = above(path[path.len() - 1])
+            && path.iter().all(|below| below.id != up.id)
+        {
+            path.push(up);
+        }
+        let held = path.iter().rposition(|agent| listed(agent));
+        needing.extend(
+            path[..held.map_or(0, |top| top + 1)]
+                .iter()
+                .filter(|agent| agent.parent_here().is_none())
+                .map(|agent| agent.id.as_str()),
+        );
+    }
+    let sessions: Vec<&str> = all
+        .iter()
+        .map(|agent| agent.id.as_str())
+        .filter(|id| needing.contains(id))
+        .collect();
+    Ok(json!({"sessions": sessions}))
+}
+
 /// A root whose question waits for the user's answer, whatever it asked its pilot since; a root
 /// that ended waits for nothing, and a question they answered from its card waits for the agent
 /// (#2240).
@@ -4978,6 +5047,39 @@ pub(crate) mod tests {
         let request = crate::timings::Request::begin("test", "test", None);
         let served = crate::timings::Request::sync_scope(Some(&request), serve);
         (served, request.store_accesses())
+    }
+
+    /// #2485: who needs the user is known in one access to the store, whatever the number of live
+    /// sessions, an open window asking it at each event.
+    #[test]
+    fn who_needs_the_user_is_read_in_one_store_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let waiting = |id: &str, waiting_on_answer: bool| Agent {
+            state: AgentState::Idle,
+            waiting_on_answer,
+            ..crate::daemon::tests::an_agent(id)
+        };
+        let daemon = a_daemon_with(dir.path(), &waiting("r0", true));
+        for n in 1..100 {
+            let agent = waiting(&format!("r{n}"), false);
+            daemon
+                .write(|store| {
+                    store
+                        .create_agent(&agent, ("agent.created", json!({})))
+                        .map(|event| ((), event))
+                })
+                .unwrap();
+        }
+        let asked = AgentTrees {
+            needs_user: true,
+            ..AgentTrees::default()
+        };
+
+        let (needing, accesses) =
+            store_accesses(&daemon, || needing_the_user(&daemon, &asked).ok().unwrap());
+
+        assert_eq!(needing, json!({"sessions": ["r0"]}));
+        assert_eq!(accesses, 1);
     }
 
     /// `agent.trees` (#1744): a live root whose tree holds 1,000 ended agents is listed in a

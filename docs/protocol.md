@@ -3337,6 +3337,14 @@ its own, so that what it needs of the user is still said. `refused` when `before
 `agent_status` are built on it. A live-only listing reads the live trees alone, never the agents
 of the trees that are over.
 
+`{"needs_user": true, "project"?}` answers only which sessions need the user: `{"sessions": [<id>,
+…]}`, the oldest first, those the trees say `needs_user` of: a live session that asks the user, or
+whose tree holds a request that waits for them, and the sessions whose agents lead it, at any depth
+(#2485). It is what an open window reads again at each event, on any machine: one answer however many
+sessions run, a few bytes for each that needs the user. `invalid-params` with `ended` or `before`. A
+daemon of before refuses `needs_user` as an unknown field, and the window then reads the trees page
+by page.
+
 #### `agent.show`
 
 `{"agent", "after"?, "before"?}`. `{"agent", "events", "more"}`: the agent, and a page of its
