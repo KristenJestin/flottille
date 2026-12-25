@@ -8240,7 +8240,6 @@ impl ConversationView {
             .line_height(px(TIME_LINE))
             .mono(12.)
             .text_color(palette(cx).faint)
-            .whitespace_nowrap()
             .reads(said.clone())
             .child(changing(text, said, |said| {
                 div().child(said).into_any_element()
