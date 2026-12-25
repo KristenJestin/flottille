@@ -22,12 +22,11 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, NavigationDirection,
-    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton,
+    NavigationDirection, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px,
 };
-use lyon_tessellation::{LineCap, LineJoin};
 
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
@@ -1063,6 +1062,11 @@ impl Shell {
                     }) else {
                         return;
                     };
+                    // One that went with its page: there is no closing of its own to give the
+                    // focus back after.
+                    if change.view.upgrade().is_none() {
+                        return;
+                    }
                     handle
                         .update(cx, |_, window, cx| {
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -10099,8 +10103,7 @@ impl Render for Shell {
         self.renders += 1;
         crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
-        // A hold whose connection was lost while its dialog stays open is taken again; one whose
-        // dialog went with its page (a project removed, a machine gone) is let go.
+        // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
@@ -10181,7 +10184,7 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(cx.listener(|this, _, window, cx| {
+            .on_scroll(cx.listener(|this, _, window, cx| {
                 crate::sight::scrolled(cx);
                 this.tell_presence(window.is_window_active(), true)
             }))
@@ -11261,12 +11264,12 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
                 )
             };
             let stroke = |width: f32| {
-                PathBuilder::fill().with_style(PathStyle::Stroke(
-                    StrokeOptions::default()
-                        .with_line_width(width * unit)
-                        .with_line_join(LineJoin::Round)
-                        .with_line_cap(LineCap::Round),
-                ))
+                PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: width * unit,
+                    line_join: LineJoin::Round,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                }))
             };
             for sail in MARK_SAILS {
                 let mut fill = PathBuilder::fill();

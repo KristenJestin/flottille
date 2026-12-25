@@ -255,6 +255,10 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
     settle(cx);
     assert!(!shown("vault-item-jira", cx));
     assert!(shown("no-vault", cx));
+    // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
+    // none follows it.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,

@@ -449,6 +449,10 @@ fn the_app_setting_is_off_by_default_and_turns_the_composer_s_switch_on(cx: &mut
         true
     );
     settle(cx);
+    // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
+    // none follows it.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
     // The session follows the setting.

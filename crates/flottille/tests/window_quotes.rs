@@ -1689,7 +1689,7 @@ fn wheel(agent: &str, by: f32, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: over,
         delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
         ..Default::default()
