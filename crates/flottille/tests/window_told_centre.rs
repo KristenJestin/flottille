@@ -145,7 +145,7 @@ fn a_told_message_to_a_bot_whose_page_is_in_front_adds_nothing_unread(cx: &mut T
     });
     // The user is at it: any input says so.
     let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-20.))),
         ..Default::default()
@@ -322,7 +322,7 @@ fn the_bell_shows_what_waits_then_a_few_read_groups_and_the_rest_on_show_earlier
     // At the foot of the panel, which scrolls to it.
     let list = cx.update(|window, _| window.find("bell-list").bounds());
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: list.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()

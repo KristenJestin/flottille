@@ -189,6 +189,8 @@ mod window_vault_share;
 mod window_web_key;
 #[path = "../window_whats_new.rs"]
 mod window_whats_new;
+#[path = "../window_whole_list.rs"]
+mod window_whole_list;
 #[path = "../window_words_whole.rs"]
 mod window_words_whole;
 #[path = "../windows.rs"]

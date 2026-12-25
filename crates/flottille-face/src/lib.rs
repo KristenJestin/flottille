@@ -121,8 +121,9 @@ impl Head {
             Self::Egg => "Egg",
             Self::Eared => "Capsule with ears",
             Self::Cloud => "Cloud",
-            // Nobody is offered it: it has no words.
-            Self::Deckhand | Self::SeaDog | Self::Dandy => self.name(),
+            Self::Deckhand => "Deckhand",
+            Self::SeaDog => "Sea dog",
+            Self::Dandy => "Dandy",
         }
     }
 }

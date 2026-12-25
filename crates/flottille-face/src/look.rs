@@ -10,11 +10,13 @@ use std::collections::HashSet;
 use super::model::Rng;
 use super::{Head, PALETTE};
 
-/// A family: its values, each with its name and what the user reads for it. Those of `own` belong to
-/// a whole look ([`Sailor`]): the family does not list them, and their names are none of its own, so
-/// that no bot's look has one.
+/// A family: its values, each with its name and what the user reads for it. Those of `own` belong
+/// to a whole look ([`Sailor`]): the family does not list them, and their names are none of its own,
+/// so that no bot's look has one.
 macro_rules! family {
-    ($(#[$doc:meta])* $family:ident { $($(#[$about:meta])* $value:ident $name:literal $label:literal,)* }
+    ($(#[$doc:meta])* $family:ident {
+        $($(#[$about:meta])* $value:ident $name:literal $label:literal,)*
+    }
         $(own { $($mine:ident $said:literal,)* })?) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -39,7 +41,7 @@ macro_rules! family {
             pub fn label(self) -> &'static str {
                 match self {
                     $(Self::$value => $label,)*
-                    // Nobody is offered it: it has no words.
+                    // None of these is offered: none is read.
                     $($(Self::$mine => $said,)*)?
                 }
             }
@@ -125,7 +127,7 @@ family! {
         Pirate "pirate" "Pirate",
         Crown "crown" "King or queen",
         /// A white cap with a red pompom.
-        Sailor "sailor" "Sailor’s cap (bachi)",
+        Sailor "sailor" "Sailor's cap",
         /// Round, worn tilted.
         WhiteCap "white-cap" "White cap",
         /// The yellow hat of one who fishes.
@@ -159,7 +161,7 @@ family! {
         Moustache "moustache" "Moustache",
         Whiskers "whiskers" "Whiskers",
         /// Round the jaw, the mouth left free.
-        SeaBeard "sea-beard" "Sea dog’s beard",
+        SeaBeard "sea-beard" "Sea dog's beard",
         Stubble "stubble" "Stubble",
         /// The cheeks and the nose.
         Sunburn "sunburn" "Sunburn",

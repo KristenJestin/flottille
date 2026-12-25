@@ -219,12 +219,12 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         BotAction::List { hidden: true, json } => {
             let mut client = client()?;
             let hidden = client.request("bot.hidden", json!({}))?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             say(json, &hidden, || hidden_text(&hidden, &listed));
         }
         BotAction::Hide { bot, json } => {
             let mut client = client()?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             let Some((id, name)) = named(&listed, &bot, &[])? else {
                 return Err(format!("no bot named {bot}").into());
             };
@@ -233,7 +233,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Unhide { bot, json } => {
             let mut client = client()?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             let hidden = ids_of(&client.request("bot.hidden", json!({}))?);
             // A bot that is gone is shown again by its id, as it was kept.
             let (id, name) =
@@ -244,7 +244,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             });
         }
         BotAction::List { json, .. } => {
-            let listed = client()?.request("bot.list", json!({}))?;
+            let listed = client()?.whole("bot.list", json!({}))?;
             say(json, &listed, || {
                 let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
                 if bots.is_empty() {
@@ -417,7 +417,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             } else {
                 let bot = bot.unwrap_or_default();
                 // What the list knows of it draws it: its machine may be another, on or off.
-                let listed = client()?.request("bot.list", json!({}))?;
+                let listed = client()?.whole("bot.list", json!({}))?;
                 let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
                 // Of several of that name, the machine asked draws its own, as `bot show` shows it.
                 let own: Vec<String> = bots

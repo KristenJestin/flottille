@@ -1626,6 +1626,16 @@ const MIGRATIONS: &[&str] = &[
     -- `run.start`).
     ALTER TABLE runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- The block of a message the user ran it from, by the window's own name for it, and how many
+    -- of its commands were started (`docs/protocol.md`, `run.check`): the block finds its last run
+    -- again. `commands` is what it ran, the words and the folder of each command, as JSON: what a
+    -- restart runs, its line never read a second time.
+    ALTER TABLE runs ADD COLUMN block TEXT;
+    ALTER TABLE runs ADD COLUMN commands TEXT;
+    ALTER TABLE runs ADD COLUMN begun INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX runs_by_block ON runs (agent, block) WHERE block IS NOT NULL;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -2064,6 +2074,60 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "quota_limits",
+        r#"
+    -- The usage limits reached, each of a provider's account (`docs/design.md` §5.9): `account`
+    -- empty for a provider that has one, `model` the model a limit is of, empty for the whole
+    -- account's; `reset_at` NULL when it is not known: one session tries again at `try_at`, after
+    -- `tries` of them; `since` when it was first said, `seq` the event that last said it, `windows`
+    -- the account's windows then; `over_at` once it is over, kept a while to know it again.
+    CREATE TABLE quota_limits (
+        provider TEXT NOT NULL,
+        account  TEXT NOT NULL,
+        model    TEXT NOT NULL,
+        reset_at INTEGER,
+        since    INTEGER NOT NULL,
+        seq      INTEGER NOT NULL,
+        windows  TEXT NOT NULL DEFAULT '[]',
+        tries    INTEGER NOT NULL DEFAULT 0,
+        try_at   INTEGER,
+        over_at  INTEGER,
+        passed_at INTEGER,
+        PRIMARY KEY (provider, account, model)
+    ) STRICT;
+    -- `stopped`: a turn of the agent's own was stopped, or it only holds what would wake it; every
+    -- wait of before was of the first kind. `going`: it was let go, its turn not ended yet.
+    -- `again_at`: it waits alone, a refusal that is no limit of the account's, after `tries`.
+    -- `held`: the limit is over and the user chose not to resume it, the deliveries that wait.
+    ALTER TABLE quota_waits ADD COLUMN stopped INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE quota_waits ADD COLUMN going INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE quota_waits ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE quota_waits ADD COLUMN again_at INTEGER;
+    ALTER TABLE quota_waits ADD COLUMN held TEXT;
+    -- What waited for no known reset, or for one long past, is no limit of today: those sessions
+    -- stay at rest. The others wait on their account's, the last one said (SQLite takes the other
+    -- columns of the row that has the maximum).
+    DELETE FROM quota_waits
+        WHERE reset_at IS NULL OR reset_at < CAST(unixepoch('subsec') * 1000 AS INTEGER) - 3600000;
+    INSERT INTO quota_limits (provider, account, model, reset_at, since, seq)
+        SELECT provider, account, '', reset_at, limited_at, 0 FROM (
+            SELECT a.provider AS provider,
+                CASE a.provider WHEN 'claude' THEN coalesce(a.account, 'Default') ELSE '' END
+                    AS account,
+                w.reset_at AS reset_at, max(w.limited_at) AS limited_at
+            FROM quota_waits w JOIN agents a ON a.id = w.agent GROUP BY 1, 2);
+"#,
+    ),
+    (
+        "runs_allowed",
+        r#"
+    -- What a run of a task was allowed to run (#2392), as the digests of its line, its folder and
+    -- the services it needs, in JSON: a restart runs nothing else without the user. NULL for a
+    -- line, and for a run of a version before it.
+    ALTER TABLE runs ADD COLUMN allowed TEXT;
+"#,
+    ),
+    (
         "bot_worn",
         r#"
     -- What a bot's face wears (`docs/bots.md`, "Its look"), kept beside its look: JSON, the eyes, the
@@ -2175,32 +2239,79 @@ pub struct AgentChange {
     pub detached_from: Option<String>,
 }
 
-/// A session waiting for its quota's reset (`docs/design.md` §5.9).
+/// An agent waiting for its account's usage limit to be over (`docs/design.md` §5.9).
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuotaWait {
     pub agent: String,
-    /// When the quota resets; `None` when the provider's words could not be read.
+    /// When the quota resets; `None` when it is not known.
     pub reset_at: Option<u64>,
     /// The user's choice for this session; `None` follows the app's setting.
     pub resume: Option<bool>,
     /// When the provider said it.
     pub limited_at: u64,
+    /// A turn of its own was stopped by the limit; else it only holds what would wake it.
+    pub stopped: bool,
+    /// It was let go: its turn, not ended yet, says whether it waits on.
+    pub going: bool,
+    /// How many times it was let go and stopped again.
+    pub tries: u32,
+    /// Refused alone, by no limit of its account's: when it tries again.
+    pub again_at: Option<u64>,
+    /// The limit is over and it is not resumed: the deliveries that wait for something new.
+    pub held: Option<Vec<String>>,
 }
 
 impl QuotaWait {
     fn of_row(row: &rusqlite::Row) -> rusqlite::Result<QuotaWait> {
+        let held: Option<String> = row.get(8)?;
         Ok(QuotaWait {
             agent: row.get(0)?,
             reset_at: row.get(1)?,
             resume: row.get(2)?,
             limited_at: row.get(3)?,
+            stopped: row.get(4)?,
+            going: row.get(5)?,
+            tries: row.get(6)?,
+            again_at: row.get(7)?,
+            held: held.map(|held| serde_json::from_str(&held).unwrap_or_default()),
         })
+    }
+
+    /// Whether it waits, as it is said: not one let go, nor one whose limit is over.
+    pub fn waits(&self) -> bool {
+        !self.going && self.held.is_none()
     }
 
     pub fn to_json(&self) -> Value {
         json!({"agent": self.agent, "limited": true, "reset_at": self.reset_at,
             "resume": self.resume, "limited_at": self.limited_at})
     }
+}
+
+/// A usage limit reached, of a provider's account (`docs/design.md` §5.9): what every session on it
+/// waits for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaLimit {
+    pub provider: String,
+    /// The account's name; empty for a provider that has one.
+    pub account: String,
+    /// The model the limit is of, a word of its id; empty for the whole account's.
+    pub model: String,
+    /// When it resets; `None` when it is not known.
+    pub reset_at: Option<u64>,
+    /// When it was first said.
+    pub since: u64,
+    /// The event that last said it.
+    pub seq: u64,
+    /// The windows of the account then.
+    pub windows: Value,
+    /// With no known reset: how many sessions tried, and when the next does.
+    pub tries: u32,
+    pub try_at: Option<u64>,
+    /// When it was over, kept a while: said again, it is the same one.
+    pub over_at: Option<u64>,
+    /// The last reset it said that passed without lifting it.
+    pub passed_at: Option<u64>,
 }
 
 /// How many cut tool results of one agent keep their whole text (`docs/tools.md`, "Long
@@ -2593,6 +2704,19 @@ impl Store {
         Ok(event)
     }
 
+    /// Writes again what these steps do, by their positions, in one transaction.
+    pub fn set_step_actions(&mut self, workspace: i64, actions: &[(u32, Action)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (position, action) in actions {
+            transaction.execute(
+                "UPDATE workspace_steps SET action = ?3 WHERE workspace = ?1 AND position = ?2",
+                params![workspace, position, serde_json::to_string(action)?],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// The workspace's preparation ended: when, kept with it, and its `workspace.ready` event, in
     /// one transaction.
     pub fn workspace_ready(&mut self, workspace: i64, data: Value) -> Result<Event> {
@@ -2884,6 +3008,24 @@ impl Store {
              ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The `limit` agents of [`Store::agents`] (of `project`) that follow the one made at `after`
+    /// (`(created_at, id)`, from the first when `None`): a page of a long history reads its own rows.
+    pub fn agents_after(
+        &self,
+        project: Option<&str>,
+        after: Option<(u64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<Agent>> {
+        let (at, id) = after.unwrap_or((0, ""));
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             AND (?1 IS NULL OR project = ?1) AND (created_at, id) > (?2, ?3) \
+             ORDER BY created_at, id LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(params![project, at, id, limit as u64], agent_row)?;
         rows.map(|row| row?).collect()
     }
 
@@ -3263,12 +3405,18 @@ impl Store {
 
     /// At most `limit` events of the agent numbered after `after`, oldest first.
     pub fn agent_events(&self, agent: &str, after: u64, limit: usize) -> Result<Vec<Event>> {
+        Ok(self.agent_page_after(agent, after, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered after `after`, oldest first.
+    pub fn agent_page_after(&self, agent: &str, after: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![agent, after, limit as u64], numbered_event_row)?;
-        readable_events(rows)
+        let rows =
+            statement.query_map(params![agent, after, limit as u64 + 1], numbered_event_row)?;
+        event_page(rows, limit)
     }
 
     /// At most `limit` events of the agent numbered before `before`, the last ones, oldest first.
@@ -3278,16 +3426,23 @@ impl Store {
         before: u64,
         limit: usize,
     ) -> Result<Vec<Event>> {
+        Ok(self.agent_page_before(agent, before, limit)?.events)
+    }
+
+    /// The page of at most `limit` events of the agent numbered before `before`, the last ones,
+    /// oldest first.
+    pub fn agent_page_before(&self, agent: &str, before: u64, limit: usize) -> Result<EventPage> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq < ?2 ORDER BY a.seq DESC LIMIT ?3",
         )?;
         // SQLite's integers are signed: a bound past them is every event.
         let before = i64::try_from(before).unwrap_or(i64::MAX);
-        let rows = statement.query_map(params![agent, before, limit as u64], numbered_event_row)?;
-        let mut events = readable_events(rows)?;
-        events.reverse();
-        Ok(events)
+        let rows =
+            statement.query_map(params![agent, before, limit as u64 + 1], numbered_event_row)?;
+        let mut page = event_page(rows, limit)?;
+        page.events.reverse();
+        Ok(page)
     }
 
     /// [`Store::agent_events_before`], for the messages of the conversation alone: every event is
@@ -3700,6 +3855,112 @@ impl Store {
             )
             .optional()?;
         Ok(given.flatten())
+    }
+
+    /// Keeps what a run of a task was allowed to run, as a JSON list of digests.
+    pub fn set_run_allowed(&mut self, id: &str, allowed: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET allowed = ?2 WHERE id = ?1",
+            params![id, allowed],
+        )?;
+        Ok(())
+    }
+
+    /// What a run of a task was allowed to run, as a JSON list of digests; none for a line, and
+    /// for a run of a version that kept none.
+    pub fn run_allowed(&self, id: &str) -> Result<Option<String>> {
+        let allowed = self
+            .connection
+            .query_row(
+                "SELECT allowed FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(allowed.flatten())
+    }
+
+    /// Adds `said` to the end of the output of a run that ended.
+    pub fn add_run_output(&mut self, id: &str, said: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET output = output || ?2 WHERE id = ?1 AND state != 'running'",
+            params![id, said],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the block of a message the user ran the run from.
+    pub fn set_run_block(&mut self, id: &str, block: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET block = ?2 WHERE id = ?1",
+            params![id, block],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps what a run of the user's ran, which a restart runs again: a JSON list.
+    pub fn set_run_commands(&mut self, id: &str, commands: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET commands = ?2 WHERE id = ?1",
+            params![id, commands],
+        )?;
+        Ok(())
+    }
+
+    /// What [`set_run_commands`](Self::set_run_commands) kept, none for any other run.
+    pub fn run_commands(&self, id: &str) -> Result<Option<String>> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT commands FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(kept.flatten())
+    }
+
+    /// The `begun`th command of the run starts, with its event, in one transaction.
+    pub fn begin_run_command(
+        &mut self,
+        id: &str,
+        begun: usize,
+        event: (&str, Value),
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE runs SET begun = ?2 WHERE id = ?1",
+            params![id, begun as u64],
+        )?;
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// The block of a message the user ran the run from, none for any other, and how many of its
+    /// commands were started.
+    pub fn run_block(&self, id: &str) -> Result<(Option<String>, usize)> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT block, begun FROM runs WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get::<_, u64>(1)? as usize)),
+            )
+            .optional()?;
+        Ok(kept.unwrap_or((None, 1)))
+    }
+
+    /// The last run of a block of a message of `agent`, whoever dismissed it since.
+    pub fn last_run_of_block(&self, agent: &str, block: &str) -> Result<Option<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE agent = ?1 AND block = ?2 \
+             ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        ))?;
+        let run = statement
+            .query_row(params![agent, block], run_row)
+            .optional()?;
+        run.transpose()
     }
 
     /// Who stopped the run, when it was stopped.
@@ -4261,7 +4522,7 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
              judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
-             kind = ?7 \
+             kind = ?7, arguments = ?8, shown = ?9 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -4274,6 +4535,8 @@ impl Store {
                 asked.base,
                 asked.digest,
                 asked.kind.as_str(),
+                serde_json::to_string(&asked.arguments)?,
+                serde_json::to_string(&asked.shown)?,
             ],
         )?;
         if changed == 0 {
@@ -5152,101 +5415,144 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The session `agent` waits for its quota's reset at `reset_at` (`None`: it could not be
-    /// read), and its `agent.quota` event. A wait already there takes the new instant and keeps
-    /// the user's choice for this session.
-    pub fn limit_quota(
+    /// Changes the wait of `agent`, `None` for none, in one write, and its `agent.quota` event when
+    /// what is said of it changed (`why`, once it no longer waits): the wait after it.
+    pub fn change_quota_wait(
         &mut self,
         agent: &str,
-        reset_at: Option<u64>,
-    ) -> Result<(QuotaWait, Option<Event>)> {
-        let transaction = self.connection.transaction()?;
-        let wait = transaction.query_row(
-            "INSERT INTO quota_waits (agent, reset_at, resume, limited_at) VALUES (?1, ?2, NULL, ?3) \
-             ON CONFLICT (agent) DO UPDATE SET reset_at = excluded.reset_at, \
-             limited_at = excluded.limited_at \
-             RETURNING agent, reset_at, resume, limited_at",
-            params![agent, reset_at, now_ms()],
-            QuotaWait::of_row,
-        )?;
-        let event = append_event(&transaction, "agent.quota", wait.to_json())?;
-        transaction.commit()?;
-        Ok((wait, Some(event)))
-    }
-
-    /// The session's wait for its quota's reset, if it waits.
-    pub fn quota_wait(&self, agent: &str) -> Result<Option<QuotaWait>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT agent, reset_at, resume, limited_at FROM quota_waits WHERE agent = ?1",
-                params![agent],
-                QuotaWait::of_row,
-            )
-            .optional()?)
-    }
-
-    /// Every session waiting for its quota's reset.
-    pub fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT agent, reset_at, resume, limited_at FROM quota_waits ORDER BY limited_at",
-        )?;
-        let rows = statement.query_map([], QuotaWait::of_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The user's choice to resume this session at its reset or not; `None` when it does not
-    /// wait.
-    pub fn choose_quota_resume(
-        &mut self,
-        agent: &str,
-        resume: bool,
+        why: &str,
+        change: impl FnOnce(Option<QuotaWait>) -> Option<QuotaWait>,
     ) -> Result<(Option<QuotaWait>, Option<Event>)> {
         let transaction = self.connection.transaction()?;
-        let wait = transaction
-            .query_row(
-                "UPDATE quota_waits SET resume = ?2 WHERE agent = ?1 \
-                 RETURNING agent, reset_at, resume, limited_at",
-                params![agent, resume],
-                QuotaWait::of_row,
-            )
-            .optional()?;
-        let Some(wait) = wait else {
-            return Ok((None, None));
-        };
-        let event = append_event(&transaction, "agent.quota", wait.to_json())?;
-        transaction.commit()?;
-        Ok((Some(wait), Some(event)))
-    }
-
-    /// The session no longer waits for its quota (`why`); with `reset_at`, only the wait for that
-    /// instant goes, so that two takers never both take it. Whether a wait went.
-    pub fn end_quota_wait(
-        &mut self,
-        agent: &str,
-        reset_at: Option<u64>,
-        why: &str,
-    ) -> Result<(bool, Option<Event>)> {
-        let transaction = self.connection.transaction()?;
-        let gone = match reset_at {
-            Some(at) => transaction.execute(
-                "DELETE FROM quota_waits WHERE agent = ?1 AND reset_at = ?2",
-                params![agent, at],
+        let before = quota_wait_in(&transaction, agent)?;
+        let after = change(before.clone());
+        if after == before {
+            return Ok((after, None));
+        }
+        match &after {
+            Some(wait) => transaction.execute(
+                "INSERT INTO quota_waits (agent, reset_at, resume, limited_at, stopped, going, \
+                 tries, again_at, held) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 ON CONFLICT (agent) DO UPDATE SET reset_at = ?2, resume = ?3, limited_at = ?4, \
+                 stopped = ?5, going = ?6, tries = ?7, again_at = ?8, held = ?9",
+                params![
+                    agent,
+                    wait.reset_at,
+                    wait.resume,
+                    wait.limited_at,
+                    wait.stopped,
+                    wait.going,
+                    wait.tries,
+                    wait.again_at,
+                    wait.held.as_ref().map(|held| json!(held).to_string())
+                ],
             )?,
             None => {
                 transaction.execute("DELETE FROM quota_waits WHERE agent = ?1", params![agent])?
             }
         };
-        if gone == 0 {
-            return Ok((false, None));
+        let said = |wait: &Option<QuotaWait>| {
+            wait.as_ref()
+                .filter(|wait| wait.waits())
+                .map(QuotaWait::to_json)
+        };
+        let event = match (said(&before), said(&after)) {
+            (before, after) if before == after => None,
+            (_, Some(data)) => Some(data),
+            (_, None) => Some(json!({"agent": agent, "limited": false, "why": why})),
         }
-        let event = append_event(
-            &transaction,
-            "agent.quota",
-            json!({"agent": agent, "limited": false, "why": why}),
-        )?;
+        .map(|data| append_event(&transaction, "agent.quota", data))
+        .transpose()?;
         transaction.commit()?;
-        Ok((true, Some(event)))
+        Ok((after, event))
+    }
+
+    /// The session's wait for its quota's reset, if it waits.
+    pub fn quota_wait(&self, agent: &str) -> Result<Option<QuotaWait>> {
+        quota_wait_in(&self.connection, agent)
+    }
+
+    /// Every wait for a usage limit, the first stopped first.
+    pub fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held \
+             FROM quota_waits ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([], QuotaWait::of_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The usage limits reached, those over a moment ago included.
+    pub fn quota_limits(&self) -> Result<Vec<QuotaLimit>> {
+        quota_limits_in(&self.connection)
+    }
+
+    /// Changes the limit of `provider`'s `account` and `model`, `None` for none, in one write: its
+    /// event `provider.limited` (`said`, with its `since`) when it is reached or its reset is
+    /// another, `provider.limit_over` (`why`) when it is over.
+    pub fn change_quota_limit(
+        &mut self,
+        (provider, account, model): (&str, &str, &str),
+        said: Value,
+        why: &str,
+        change: impl FnOnce(Option<QuotaLimit>) -> Option<QuotaLimit>,
+    ) -> Result<(Option<QuotaLimit>, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let before = quota_limits_in(&transaction)?.into_iter().find(|limit| {
+            limit.provider == provider && limit.account == account && limit.model == model
+        });
+        let after = change(before.clone());
+        if after == before {
+            return Ok((after, None));
+        }
+        match &after {
+            Some(limit) => transaction.execute(
+                "INSERT OR REPLACE INTO quota_limits (provider, account, model, reset_at, since, \
+                 seq, windows, tries, try_at, over_at, passed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    provider,
+                    account,
+                    model,
+                    limit.reset_at,
+                    limit.since,
+                    limit.seq,
+                    limit.windows.to_string(),
+                    limit.tries,
+                    limit.try_at,
+                    limit.over_at,
+                    limit.passed_at
+                ],
+            )?,
+            None => transaction.execute(
+                "DELETE FROM quota_limits WHERE provider = ?1 AND account = ?2 AND model = ?3",
+                params![provider, account, model],
+            )?,
+        };
+        let open = |limit: &Option<QuotaLimit>| {
+            limit
+                .as_ref()
+                .filter(|limit| limit.over_at.is_none())
+                .map(|limit| (limit.since, limit.reset_at))
+        };
+        let event = match (open(&before), open(&after)) {
+            (before, after) if before == after => None,
+            (_, Some((since, _))) => {
+                let mut data = said;
+                data["since"] = since.into();
+                Some(("provider.limited", data))
+            }
+            (Some((since, _)), None) => Some((
+                "provider.limit_over",
+                json!({"provider": provider, "account": account, "model": model,
+                    "since": since, "why": why}),
+            )),
+            (None, None) => None,
+        }
+        .map(|(name, data)| append_event(&transaction, name, data))
+        .transpose()?;
+        transaction.commit()?;
+        Ok((after, event))
     }
 
     /// The keys of Flottille's features, by feature.
@@ -5878,6 +6184,26 @@ impl Store {
              WHERE way = 'out' AND machine = ?1 AND launch = ?2",
             params![machine, launch, field, value.to_string()],
         )?;
+        Ok(())
+    }
+
+    /// The launch `launch` of `machine`, held here, is said otherwise to the user: `fields` of what
+    /// it asked are as they are now.
+    pub fn reword_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (field, value) in fields {
+            transaction.execute(
+                "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
+                 WHERE way = 'in' AND machine = ?1 AND launch = ?2 AND state = 'held'",
+                params![machine, launch, field, value.to_string()],
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -7839,6 +8165,18 @@ impl Store {
         Ok(changed)
     }
 
+    /// The number of the notification of `source`.
+    pub fn notification_of(&self, source: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM notifications WHERE source = ?1",
+                params![source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The notification of `source` says `title` now, waiting and unread again: its number,
     /// `None` when there is no such row or it says so already.
     pub fn renew_notification(&self, source: &str, title: &str) -> Result<Option<u64>> {
@@ -8586,6 +8924,17 @@ fn agents_below_sql(seeds: &str) -> String {
     )
 }
 
+/// A page of an agent's events. What it says of the page is of the rows read: one that cannot be
+/// read is not among its `events`, and counts all the same.
+#[derive(Debug, Default)]
+pub struct EventPage {
+    pub events: Vec<Event>,
+    /// Whether there are others past it.
+    pub more: bool,
+    /// The number of its last row in the order it was read: where the next page starts.
+    pub end: Option<u64>,
+}
+
 /// An event's row with its number, for [`readable_events`].
 fn numbered_event_row(row: &rusqlite::Row) -> rusqlite::Result<(u64, Result<Event>)> {
     Ok((row.get(0)?, event_row(row)?))
@@ -8606,6 +8955,25 @@ fn readable_events(
         }
     }
     Ok(events)
+}
+
+/// The first `limit` rows of `rows`, asked with one more: those that can be read, as
+/// [`readable_events`], and what the rows say of the page.
+fn event_page(
+    mut rows: impl Iterator<Item = rusqlite::Result<(u64, Result<Event>)>>,
+    limit: usize,
+) -> Result<EventPage> {
+    let mut end = None;
+    let events = readable_events(rows.by_ref().take(limit).inspect(|row| {
+        if let Ok((seq, _)) = row {
+            end = Some(*seq);
+        }
+    }))?;
+    Ok(EventPage {
+        events,
+        more: rows.next().transpose()?.is_some(),
+        end,
+    })
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {
@@ -8927,6 +9295,41 @@ fn path_text(path: &Path) -> Result<&str> {
             path.display()
         ))
     })
+}
+
+fn quota_wait_in(connection: &Connection, agent: &str) -> Result<Option<QuotaWait>> {
+    Ok(connection
+        .query_row(
+            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held \
+             FROM quota_waits WHERE agent = ?1",
+            params![agent],
+            QuotaWait::of_row,
+        )
+        .optional()?)
+}
+
+fn quota_limits_in(connection: &Connection) -> Result<Vec<QuotaLimit>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT provider, account, model, reset_at, since, seq, windows, tries, try_at, over_at, \
+         passed_at FROM quota_limits",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let windows: String = row.get(6)?;
+        Ok(QuotaLimit {
+            provider: row.get(0)?,
+            account: row.get(1)?,
+            model: row.get(2)?,
+            reset_at: row.get(3)?,
+            since: row.get(4)?,
+            seq: row.get(5)?,
+            windows: serde_json::from_str(&windows).unwrap_or_default(),
+            tries: row.get(7)?,
+            try_at: row.get(8)?,
+            over_at: row.get(9)?,
+            passed_at: row.get(10)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn add_occurrence_row(
@@ -9587,6 +9990,57 @@ mod tests {
     }
 
     #[test]
+    fn an_old_wait_for_no_known_reset_is_no_limit_of_today() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let at = NAMED_MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "quota_limits")
+            .unwrap();
+        migrate_with(&mut connection, MIGRATIONS, &NAMED_MIGRATIONS[..at], || {}).unwrap();
+        let (now, day) = (now_ms(), 86_400_000);
+        for (id, account, reset_at, limited_at) in [
+            ("unknown", None, None, now - 9 * day),
+            ("past", None, Some(now - day), now - 2 * day),
+            ("known", None, Some(now + day), now - 3 * day),
+            ("work", Some("Work"), Some(now + 2 * day), now),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                     updated_at, instructions, tools, account) \
+                     VALUES (?1, 'claude', 'lead', 'app', '/app', 'idle', 0, 0, '', '[]', ?2)",
+                    params![id, account],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO quota_waits (agent, reset_at, limited_at) VALUES (?1, ?2, ?3)",
+                    params![id, reset_at, limited_at],
+                )
+                .unwrap();
+        }
+
+        let store = Store::prepare(connection, || {}).unwrap();
+
+        let waits = store.quota_waits().unwrap();
+        let mut waiting: Vec<&str> = waits.iter().map(|wait| wait.agent.as_str()).collect();
+        waiting.sort_unstable();
+        assert_eq!(waiting, ["known", "work"]);
+        assert!(waits.iter().all(|wait| wait.waits() && wait.stopped));
+        let mut limits: Vec<_> = (store.quota_limits().unwrap().into_iter())
+            .map(|limit| (limit.account, limit.reset_at))
+            .collect();
+        limits.sort();
+        assert_eq!(
+            limits,
+            [
+                ("Default".to_owned(), Some(now + day)),
+                ("Work".to_owned(), Some(now + 2 * day))
+            ]
+        );
+    }
+
+    #[test]
     fn a_store_from_a_newer_flottille_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("flottille.db");
@@ -9783,6 +10237,7 @@ mod tests {
                         args: Vec::new(),
                         refused: None,
                         task: None,
+                        services: Vec::new(),
                         time_limit: 1800,
                     },
                     state: StepState::Pending,
@@ -9901,6 +10356,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("worktree".into()),
+                services: Vec::new(),
                 time_limit: 60,
             },
         ));
@@ -9945,6 +10401,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: None,
+                services: Vec::new(),
                 time_limit: 60,
             },
             state,
@@ -11199,6 +11656,7 @@ mod tests {
                 args: Vec::new(),
                 refused: None,
                 task: Some("build".into()),
+                services: Vec::new(),
                 time_limit: 60
             }
         );

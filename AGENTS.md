@@ -173,7 +173,11 @@ design is marked there "Replaced by the rule (#1517)", kept until the code follo
   only way, and the gate still refuses shell syntax and a launcher on a line.
 - **No tool call waits for a human.** A call held for approval is answered at once; the result
   comes later as a delivery.
-- **Commands run without a shell**, always: shell syntax is refused, never quoted around.
+- **Commands run without a shell**, always: shell syntax is refused, never quoted around. The one
+  exception is the user's own click on a shell block of a message (`run.start`, `docs/tools.md`,
+  "Tasks and runs"): a block that needs a shell is given to one, as they would paste it into their
+  terminal. No tool of an agent leads there; a command it runs in Full is the user's own terminal,
+  there as everywhere.
 - **Never read, copy, log or print credentials** of the agents or of the user (agent login files
   are only checked for presence). Secrets found in files or outputs are masked before they are
   stored or shown.

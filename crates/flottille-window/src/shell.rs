@@ -16,18 +16,17 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
     Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
-    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon,
-    keys_held, open_overlay, palette, presence, presence_of, pressable, space, toast,
+    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, icon, keys_held, open_overlay,
+    palette, presence, presence_of, pressable, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, NavigationDirection,
-    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton,
+    NavigationDirection, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px,
 };
-use lyon_tessellation::{LineCap, LineJoin};
 
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
@@ -1063,6 +1062,11 @@ impl Shell {
                     }) else {
                         return;
                     };
+                    // One that went with its page: there is no closing of its own to give the
+                    // focus back after.
+                    if change.view.upgrade().is_none() {
+                        return;
+                    }
                     handle
                         .update(cx, |_, window, cx| {
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -1200,12 +1204,6 @@ impl Shell {
         modals.update(cx, |modals, _| {
             modals.fallback(focus.clone(), window.window_handle())
         });
-        // A dialog opened or closed draws the shell again: the overlays open are said as it is
-        // drawn, and Escape must never reach one that closed from its own field (#1145).
-        cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
-            cx.notify()
-        })
-        .detach();
         let switcher = {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
@@ -1556,6 +1554,8 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            // All that is left of one removed while it was off.
+            .chain(self.heard_there.keys())
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
@@ -1873,12 +1873,17 @@ impl Shell {
                     .machines()
                     .and_then(|read| read.members.iter().find(|m| m.name == machine))
                     .map(crate::machines::Member::look_words);
+                let missing = read.not_read.first().cloned();
                 self.ended_there
                     .insert(machine.clone(), read.ended_of(&machine, look));
-                self.unlisted.remove(&machine);
+                match missing {
+                    Some(why) => self
+                        .unlisted
+                        .insert(machine.clone(), format!("{machine}: {why}")),
+                    None => self.unlisted.remove(&machine),
+                };
             }
             Err(why) => {
-                self.ended_there.remove(&machine);
                 let off = self
                     .machines
                     .read(cx)
@@ -1886,6 +1891,10 @@ impl Shell {
                     .and_then(|read| read.machine(&machine))
                     .filter(|found| !found.online())
                     .map(|found| found.state_words());
+                // Off, it shows none; refused a page, it keeps those known.
+                if off.is_some() {
+                    self.ended_there.remove(&machine);
+                }
                 let said = match off {
                     Some(state) => off_words(&machine, &state),
                     None => format!("{machine}'s ended sessions are not listed: {why}"),
@@ -1957,6 +1966,11 @@ impl Shell {
             .get(machine)
             .is_some_and(|bell| bell.read.is_some())
             && (self.ended_there.contains_key(machine) || self.unlisted.contains_key(machine))
+    }
+
+    /// Whether the window keeps what it heard of `machine` (its last event's number).
+    pub fn has_heard_of(&self, machine: &str) -> bool {
+        self.heard_there.contains_key(machine)
     }
 
     /// How many connections the bell links of `machine` made.
@@ -4754,7 +4768,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
             Outcome::LineStarted { ask, started, .. } => {
-                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                page.update(cx, |page, cx| page.line_started(ask, started, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5639,7 +5653,7 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.
@@ -10092,8 +10106,7 @@ impl Render for Shell {
         self.renders += 1;
         crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
-        // A hold whose connection was lost while its dialog stays open is taken again; one whose
-        // dialog went with its page (a project removed, a machine gone) is let go.
+        // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
@@ -10139,8 +10152,6 @@ impl Render for Shell {
             .child(div().flex_1().min_w_0().h_full().child(self.main.clone()))
             .when(side.is_none(), |d| d.child(self.left.clone()));
         let shell = cx.entity().downgrade();
-        // The overlays drawn from here on say they are open: Alt+Left closes the topmost.
-        forget_overlays(cx);
         if self.bell_open {
             let shell = shell.clone();
             open_overlay(
@@ -10152,6 +10163,7 @@ impl Render for Shell {
                         shell.update(cx, |this, cx| this.set_bell(false, cx)).ok();
                     });
                 },
+                window,
                 cx,
             );
         }
@@ -10174,7 +10186,7 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(cx.listener(|this, _, window, cx| {
+            .on_scroll(cx.listener(|this, _, window, cx| {
                 crate::sight::scrolled(cx);
                 this.tell_presence(window.is_window_active(), true)
             }))
@@ -10242,9 +10254,6 @@ impl Render for Shell {
                     if dismiss_top_overlay(window, cx) {
                         // Whatever held the focus in it is going: the next key must still arrive.
                         window.focus(&this.focus, cx);
-                        // The overlays say again which are open as the shell is drawn: one that
-                        // closed must not be dismissed again by the next key.
-                        cx.notify();
                     } else {
                         this.go(way, window, cx);
                     }
@@ -10894,6 +10903,10 @@ fn label_of(item: &BellItem) -> String {
             None => "Incident resolved".to_owned(),
         },
         "limit" => "GitHub's limit is over".to_owned(),
+        "usage_limit" => match item.label.split_once(" is reached") {
+            Some((limit, _)) => format!("{limit} is over"),
+            None => "The usage limit is over".to_owned(),
+        },
         _ => item.label.clone(),
     }
 }
@@ -10905,7 +10918,9 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" | "usage_limit" => {
+            Icon::Warning
+        }
         _ => Icon::Text,
     }
 }
@@ -11254,12 +11269,12 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
                 )
             };
             let stroke = |width: f32| {
-                PathBuilder::fill().with_style(PathStyle::Stroke(
-                    StrokeOptions::default()
-                        .with_line_width(width * unit)
-                        .with_line_join(LineJoin::Round)
-                        .with_line_cap(LineCap::Round),
-                ))
+                PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: width * unit,
+                    line_join: LineJoin::Round,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                }))
             };
             for sail in MARK_SAILS {
                 let mut fill = PathBuilder::fill();
