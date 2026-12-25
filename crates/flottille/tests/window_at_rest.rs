@@ -4459,6 +4459,65 @@ fn a_face_bots_page_at_rest_renders_neither_shell_nor_page_across_its_blinks(
 }
 
 #[gpui_kit::test]
+fn a_face_s_frame_renders_neither_the_shell_nor_the_dialog_while_one_is_open(
+    cx: &mut TestAppContext,
+) {
+    const DIALOG: &str = "vault-modal";
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = face_bot(&user, true);
+    let (shell, cx) = window(&user, cx);
+    let face = flottille_window::bots::page_face_id(&bot);
+    until(&shell, cx, "its page and its face", |cx| {
+        cx.update(|window, _| window.try_find(face.clone()).is_some())
+    });
+    the_page_comes(&shell, true, cx);
+    cx.update(|window, _| window.activate_window());
+    the_page_comes(&shell, true, cx);
+    // Any dialog: this one has no face of its own.
+    let entry = flottille_window::vault::VaultEntry {
+        name: "notes-key".to_owned(),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_asked_vault_entry(
+            entry,
+            "to read the notes".to_owned(),
+            None,
+            None,
+            window,
+            cx,
+        )
+    });
+    until(&shell, cx, "the form is drawn", |cx| {
+        cx.update(|window, _| window.try_find(DIALOG).is_some_and(|f| f.visible()))
+    });
+    // No caret blinks in its first field.
+    cx.update(|window, cx| window.blur(cx));
+    // Its entrance, and what the daemon answers to it: never quiet while the shell is rendered for
+    // the faces, so a while and not a wait.
+    for _ in 0..200 {
+        step(&shell, Duration::from_millis(16), cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let draws = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| shell.dialog_draws(DIALOG, cx))
+    };
+    let before = draws(cx);
+    assert!(before > 0, "the dialog is counted");
+    only_the_faces_frames(
+        &shell,
+        &[
+            format!("bot-row-face-{bot}"),
+            format!("bot-page-face-{bot}"),
+        ],
+        cx,
+    );
+    assert_eq!(draws(cx), before, "nor the dialog");
+}
+
+#[gpui_kit::test]
 fn a_face_bots_page_is_drawn_again_only_for_its_faces_moves(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

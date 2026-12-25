@@ -1943,6 +1943,10 @@ fn quote_goes_with_a_passage_out_of_view_and_comes_back_with_it(cx: &mut TestApp
     settle(cx);
     assert!(!has(QUOTE_ID, cx), "it went with its passage");
     assert_eq!(passage(&page, cx), Some(selected.clone()), "still selected");
+    // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
+    // none follows it.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,
