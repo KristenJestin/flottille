@@ -1237,7 +1237,14 @@ impl BellItem {
             key: format!("n-{id}"),
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
-            label: text(row, "title"),
+            label: match row["resets_at"].as_u64() {
+                Some(at) => flottille_core::provider::reset_retold(
+                    &text(row, "title"),
+                    at,
+                    crate::shell::now_ms(),
+                ),
+                None => text(row, "title"),
+            },
             // An agent's text is shown as its words, never its raw Markdown.
             detail: flottille_core::notification::shown(
                 row["kind"].as_str().unwrap_or_default(),

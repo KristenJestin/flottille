@@ -893,7 +893,7 @@ expression is the first of these that holds:
 | its process starts, or its context is compacted | loading |
 | something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | its turn failed, its process died by itself (until it is back), or its account is signed out, until it works again | error |
-| its usage limit is reached, until the reset its provider gives, else the one its last turn said, else until it works again | blocked |
+| it waits for its usage limit to be over (`design.md` §5.9) | blocked |
 | its own turn, whatever it does in it | busy |
 | a message of it the user has not seen: the notification centre's unread `told`, seen on any machine | unread |
 | at rest, a session or an agent it launched works, on this machine or another as that machine's lists say it | waiting |
