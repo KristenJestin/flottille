@@ -310,6 +310,12 @@ async fn send_place<'a>(
             launch: Some(launch.to_owned()),
         };
         let has = ask(remote, link, Git::Has(asked)).await?;
+        // What a shallow clone lacks, only a machine that has the repository may have.
+        let shallow = bundle::shallow(folder).await;
+        let lacking = || bundle::unshallow(&folder.display().to_string());
+        if shallow && has["commits"].is_null() {
+            return Err(lacking().into());
+        }
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -337,7 +343,12 @@ async fn send_place<'a>(
             sha256,
             back: false,
         };
-        offer_on(remote, link, offer).await?;
+        offer_on(remote, link, offer)
+            .await
+            .map_err(|why| match shallow {
+                true => format!("{why}; {}", lacking()),
+                false => why,
+            })?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),

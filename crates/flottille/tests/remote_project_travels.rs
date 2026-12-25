@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::remote_launch::{
     Machine, allowing, done, eventually, folder_of, launched, pair, pc_and_server, prompted,
-    runner_user, server_user, sign_in, titled,
+    refused, runner_user, server_user, sign_in, titled,
 };
 
 /// Waits until `pc` sees the server offer Claude, signed in.
@@ -228,6 +228,173 @@ fn the_project_is_recognised_by_its_repositories_whatever_its_name() {
         server.git(&other, &["log", "--format=%s", "--all"]),
         "unrelated"
     );
+}
+
+/// `pc`'s repository as the user has it on `server`, whole, in the project `name` they registered
+/// by hand, its `origin` at `address`.
+fn added_by_hand(pc: &Machine, server: &Machine, name: &str, address: &str) {
+    let folder = server.user.path(&format!("elsewhere/{name}"));
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            pc.folder().to_str().unwrap(),
+            folder.to_str().unwrap(),
+        ],
+    );
+    server.git(&folder, &["remote", "set-url", "origin", address]);
+    register_as(server, name, &folder, "");
+}
+
+fn origin(machine: &Machine, address: &str) {
+    machine.git(&machine.folder(), &["remote", "add", "origin", address]);
+}
+
+/// The remotes of each project a list of `remote.sessions` holds.
+fn remotes(list: &Value) -> Vec<Value> {
+    list["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|project| project["remotes"].clone())
+        .collect()
+}
+
+#[test]
+fn a_project_added_by_hand_is_recognised_whatever_the_case_of_its_address() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    origin(&pc, "https://forge.invalid/Acme/App.git");
+    // Under another name: only its address and its root say it is the same.
+    added_by_hand(&pc, &server, "ledger", "git@forge.invalid:acme/app.git");
+    signed_in_there(&pc);
+
+    let session = led_there(&pc, &server, "Any case");
+
+    assert_eq!(session["project"], "ledger", "{session:#}");
+    assert_eq!(names(&server), ["ledger"]);
+    // The lists of the machines say it is one project too: one row in the sidebar.
+    eventually("one project on both", || {
+        let listed = pc.user.call("remote.sessions", json!({})).unwrap();
+        let here = remotes(&listed);
+        listed["machines"]
+            .as_array()
+            .is_some_and(|machines| machines.iter().any(|there| remotes(there) == here))
+            && here == [json!(["forge.invalid/acme/app"])]
+    });
+}
+
+#[test]
+fn a_project_of_the_same_name_and_root_is_recognised_with_another_address() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    // An alias of the SSH configuration, which only that machine can read.
+    origin(&pc, "git@work-alias:acme/app.git");
+    added_by_hand(&pc, &server, "app", "https://forge.invalid/acme/app.git");
+    signed_in_there(&pc);
+
+    let session = led_there(&pc, &server, "An alias");
+
+    assert_eq!(session["project"], "app", "{session:#}");
+    assert_eq!(names(&server), ["app"]);
+}
+
+#[test]
+fn a_project_at_the_launch_s_address_goes_before_one_of_its_name() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    origin(&pc, "https://forge.invalid/acme/app.git");
+    // A fork of it has its name, and its root.
+    added_by_hand(&pc, &server, "app", "https://forge.invalid/other/app.git");
+    added_by_hand(&pc, &server, "ledger", "git@forge.invalid:acme/app");
+    signed_in_there(&pc);
+
+    let session = led_there(&pc, &server, "Not the fork");
+
+    assert_eq!(session["project"], "ledger", "{session:#}");
+}
+
+/// `pc`'s repository made again as a clone of its last commit alone, on the same branch.
+fn made_shallow(pc: &Machine) {
+    let whole = pc.user.path("whole");
+    std::fs::rename(pc.folder(), &whole).unwrap();
+    pc.git(
+        &pc.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            &format!("file://{}", whole.display()),
+            pc.folder().to_str().unwrap(),
+        ],
+    );
+    std::fs::write(pc.folder().join("new.txt"), "new\n").unwrap();
+}
+
+#[test]
+fn a_shallow_clone_gives_no_false_root() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let address = "https://forge.invalid/acme/app.git";
+    added_by_hand(&pc, &server, "app", address);
+    made_shallow(&pc);
+    pc.git(&pc.folder(), &["remote", "set-url", "origin", address]);
+    signed_in_there(&pc);
+
+    let session = led_there(&pc, &server, "From a shallow clone");
+
+    // Its address says it is `app`, which has what the clone lacks.
+    assert_eq!(session["project"], "app", "{session:#}");
+    assert_eq!(names(&server), ["app"]);
+    let there = folder_of(&session);
+    assert_eq!(
+        std::fs::read_to_string(there.join("new.txt")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(server.git(&there, &["log", "--format=%s"]), "b\nfirst");
+}
+
+#[test]
+fn a_whole_clone_is_recognised_by_a_shallow_one_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let address = "https://forge.invalid/acme/app.git";
+    let folder = server.user.path("elsewhere/app");
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            &format!("file://{}", pc.folder().display()),
+            folder.to_str().unwrap(),
+        ],
+    );
+    server.git(&folder, &["remote", "set-url", "origin", address]);
+    register_as(&server, "app", &folder, "");
+    origin(&pc, address);
+    signed_in_there(&pc);
+
+    let session = led_there(&pc, &server, "To a shallow clone");
+
+    assert_eq!(session["project"], "app", "{session:#}");
+    assert_eq!(names(&server), ["app"]);
+}
+
+#[test]
+fn a_shallow_clone_goes_to_no_machine_without_the_project_and_makes_nothing_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    made_shallow(&pc);
+    signed_in_there(&pc);
+    let (_root, mcp) = pc.root("auto");
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "No history",
+            "brief": "No history, whole."}),
+    );
+
+    let why = refused(&answer);
+    assert!(why.contains("git fetch --unshallow"), "{why}");
+    assert!(names(&server).is_empty(), "{:?}", names(&server));
 }
 
 #[test]

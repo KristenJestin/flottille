@@ -409,6 +409,17 @@ pub async fn fetch_returned(
 
 /// Verifies `bundle`, then fetches `refspec` from it, from the file alone.
 async fn fetch(repository: &Path, bundle: &Path, refspec: &str) -> Result<(), String> {
+    let fetched = fetch_whole(repository, bundle, refspec).await;
+    match fetched {
+        Err(why) if shallow(repository).await => Err(format!(
+            "{why}; {}",
+            unshallow(&repository.display().to_string())
+        )),
+        fetched => fetched,
+    }
+}
+
+async fn fetch_whole(repository: &Path, bundle: &Path, refspec: &str) -> Result<(), String> {
     verify(repository, bundle).await?;
     let mut args: Vec<OsString> = [
         // A bundle is read through git's "file" transport: a configuration that refuses it
@@ -504,6 +515,25 @@ async fn whole(repository: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether `repository` is a shallow clone: its history stops at commits whose parents it lacks.
+pub async fn shallow(repository: &Path) -> bool {
+    output_git(
+        repository,
+        &["rev-parse", "--is-shallow-repository"],
+        Class::Read,
+    )
+    .await
+    .is_ok_and(|said| said.trim() == "true")
+}
+
+/// What to do of the shallow clone `what`, whose code cannot travel.
+pub fn unshallow(what: &str) -> String {
+    format!(
+        "{what} is a shallow clone, which lacks a part of its history: run `git fetch --unshallow` \
+         in it, then launch again"
+    )
 }
 
 /// Refuses `name` unless it is one component of a ref name, `reference` being the ref it makes.

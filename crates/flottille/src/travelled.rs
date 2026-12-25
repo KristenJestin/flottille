@@ -27,15 +27,15 @@ pub(crate) const LONGEST_SETTINGS: usize = 256 * 1024;
 
 // The caller's machine.
 
-/// What each repository of `place` is: the root commits of its branch, and the URL of the
-/// project's remote of it without its credentials, when it has one.
+/// What each repository of `place` is: the root commits of its branch (none for a shallow clone),
+/// and the URL of the project's remote of it without its credentials, when it has one.
 pub(crate) async fn identities(
     project: &Project,
     place: &[(String, PathBuf)],
 ) -> Vec<RepositoryIdentity> {
     let mut identities = Vec::new();
     for (path, folder) in place {
-        let mut roots = roots(folder, "HEAD").await;
+        let mut roots = roots(folder, "HEAD").await.unwrap_or_default();
         roots.truncate(MOST_ROOTS);
         let remote = project
             .repositories
@@ -60,16 +60,20 @@ pub(crate) async fn identities(
     identities
 }
 
-/// The commits with no parent reachable from `from` in the repository at `folder`.
-async fn roots(folder: &Path, from: &str) -> Vec<String> {
-    git::output(
+/// The commits with no parent reachable from `from` in the repository at `folder`; `None` for a
+/// shallow clone: the commits it stops at have parents, which it lacks.
+async fn roots(folder: &Path, from: &str) -> Option<Vec<String>> {
+    if git::bundle::shallow(folder).await {
+        return None;
+    }
+    let listed = git::output(
         folder,
         &["rev-list", "--max-parents=0", from, "--"],
         Class::Read,
     )
     .await
-    .map(|listed| listed.lines().map(str::to_owned).collect())
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Some(listed.lines().map(str::to_owned).collect())
 }
 
 // The machine it runs on.
@@ -375,10 +379,12 @@ fn mark(meta: &std::fs::Metadata) -> Mark {
 }
 
 /// The project of this machine `asked` runs in: the one whose repositories are the launch's, by
-/// their root commits and their remotes' URLs, whatever its name or folder (one of the launch's
-/// name first); else one to make, under the launch's project name or the first of `-2`, `-3`…
-/// that is free, in this machine's folder for projects from other machines. A launch of a
-/// sender that gives no identities is taken by its project's name alone, as before.
+/// their root commits and their remotes' addresses, whatever its name or folder (one of the
+/// launch's name first); else the one of the launch's name, by their root commits alone, their
+/// addresses written otherwise (an alias of SSH's configuration); else one to make, under the
+/// launch's project name or the first of `-2`, `-3`… that is free, in this machine's folder for
+/// projects from other machines. A launch of a sender that gives no identities is taken by its
+/// project's name alone, as before.
 pub(crate) async fn recognise(
     daemon: &Daemon,
     asked: &LaunchAsk,
@@ -404,11 +410,19 @@ pub(crate) async fn recognise(
     let mut candidates = projects::all(daemon);
     // The launch's own name first: when two projects hold the same repositories, it is that one.
     candidates.sort_by_key(|project| project.name != asked.project);
-    for project in candidates {
-        if is_the_launch_s(&project, asked).await {
-            return Ok(Found::Here(Box::new(project)));
+    for project in &candidates {
+        if is_the_launch_s(project, asked, true).await {
+            whole(asked, Some(project), here)?;
+            return Ok(Found::Here(Box::new(project.clone())));
         }
     }
+    if let Some(named) = candidates.first().filter(|p| p.name == asked.project)
+        && is_the_launch_s(named, asked, false).await
+    {
+        whole(asked, Some(named), here)?;
+        return Ok(Found::Here(Box::new(named.clone())));
+    }
+    whole(asked, None, here)?;
     if !valid_name(&asked.project) {
         return Err(format!(
             "{:?} is not a project's name",
@@ -435,6 +449,28 @@ pub(crate) async fn recognise(
     ))
 }
 
+/// Refused when a repository of the launch is a shallow clone, which gives no root, that `project`
+/// (none: one to make) has yet to receive: nothing here has the history it lacks.
+fn whole(asked: &LaunchAsk, project: Option<&Project>, here: &str) -> Result<(), String> {
+    let received =
+        |path: &str| project.is_some_and(|project| project.folder.join(path).join(".git").exists());
+    let Some(shallow) = asked
+        .identities
+        .iter()
+        .find(|identity| identity.roots.is_empty() && !received(&identity.path))
+    else {
+        return Ok(());
+    };
+    let what = match shallow.path.as_str() {
+        "." => format!("the repository of {}", asked.project),
+        path => format!("the repository {path} of {}", asked.project),
+    };
+    Err(format!(
+        "{} ({here} does not have the repository)",
+        git::bundle::unshallow(&what)
+    ))
+}
+
 /// Where this machine makes the projects that come from other machines.
 pub(crate) fn folder_for_others(daemon: &Daemon) -> PathBuf {
     crate::travelled_folder::folder(daemon)
@@ -449,9 +485,11 @@ fn free(folder: &Path) -> bool {
 }
 
 /// Whether `project` holds each repository of the launch at its path, the same repository: a
-/// root commit in common and, when both have a remote, the same URL. A repository that is not
-/// there yet is the launch's only in a project of the launch's name: it is received there.
-async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
+/// root commit in common and, when both have a remote and unless not `addressed`, the same
+/// address. A shallow clone, there or here, says no root: the same address is then enough, and
+/// needed. A repository that is not there yet is the launch's only in a project of the launch's
+/// name: it is received there.
+async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) -> bool {
     for path in &asked.repositories {
         if !project.repositories.iter().any(|r| &r.path == path) {
             return false;
@@ -477,9 +515,17 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
         let Some(identity) = asked.identities.iter().find(|i| &i.path == path) else {
             return false;
         };
-        let here = roots(&folder, "--all").await;
-        if !identity.roots.iter().any(|root| here.contains(root)) {
-            return false;
+        let shared = match roots(&folder, "--all").await {
+            Some(here) if !identity.roots.is_empty() => {
+                if !identity.roots.iter().any(|root| here.contains(root)) {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        };
+        if shared && !addressed {
+            continue;
         }
         let remote = project
             .repositories
@@ -493,42 +539,30 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
         )
         .await
         .ok();
-        if let (Some(theirs), Some(ours)) = (&identity.url, url)
-            && same_place(theirs) != same_place(ours.trim())
-        {
+        let same = match (&identity.url, url) {
+            (Some(theirs), Some(ours)) => same_place(theirs) == same_place(ours.trim()),
+            _ => shared,
+        };
+        if !same {
             return false;
         }
     }
     true
 }
 
-/// A remote's URL as the place it leads to, whatever the way it is written: its host, lower
-/// case, and its path, with no scheme, user, port, `.git` or final slash.
+/// A remote's URL as the place it leads to, whatever the way it is written: its host and its path,
+/// with no case, scheme, user, port, `.git` or final slash, as a forge reads it; a folder of the
+/// machine keeps its case.
 fn same_place(url: &str) -> String {
-    let url = flottille_core::declared::without_credentials(url);
-    let (host, path) = match url.split_once("://") {
-        Some((_, rest)) => {
-            let rest = rest.rsplit_once('@').map_or(rest, |(_, rest)| rest);
-            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-            (
-                host.split(':').next().unwrap_or(host).to_owned(),
-                path.to_owned(),
-            )
-        }
-        // `git@host:path`, scp-like; or a folder.
-        None => match url.split_once(':') {
-            Some((host, path)) if !host.contains('/') => (
-                host.rsplit_once('@')
-                    .map_or(host, |(_, host)| host)
-                    .to_owned(),
-                path.to_owned(),
-            ),
-            _ => (String::new(), url.clone()),
+    use flottille_core::remote_key::normalised;
+    normalised(url).map_or_else(
+        || {
+            let path = url.strip_prefix("file://").unwrap_or(url);
+            let path = path.trim_end_matches('/');
+            path.strip_suffix(".git").unwrap_or(path).to_owned()
         },
-    };
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
-    format!("{}/{path}", host.to_lowercase())
+        |place| place.to_lowercase(),
+    )
 }
 
 /// What laying a launch's settings would change in its project here, each line and key classed
@@ -1934,9 +1968,11 @@ mod tests {
             "https://user:token@GitHub.com/acme/ledgerly/",
             "git@github.com:acme/ledgerly.git",
             "ssh://git@github.com:22/acme/ledgerly",
+            "https://github.com/Acme/Ledgerly.git",
         ] {
             assert_eq!(same_place(url), place, "{url}");
         }
+        assert_ne!(same_place("/srv/Acme/app"), same_place("/srv/acme/app"));
         assert_ne!(same_place("git@github.com:acme/other.git"), place);
     }
 
