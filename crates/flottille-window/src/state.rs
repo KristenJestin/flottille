@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Svg, TestSupportExt,
@@ -223,21 +224,26 @@ impl Shown {
         } else {
             self.swap.settle(now);
         }
-        // The spinner turns by itself (`spinner`): only the pulse is drawn again.
         if ticks {
             self.tick(now, window, cx);
         }
         self.swap.value(now)
     }
 
-    /// Asks to be drawn again on the window's clock while the dot of a wait for the user pulses
-    /// (and motion is allowed), at every other tick until it rests.
+    /// Asks to be drawn again on the window's clock while the mark moves (and motion is allowed): the
+    /// dot of a wait for the user at every other tick until it rests. The spinner turns by itself,
+    /// drawn again once a second only: a scroll may leave it one frame in a cached picture of the
+    /// page (`spinner`), where it would stand still until something else has the page drawn.
     fn tick<V: 'static>(&self, now: Instant, window: &mut Window, cx: &mut Context<V>) {
-        let pulses = self.state == AgentState::NeedsYou
-            && now.saturating_duration_since(self.since) < PULSE_SPAN;
-        if pulses && !cx.reduce_motion() {
+        let pulses = now.saturating_duration_since(self.since) < PULSE_SPAN;
+        let (who, pace) = match self.state {
+            AgentState::Running => ("spinner", clock::EVERY_SECOND),
+            AgentState::NeedsYou if pulses => ("pulse", clock::EVERY_OTHER),
+            _ => return,
+        };
+        if !cx.reduce_motion() {
             let (by, view) = (cx.weak_entity(), cx.entity_id());
-            clock::draw_at("pulse", by, view, now, clock::EVERY_OTHER, window, cx);
+            clock::draw_at(who, by, view, now, pace, window, cx);
         }
     }
 
@@ -274,6 +280,11 @@ impl StateIcon {
 
     pub fn status(&self) -> &Entity<Status> {
         &self.shown.status
+    }
+
+    /// Whether it shows the spinner, turning: with reduced motion its ring is still.
+    pub fn turns(&self, cx: &App) -> bool {
+        self.shown.state == AgentState::Running && !cx.reduce_motion()
     }
 
     /// The side its shape is drawn at in the frame being built: its mark's [`glyph`] times how
@@ -342,7 +353,8 @@ impl Render for StateIcon {
             Mark::Spinner => div()
                 .size(size(glyph(Mark::Spinner)))
                 .relative()
-                .child(spinner(p.run, scale, window))
+                .child(spinner(p.run, scale, self.turns(cx), window))
+                .when(self.turns(cx), |d| d.child(kept_live()))
                 .into_any_element(),
             Mark::Pulse => {
                 let t = if still { 0.0 } else { self.shown.pulse(cx) };
@@ -418,28 +430,42 @@ fn round(bg: Hsla) -> gpui_kit::Div {
         .justify_center()
 }
 
-/// A ring open on one quarter, turning. The window turns it in the frame it already has: a session
-/// at work draws no view again for it, where a frame of the window costs the same whatever moved
-/// (#2479). As often as the clock's ticks, half as often without the focus.
-fn spinner(color: Hsla, scale: f32, window: &Window) -> Svg {
+/// A ring open on one quarter, which `turns` or is still. The window turns it in the frame it already
+/// has: a session at work draws no view again for it, where a frame of the window costs the same
+/// whatever moved (#2479). As often as the clock's ticks, half as often without the focus.
+fn spinner(color: Hsla, scale: f32, turns: bool, window: &Window) -> Svg {
     let a_second = match window.is_window_active() {
         true => clock::A_SECOND,
         false => clock::A_SECOND / 2.,
     };
     // The room of the drawing around its ring.
     let room = px(-scale);
-    svg()
+    let ring = svg()
         .path(crate::glyphs::SPINNER)
         .absolute()
         .top(room)
         .left(room)
         .right(room)
         .bottom(room)
-        .text_color(color)
-        .with_timed_transformation(
+        .text_color(color);
+    match turns {
+        true => ring.with_timed_transformation(
             TimedTransformation::rotation(SPIN_TURN, Transformation::default())
                 .with_max_fps(a_second),
-        )
+        ),
+        false => ring,
+    }
+}
+
+/// Keeps what scrolls around a spinner drawn as it is. GPUI Fast keeps a picture of a page that is
+/// scrolled, to move it whole, and a transformation is still in a picture: it makes none of a page
+/// where something is placed anew in each frame, which this says.
+fn kept_live() -> gpui_kit::Canvas<()> {
+    canvas(
+        |_, window, _| window.note_native_view_placement(),
+        |_, _, _, _| {},
+    )
+    .absolute()
 }
 
 /// Draws `points` (in a 12-unit box) as one stroked line, scaled to the bounds.

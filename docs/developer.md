@@ -230,7 +230,7 @@ The window writes:
   named by its type, never by what it shows; those that are drawn again from the last frame are
   not counted. `ticks` says who the frames of the window's clock were drawn for, `{who, count}`:
   `face`, `writing` (what an agent writes), `thought` (its running time), `run`, `pulse` (the dot
-  of a wait). Several share a frame; one that is in none was asked by a motion or an event.
+  of a wait), `spinner` (once a second). Several share a frame; one that is in none was asked by a motion or an event.
 - `event_wait`: `name`, `ms`, from the event's storing to the window's link handling it.
 
 Each window records on its own (several windows of one process each keep theirs) and follows this

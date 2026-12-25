@@ -263,17 +263,17 @@ fn a_hover_and_a_fold_keep_their_frames(cx: &mut TestAppContext) {
 fn a_project_s_page_settles_once_it_is_read(cx: &mut TestAppContext) {
     let user = user();
     let folder = user.path("work/app");
+    let forge = "git@github.com:acme/app.git";
+    user.git(&folder, &["remote", "add", "origin", forge]);
     let settings = json!({"name": "app", "repositories": [
         {"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}
     ]});
     user.call("project.set_settings", settings).unwrap();
     for name in ["login", "search", "billing"] {
-        let made = json!({"project": "app", "name": name});
+        let made = json!({"project": "app", "name": name, "offline": true});
         let made = user.call("workspace.create", made).unwrap();
         assert_eq!(made["state"], "ready", "{made}");
     }
-    let forge = "git@github.com:acme/app.git";
-    user.git(&folder, &["remote", "add", "origin", forge]);
     // As long as the window is watched while it waits.
     user.gh_script(json!({"pulls": {}, "read_delay_ms": 5000}));
     let (shell, cx) = window(&user, cx);

@@ -28,6 +28,8 @@ pub(crate) const A_SECOND: f32 = 30.;
 pub(crate) const EACH: u64 = 1;
 pub(crate) const EVERY_OTHER: u64 = 2;
 pub(crate) const EVERY_THIRD: u64 = 3;
+/// Once a second, all that ask it together.
+pub(crate) const EVERY_SECOND: u64 = 30;
 
 /// The clocks of the app's windows. The global itself is never written once set: it is asked while
 /// a view is drawn.
@@ -84,7 +86,7 @@ pub(crate) fn until_tick(cx: &App) -> Duration {
 }
 
 /// Draws `view` again at the first tick at or after `due`, in place of what `by` asked before.
-/// `who` is what asks, in a word (`face`), for the timings; `pace` is one of [`EACH`], [`EVERY_OTHER`] and [`EVERY_THIRD`].
+/// `who` is what asks, in a word (`face`), for the timings; `pace` is one of [`EACH`], [`EVERY_OTHER`], [`EVERY_THIRD`] and [`EVERY_SECOND`].
 pub(crate) fn draw_at(
     who: &'static str,
     by: impl Into<AnyWeakEntity>,

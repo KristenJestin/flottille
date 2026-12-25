@@ -12,7 +12,7 @@ use flottille_window::state::{AgentState, Pill, StateIcon, Status, icon_id, pill
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, div, px,
+    VisualTestContext, Window, div, point, prelude::*, px, size,
 };
 
 /// A board of components all reading the same models.
@@ -116,12 +116,12 @@ fn with_nothing_running_or_waiting_no_frame_is_requested_after_the_animations_en
     let (icon, pill) = board.read_with(cx, |b, _| (b.icons[0].clone(), b.pills[0].clone()));
     let icon_redraws = count_redraws(&icon, cx);
 
-    // Running: the spinner turns, at a low rate.
+    // Running: the spinner turns with nothing drawn again, or once a second.
     advance(cx, Duration::from_secs(1));
     let turning = icon_redraws.get();
     assert!(
-        (10..=40).contains(&turning),
-        "a running spinner redraws at a low rate, not every frame: {turning} in 1 s"
+        turning <= 2,
+        "a running spinner is not drawn again to turn: {turning} times in 1 s"
     );
 
     // Completed: the new icon and pill swap in, then everything stops.
@@ -164,4 +164,71 @@ fn with_reduced_motion_a_state_change_is_there_at_full_size_at_once(cx: &mut Tes
     let after_change = pill_redraws.get();
     advance(cx, Duration::from_secs(1));
     assert_eq!(pill_redraws.get(), after_change);
+}
+
+#[gpui_kit::test]
+fn with_reduced_motion_the_spinner_is_still(cx: &mut TestAppContext) {
+    init(cx, Desktop::new(false).env());
+    let status = cx.new(|_| Status::new(AgentState::Running));
+    let (board, cx) = board(std::slice::from_ref(&status), 1, cx);
+    let icon = board.read_with(cx, |b, _| b.icons[0].clone());
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(cx.update(|_, cx| icon.read(cx).turns(cx)), "it turns");
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.update(|window, cx| window.render_frame(cx));
+    advance(cx, Duration::from_secs(2));
+    assert!(!cx.update(|_, cx| icon.read(cx).turns(cx)), "it is still");
+    let redraws = count_redraws(&icon, cx);
+    advance(cx, Duration::from_secs(5));
+    assert_eq!(redraws.get(), 0, "and never drawn again");
+}
+
+/// A long page that scrolls, a state's icon at its top.
+struct Scrolled(Entity<StateIcon>);
+
+impl Render for Scrolled {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let lines = (0..60).map(|n| div().h(px(30.)).child(format!("line {n}")));
+        div()
+            .id("page")
+            .size_full()
+            .overflow_y_scroll()
+            .child(self.0.clone())
+            .children(lines)
+    }
+}
+
+/// How many frames of a page scrolled up and down are its cached picture moved, `state`'s icon in
+/// it.
+fn pictures_of_a_scroll(state: AgentState, cx: &mut TestAppContext) -> u64 {
+    let status = cx.new(|_| Status::new(state));
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Scrolled(cx.new(|cx| StateIcon::new(status.clone(), cx))));
+    cx.simulate_resize(size(px(300.), px(400.)));
+    cx.update(|window, cx| window.render_frame(cx));
+    advance(cx, Duration::from_secs(1));
+    cx.update(|window, _| window.reset_layout_stats());
+    for step in 0..40 {
+        let by = if step % 20 < 10 { -20. } else { 20. };
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: point(px(100.), px(200.)),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, _| window.layout_stats().layer_frames_composited)
+}
+
+#[gpui_kit::test]
+fn a_spinner_in_a_page_that_scrolls_is_never_held_in_its_picture(cx: &mut TestAppContext) {
+    init(cx, Desktop::new(false).env());
+    assert!(
+        pictures_of_a_scroll(AgentState::Completed, cx) > 0,
+        "a page where nothing turns is moved as a picture"
+    );
+    // The first frame of a scroll may try one.
+    let held = pictures_of_a_scroll(AgentState::Running, cx);
+    assert!(held <= 1, "the spinner stood still in {held} frames");
 }
