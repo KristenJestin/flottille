@@ -14,6 +14,7 @@ use super::model::{
     out_back, out_cubic, smooth as smoothstep, timing::*,
 };
 use super::temper::{self, Habit, Posture};
+use super::told::Move;
 use super::worn::{self, Fill, How, MouthBox, Spots};
 use super::{COVER, Expression, FaceSize, Head, ease_out_cubic};
 
@@ -1250,6 +1251,41 @@ impl Life {
     /// Its next act comes at once, whatever it waited for.
     pub fn hurry(&mut self, t: f64) {
         self.act_at = t + self.rand.within([0.1, 0.4]);
+    }
+
+    /// Nothing comes to it by itself from here on, no blink nor act: it does what it is given
+    /// ([`Life::give`]), for a face that is told.
+    pub(crate) fn quieten(&mut self) {
+        (self.act_at, self.glance_at) = (f64::INFINITY, f64::INFINITY);
+        self.blink.next = f64::INFINITY;
+        self.start = None;
+    }
+
+    /// It does `given` from `t`, for as many seconds as it says.
+    pub(crate) fn give(&mut self, given: Move, t: f64) -> f64 {
+        match given {
+            Move::Act(act, way, side) => {
+                let habit = self.habit();
+                let playing = Playing::told(act, way, side, t, [habit.into, habit.out]);
+                let len = playing.score.len;
+                self.playing = Some(playing);
+                len
+            }
+            Move::Blink => {
+                self.blink.start = t;
+                ONE_BLINK
+            }
+            Move::Look(to) => {
+                self.gaze.retarget(to, t);
+                GLANCE
+            }
+            // From itself to itself: what is left of the change is its start.
+            Move::Beat => {
+                (self.prev, self.t0) = (self.state, t);
+                self.len = change_length(self.state, self.state);
+                START
+            }
+        }
     }
 
     /// Whether it glances instead of playing acts: asking, which lives as it always did.

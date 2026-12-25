@@ -390,6 +390,37 @@ pub(crate) struct Playing {
     pub out: fn(f64) -> f64,
 }
 
+impl Playing {
+    /// The act `act`, by the way `way`, from `t`: always the same, for a face that is told
+    /// (`told.rs`). Its habit is what gives `into` and `out`.
+    pub(crate) fn told(
+        act: Act,
+        way: usize,
+        side: f64,
+        t: f64,
+        [into, out]: [fn(f64) -> f64; 2],
+    ) -> Self {
+        let mut r = Rng::new(act as u32);
+        let score = match act.ways() {
+            0 => Acts::new().written(act, &mut r),
+            _ => score(act, way, &mut r),
+        };
+        Self {
+            act,
+            way,
+            score: score.timed(),
+            t0: t,
+            speed: 1.0,
+            side,
+            follow: 0.1,
+            lag: 0.03,
+            late: Key::LagL,
+            into,
+            out,
+        }
+    }
+}
+
 /// What a face remembers of its acts: the last eight since its expression changed, how each was
 /// played last, and the crescendo of an unread message.
 #[derive(Clone, Debug)]
