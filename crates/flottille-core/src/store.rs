@@ -3011,6 +3011,24 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The `limit` agents of [`Store::agents`] (of `project`) that follow the one made at `after`
+    /// (`(created_at, id)`, from the first when `None`): a page of a long history reads its own rows.
+    pub fn agents_after(
+        &self,
+        project: Option<&str>,
+        after: Option<(u64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<Agent>> {
+        let (at, id) = after.unwrap_or((0, ""));
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             AND (?1 IS NULL OR project = ?1) AND (created_at, id) > (?2, ?3) \
+             ORDER BY created_at, id LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(params![project, at, id, limit as u64], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents not in a final state: what the daemon's sweep looks after, every few seconds,
     /// without reading the whole history (each agent holds its instructions).
     /// The agents that have not ended, the stand-ins of other machines' agents among them.

@@ -25,6 +25,7 @@ use flottille_link::{
     PublicKey, Received, Role, Streamed,
 };
 use flottille_protocol::Event;
+use flottille_protocol::pages::Pages;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -483,9 +484,14 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
     let requests = crate::approvals::call(daemon.clone(), "approval.list", json!({"tree": id}))
         .await
         .ok()?;
-    let asks = crate::vault::call(daemon.clone(), "vault.asks", json!({}))
-        .await
-        .ok()?;
+    let mut asks = Pages::new("vault.asks", json!({}));
+    loop {
+        let page = crate::vault::call(daemon.clone(), "vault.asks", asks.params()).await;
+        if !asks.add(page.ok()?) {
+            break;
+        }
+    }
+    let asks = asks.read();
     let agents: HashSet<&str> = tree["agents"]
         .as_array()
         .into_iter()

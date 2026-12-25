@@ -315,6 +315,9 @@ struct List {
     /// A root, or any agent of its tree: every request of the tree that reached the user.
     #[serde(default)]
     tree: Option<String>,
+    /// Without `tree`: the page after this place.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -376,9 +379,22 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let params = if params.is_null() { json!({}) } else { params };
     match method {
         "approval.list" => {
-            let List { tree } = serde_json::from_value(params)?;
+            let List { tree, cursor } = serde_json::from_value(params)?;
             let requests = match tree {
-                None => daemon.read(|store| store.pending_requests(approval::USER))?,
+                None => {
+                    crate::fits::made_place(cursor.as_deref())?;
+                    let waiting = daemon.read(|store| store.pending_requests(approval::USER))?;
+                    let count = waiting.len();
+                    let page = crate::fits::page(
+                        waiting,
+                        cursor.as_deref(),
+                        |request| crate::fits::made_at(request.number, ""),
+                        Request::to_json,
+                    );
+                    let mut answer = crate::fits::answer("requests", page);
+                    answer["waiting"] = count.into();
+                    return Ok(answer);
+                }
                 Some(agent) => {
                     let found = daemon.read(|store| store.agent(&agent))?.ok_or_else(|| {
                         Failure::new("not-found", format!("there is no agent {agent}"))
