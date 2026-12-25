@@ -9,12 +9,12 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /*
- * The face's numbers, the window's (`crates/flottille-window/src/face/model.rs`), which are the
+ * The face's numbers, the window's (`crates/flottille-face/src/model.rs`), which are the
  * prototype's (`docs/research/face.html`, "The model"): the outlines of the eyes and of the heads,
  * the expressions, the timing, the glint, the mouth (an option) and the tuning of each size. Everything is in a square of
  * 32 units, y down. Both faces are held to one fixture the window makes,
- * `crates/flottille-window/src/face/phone.txt`: every number of the model and the drawings of
- * scenarios through each expression (the window's `face/phone.rs`, the phone's `FaceFixtureTest`).
+ * `crates/flottille-face/src/phone.txt`: every number of the model and the drawings of
+ * scenarios through each expression (`flottille-face`'s `phone.rs`, the phone's `FaceFixtureTest`).
  */
 
 /** A point of an outline, in units of the 32-unit square. */

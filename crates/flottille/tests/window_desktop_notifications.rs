@@ -285,7 +285,7 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     });
     // Any input says the user is at it.
     let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-20.))),
         ..Default::default()

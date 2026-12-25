@@ -21,8 +21,8 @@
 # - the unit tests (`--lib`) of the crates whose `src/` the pull request changes, when the crate
 #   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
-# - the window's unit tests for a change of the phone's face (`apps/android/app/.../face/`), which
-#   the window's `face::phone` holds to the fixture both faces follow (#2027);
+# - the unit tests of `flottille-face` for a change of the phone's face (`apps/android/app/.../face/`),
+#   whose `phone` holds the model to the fixture both faces follow (#2027);
 # - for a changed file of a fake program's `src/` (`crates/flottille-fake-<name>/`), that crate's own
 #   tests, which say what the fake answers (#2303: the fake `bkt` changed and they did not run).
 #
@@ -232,7 +232,7 @@ while IFS= read -r path; do
       add_file flottille real_programs
       ;;&
     apps/android/app/src/main/java/org/flottille/app/face/*)
-      if ! has flottille-window ${crates[@]+"${crates[@]}"}; then crates+=(flottille-window); fi
+      if ! has flottille-face ${crates[@]+"${crates[@]}"}; then crates+=(flottille-face); fi
       ;;
     crates/flottille-fake-*/src/*)
       crate=${path#crates/}

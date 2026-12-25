@@ -194,6 +194,16 @@ fn too_large(daemon: &Daemon, agent: &str) -> bool {
     super::usage(daemon, agent).is_some_and(|(used, size)| used >= most(daemon, agent, size))
 }
 
+/// Whether a turn of the bot's compaction may run now: it has not ended, and no usage limit stops
+/// it, which that turn would hit too.
+fn may_run(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .is_some_and(|found| !found.state.is_final() && !crate::quota::limited(daemon, &found))
+}
+
 /// Whether the bot compacts now, whatever waits for it: compaction automatic, its context past the
 /// most it may be, and grown by a tenth of that since its session started, so that a session that
 /// starts near it is not compacted at each turn. One that failed is tried again at the next turn's
@@ -212,7 +222,9 @@ fn must(daemon: &Daemon, agent: &str) -> bool {
     let started = compacted
         .first()
         .map(|compacted| super::started_at(daemon, agent, compacted));
-    used >= most && started.is_none_or(|started| used >= started + most / 10)
+    used >= most
+        && started.is_none_or(|started| used >= started + most / 10)
+        && may_run(daemon, agent)
 }
 
 /// The bot reported its context during its compaction: once past the most it may be, its
@@ -418,6 +430,7 @@ fn resting(daemon: &Daemon, agent: &Agent) -> bool {
             .unwrap()
             .contains_key(&agent.id)
         && nothing_waits(daemon, &agent.id)
+        && !crate::quota::limited(daemon, agent)
 }
 
 /// The bot at rest (`super::at_rest`): once the user is quiet it compacts when it is due, or the
@@ -640,9 +653,7 @@ fn due(daemon: &Daemon, agent: &str) -> bool {
     if !grown_past(daemon, agent, &settings, settings.threshold, used, size) {
         return false;
     }
-    daemon
-        .read(|store| store.agent(agent))
-        .is_ok_and(|found| found.is_some_and(|found| !found.state.is_final()))
+    may_run(daemon, agent)
 }
 
 /// Sends the bot its memory-first message, its next prompt alone. Called with its phase

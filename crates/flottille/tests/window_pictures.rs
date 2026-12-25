@@ -787,7 +787,7 @@ fn ctrl_and_the_wheel_zoom_around_the_pointer(cx: &mut TestAppContext) {
     let (cx, fitted) = large_opened(&user, cx);
     let wheel = |up: bool, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut VisualTestContext| {
         let dy = if up { 10. } else { -10. };
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: at,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(dy))),
             modifiers: gpui_kit::Modifiers::control(),
