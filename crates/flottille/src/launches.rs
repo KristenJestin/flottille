@@ -843,6 +843,18 @@ async fn judged(
     // The services its setup starts first are this machine's: said, and held to as they are now.
     let after = classed.after.as_ref().unwrap_or(&project);
     let (starts, services) = crate::workspaces::setup_starts(daemon, after);
+    // Its setup is played as a new workspace's is here, and judged by the same code. A launch from
+    // another machine chooses no step: the defaults run.
+    let grant = crate::travelled::launch_grant(&asked, after);
+    let steps = crate::actions::plays_new(after, None).unwrap_or_default();
+    let played = crate::mcp::steps_judged(daemon, &grant, Some(after), &steps)?;
+    if mode != GateMode::Full
+        && let Some(why) = crate::gate::drives_windows(&played)
+    {
+        return Err(why);
+    }
+    classed.base |= played.class == crate::gate::Class::Base;
+    classed.reasons.extend(played.reasons);
     let said = |found: &crate::travelled::Found| {
         let mut says = words(kind, &asked, sender);
         says.splice(1..1, starts.iter().cloned());

@@ -1315,6 +1315,12 @@ local child's work; nothing moves your branch.*
   Its words name each line and key that changes (`It adds the task deploy: `make deploy``, `It
   turns off asking before the task deploy runs`, `It empties the never list, which was `rm -rf``),
   and the request the reasons of each.
+- **Its setup is judged as a new workspace's there is** (#2407), by the code that judges `workspace
+  create` (`docs/tools.md`): each step the launch plays, changed by it or not, with the services its
+  task starts first. A service marked `ask_before_running`, or one an agent wrote, gives its reasons;
+  a line only the user allows holds the launch for them in Auto too; a line the gate refuses refuses
+  the launch. One that is up is not started, and is not judged. The user is asked as often as for
+  the same launch on one machine, once, and on the receiving machine alone.
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine

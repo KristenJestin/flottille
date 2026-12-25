@@ -5058,6 +5058,16 @@ fn revision_path(word: &str) -> Option<&str> {
     Some(path).filter(|path| !path.is_empty())
 }
 
+/// Whether the line `words` has git print a file of secrets as a revision has it (`HEAD:.env`).
+pub(crate) fn prints_a_secret_revision(words: &[String]) -> bool {
+    let is_git = words.iter().any(|word| base(word) == "git");
+    let secret = |word: &String| {
+        let name = revision_path(word).and_then(|path| path.rsplit('/').next());
+        name.is_some_and(flottille_core::secrets::secret_file)
+    };
+    is_git && words.iter().any(secret)
+}
+
 /// A path that could not be followed, taken as written: `..` on the text, as a program that
 /// never asks the kernel reaches it.
 fn as_written(path: &Resolved) -> Resolved {

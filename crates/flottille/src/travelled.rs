@@ -594,13 +594,7 @@ pub(crate) fn classed(
     let others = projects::all(daemon);
     let mut classing = Classing {
         daemon,
-        grant: crate::mcp::Grant {
-            agent: format!("launch-{}", asked.launch),
-            epoch: 0,
-            tools: Vec::new(),
-            place: launch_place(&after, &asked.branch),
-            launched: false,
-        },
+        grant: launch_grant(asked, &after),
         after: &after,
         from,
         classed: Classed {
@@ -620,6 +614,17 @@ pub(crate) fn classed(
         after: Some(after),
         ..classed
     })
+}
+
+/// The agent of the launch `asked` in `project`, as the gate reads the one that calls.
+pub(crate) fn launch_grant(asked: &LaunchAsk, project: &Project) -> crate::mcp::Grant {
+    crate::mcp::Grant {
+        agent: format!("launch-{}", asked.launch),
+        epoch: 0,
+        tools: Vec::new(),
+        place: launch_place(project, &asked.branch),
+        launched: false,
+    }
 }
 
 /// Where the launch's agent will work, which a write of the settings is classed in, as a local
