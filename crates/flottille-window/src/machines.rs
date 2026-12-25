@@ -29,6 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use crate::a11y::Told as _;
 use crate::device::Device;
 use crate::link::{Conn, Connect, Update};
+use crate::opening::For;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -602,6 +603,8 @@ pub enum Ask {
         role: String,
         /// This machine is a member already: the old membership is replaced (`--replace`).
         replace: bool,
+        /// The opening of the dialog it is asked from.
+        asked: For,
     },
     Rename {
         name: String,
@@ -630,7 +633,7 @@ pub enum Ask {
 impl Ask {
     fn kind(&self) -> Asked {
         match self {
-            Ask::Pair { .. } => Asked::Pair,
+            Ask::Pair { asked, .. } => Asked::Pair(asked.clone()),
             Ask::Rename { new_name, .. } => Asked::Rename(new_name.clone()),
             Ask::Remove { name } => Asked::Remove(name.clone()),
             Ask::Configure { on } => Asked::Configure { on: *on },
@@ -643,7 +646,7 @@ impl Ask {
 /// What was asked, as its answer says it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
-    Pair,
+    Pair(For),
     Rename(String),
     Remove(String),
     Configure { on: bool },
@@ -915,6 +918,7 @@ impl Remote {
                 icon,
                 role,
                 replace,
+                asked: _,
             } => {
                 let device = self
                     .device

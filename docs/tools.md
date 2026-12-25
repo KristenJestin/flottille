@@ -704,7 +704,9 @@ pending requests.
     rewrites every push URL to a path that is no remote;
   - `FLOTTILLE_RUN` set to the run's id (to `address` for the line that prints a run's address),
     the marker what the run left is found by, when it is stopped or by a daemon started after a
-    crash ("Runs are records").
+    crash ("Runs are records"), and `FLOTTILLE_RUN_OF` to the state folder of the daemon that
+    started it, by which a client of what it left open is refused after a restart
+    (`docs/protocol.md`).
 - **In Full, a run is the user's own, as in their terminal, and nothing is held back from it.**
   A command an agent runs while its session is in Full (the mode read at the run's start: a
   switch reaches the next run, never one that goes on) gets none of the above: the daemon's
@@ -756,8 +758,9 @@ pending requests.
   - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
     Flottille starts each itself, without a shell, once the one before exited with 0; the first that
     fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
-    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
-    under way, and what those before it left open.
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**, at once: the
+    command under way, or the wait for the folder of the next one, and what those before it left open.
+    A folder that no longer answers when its command's turn comes is a command that cannot start.
   - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
     from the folder before it (the agent's place at first), and `..` out of a link is the folder the
     link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
@@ -792,8 +795,8 @@ pending requests.
     viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
     there. A command an agent runs in Full is the user's own terminal, here as everywhere
     (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
-    the user's own command) no longer descends from the next one, which does not tell it from the
-    user's (#2469).
+    the user's own command) no longer descends from the next one, which knows it by what the run
+    gave it (`FLOTTILLE_RUN_OF`); `docs/vault.md`, "The gaps", says what it cannot tell.
   - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
     refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
     language has Copy alone.

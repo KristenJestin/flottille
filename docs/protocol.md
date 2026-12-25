@@ -31,7 +31,12 @@ it (`docs/design.md` §3, §11).
   (gone already, a parent's pid taken since by another process), gets every request answered
   with the error `refused`, "refused: this client was started by an agent; agents act only
   through their tools", for 10 seconds at most, and nothing it sends is done. The daemon's log
-  says it once per connection. The user's own clients (the command line, the window, the pilot
+  says it once per connection. **What a run left open is still an agent's once the daemon
+  restarted**, though it no longer descends from it: each run is given the state folder of its
+  daemon (`FLOTTILLE_RUN_OF`), and a client is refused the same way when it, or a process it
+  descends from, started with this daemon's (`/proc/<pid>/environ`). That holds for all a run
+  opened, a terminal or an editor included, as before the restart: the refusal then says to use a
+  terminal the user opened. No process id is kept, and nothing is stopped. The user's own clients (the command line, the window, the pilot
   door an outside agent starts) do not descend from the daemon and are not affected.
 - Any command but `flottille daemon` starts the daemon in the background when nobody listens on
   the socket, then talks to it. The daemon started this way writes its output to
@@ -1722,7 +1727,8 @@ pictures decoded and written off the runtime's threads.
   session's composer) or `project` (`target` is the project's name, the first message of a new
   session). `not-found` when the agent or the project does not exist, when the session was
   forgotten (it ended and cannot be resumed, or its kept week is over) or its project is gone:
-  such a composer has no draft, and the window says nothing of it. `invalid-params` for another
+  such a composer has no draft, and the window says nothing of it. A bot's composer is a `session`'s,
+  `target` the bot's id; `bot.remove` forgets its draft. `invalid-params` for another
   `kind`. `machine` names the machine the session or the project is of, when it is not this
   one's (a window that shows another machine's pages): such a draft is kept by this daemon, under
   that machine's name, and never sent to it; this daemon knows nothing of the session or the

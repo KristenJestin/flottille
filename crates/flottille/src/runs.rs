@@ -2499,7 +2499,7 @@ fn start(
             writer: cloned(&writer)?,
         }),
     };
-    let mut command = command(&words, &run.folder, &env, &run.id, writer)?;
+    let mut command = command(daemon, &words, &run.folder, &env, &run.id, writer)?;
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
         crate::landlock::confined_but(&mut command, display.as_ref());
@@ -2625,6 +2625,7 @@ fn cloned(writer: &std::io::PipeWriter) -> Result<std::io::PipeWriter, String> {
 
 /// A command of the run `id`, ready to spawn: in a session of its own, writing to `writer`.
 fn command(
+    daemon: &Daemon,
     words: &[String],
     folder: &Path,
     env: &BTreeMap<OsString, OsString>,
@@ -2637,6 +2638,7 @@ fn command(
         .env_clear()
         .envs(env)
         .env(crate::children::MARKER, id)
+        .env(crate::children::OWNER, &daemon.paths.state)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(cloned(&writer)?)
@@ -2654,20 +2656,30 @@ fn heading(words: &[String], folder: Option<&Path>) -> String {
 }
 
 /// Starts the next command of a run of several, whose last one, `ended`, ended well; `None` when
-/// the run was stopped meanwhile: nothing more of it starts. One that cannot start is the one the
-/// run is at all the same. Only the user's own runs have several, so it is confined in no way
-/// (`start`).
+/// the run was stopped meanwhile: nothing more of it starts. One that cannot start, its folder
+/// not answering (`answers`) or its program gone, is the one the run is at all the same. Only the
+/// user's own runs have several, so it is confined in no way (`start`).
 fn next_command(
     daemon: &Daemon,
     going: &Going,
     left: &mut Left,
     next: &UserCommand,
     ended: u32,
+    answers: Result<(), String>,
 ) -> Result<Option<(tokio::process::Child, u32)>, String> {
     let agent = going.run.agent.as_deref();
-    let refused = crate::workspaces::no_run_in(daemon, agent, &next.folder);
+    let refused = answers
+        .err()
+        .or_else(|| crate::workspaces::no_run_in(daemon, agent, &next.folder));
     let writer = cloned(&left.writer)?;
-    let mut command = command(&next.words, &next.folder, &going.env, &going.run.id, writer)?;
+    let mut command = command(
+        daemon,
+        &next.words,
+        &next.folder,
+        &going.env,
+        &going.run.id,
+        writer,
+    )?;
     let spawn = |command: &mut tokio::process::Command| -> Result<_, String> {
         let child = crate::children::spawn(command)
             .map_err(|e| format!("cannot run {}: {e}", next.words[0]))?;
@@ -3143,11 +3155,13 @@ async fn follow(
                 let (Some(next), Some(after)) = (next, left.as_mut()) else { break status };
                 // What the one that ended wrote goes above the next one's.
                 drain(&going, &reader, &mut buffer);
-                // Its spawn waits for the child to enter its folder: it is seen to answer first.
-                let started = match crate::git::held::answers(&next.folder).await {
-                    Ok(()) => next_command(&daemon, &going, after, &next, pid),
-                    Err(why) => Err(why),
+                // Its spawn waits for the child to enter its folder: it is seen to answer first, a
+                // stop heard meanwhile.
+                let answers = tokio::select! {
+                    answers = crate::git::held::answers(&next.folder) => answers,
+                    () = going.stop.notified() => break None,
                 };
+                let started = next_command(&daemon, &going, after, &next, pid, answers);
                 match started {
                     Ok(Some(started)) => {
                         before.insert(pid);

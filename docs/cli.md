@@ -2411,7 +2411,8 @@ while it finishes before it goes (its bots compacting), "Restarting in a momentâ
 The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
 past half a megabyte, the one before dropped), masked as every log is: its connections to the
 daemon (made, lost, which subscription resumed after which event), the errors of its event
-streams, and each page's follow starting, catching up, stopping and starting again.
+streams, each page's follow starting, catching up, stopping and starting again, and the first
+request of each kind the daemon refuses, by its method and why, without its arguments.
 `--log-level debug` adds every request of a page and its answer (`info` by default).
 
 A page follows its session on a connection of its own. When that follow breaks in any way (the
