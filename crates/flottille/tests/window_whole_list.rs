@@ -125,12 +125,17 @@ const TOO_OLD: &str = "Some sessions are not shown: the Flottille of that machin
                        give them all. Update it there to see them.";
 
 /// What each answer the window read held: its method and its bytes.
-type Read = Arc<Mutex<Vec<(String, usize)>>>;
+pub(crate) type Read = Arc<Mutex<Vec<(String, usize)>>>;
 
 /// Connections to `user`'s daemon that note what is read; `there`, each request is signed for the
 /// machine `server`; `released`, that daemon is one of a version before the pages, which knows no
 /// `cursor`.
-fn connect(user: &User, there: Option<DeviceKey>, released: bool, read: &Read) -> Connect {
+pub(crate) fn connect(
+    user: &User,
+    there: Option<DeviceKey>,
+    released: bool,
+    read: &Read,
+) -> Connect {
     let daemon = user.connector();
     let read = read.clone();
     let there = Arc::new(there);
@@ -190,7 +195,7 @@ fn carry(
     }
 }
 
-fn read_with(connect: &Connect) -> flottille_window::model::Snapshot {
+pub(crate) fn read_with(connect: &Connect) -> flottille_window::model::Snapshot {
     link::read_once(connect().unwrap()).unwrap()
 }
 

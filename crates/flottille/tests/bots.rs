@@ -1031,6 +1031,58 @@ fn a_value_of_a_later_version_is_kept_and_draws_nothing() {
         set["bot"]["look"],
         face("egg", "tall", "halo", "none", "jealous")
     );
+
+    // One a later version says with a name this one keeps for itself draws nothing either.
+    let sailor = face("dome", "round", "sea-dog", "dandy", "deckhand");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        let mut ada = store.bot(&id).unwrap().unwrap();
+        ada.look = serde_json::from_value(sailor.clone()).unwrap();
+        store.update_bot(&ada, None).unwrap();
+    }
+    assert_eq!(listed(&user)[0]["look"], sailor);
+    let still = user.run(&["bot", "face", "Ada"]);
+    assert_eq!(String::from_utf8(still.stdout).unwrap(), plain.svg());
+}
+
+#[test]
+fn a_sailors_pieces_are_kept_and_drawn() {
+    let user = user();
+    bot(&user, "Ada");
+    let plain = flottille_window::face::Still::named("dome", "teal", "awake", 128, false).unwrap();
+    for (eyes, top, mark) in [
+        ("far-sighted", "sailor", "sea-beard"),
+        ("round", "white-cap", "neckerchief"),
+        ("round", "oilskin", "stubble"),
+        ("round", "none", "jersey"),
+        ("round", "none", "sunburn"),
+    ] {
+        let set = ran(
+            &user,
+            &[
+                "bot",
+                "set",
+                "Ada",
+                "--look",
+                "face:dome:teal",
+                "--eyes",
+                eyes,
+                "--top",
+                top,
+                "--mark",
+                mark,
+            ],
+        );
+        assert_eq!(
+            set["bot"]["look"],
+            face("dome", eyes, top, mark, "calm"),
+            "{mark}"
+        );
+        let still = user.run(&["bot", "face", "Ada"]);
+        assert!(still.status.success());
+        assert_ne!(still.stdout, plain.svg().as_bytes(), "{mark}");
+    }
 }
 
 #[test]
@@ -1060,6 +1112,15 @@ fn a_name_that_does_not_exist_is_refused_with_those_that_do() {
             let why = refused(&user, args);
             assert!(why.contains(one) && why.contains("nope"), "{args:?}: {why}");
         }
+    }
+    // The three sailors are no choice of a bot: nothing of theirs is taken.
+    for sailor in ["deckhand", "sea-dog", "dandy"] {
+        for flag in ["--top", "--mark", "--temper"] {
+            let why = refused(&user, &["bot", "set", "Ada", flag, sailor]);
+            assert!(why.contains(sailor), "{flag} {sailor}: {why}");
+        }
+        let head = format!("face:{sailor}:red");
+        refused(&user, &["bot", "set", "Ada", "--look", &head]);
     }
     let bots = listed(&user);
     assert_eq!(bots.len(), 1, "{bots:?}");
@@ -1116,7 +1177,7 @@ fn bot_looks_lists_every_family_and_its_names() {
 }
 
 #[test]
-fn a_bot_of_before_gets_its_own_face_once_and_keeps_its_head_and_colour() {
+fn a_bot_of_before_gets_its_own_face_once_at_the_update() {
     let user = user();
     let make = |name: &str, role: &str, look: Value| {
         user.call(
@@ -1143,13 +1204,13 @@ fn a_bot_of_before_gets_its_own_face_once_and_keeps_its_head_and_colour() {
     };
     let again = |user: &User| assert!(user.run(&["daemon", "stop"]).status.success());
 
-    // Not until the window lets the user change it.
+    // A face chosen since the update is not one of before, whoever chose it.
     again(&user);
     assert_eq!(look(&user, "Ada"), plain);
     let icon = look(&user, "Bo");
 
     again(&user);
-    let user = user.with_env("FLOTTILLE_TEST_OWN_FACES", "1");
+    of_before(&user);
     let own = look(&user, "Ada");
     for (key, kept) in [
         ("head", "egg"),
@@ -1167,10 +1228,82 @@ fn a_bot_of_before_gets_its_own_face_once_and_keeps_its_head_and_colour() {
         "none",
         "what was chosen stays"
     );
+    assert_eq!(look(&user, "Cy")["face"]["temper"], "calm");
 
     // Once: what the user takes off after it stays off.
     ran(&user, &["bot", "set", "Ada", "--top", "none"]);
     let bare = look(&user, "Ada");
     again(&user);
     assert_eq!(look(&user, "Ada"), bare);
+
+    // Nor after a former build ran, which knows a head, a colour and a mouth, and drops the rest.
+    again(&user);
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute(
+        "UPDATE bots SET look = ?1 WHERE name = 'Ada'",
+        [json!({"face": {"head": "dome", "colour": "red", "mouth": true}}).to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let back = look(&user, "Ada");
+    assert_eq!(back["face"]["head"], "dome");
+    for family in ["eyes", "top", "mark", "temper"] {
+        assert_eq!(back["face"][family], bare["face"][family], "{back}");
+    }
+}
+
+/// Has every bot be one of before, whose face was never chosen nor given: its daemon is stopped.
+fn of_before(user: &User) {
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute("UPDATE bots SET worn = NULL", []).unwrap();
+}
+
+#[test]
+fn a_bot_that_is_no_face_for_a_while_wears_again_what_it_wore() {
+    let user = user();
+    let worn = json!({"face": {"head": "egg", "colour": "teal", "eyes": "iris", "top": "cook",
+        "mark": "freckles", "temper": "shy"}});
+    let set = |look: Value| {
+        user.call("bot.set", json!({"bot": "Ada", "look": look}))
+            .unwrap()["bot"]["look"]
+            .clone()
+    };
+    user.call("bot.create", json!({"name": "Ada", "look": worn}))
+        .unwrap();
+    set(json!({"icon": {"name": "key", "colour": "blue"}}));
+    let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
+    assert_eq!(shown["bot"]["worn"]["top"], "cook", "a form shows it");
+    // As a client of before says it.
+    let again = set(json!({"face": {"head": "egg", "colour": "teal"}}));
+    assert_eq!(again, worn);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(listed(&user)[0]["look"], worn, "it is not dressed again");
+
+    // And from the command line, which says a head and a colour.
+    set(json!({"icon": {"name": "key", "colour": "blue"}}));
+    let again = ran(&user, &["bot", "set", "Ada", "--look", "face:egg:teal"]);
+    assert_eq!(again["bot"]["look"], worn, "shy still");
+}
+
+#[test]
+fn a_part_of_a_face_is_set_alone() {
+    let user = user();
+    let worn = json!({"face": {"head": "egg", "colour": "teal", "mouth": true, "eyes": "iris",
+        "top": "cook", "mark": "freckles", "temper": "shy"}});
+    user.call("bot.create", json!({"name": "Ada", "look": worn}))
+        .unwrap();
+    let set = |look: Value| user.call("bot.set", json!({"bot": "Ada", "look": look}));
+    let kept = set(json!({"face": {"top": "none"}})).unwrap()["bot"]["look"].clone();
+    let mut bare = worn.clone();
+    bare["face"]["top"] = "none".into();
+    assert_eq!(kept, bare, "its mouth too");
+    // A mouth that is null beside a head and a colour is the one it has.
+    let kept = set(json!({"face": {"head": "dome", "colour": "red", "mouth": null}}));
+    assert_eq!(kept.unwrap()["bot"]["look"]["face"]["mouth"], true);
+    bot(&user, "Bo");
+    let refused = user.call(
+        "bot.set",
+        json!({"bot": "Bo", "look": {"face": {"top": "cat"}}}),
+    );
+    assert!(refused.is_err(), "no face to change a part of");
 }

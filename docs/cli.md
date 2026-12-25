@@ -1808,8 +1808,8 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 ### `flottille bot looks`
 
 Lists what a face takes, a line a family: `head`, `colour`, `eyes`, `top`, `mark` and `temper`, each
-with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. For scripts, until the
-window chooses them (#2429).
+with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. The window offers them in
+New bot and in a bot's settings (`docs/bots.md`, "Choosing a face").
 
 ### `flottille bot send <bot> <message>`
 
@@ -1838,7 +1838,7 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 
 Removes the bot, its conversation and its settings.
 
-### `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
+### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png]`
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
@@ -1851,7 +1851,9 @@ glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a no
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
 not a face is refused, and so is an expression it does not know, with the list. `<bot>` is any
 bot of `flottille bot list`, another machine's too, on or off (`offline` then); of several of one
-name, this machine's own is drawn, else its id is asked for. For scripts: the window draws the face
+name, this machine's own is drawn, else its id is asked for. `--look` draws one of the three sailors
+(`docs/bots.md`, "Its face") in place of a bot, `awake` unless `--expression` says another: no
+daemon is asked, and no bot can have that look. For scripts: the window draws the face
 live where the bot is.
 
 ## Routines

@@ -12177,7 +12177,7 @@ impl Shell {
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "default": true}),
-            crate::bots::Then::Set(id.to_owned()),
+            crate::bots::Then::Set(id.to_owned(), serde_json::Value::Null),
             machine,
             cx,
         );
@@ -12256,7 +12256,7 @@ impl Shell {
         use gpui_design_system::{Toast, toast};
         let refused = answer.as_ref().err().cloned();
         match then {
-            crate::bots::Then::Created => {
+            crate::bots::Then::Created(sent) => {
                 self.new_bot
                     .update(cx, |dialog, cx| dialog.answered(refused.clone(), cx));
                 if let Ok(made) = &answer
@@ -12265,6 +12265,8 @@ impl Shell {
                     self.bot_to_open = Some(id.to_owned());
                     let name = made["bot"]["name"].as_str().unwrap_or("The bot");
                     toast(Toast::success(format!("{name} created.")), cx);
+                    let machine = self.new_bot.read(cx).machine().map(str::to_owned);
+                    crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
                     self.sync_bots(window, cx);
                 }
             }
@@ -12279,7 +12281,7 @@ impl Shell {
                     );
                 }
             }
-            crate::bots::Then::Set(id) => {
+            crate::bots::Then::Set(id, sent) => {
                 let open = self.bot_settings.read(cx).is_open();
                 // Its name as it was saved: a rename says the new one.
                 let name = answer
@@ -12295,7 +12297,14 @@ impl Shell {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
                     }
                     Some(_) => {}
-                    None => toast(Toast::success(format!("{name} saved.")), cx),
+                    None => {
+                        toast(Toast::success(format!("{name} saved.")), cx);
+                        let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
+                        // Whether its settings are still open or not.
+                        if let Ok(set) = &answer {
+                            crate::bots::say_left_out(&sent, set, machine.as_deref(), cx);
+                        }
+                    }
                 }
             }
             crate::bots::Then::Removed(id) => {

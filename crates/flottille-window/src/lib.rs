@@ -34,6 +34,7 @@ pub mod end_led;
 pub mod exceptions;
 pub mod extensions;
 pub mod face;
+pub mod face_maker;
 pub mod findings;
 pub mod glyphs;
 pub mod group_name;

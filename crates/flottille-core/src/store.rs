@@ -2127,6 +2127,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE runs ADD COLUMN allowed TEXT;
 "#,
     ),
+    (
+        "bot_worn",
+        r#"
+    -- What a bot's face wears (`docs/bots.md`, "Its look"), kept beside its look: JSON, the eyes, the
+    -- top, the mark and the temper it last had, `{}` for a face that was chosen without them. It
+    -- outlives another look and a former build, which drops them from `look`. NULL for a bot of
+    -- before, whose face was never chosen nor given.
+    ALTER TABLE bots ADD COLUMN worn TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4512,7 +4522,7 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
              judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
-             kind = ?7 \
+             kind = ?7, arguments = ?8, shown = ?9 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -4525,6 +4535,8 @@ impl Store {
                 asked.base,
                 asked.digest,
                 asked.kind.as_str(),
+                serde_json::to_string(&asked.arguments)?,
+                serde_json::to_string(&asked.shown)?,
             ],
         )?;
         if changed == 0 {
@@ -6172,6 +6184,26 @@ impl Store {
              WHERE way = 'out' AND machine = ?1 AND launch = ?2",
             params![machine, launch, field, value.to_string()],
         )?;
+        Ok(())
+    }
+
+    /// The launch `launch` of `machine`, held here, is said otherwise to the user: `fields` of what
+    /// it asked are as they are now.
+    pub fn reword_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (field, value) in fields {
+            transaction.execute(
+                "UPDATE launches SET asked = json_set(asked, '$.' || ?3, json(?4)) \
+                 WHERE way = 'in' AND machine = ?1 AND launch = ?2 AND state = 'held'",
+                params![machine, launch, field, value.to_string()],
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 

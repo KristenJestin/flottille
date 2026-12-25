@@ -144,11 +144,16 @@ pub enum BotAction {
     /// Write a bot's face at rest, drawn as the window draws it, as an SVG or a PNG
     Face {
         /// Its name or its id
-        bot: String,
+        #[arg(required_unless_present = "look")]
+        bot: Option<String>,
+        /// A sailor instead of a bot: deckhand, sea-dog or dandy
+        #[arg(long, conflicts_with = "bot",
+            value_parser = flottille_face::Sailor::ALL.map(flottille_face::Sailor::name))]
+        look: Option<String>,
         /// Its side, in pixels
         #[arg(long, default_value_t = 128)]
         size: u32,
-        /// The expression drawn: the bot's own now unless given
+        /// The expression drawn: the bot's own now unless given, awake for a sailor
         #[arg(long)]
         expression: Option<String>,
         /// An SVG on the standard output (the default)
@@ -274,7 +279,14 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     true => looks_of_others(&mut client()?, &Value::Null)?,
                     false => Vec::new(),
                 };
-                look = Some(worn.look(look.as_ref(), &Value::Null, &others, &role, chance()?)?);
+                look = Some(worn.look(
+                    look.as_ref(),
+                    &Value::Null,
+                    &Value::Null,
+                    &others,
+                    &role,
+                    chance()?,
+                )?);
             }
             let look = look.unwrap_or_else(|| json!({"colour": "#6366f1"}));
             let mut params = json!({"name": name, "look": look, "role": role});
@@ -344,7 +356,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 };
                 let role = params.get("role").unwrap_or(&bot["role"]);
                 let role = role.as_str().unwrap_or_default();
-                look = Some(worn.look(look.as_ref(), &bot["look"], &others, role, chance()?)?);
+                let (had, wore) = (&bot["look"], &bot["worn"]);
+                look = Some(worn.look(look.as_ref(), had, wore, &others, role, chance()?)?);
             }
             if let Some(look) = look {
                 params.insert("look".into(), look);
@@ -390,24 +403,33 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Face {
             bot,
+            look,
             size,
             expression,
             svg: _,
             png,
         } => {
-            // What the list knows of it draws it: its machine may be another, on or off.
-            let listed = client()?.whole("bot.list", json!({}))?;
-            let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
-            // Of several of that name, the machine asked draws its own, as `bot show` shows it.
-            let own: Vec<String> = bots
-                .iter()
-                .filter(|bot| bot["machine"].is_null())
-                .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
-                .collect();
-            let found = named(&listed, &bot, &own)?
-                .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
-                .ok_or_else(|| format!("there is no bot {bot}"))?;
-            let still = still_of(found, expression.as_deref(), size)?;
+            let sailor = look.as_deref().and_then(flottille_face::Sailor::named);
+            let still = if let Some(sailor) = sailor {
+                // No bot of anyone's: no daemon is asked.
+                let expression = expression.as_deref().unwrap_or("awake");
+                flottille_window::face::Still::sailor(sailor, expression, size)?
+            } else {
+                let bot = bot.unwrap_or_default();
+                // What the list knows of it draws it: its machine may be another, on or off.
+                let listed = client()?.whole("bot.list", json!({}))?;
+                let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+                // Of several of that name, the machine asked draws its own, as `bot show` shows it.
+                let own: Vec<String> = bots
+                    .iter()
+                    .filter(|bot| bot["machine"].is_null())
+                    .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
+                    .collect();
+                let found = named(&listed, &bot, &own)?
+                    .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
+                    .ok_or_else(|| format!("there is no bot {bot}"))?;
+                still_of(found, expression.as_deref(), size)?
+            };
             let mut out = std::io::stdout().lock();
             if png {
                 std::io::Write::write_all(&mut out, &still.png()?)?;

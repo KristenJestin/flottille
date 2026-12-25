@@ -654,7 +654,14 @@ async fn decide(
     };
     // Another machine's launch: its answer is for no agent of this machine.
     if let Some(launch) = crate::launches::held_by_request(daemon, number) {
-        crate::launches::decided(daemon, launch, &request, decision != Decision::Deny);
+        // The daemon's, not the call's: a window that goes away does not cut it.
+        let allowed = decision != Decision::Deny;
+        let decided = crate::launches::decided(daemon.clone(), launch, request.clone(), allowed);
+        if let Err(error) = tokio::spawn(decided).await {
+            eprintln!("flottille daemon: request #{number}: its answer failed: {error}");
+            // Held, it would wait for the next start of the daemon.
+            crate::launches::interrupted(daemon, &request, "Flottille failed there to set it up");
+        }
         return Ok(json!({"request": request.to_json()}));
     }
     // After a launch: its caller there is told by the launch's answer, never as a lead.

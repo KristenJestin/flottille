@@ -222,8 +222,9 @@ pub struct Waiting {
     open_asks: HashSet<RequestKey>,
     /// The steps of the cards that need files, made with the card.
     runs: HashMap<RequestKey, Run>,
-    /// The cards allowed with their files, which show their marks a moment before they fold away.
-    lingering: HashSet<RequestKey>,
+    /// The cards allowed with their files, which show their marks a moment before they fold away,
+    /// each with what folds it.
+    lingering: HashMap<RequestKey, Task<()>>,
     /// The boxes of a removal's teardown steps, or of a creation's setup steps, the user
     /// changed, by card: the card's own otherwise.
     teardown: HashMap<RequestKey, Vec<bool>>,
@@ -311,7 +312,7 @@ impl Waiting {
             open: HashSet::new(),
             open_asks: HashSet::new(),
             runs: HashMap::new(),
-            lingering: HashSet::new(),
+            lingering: HashMap::new(),
             teardown: HashMap::new(),
             dot: cx.new(|cx| StateIcon::new(status, cx)),
             scroll: ScrollHandle::new(),
@@ -361,6 +362,13 @@ impl Waiting {
     /// The requests that wait now; nothing is drawn again when they are what was drawn. A card
     /// whose Allow shared its files stays a moment, its marks seen, before it folds away.
     pub fn set(&mut self, mut cards: Vec<ApprovalCard>, cx: &mut Context<Self>) {
+        // A request asked again is back while its card folds away: it stays, its steps to do.
+        for card in &cards {
+            if self.lingering.remove(&card.key).is_some() {
+                self.runs.remove(&card.key);
+                cx.notify();
+            }
+        }
         for (at, card) in self.cards.iter().enumerate() {
             let key = card.key.clone();
             let allowed = self
@@ -371,19 +379,19 @@ impl Waiting {
                 continue;
             }
             cards.insert(at.min(cards.len()), card.clone());
-            if self.lingering.insert(key.clone()) {
+            self.lingering.entry(key.clone()).or_insert_with(|| {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(LINGER).await;
                     this.update(cx, |this, cx| {
-                        this.lingering.remove(&key);
                         this.runs.remove(&key);
                         this.cards.retain(|card| card.key != key);
                         cx.notify();
+                        // Last: it is this very task.
+                        this.lingering.remove(&key);
                     })
                     .ok();
                 })
-                .detach();
-            }
+            });
         }
         for card in &cards {
             // A daemon may list other files for the same card: its steps begin again, with none of

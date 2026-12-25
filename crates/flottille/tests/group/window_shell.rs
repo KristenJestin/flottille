@@ -69,6 +69,8 @@ mod window_dialogs_drawn_again;
 mod window_drafts;
 #[path = "../window_every_machine.rs"]
 mod window_every_machine;
+#[path = "../window_face_maker.rs"]
+mod window_face_maker;
 #[path = "../window_first_frame.rs"]
 mod window_first_frame;
 #[path = "../window_folds.rs"]

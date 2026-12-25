@@ -1320,7 +1320,12 @@ local child's work; nothing moves your branch.*
   task starts first. A service marked `ask_before_running`, or one an agent wrote, gives its reasons;
   a line only the user allows holds the launch for them in Auto too; a line the gate refuses refuses
   the launch. One that is up is not started, and is not judged. The user is asked as often as for
-  the same launch on one machine, once, and on the receiving machine alone.
+  the same launch on one machine, once, and on the receiving machine alone. Its card says each step
+  it plays, and the user's answer holds to them as to a creation's (#2414, `docs/tools.md`, "What a
+  call names"): one edited while the launch was held, or a service it starts, asks again with the
+  card of now, its caller told nothing; an edit of anything else asks nothing again. One edited at
+  the very moment of the Allow, while files of the vault are laid, refuses the launch, and so does
+  one edited between the judge's word in Auto and the code's arrival: the caller launches it again.
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
