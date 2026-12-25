@@ -384,8 +384,6 @@ pub struct SetupSection {
     problem: Option<SharedString>,
     form: Opened<Form>,
     fields: Option<Fields>,
-    /// The change that waits for the daemon.
-    writing: Option<For<Writing>>,
     /// The changes not read again since, on which Edit waits.
     unread: Unread,
     /// The step whose Edit waits: its number, the step as it was drawn there, and how many there
@@ -400,6 +398,7 @@ pub struct SetupSection {
 
 impl SetupSection {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/setup"));
         Self {
             shell,
             project,
@@ -412,8 +411,7 @@ impl SetupSection {
             problem: None,
             form: Opened::default(),
             fields: None,
-            writing: None,
-            unread: Unread::default(),
+            unread,
             next: None,
             form_error: None,
             confirming: None,
@@ -426,6 +424,7 @@ impl SetupSection {
     pub fn teardown(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             teardown: true,
+            unread: Unread::of(&shell, format!("{project}/teardown")),
             ..Self::new(shell, project)
         }
     }
@@ -474,6 +473,9 @@ impl SetupSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let listed = listed.map(|steps| {
             self.extras = steps
                 .iter()
@@ -551,6 +553,9 @@ impl SetupSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -715,8 +720,7 @@ impl SetupSection {
         asked: For<Writing>,
         cx: &mut Context<Self>,
     ) {
-        self.writing = Some(asked.clone());
-        self.unread.saving(STEPS, STEPS);
+        self.unread.saving(STEPS, STEPS, &asked, cx);
         self.form_error = None;
         self.problem = None;
         params["project"] = self.project.clone().into();
@@ -820,7 +824,7 @@ impl SetupSection {
     /// Moves the step of that number to another, when there is one.
     pub fn move_step(&mut self, number: usize, to: usize, cx: &mut Context<Self>) {
         let count = self.listed.as_ref().map_or(0, Vec::len);
-        if to == 0 || to > count || to == number || self.writing.is_some() {
+        if to == 0 || to > count || to == number || self.unread.is_saving(cx) {
             return;
         }
         let writing = self.writing_of(number, &format!("moved to {to}"), None);
@@ -862,10 +866,8 @@ impl SetupSection {
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.writing.take_if(|writing| *writing == asked);
-        self.unread.answered(STEPS, crate::providers::next_read());
-        self.read(cx);
         let its = self.form.answered(&asked, refused.is_none());
+        self.read(cx);
         match refused {
             None => {
                 let Writing { title, detail, .. } = asked.what;

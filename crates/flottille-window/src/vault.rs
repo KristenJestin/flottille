@@ -445,6 +445,7 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, tagged: bool, cx: &App) -> L
 
 impl VaultSection {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
+        let unread = Unread::of(&shell, "vault");
         Self {
             scope: Default::default(),
             shell,
@@ -457,7 +458,7 @@ impl VaultSection {
             menus: HashMap::new(),
             problem: None,
             form: Opened::default(),
-            unread: Unread::default(),
+            unread,
             next_of_project: false,
             fields: None,
             project: None,
@@ -702,6 +703,9 @@ impl VaultSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -1103,7 +1107,6 @@ impl VaultSection {
         let writing = match original {
             Some(was) => {
                 let name = rename.unwrap_or(name);
-                self.unread.saving(&was, &name);
                 Writing::Saved { was, name }
             }
             None => Writing::Added(name),
@@ -1113,6 +1116,9 @@ impl VaultSection {
             self.sent_secret = secret.clone();
         }
         let asked = self.form.ask(writing);
+        if let Writing::Saved { was, name } = &asked.what {
+            self.unread.saving(was, name, &asked, cx);
+        }
         self.write(write, asked, cx);
     }
 
@@ -1151,9 +1157,6 @@ impl VaultSection {
             self.clear_secret(false, window, cx);
         }
         let sent = self.sent_secret.take_if(|_| its);
-        if let Writing::Saved { was, .. } = &asked.what {
-            self.unread.answered(was, crate::providers::next_read());
-        }
         self.read(cx);
         match refused {
             None => {

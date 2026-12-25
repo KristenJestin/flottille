@@ -179,6 +179,7 @@ pub struct SkillsSection {
 
 impl SkillsSection {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/skills"));
         Self {
             shell,
             project,
@@ -191,7 +192,7 @@ impl SkillsSection {
             editing: None,
             as_text: false,
             reading: Opened::default(),
-            unread: Unread::default(),
+            unread,
             fields: None,
             browsing: PathBuf::new(),
             form_error: None,
@@ -534,13 +535,14 @@ impl SkillsSection {
                 Writing::Added(name),
             ),
         };
-        if let Writing::Saved(name) = &writing {
-            self.unread.saving(name, name);
+        let asked = self.form.ask(writing);
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.saving(name, name, &asked, cx);
         }
         let command = Command::SkillWrite {
             project: self.project.clone(),
             write,
-            asked: self.form.ask(writing),
+            asked,
         };
         self.form_error = None;
         perform_later(&self.shell, command, cx);
@@ -577,10 +579,9 @@ impl SkillsSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, refused.is_none());
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, 0);
+        if let Writing::Saved(_) = &asked.what {
             // Read from here on, it is as saved.
-            if let Some([name, _]) = self.unread.read(1, cx) {
+            if let Some([name, _]) = self.unread.known(cx) {
                 self.edit(&name, cx);
             }
         }

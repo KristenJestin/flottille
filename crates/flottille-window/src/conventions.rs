@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::commands::perform_later;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread, VALUE};
 use crate::project_settings::{field_frame, styled_input, value_row};
 
 /// Which convention a section edits.
@@ -197,8 +197,8 @@ pub struct Convention {
     field: Option<Text>,
     /// The convention as the daemon last said it, empty when off; none until it answered.
     saved: Option<String>,
-    /// The save that waits for the daemon.
-    waiting: Option<For<Kind>>,
+    /// The saves not read again, on which Edit waits.
+    unread: Unread,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
     /// Its dialog.
@@ -211,13 +211,14 @@ pub struct Convention {
 
 impl Convention {
     pub fn new(shell: crate::commands::ShellOf, project: String, kind: Kind) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/{}", kind.key()));
         Self {
             shell,
             project,
             kind,
             field: None,
             saved: None,
-            waiting: None,
+            unread,
             problem: None,
             form: Opened::default(),
             scope: Default::default(),
@@ -298,7 +299,7 @@ impl Convention {
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
     pub fn savable(&self, cx: &App) -> bool {
-        self.waiting.is_none() && self.is_edited(cx)
+        !self.unread.is_saving(cx) && self.is_edited(cx)
     }
 
     /// Whether the field differs from what the daemon last said.
@@ -309,10 +310,14 @@ impl Convention {
         }
     }
 
-    /// What the settings say the file holds, read or saved: the field follows it unless something
-    /// is being typed.
-    pub fn read(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = self.savable(cx) || self.waiting.is_some();
+    /// What the settings say the file holds, in the read numbered `read`: the field follows it
+    /// unless something is being typed.
+    pub fn read(&mut self, read: u64, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.is_old(read) {
+            return;
+        }
+        self.unread.read(read, cx);
+        let typing = self.savable(cx) || self.unread.is_saving(cx);
         if !typing && let Some(field) = self.field.clone() {
             field.set(&value, window, cx);
         }
@@ -328,7 +333,7 @@ impl Convention {
             return;
         }
         let asked = self.form.ask(self.kind);
-        self.waiting = Some(asked.clone());
+        self.unread.saving(VALUE, VALUE, &asked, cx);
         self.problem = None;
         let command = match self.kind {
             Kind::GlobalTitleRule => Command::SaveTitleRule {
@@ -387,7 +392,6 @@ impl Convention {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.waiting.take_if(|waiting| waiting == asked);
         let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(value) => {
@@ -397,12 +401,27 @@ impl Convention {
                     field.set(&value, window, cx);
                 }
                 self.saved = Some(value);
+                self.unread.known(cx);
             }
-            Err(why) if its => self.problem = Some(why.into()),
-            Err(why) => toast(
-                Toast::failure(asked.what.refused(&self.project)).detail(why),
-                cx,
-            ),
+            Err(why) => {
+                match self.kind {
+                    // Said with the providers, never read by the section.
+                    Kind::GlobalTitleRule => {
+                        self.unread.known(cx);
+                    }
+                    _ => {
+                        let read = Command::ReadProjectSettings(self.project.clone());
+                        perform_later(&self.shell, read, cx);
+                    }
+                }
+                match its {
+                    true => self.problem = Some(why.into()),
+                    false => toast(
+                        Toast::failure(asked.what.refused(&self.project)).detail(why),
+                        cx,
+                    ),
+                }
+            }
         }
         cx.notify();
     }
@@ -509,7 +528,7 @@ impl Render for Convention {
         let (project, kind) = (self.project.clone(), self.kind);
         let id = |part: &str| element(kind, &project, part);
         let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.saved.is_none() || self.waiting.is_some())
+            .disabled(self.saved.is_none() || self.unread.holds(VALUE, cx))
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let saved = self.saved.clone().unwrap_or_default();
         let field = Field::new(

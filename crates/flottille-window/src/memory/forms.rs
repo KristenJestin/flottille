@@ -68,13 +68,15 @@ pub struct EntryForm {
 
 impl EntryForm {
     pub fn new(shell: ShellOf, owner: Owner) -> Self {
+        // An id is one entry's alone, and a global entry is in the tab of every project.
+        let unread = Unread::of(&shell, "memory");
         Self {
             shell,
             project: owner.project().unwrap_or_default().to_owned(),
             owner,
             form: Opened::default(),
             editing: None,
-            unread: Unread::default(),
+            unread,
             fields: None,
             own: HashMap::new(),
             kinds: Vec::new(),
@@ -308,10 +310,10 @@ impl EntryForm {
                 ("memory.write", None)
             }
         };
-        if let Some(id) = &editing {
-            self.unread.saving(id, id);
-        }
         let asked = self.form.ask(());
+        if let Some(id) = &editing {
+            self.unread.saving(id, id, &asked, cx);
+        }
         self.problem = None;
         ask(
             &self.shell,

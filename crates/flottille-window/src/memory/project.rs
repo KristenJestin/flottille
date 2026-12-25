@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, perform_later};
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread, VALUE};
 use crate::project_settings::value_row;
+use crate::providers::next_read;
 
 /// What the daemon's answers lead to.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,12 +60,13 @@ pub struct ProjectMemory {
     form: Opened,
     field: Option<Entity<InputState>>,
     problem: Option<SharedString>,
-    /// The save of the private words that waits for the daemon.
-    saving: Option<For<Setting>>,
+    /// The private words saved and not read again, on which Edit waits.
+    unread: Unread,
 }
 
 impl ProjectMemory {
     pub fn new(shell: ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/memory"));
         Self {
             shell,
             project,
@@ -74,7 +76,7 @@ impl ProjectMemory {
             form: Opened::default(),
             field: None,
             problem: None,
-            saving: None,
+            unread,
         }
     }
 
@@ -95,7 +97,7 @@ impl ProjectMemory {
 
     /// Reads the project's switch and words.
     pub fn read(&mut self, cx: &mut App) {
-        self.asked += 1;
+        self.asked = next_read();
         let asked = self.asked;
         self.ask(
             "memory.settings",
@@ -113,28 +115,32 @@ impl ProjectMemory {
                 {
                     self.said = Some(said);
                     self.switching = None;
+                    self.unread.read(asked, cx);
                     cx.notify();
                 }
             }
             Then::Set(asked) => {
-                match asked.what {
-                    Setting::On => self.switching = None,
-                    Setting::Private => {
-                        self.saving.take_if(|saving| *saving == asked);
-                    }
+                if asked.what == Setting::On {
+                    self.switching = None;
                 }
                 let its = self.form.answered(&asked, answer.is_ok());
                 match answer {
                     Ok(said) => {
                         self.said = Some(said);
                         // A read asked before says what it was.
-                        self.asked += 1;
+                        self.asked = next_read();
+                        self.unread.known(cx);
                     }
-                    Err(why) if its => self.problem = Some(why.into()),
-                    Err(why) => toast(
-                        Toast::failure(asked.what.refused(&self.project)).detail(why),
-                        cx,
-                    ),
+                    Err(why) => {
+                        self.read(cx);
+                        match its {
+                            true => self.problem = Some(why.into()),
+                            false => toast(
+                                Toast::failure(asked.what.refused(&self.project)).detail(why),
+                                cx,
+                            ),
+                        }
+                    }
                 }
                 cx.notify();
             }
@@ -197,7 +203,7 @@ impl ProjectMemory {
             .map(str::to_owned)
             .collect();
         let asked = self.form.ask(Setting::Private);
-        self.saving = Some(asked.clone());
+        self.unread.saving(VALUE, VALUE, &asked, cx);
         self.ask(
             "memory.set",
             json!({"project": self.project, "private": words}),
@@ -246,7 +252,7 @@ impl ProjectMemory {
             )
             .action(
                 Button::primary("project-memory-private-save", "Save")
-                    .disabled(s.saving.is_some())
+                    .disabled(s.unread.is_saving(cx))
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
@@ -258,7 +264,7 @@ impl Render for ProjectMemory {
         let shown = self.said.as_ref().is_some_and(|said| said["on"] != false);
         let id = |part: &str| ElementId::Name(format!("project-memory-private-{part}").into());
         let edit = Button::secondary("project-memory-private-edit", "Edit")
-            .disabled(self.said.is_none() || self.saving.is_some())
+            .disabled(self.said.is_none() || self.unread.holds(VALUE, cx))
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let words = self.private().join(", ");
         let body = div()

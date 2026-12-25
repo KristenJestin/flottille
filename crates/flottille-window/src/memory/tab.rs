@@ -36,6 +36,7 @@ use super::{Entry, Kind, Owner, counted, entries_of, field_label, kinds_of};
 use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
 use crate::opening::{For, OPENING, said_opening};
+use crate::providers::next_read;
 use crate::shell::Selection;
 
 /// What the daemon's answers to the tab's requests lead to.
@@ -317,7 +318,7 @@ impl MemoryTab {
     /// Asks the daemon for the entries the filters keep, and a bot's notes waiting.
     pub fn read(&mut self, cx: &mut App) {
         self.read_notes(cx);
-        self.asked += 1;
+        self.asked = next_read();
         self.loading_more = false;
         let params = self.list_params(cx);
         let asked = self.asked;
@@ -597,16 +598,13 @@ impl MemoryTab {
                 Ok(_) => {}
             },
             Then::Saved { editing, asked } => {
-                if let Some(id) = &editing {
-                    let read = self.asked;
-                    self.form
-                        .update(cx, |form, _| form.unread.answered(id, read));
-                }
+                let refused = answer.as_ref().err().cloned();
+                let open = self
+                    .form
+                    .update(cx, |form, cx| form.answered(&asked, refused.as_deref(), cx));
                 self.read(cx);
                 match answer {
                     Ok(answer) => {
-                        self.form
-                            .update(cx, |form, cx| form.answered(&asked, None, cx));
                         let id = answer["entry"]["id"]
                             .as_str()
                             .unwrap_or_default()
@@ -618,9 +616,6 @@ impl MemoryTab {
                         toast(Toast::success(said), cx);
                     }
                     Err(why) => {
-                        let open = self
-                            .form
-                            .update(cx, |form, cx| form.answered(&asked, Some(&why), cx));
                         if !open {
                             let said = match editing {
                                 Some(id) => format!("{id} was not kept as you wrote it"),
