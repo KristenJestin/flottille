@@ -31,6 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
+use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
 
@@ -455,12 +456,24 @@ fn url_at(kind: AddressKind) -> usize {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
     Saved(String),
     Removed(String),
     /// The task and the project it goes to.
     Copied(String, String),
+}
+
+impl Writing {
+    /// What says it was refused, in a toast: no form is there to say it.
+    pub fn refused(&self) -> String {
+        match self {
+            Writing::Added(name) => format!("The task {name} was not added"),
+            Writing::Saved(name) => format!("The task {name} was not saved"),
+            Writing::Removed(name) => format!("The task {name} was not removed"),
+            Writing::Copied(name, to) => format!("Task {name} was not copied to {to}"),
+        }
+    }
 }
 
 /// The "Tasks" section of the project's Settings.
@@ -475,22 +488,22 @@ pub struct TasksSection {
     repositories: Vec<String>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
-    /// The form is open: on a new task (`Some(None)`) or the one named.
-    editing: Option<Option<String>>,
+    /// The form, open on a new task (`None`) or the one named.
+    form: Opened<Option<String>>,
+    /// The tasks saved and not read again, on which Edit waits.
+    unread: Unread,
     /// The flags and the repository the form shows.
     flags: TaskInfo,
     fields: Option<Fields>,
     /// The services of the machine, which a task may need, each with its command line, or why
     /// they cannot be read; `None` until the daemon has said.
     services: Option<Result<Vec<(String, String)>, String>>,
-    saving: bool,
-    writing: Option<Writing>,
     form_error: Option<SharedString>,
     confirming: Option<String>,
     /// What the confirmation names, kept while it fades away.
     asked: String,
-    /// The task whose "Copy to…" dialog is open.
-    copying: Option<String>,
+    /// The "Copy to…" dialog.
+    copying: Opened,
     /// What the dialog names, kept while it fades away.
     copy_of: String,
     /// The task's parameters as drawn: one added unfolds, one removed folds away.
@@ -513,16 +526,15 @@ impl TasksSection {
             menus: HashMap::new(),
             repositories: Vec::new(),
             problem: None,
-            editing: None,
+            form: Opened::default(),
+            unread: Unread::default(),
             flags: TaskInfo::default(),
             fields: None,
             services: None,
-            saving: false,
-            writing: None,
             form_error: None,
             confirming: None,
             asked: String::new(),
-            copying: None,
+            copying: Opened::default(),
             copy_of: String::new(),
             param_rows: Listing::default(),
             param_editing: None,
@@ -546,7 +558,7 @@ impl TasksSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.editing.is_some()
+        self.form.is_open()
     }
 
     pub fn name_field(&self) -> Option<&Entity<InputState>> {
@@ -665,7 +677,14 @@ impl TasksSection {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<TaskInfo>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<TaskInfo>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 self.problem = None;
@@ -674,6 +693,9 @@ impl TasksSection {
                 }
             }
             Err(why) => self.problem = Some(why.into()),
+        }
+        if known && let Some([name, _]) = self.unread.read(read) {
+            self.edit(&name, window, cx);
         }
         cx.notify();
     }
@@ -730,6 +752,19 @@ impl TasksSection {
         self.fields.as_ref().expect("made above")
     }
 
+    /// "Edit" on a task. One whose save is not read again yet opens once it is: filled with what
+    /// it was, it would be saved back so.
+    pub fn edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.waits(name) {
+            self.read(cx);
+            return;
+        }
+        let mut listed = self.listed.iter().flatten();
+        if let Some(info) = listed.find(|task| task.name == name).cloned() {
+            self.open(Some(&info), window, cx);
+        }
+    }
+
     /// "New task", or "Edit" on one: the form, filled with it.
     pub fn open(&mut self, info: Option<&TaskInfo>, window: &mut Window, cx: &mut Context<Self>) {
         self.fields(window, cx);
@@ -750,11 +785,11 @@ impl TasksSection {
         // The services a task may need: the file is the user's to edit by hand too.
         perform_later(&self.shell, Command::Services, cx);
         self.flags = shown;
-        self.editing = Some(info.map(|info| info.name.clone()));
+        self.form.open(info.map(|info| info.name.clone()));
+        self.unread.forget();
         self.form_error = None;
         self.param_editing = None;
         self.param_error = None;
-        self.saving = false;
         let focus = if info.is_some() { line } else { name }
             .read(cx)
             .focus_handle(cx);
@@ -763,7 +798,7 @@ impl TasksSection {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
@@ -784,17 +819,16 @@ impl TasksSection {
         &mut self,
         method: &'static str,
         params: Value,
-        writing: Writing,
+        asked: For<Writing>,
         cx: &mut Context<Self>,
     ) {
-        self.saving = true;
-        self.writing = Some(writing);
         self.form_error = None;
         self.problem = None;
         let command = Command::TaskWrite {
             project: self.project.clone(),
             method,
             params,
+            asked,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
@@ -802,7 +836,7 @@ impl TasksSection {
 
     /// Saves the form: a new task, or the one being edited.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(original) = self.editing.clone() else {
+        let Some(original) = self.form.on().cloned() else {
             return;
         };
         let Some(fields) = &self.fields else {
@@ -837,10 +871,14 @@ impl TasksSection {
         };
         params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
-            Some(_) => ("task.edit", Writing::Saved(name)),
+            Some(_) => {
+                self.unread.saving(&name, &name);
+                ("task.edit", Writing::Saved(name))
+            }
             None => ("task.add", Writing::Added(name)),
         };
-        self.write(method, params, writing, cx);
+        let asked = self.form.ask(writing);
+        self.write(method, params, asked, cx);
     }
 
     /// The parameters the form says the task has.
@@ -1225,76 +1263,71 @@ impl TasksSection {
         }
         self.confirming = None;
         let params = json!({"project": self.project, "name": name});
-        let writing = Writing::Removed(name.to_owned());
-        self.write("task.remove", params, writing, cx);
+        let asked = For::no_form(Writing::Removed(name.to_owned()));
+        self.write("task.remove", params, asked, cx);
     }
 
     /// Opens the dialog that copies a task to another project.
     pub fn copy(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.copying = Some(name.to_owned());
+        self.copying.open(());
         self.copy_of = name.to_owned();
         cx.notify();
     }
 
     /// Whether the "Copy to…" dialog is open.
     pub fn is_copying(&self) -> bool {
-        self.copying.is_some()
+        self.copying.is_open()
     }
 
     /// Copies the task of the open dialog to the project `to`.
     pub fn copy_to(&mut self, to: &str, cx: &mut Context<Self>) {
-        let Some(name) = self.copying.clone() else {
-            return;
-        };
-        if self.saving {
+        if !self.copying.is_open() || self.copying.is_waiting() {
             return;
         }
+        let name = self.copy_of.clone();
         let params = json!({"project": self.project, "name": name, "to": to});
-        self.write(
-            "task.copy",
-            params,
-            Writing::Copied(name, to.to_owned()),
-            cx,
-        );
+        let asked = self.copying.ask(Writing::Copied(name, to.to_owned()));
+        self.write("task.copy", params, asked, cx);
     }
 
     /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
-    /// the dialog's stays in it.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.saving = false;
-        let writing = self.writing.take();
-        if let Some(Writing::Copied(name, to)) = &writing {
-            self.copying = None;
+    /// the dialog it was asked from stays in it, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Writing::Copied(name, to) = &asked.what {
+            self.copying.answered(&asked, true);
             toast(
                 match refused {
                     None => Toast::success(format!("Task {name} copied to {to}")),
-                    Some(why) => {
-                        Toast::failure(format!("Task {name} was not copied to {to}")).detail(why)
-                    }
+                    Some(why) => Toast::failure(asked.what.refused()).detail(why),
                 },
                 cx,
             );
             cx.notify();
             return;
         }
+        let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, crate::providers::next_read());
+        }
+        self.read(cx);
         match refused {
             None => {
-                self.editing = None;
-                self.form_error = None;
-                let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Task {name} added"))
+                let said = match asked.what {
+                    Writing::Added(name) => Toast::success(format!("Task {name} added"))
                         .detail("Agents run it by its name; the project page has a Run for it."),
-                    Some(Writing::Saved(name)) => Toast::success(format!("Task {name} saved")),
-                    Some(Writing::Removed(name)) => Toast::success(format!("Task {name} removed")),
+                    Writing::Saved(name) => Toast::success(format!("Task {name} saved")),
+                    Writing::Removed(name) => Toast::success(format!("Task {name} removed")),
                     // A copy is answered above.
-                    Some(Writing::Copied(..)) | None => Toast::success("Tasks saved"),
+                    Writing::Copied(..) => Toast::success("Tasks saved"),
                 };
                 toast(said, cx);
-                self.read(cx);
             }
-            Some(why) if self.editing.is_none() => {
-                toast(Toast::failure("The task was not removed").detail(why), cx)
-            }
+            Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }
         cx.notify();
@@ -1358,18 +1391,8 @@ impl TasksSection {
                 "Edit",
                 None,
                 move |window, cx| {
-                    edit.update(cx, |this, cx| {
-                        let info = this
-                            .listed
-                            .iter()
-                            .flatten()
-                            .find(|t| t.name == to_edit)
-                            .cloned();
-                        if let Some(info) = info {
-                            this.open(Some(&info), window, cx);
-                        }
-                    })
-                    .ok();
+                    edit.update(cx, |this, cx| this.edit(&to_edit, window, cx))
+                        .ok();
                 },
             )
             .entry(
@@ -1429,8 +1452,8 @@ impl TasksSection {
                 .child(SharedString::from(said)),
             );
         }
-        let edit = info.clone();
-        row.on_click(cx.listener(move |this, _, window, cx| this.open(Some(&edit), window, cx)))
+        let edit = info.name.clone();
+        row.on_click(cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)))
     }
 
     /// The confirmation of a removal.
@@ -1465,13 +1488,13 @@ impl TasksSection {
         let modal = crate::dialogs::modal(
             "task-copy-modal",
             format!("Copy the task {}", self.copy_of),
-            self.copying.is_some(),
+            self.copying.is_open(),
             cx,
         )
         .sentence("Pick the project that gets it, with the same line and flags.")
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| {
-                this.copying = None;
+                this.copying.close();
                 cx.notify();
             })
             .ok();
@@ -1522,17 +1545,17 @@ impl TasksSection {
 
     fn modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
-        let title = match &self.editing {
+        let title = match self.form.on() {
             Some(Some(name)) => format!("Task {name}"),
             _ => "New task".to_owned(),
         };
-        let modal = crate::dialogs::modal("task-modal", title, self.editing.is_some(), cx)
+        let modal = crate::dialogs::modal("task-modal", title, self.form.is_open(), cx)
             .sentence("A command line the project runs, by name. Never through a shell.")
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
         let params = self.params_section(cx);
-        let (Some(original), Some(fields)) = (self.editing.clone(), self.fields.as_ref()) else {
+        let (Some(original), Some(fields)) = (self.form.on().cloned(), self.fields.as_ref()) else {
             return modal;
         };
         let p = palette(cx);
@@ -1705,7 +1728,7 @@ impl TasksSection {
         let error = problem_line("task-error", self.form_error.clone(), px(0.), cx);
         modal.child(body).kept(error).action(
             Button::primary("save-task", if original.is_some() { "Save" } else { "Add" })
-                .disabled(self.saving)
+                .disabled(self.form.is_waiting())
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
     }

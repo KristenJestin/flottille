@@ -569,7 +569,7 @@ fn a_removal_keeps_the_name_and_the_next_page_it_was_asked_with_across_a_read(
     // Asked, then the window reads the bots without Ada before it hears the answer.
     shell.update(cx, |shell, cx| {
         let bot = shell.snapshot().bot(&ada).cloned().unwrap();
-        shell.remove_bot(&bot, None, cx);
+        shell.remove_bot(&bot, flottille_window::opening::For::no_form(()), cx);
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while bots(&user).iter().any(|bot| bot["id"] == ada.as_str()) {

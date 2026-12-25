@@ -29,6 +29,7 @@ use crate::commands::{
 };
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
+use crate::opening::{For, Opened, Unread};
 
 /// What the section says the vault is for.
 pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, without seeing them \
@@ -243,14 +244,6 @@ impl FeatureKeyRow {
 pub const FEATURE_KEYS_SENTENCE: &str = "Keys Flottille's own features use, set in each feature's \
                                          settings. Agents never see them.";
 
-/// What the dialog is doing.
-#[derive(Clone, Debug, PartialEq)]
-enum Form {
-    Closed,
-    /// A new entry, or the one named edited.
-    Editing(Option<String>),
-}
-
 struct Fields {
     name: Entity<InputState>,
     secret: Entity<InputState>,
@@ -262,9 +255,13 @@ struct Fields {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
-    Saved(String),
+    /// Its name before, and the one it is saved under.
+    Saved {
+        was: String,
+        name: String,
+    },
     Removed(String),
 }
 
@@ -299,7 +296,11 @@ pub struct VaultSection {
     menus: HashMap<String, Entity<Menu>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
-    form: Form,
+    form: Opened<Option<String>>,
+    /// The entries saved and not read again, on which Edit waits.
+    unread: Unread,
+    /// Edit was asked from a project's Vault tab while it waits.
+    next_of_project: bool,
     /// Made when the dialog first opens, which is when a window is at hand.
     fields: Option<Fields>,
     /// The project the entry is for, chosen in the dialog; every project's when `None`.
@@ -333,11 +334,11 @@ pub struct VaultSection {
     /// The connection whose server is given the entry: it is every project's, the form offers no
     /// project and says why.
     connection: Option<String>,
-    saving: bool,
     /// The secret of a save the daemon has not answered yet, out of the field: back in it if the
-    /// save is refused, so the user does not type it again. Never stored or shown elsewhere.
+    /// save is refused, so the user does not type it again. It is of the form open now, and gone
+    /// with it: the answer that comes once it is closed finds none. Never stored or shown
+    /// elsewhere.
     sent_secret: Option<String>,
-    writing: Option<Writing>,
     form_error: Option<SharedString>,
     confirming: Option<String>,
     /// The agent's request to write a connection the dialog was opened from, its missing entry:
@@ -347,15 +348,13 @@ pub struct VaultSection {
     every_project: bool,
     /// The entry the confirmation names, kept while it fades away.
     asked: String,
-    /// The entry the sharing dialog is open for.
-    sharing: Option<String>,
-    /// The entry it named, kept while it fades away.
+    /// The dialog that shares an entry.
+    sharing: Opened,
+    /// The entry it names, kept while it fades away.
     shared_name: String,
     /// The machines it offers: the user's others that are online, `None` until they are read.
     machines: Option<Result<Vec<String>, String>>,
     machine_rows: RefCell<Listing<String>>,
-    /// A share the daemon has not answered yet.
-    share_busy: bool,
     _subscriptions: Vec<Subscription>,
     /// What all machines have to do with its section, given by the Settings page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
@@ -457,7 +456,9 @@ impl VaultSection {
             uses_open: false,
             menus: HashMap::new(),
             problem: None,
-            form: Form::Closed,
+            form: Opened::default(),
+            unread: Unread::default(),
+            next_of_project: false,
             fields: None,
             project: None,
             bound: Vec::new(),
@@ -471,19 +472,16 @@ impl VaultSection {
             why: None,
             host: None,
             connection: None,
-            saving: false,
             sent_secret: None,
-            writing: None,
             form_error: None,
             confirming: None,
             request_back: None,
             every_project: false,
             asked: String::new(),
-            sharing: None,
+            sharing: Opened::default(),
             shared_name: String::new(),
             machines: None,
             machine_rows: RefCell::default(),
-            share_busy: false,
             _subscriptions: Vec::new(),
             keys: None,
             key_rows: Listing::default(),
@@ -553,7 +551,7 @@ impl VaultSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.form != Form::Closed
+        self.form.is_open()
     }
 
     pub fn is_confirming(&self) -> bool {
@@ -562,11 +560,10 @@ impl VaultSection {
 
     /// The dialog's title, `None` while it is closed.
     pub fn form_title(&self) -> Option<String> {
-        match &self.form {
-            Form::Closed => None,
-            Form::Editing(Some(name)) => Some(format!("Edit {name}")),
-            Form::Editing(None) => Some("New entry".to_owned()),
-        }
+        self.form.on().map(|editing| match editing {
+            Some(name) => format!("Edit {name}"),
+            None => "New entry".to_owned(),
+        })
     }
 
     pub fn form_error(&self) -> Option<&str> {
@@ -698,7 +695,14 @@ impl VaultSection {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<VaultEntry>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<VaultEntry>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 self.problem = None;
@@ -707,6 +711,15 @@ impl VaultSection {
                 }
             }
             Err(why) => self.problem = Some(why.into()),
+        }
+        if known && let Some(names) = self.unread.read(read) {
+            let entry = names.iter().find(|name| {
+                let mut listed = self.listed.iter().flatten();
+                listed.any(|entry| entry.name == **name)
+            });
+            if let Some(name) = entry {
+                self.edit(name, self.next_of_project, window, cx);
+            }
         }
         cx.notify();
     }
@@ -776,10 +789,7 @@ impl VaultSection {
     /// A row of a project's Vault tab: the entry in the same dialog, over the tab. An entry of
     /// every project says so on the form.
     pub fn replace_of_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace(name, window, cx);
-        if self.is_open() {
-            self.every_project = self.project.is_none();
-        }
+        self.edit(name, true, window, cx);
     }
 
     /// "New entry" from an agent's request (`vault_ask.rs`): `entry` prefilled, `why` under what it
@@ -848,17 +858,28 @@ impl VaultSection {
     /// The request whose dialog reads it again, once the entry made for it is saved, and its
     /// machine: this vault's (`None`: this one).
     pub fn take_request_return(&mut self) -> Option<(u64, Option<String>)> {
-        match self.form {
-            Form::Closed => self
-                .request_back
-                .take()
-                .map(|number| (number, self.shell.machine().map(str::to_owned))),
-            Form::Editing(_) => None,
+        if self.form.is_open() {
+            return None;
         }
+        self.request_back
+            .take()
+            .map(|number| (number, self.shell.machine().map(str::to_owned)))
     }
 
     /// "Edit": the dialog on the entry's metadata, its secret left empty to keep it.
     pub fn replace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(name, false, window, cx);
+    }
+
+    /// "Edit" from Settings, or from a project's tab (`of_project`). An entry whose save is not
+    /// read again yet opens once it is: filled with what it was, it would be saved back so, a use
+    /// just removed given back.
+    fn edit(&mut self, name: &str, of_project: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.waits(name) {
+            self.next_of_project = of_project;
+            self.read(cx);
+            return;
+        }
         let entry = self
             .listed
             .iter()
@@ -867,6 +888,7 @@ impl VaultSection {
             .cloned();
         if let Some(entry) = entry {
             self.fill(Some(&entry), true, window, cx);
+            self.every_project = of_project && self.project.is_none();
         }
     }
 
@@ -950,6 +972,7 @@ impl VaultSection {
         );
         let text =
             |f: fn(&VaultEntry) -> Option<&String>| entry.and_then(f).cloned().unwrap_or_default();
+        secret.update(cx, |f, cx| f.set_disabled(false, cx));
         for (field, value) in [
             (&name, entry.map(|e| e.name.clone()).unwrap_or_default()),
             (&secret, String::new()),
@@ -973,9 +996,9 @@ impl VaultSection {
         self.project = entry
             .filter(|entry| !entry.every_project_only)
             .and_then(|entry| entry.project.clone());
-        self.form = Form::Editing(editing);
+        self.form.open(editing);
+        self.unread.forget();
         self.form_error = None;
-        self.saving = false;
         let focus = if entry.is_some_and(|entry| !entry.name.is_empty()) {
             secret
         } else {
@@ -997,39 +1020,46 @@ impl VaultSection {
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form = Form::Closed;
+        self.form.close();
         self.form_error = None;
         self.sent_secret = None;
-        self.clear_secret(window, cx);
+        self.clear_secret(false, window, cx);
         // Closed unsaved, the request's dialog under it has nothing to read again.
         self.request_back = None;
         cx.notify();
     }
 
-    /// The secret leaves the field as soon as it is sent, or the dialog closed.
-    fn clear_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The secret leaves the field as soon as it is sent, or the dialog closed. `sent`: nothing is
+    /// typed in its place while the save waits, as no answer would send it.
+    fn clear_secret(&mut self, sent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_secret("", window, cx);
         if let Some(fields) = &self.fields {
-            fields
-                .secret
-                .update(cx, |f, cx| f.set_value("", window, cx));
+            fields.secret.update(cx, |f, cx| f.set_disabled(sent, cx));
         }
     }
 
-    fn write(&mut self, write: VaultWrite, writing: Writing, cx: &mut Context<Self>) {
-        self.saving = true;
-        self.writing = Some(writing);
+    fn set_secret(&mut self, secret: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fields) = &self.fields {
+            fields.secret.update(cx, |f, cx| {
+                f.set_disabled(false, cx);
+                f.set_value(secret.to_owned(), window, cx);
+            });
+        }
+    }
+
+    fn write(&mut self, write: VaultWrite, asked: For<Writing>, cx: &mut Context<Self>) {
         self.form_error = None;
         self.problem = None;
-        perform_later(&self.shell, Command::VaultWrite(write), cx);
+        perform_later(&self.shell, Command::VaultWrite { write, asked }, cx);
         cx.notify();
     }
 
     /// Saves the dialog: a new entry, or the one edited.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Form::Editing(original) = self.form.clone() else {
+        let Some(original) = self.form.on().cloned() else {
             return;
         };
-        if self.saving {
+        if self.form.is_waiting() {
             return;
         }
         let Some(fields) = &self.fields else {
@@ -1066,14 +1096,19 @@ impl VaultSection {
             rename: rename.clone(),
         };
         let writing = match original {
-            Some(_) => Writing::Saved(rename.unwrap_or(name)),
+            Some(was) => {
+                let name = rename.unwrap_or(name);
+                self.unread.saving(&was, &name);
+                Writing::Saved { was, name }
+            }
             None => Writing::Added(name),
         };
-        self.clear_secret(window, cx);
+        self.clear_secret(true, window, cx);
         if let VaultWrite::Set { secret, .. } = &write {
             self.sent_secret = secret.clone();
         }
-        self.write(write, writing, cx);
+        let asked = self.form.ask(writing);
+        self.write(write, asked, cx);
     }
 
     /// Asks to remove, in a confirmation; called again from it, removes.
@@ -1090,45 +1125,53 @@ impl VaultSection {
                 name: name.to_owned(),
                 confirmed: true,
             },
-            Writing::Removed(name.to_owned()),
+            For::no_form(Writing::Removed(name.to_owned())),
             cx,
         );
     }
 
     /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
-    /// the dialog's stays in it, every field as typed, the secret back in its field.
+    /// the dialog it was asked from stays in it, every field as typed, the secret back in its
+    /// field. Another dialog opened since is left as it is.
     pub fn written(
         &mut self,
+        asked: For<Writing>,
         refused: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.saving = false;
-        let writing = self.writing.take();
-        let sent = self.sent_secret.take();
+        let its = self.form.answered(&asked, refused.is_none());
+        if its {
+            // Put back below if it is refused.
+            self.clear_secret(false, window, cx);
+        }
+        let sent = self.sent_secret.take_if(|_| its);
+        if let Writing::Saved { was, .. } = &asked.what {
+            self.unread.answered(was, crate::providers::next_read());
+        }
+        self.read(cx);
         match refused {
             None => {
-                self.form = Form::Closed;
-                self.form_error = None;
-                let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Entry {name} added"))
+                let said = match asked.what {
+                    Writing::Added(name) => Toast::success(format!("Entry {name} added"))
                         .detail("Its secret is in your keyring."),
-                    Some(Writing::Saved(name)) => Toast::success(format!("Entry {name} saved")),
-                    Some(Writing::Removed(name)) => Toast::success(format!("Entry {name} removed"))
+                    Writing::Saved { name, .. } => Toast::success(format!("Entry {name} saved")),
+                    Writing::Removed(name) => Toast::success(format!("Entry {name} removed"))
                         .detail("Its secret is gone from your keyring."),
-                    None => Toast::success("Vault saved"),
                 };
                 toast(said, cx);
-                self.read(cx);
             }
-            Some(why) if self.form == Form::Closed => {
-                toast(Toast::failure("The entry was not removed").detail(why), cx)
+            Some(why) if !its => {
+                let said = match asked.what {
+                    Writing::Added(name) => format!("The entry {name} was not added"),
+                    Writing::Saved { was, .. } => format!("The entry {was} was not saved"),
+                    Writing::Removed(name) => format!("The entry {name} was not removed"),
+                };
+                toast(Toast::failure(said).detail(why), cx)
             }
             Some(why) => {
-                if let (Some(secret), Some(fields)) = (sent, &self.fields) {
-                    fields
-                        .secret
-                        .update(cx, |f, cx| f.set_value(secret, window, cx));
+                if let Some(secret) = sent {
+                    self.set_secret(&secret, window, cx);
                 }
                 self.form_error = Some(why.into());
             }
@@ -1137,7 +1180,7 @@ impl VaultSection {
     }
 
     pub fn is_sharing(&self) -> bool {
-        self.sharing.is_some()
+        self.sharing.is_open()
     }
 
     /// The machines the sharing dialog offers, once read.
@@ -1148,10 +1191,9 @@ impl VaultSection {
     /// Opens the dialog that shares the entry `name` with another machine, and reads which are
     /// online.
     pub fn share_with(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.sharing = Some(name.to_owned());
+        self.sharing.open(());
         self.shared_name = name.to_owned();
         self.machines = None;
-        self.share_busy = false;
         perform_later(&self.shell, Command::ShareMachines, cx);
         self.modals
             .update(cx, |modals, cx| modals.open(SHARE_MODAL, cx));
@@ -1160,47 +1202,41 @@ impl VaultSection {
 
     /// The machines online, as the daemon read them.
     pub fn share_machines(&mut self, listed: Result<Vec<String>, String>, cx: &mut Context<Self>) {
-        if self.sharing.is_some() {
+        if self.sharing.is_open() {
             self.machines = Some(listed);
             cx.notify();
         }
     }
 
     fn share_to(&mut self, machine: &str, cx: &mut Context<Self>) {
-        let Some(name) = self.sharing.clone() else {
-            return;
-        };
-        if self.share_busy {
+        if !self.sharing.is_open() || self.sharing.is_waiting() {
             return;
         }
-        self.share_busy = true;
-        perform_later(
-            &self.shell,
-            Command::VaultShare {
-                name,
-                machine: machine.to_owned(),
-            },
-            cx,
-        );
+        let command = Command::VaultShare {
+            name: self.shared_name.clone(),
+            machine: machine.to_owned(),
+            asked: self.sharing.ask(()),
+        };
+        perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
     fn close_share(&mut self, cx: &mut Context<Self>) {
-        self.sharing = None;
-        self.share_busy = false;
+        self.sharing.close();
         cx.notify();
     }
 
-    /// The daemon's answer to a share: the dialog closes and a toast says it.
+    /// The daemon's answer to a share: the dialog it was asked from closes, shared or not, and a
+    /// toast says it.
     pub fn shared(
         &mut self,
+        asked: For,
         name: String,
         machine: String,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.share_busy = false;
-        self.sharing = None;
+        self.sharing.answered(&asked, true);
         let said = match refused {
             None => Toast::success(format!("Entry {name} shared with {machine}"))
                 .detail(format!("Its secret is in the keyring of {machine}.")),
@@ -1216,7 +1252,7 @@ impl VaultSection {
         let s = this.read(cx);
         let (title, open) = (
             format!("Share the entry {} with…", s.shared_name),
-            s.sharing.is_some(),
+            s.sharing.is_open(),
         );
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(SHARE_MODAL, title, open, this, cx)
@@ -1325,11 +1361,7 @@ impl VaultSection {
         let id = ElementId::Name(format!("vault-{name}").into());
         entry_row(id, entry, false, cx)
             .more(menu)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.saving {
-                    this.replace(&name, window, cx)
-                }
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.replace(&name, window, cx)))
     }
 
     /// The confirmation of a removal.
@@ -1422,7 +1454,7 @@ impl VaultSection {
             .position(|choice| *choice == self.project)
             .unwrap_or(0);
         Select::new("vault-project", options, chosen)
-            .disabled(self.saving)
+            .disabled(self.form.is_waiting())
             .on_choose(move |index, _, cx| {
                 let project = choices[index].clone();
                 this.update(cx, |this, cx| {
@@ -1513,7 +1545,7 @@ impl VaultSection {
             now,
             reduce,
         );
-        let saving = s.saving;
+        let saving = s.form.is_waiting();
         let many = all.len() > 1;
         let drawn: Vec<_> = s
             .url_rows
@@ -1538,7 +1570,7 @@ impl VaultSection {
             .map(|(_, field)| field.read(cx).value().trim().to_owned())
             .filter(|url| !url.is_empty())
             .collect();
-        let widens = (matches!(s.form, Form::Editing(Some(_)))
+        let widens = (matches!(s.form.on(), Some(Some(_)))
             && typed.iter().any(|url| !s.urls_before.contains(url)))
         .then(|| SharedString::from(URL_WIDENS));
         let button = look().sizes.icon_button;
@@ -1705,8 +1737,8 @@ impl VaultSection {
 
     /// The entry's name as the dialog will save it.
     fn entry_name(&self, cx: &App) -> String {
-        match &self.form {
-            Form::Editing(Some(name)) => name.clone(),
+        match self.form.on() {
+            Some(Some(name)) => name.clone(),
             _ => self
                 .fields
                 .as_ref()
@@ -1730,7 +1762,7 @@ impl VaultSection {
             now,
             reduce,
         );
-        let saving = self.saving;
+        let saving = self.form.is_waiting();
         let servers = self.servers(cx);
         let entry = self.entry_name(cx);
         let mut card = ListCard::new("vault-uses");
@@ -1822,7 +1854,7 @@ impl VaultSection {
             .iter()
             .any(|bound| !self.bound_before.contains(bound))
             .then_some(())
-            .filter(|_| matches!(self.form, Form::Editing(Some(_))))
+            .filter(|_| matches!(self.form.on(), Some(Some(_))))
             .map(|_| SharedString::from(WIDENS));
         let none = self.bound.is_empty().then(|| SharedString::from(NOT_USED));
         let mute = p.mute;
@@ -1900,19 +1932,19 @@ impl VaultSection {
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let p = palette(cx);
         let s = this.read(cx);
-        let open = s.form != Form::Closed;
+        let open = s.form.is_open();
         let title = s.form_title().unwrap_or_else(|| "New entry".to_owned());
         let closed = this.downgrade();
         let modal =
             crate::dialogs::modal_of(MODAL, title, open, this, cx).on_close(move |window, cx| {
                 closed.update(cx, |this, cx| this.close(window, cx)).ok();
             });
-        if !matches!(this.read(cx).form, Form::Editing(_)) {
+        if !open {
             return modal;
         }
         let urls = Self::urls_block(this, window, cx);
         let s = this.read(cx);
-        let Form::Editing(original) = s.form.clone() else {
+        let Some(original) = s.form.on().cloned() else {
             return modal;
         };
         let select = s.project_select(this.downgrade(), cx);
@@ -1920,7 +1952,7 @@ impl VaultSection {
         let groups = s.groups_offered(this.downgrade(), cx);
         let error =
             problem_line("vault-error", s.form_error.clone(), space::LG, cx).into_any_element();
-        let saving = s.saving;
+        let saving = s.form.is_waiting();
         let fields = s.fields.as_ref().expect("made when the form opens");
         let description = Field::new(
             "vault-description-field",

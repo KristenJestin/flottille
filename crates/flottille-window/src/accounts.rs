@@ -27,6 +27,7 @@ use crate::commands::{
     stack,
 };
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 
 /// The id of the dialog an account is added in, the one the window's host holds.
 pub const MODAL: &str = "account-modal";
@@ -104,7 +105,7 @@ impl Account {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
     Removed(String),
     Chosen(String),
@@ -126,9 +127,10 @@ pub struct AccountsSection {
     /// The rows as drawn: a removed account folds away before it is gone.
     rows: Listing<Account>,
     menus: HashMap<String, Entity<Menu>>,
-    open: bool,
+    form: Opened,
     fields: Option<Fields>,
-    writing: Option<Writing>,
+    /// A choice or a removal the daemon has not answered yet.
+    changing: bool,
     form_error: Option<SharedString>,
     /// The account whose removal is asked.
     confirming: Option<String>,
@@ -146,9 +148,9 @@ impl AccountsSection {
             api_key: None,
             rows: Listing::default(),
             menus: HashMap::new(),
-            open: false,
+            form: Opened::default(),
             fields: None,
-            writing: None,
+            changing: false,
             form_error: None,
             confirming: None,
             asked: String::new(),
@@ -161,7 +163,7 @@ impl AccountsSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn is_confirming(&self) -> bool {
@@ -232,7 +234,7 @@ impl AccountsSection {
         folder.update(cx, |f, cx| f.set_value("", window, cx));
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.open = true;
+        self.form.open(());
         self.form_error = None;
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();
@@ -240,23 +242,25 @@ impl AccountsSection {
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
 
+    /// A choice or a removal, asked from the list: one at a time.
     fn write(&mut self, write: AccountWrite, writing: Writing, cx: &mut Context<Self>) {
-        if self.writing.is_some() {
+        if self.changing {
             return;
         }
-        self.writing = Some(writing);
-        perform_later(&self.shell, Command::AccountWrite { write }, cx);
+        self.changing = true;
+        let asked = For::no_form(writing);
+        perform_later(&self.shell, Command::AccountWrite { write, asked }, cx);
         cx.notify();
     }
 
     /// Adds the account typed in the dialog.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(fields) = &self.fields else {
+        let Some(fields) = self.fields.as_ref().filter(|_| !self.form.is_waiting()) else {
             return;
         };
         let name = fields.name.read(cx).value().trim().to_owned();
@@ -266,7 +270,9 @@ impl AccountsSection {
             name: name.clone(),
             folder,
         };
-        self.write(write, Writing::Added(name), cx);
+        let asked = self.form.ask(Writing::Added(name));
+        perform_later(&self.shell, Command::AccountWrite { write, asked }, cx);
+        cx.notify();
     }
 
     /// Chooses the account new sessions start on.
@@ -297,36 +303,41 @@ impl AccountsSection {
     }
 
     /// The daemon's answer to an add, a removal or a choice: a toast says it; a refusal of the
-    /// dialog's stays under its fields.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let writing = self.writing.take();
-        match (refused, writing) {
+    /// dialog it was asked from stays under its fields, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let its = self.form.answered(&asked, refused.is_none());
+        if !matches!(asked.what, Writing::Added(_)) {
+            self.changing = false;
+        }
+        match (refused, asked.what) {
             (None, writing) => {
-                self.open = false;
-                self.form_error = None;
                 let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Account {name} added"))
+                    Writing::Added(name) => Toast::success(format!("Account {name} added"))
                         .detail("Sign it in in a terminal: new sessions can then start on it."),
-                    Some(Writing::Removed(name)) => {
-                        Toast::success(format!("Account {name} removed"))
-                            .detail("Its folder and its sign-in stay where they are.")
-                    }
-                    Some(Writing::Chosen(name)) => {
+                    Writing::Removed(name) => Toast::success(format!("Account {name} removed"))
+                        .detail("Its folder and its sign-in stay where they are."),
+                    Writing::Chosen(name) => {
                         Toast::success(format!("New sessions start on {name}"))
                             .detail("Running sessions keep their own account.")
                     }
-                    None => Toast::success("Accounts saved"),
                 };
                 toast(said, cx);
             }
-            (Some(why), Some(Writing::Added(_))) if self.open => {
-                self.form_error = Some(why.into());
-            }
-            (Some(why), Some(Writing::Removed(name))) => toast(
+            (Some(why), _) if its => self.form_error = Some(why.into()),
+            (Some(why), Writing::Added(name)) => toast(
+                Toast::failure(format!("The account {name} was not added")).detail(why),
+                cx,
+            ),
+            (Some(why), Writing::Removed(name)) => toast(
                 Toast::failure(format!("The account {name} was not removed")).detail(why),
                 cx,
             ),
-            (Some(why), _) => toast(
+            (Some(why), Writing::Chosen(_)) => toast(
                 Toast::failure("The account new sessions start on did not change").detail(why),
                 cx,
             ),
@@ -413,7 +424,7 @@ impl AccountsSection {
     /// The dialog an account is added in, drawn by the window's host: open while adding. A
     /// refusal is said under its fields, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
-        let open = this.read(cx).open;
+        let open = this.read(cx).form.is_open();
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(MODAL, "New account", open, this, cx)
             .sentence(DIALOG_SENTENCE)
@@ -422,7 +433,7 @@ impl AccountsSection {
             });
         let s = this.read(cx);
         // Made as it opens (`add`).
-        let Some(fields) = s.fields.as_ref().filter(|_| s.open) else {
+        let Some(fields) = s.fields.as_ref().filter(|_| s.form.is_open()) else {
             return modal;
         };
         let (name, folder) = (fields.name.clone(), fields.folder.clone());
@@ -459,7 +470,7 @@ impl AccountsSection {
             )
             .action(
                 Button::primary("account-add", "Add")
-                    .disabled(s.writing.is_some())
+                    .disabled(s.form.is_waiting())
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
@@ -509,7 +520,7 @@ impl Render for AccountsSection {
                 chosen,
             )
             .fit()
-            .disabled(self.writing.is_some())
+            .disabled(self.changing)
             .on_choose(move |at, _, cx| {
                 if let Some(name) = names.get(at).cloned() {
                     this.update(cx, |this, cx| this.choose(&name, cx)).ok();
