@@ -14801,3 +14801,261 @@ fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppCon
 
     until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_command_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "commands", cx);
+    let section = commands_section(&shell, cx);
+    let blank = |cx: &mut VisualTestContext| {
+        section.update(cx, |s, cx| s.add(cx));
+        settle(cx);
+        cx.update(|window, cx| window.click("blank-command", cx));
+        settle(cx);
+    };
+    // One added, then one refused: it says nothing.
+    for (instructions, said) in [
+        ("Remove the dead code.", "Command tidy added"),
+        ("", "The command tidy was not added"),
+    ] {
+        blank(cx);
+        let (name, description, text) = section.read_with(cx, |s, _| {
+            (
+                s.name_field().unwrap().clone(),
+                s.description_field().unwrap().clone(),
+                s.instructions_field().unwrap().clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            name.update(cx, |f, cx| f.set_value("tidy", window, cx));
+            description.update(cx, |f, cx| f.set_value("Tidy the branch", window, cx));
+            text.update(cx, |f, cx| f.set_value(instructions, window, cx));
+        });
+        // The window reads an answer only as it is polled.
+        section.update(cx, |s, cx| {
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+        });
+        blank(cx);
+        name.update_in(cx, |f, window, cx| f.set_value("ship", window, cx));
+        toast_said(&shell, said, cx);
+        let held = section.read_with(cx, |s, cx| {
+            let name = name.read(cx).value().to_string();
+            (s.is_open(), name, s.form_error().map(str::to_owned))
+        });
+        assert_eq!(held, (true, "ship".to_owned(), None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_skill_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "skills", cx);
+    let section = skills_section(&shell, cx);
+    let add = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click("add-skill", cx));
+        settle(cx);
+    };
+    // One added, then one refused: nothing is at its path.
+    for (path, said) in [
+        ("README.md", "Skill style added"),
+        ("nowhere.md", "The skill style was not added"),
+    ] {
+        add(cx);
+        let (name, description, path_field) = section.read_with(cx, |s, _| {
+            (
+                s.name_field().unwrap().clone(),
+                s.description_field().unwrap().clone(),
+                s.path_field().unwrap().clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            name.update(cx, |f, cx| f.set_value("style", window, cx));
+            description.update(cx, |f, cx| f.set_value("writing code", window, cx));
+            path_field.update(cx, |f, cx| f.set_value(path, window, cx));
+        });
+        // The window reads an answer only as it is polled.
+        section.update(cx, |s, cx| {
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+        });
+        settle(cx);
+        add(cx);
+        name.update_in(cx, |f, window, cx| f.set_value("tests", window, cx));
+        toast_said(&shell, said, cx);
+        let held = section.read_with(cx, |s, cx| {
+            let name = name.read(cx).value().to_string();
+            (s.is_open(), name, s.form_error().map(str::to_owned))
+        });
+        assert_eq!(held, (true, "tests".to_owned(), None), "{said}");
+        section.update(cx, |s, cx| s.close(cx));
+        settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_task_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    // One added, then one refused: shell syntax.
+    for (line, said) in [
+        ("cargo test", "Task test added"),
+        ("cargo test | tee log", "The task test was not added"),
+    ] {
+        section.update_in(cx, |s, window, cx| s.open(None, window, cx));
+        let (name, line_field) = section.read_with(cx, |s, _| {
+            (
+                s.name_field().unwrap().clone(),
+                s.line_field().unwrap().clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            name.update(cx, |f, cx| f.set_value("test", window, cx));
+            line_field.update(cx, |f, cx| f.set_value(line, window, cx));
+        });
+        // The window reads an answer only as it is polled.
+        section.update_in(cx, |s, window, cx| {
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.open(None, window, cx);
+        });
+        name.update_in(cx, |f, window, cx| f.set_value("lint", window, cx));
+        toast_said(&shell, said, cx);
+        let held = section.read_with(cx, |s, cx| {
+            let name = name.read(cx).value().to_string();
+            (s.is_open(), name, s.form_error().map(str::to_owned))
+        });
+        assert_eq!(held, (true, "lint".to_owned(), None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_copy_does_not_close_the_copy_of_another_task(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    project(&user, "beacon");
+    for name in ["test", "lint"] {
+        user.call(
+            "task.add",
+            json!({"project": "atlas", "name": name, "line": "cargo test"}),
+        )
+        .unwrap();
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    // The window reads an answer only as it is polled.
+    section.update(cx, |s, cx| {
+        s.copy("test", cx);
+        s.copy_to("beacon", cx);
+        assert!(s.is_copying(), "the answer waits");
+        s.copy("lint", cx);
+    });
+    toast_said(&shell, "Task test copied to beacon", cx);
+    assert!(section.read_with(cx, |s, _| s.is_copying()));
+}
+
+#[gpui_kit::test]
+fn a_late_add_does_not_close_an_add_project_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = repository_at(&user, "work/beta");
+    let (shell, form, cx) = add_project_open(&user, cx);
+    cx.simulate_input(folder.to_str().unwrap());
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "the repositories are detected", |cx| {
+        form.read_with(cx, |f, _| f.detected().is_some())
+    });
+    settle(cx);
+    // The window reads an answer only as it is polled.
+    cx.update(|window, cx| window.click("add-project-next", cx));
+    form.update_in(cx, |f, window, cx| {
+        assert!(f.is_open(), "the answer waits");
+        f.close(cx);
+        f.open(false, None, window, cx);
+    });
+    let field = form.read_with(cx, |f, _| f.folder_field().clone());
+    field.update_in(cx, |f, window, cx| f.set_value("/work/gamma", window, cx));
+    toast_said(&shell, "Project beta added", cx);
+    settle(cx);
+    let held = form.read_with(cx, |f, cx| {
+        (f.is_open(), field.read(cx).value().to_string())
+    });
+    assert_eq!(held, (true, "/work/gamma".to_owned()));
+    assert!(
+        settings_of(&shell, cx).is_none(),
+        "beta's settings do not open under the form"
+    );
+}
+
+#[gpui_kit::test]
+fn a_late_creation_does_not_close_a_new_workspace_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    workspace(&user, "atlas", "taken");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    open_project(&shell, "atlas", cx);
+    let form = shell
+        .read_with(cx, |s, _| s.new_workspace_of("atlas").cloned())
+        .unwrap();
+    let name = form.read_with(cx, |f, _| f.name_field().clone());
+    // One made, then one refused: its name is taken.
+    for (asked, said) in [
+        ("login", "Workspace login is being prepared"),
+        ("taken", "The workspace taken was not created"),
+    ] {
+        form.update_in(cx, |f, window, cx| f.open(window, cx));
+        name.update_in(cx, |f, window, cx| f.set_value("", window, cx));
+        cx.simulate_input(asked);
+        // The window reads an answer only as it is polled.
+        cx.simulate_keystrokes("enter");
+        form.update_in(cx, |f, window, cx| {
+            assert!(f.is_open(), "the answer waits");
+            f.close(cx);
+            f.open(window, cx);
+        });
+        name.update_in(cx, |f, window, cx| f.set_value("typed-since", window, cx));
+        toast_said(&shell, said, cx);
+        let held = form.read_with(cx, |f, cx| {
+            let name = name.read(cx).value().to_string();
+            (f.is_open(), name, f.error().map(str::to_owned))
+        });
+        assert_eq!(held, (true, "typed-since".to_owned(), None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_refusal_whose_page_is_gone_is_said(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    project(&user, "beacon");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    section.update_in(cx, |s, window, cx| s.open(None, window, cx));
+    let (name, line) = section.read_with(cx, |s, _| {
+        (
+            s.name_field().unwrap().clone(),
+            s.line_field().unwrap().clone(),
+        )
+    });
+    cx.update(|window, cx| {
+        name.update(cx, |f, cx| f.set_value("test", window, cx));
+        line.update(cx, |f, cx| f.set_value("cargo test | tee log", window, cx));
+    });
+    // The window reads an answer only as it is polled: another project's settings open before.
+    section.update(cx, |s, cx| s.save(cx));
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::ProjectSettings("beacon".into()), window, cx)
+    });
+    toast_said(&shell, "The task test was not added", cx);
+}

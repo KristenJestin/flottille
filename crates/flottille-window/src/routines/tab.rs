@@ -30,6 +30,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
+use crate::opening::For;
 use crate::session::{MarkdownText, said_at};
 use crate::shell::Selection;
 
@@ -57,7 +58,7 @@ pub enum Then {
     Saved {
         project: String,
         name: String,
-        opening: u64,
+        asked: For,
     },
 }
 
@@ -303,13 +304,15 @@ impl RoutinesTab {
                     toast(Toast::failure(title).detail(why), cx);
                 }
             }
-            Then::Saved { name, opening, .. } => match answer {
+            Then::Saved { name, asked, .. } => match answer {
                 Ok(_) => {
-                    self.form.update(cx, |form, cx| form.saved(opening, cx));
+                    self.form
+                        .update(cx, |form, cx| form.answered(&asked, true, cx));
                     toast(Toast::success(format!("{name} is kept")), cx);
                 }
                 Err(why) => {
-                    self.form.update(cx, |form, cx| form.refused(opening, cx));
+                    self.form
+                        .update(cx, |form, cx| form.answered(&asked, false, cx));
                     toast(
                         Toast::failure(format!("{name} was not kept")).detail(why),
                         cx,

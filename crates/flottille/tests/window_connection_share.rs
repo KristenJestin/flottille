@@ -707,3 +707,48 @@ fn the_sign_in_toast_s_action_after_switching_goes_to_the_machine_that_shared(
         },
     );
 }
+
+#[gpui_kit::test]
+fn a_late_share_does_not_close_the_sharing_of_another_connection(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server(User::new());
+    for name in ["notes", "wiki"] {
+        // Off, so that nothing reaches its address from here.
+        pc.user
+            .call(
+                "connection.add",
+                json!({"name": name, "about": "The user's notes.", "enabled": false,
+                    "url": "https://notes.example.com/mcp"}),
+            )
+            .unwrap();
+    }
+    pc.user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    let (shell, cx) = window(&pc, cx);
+    shell.update(cx, |s, _| s.sign_with(signing(&pc)));
+    open_page(&shell, cx);
+    until(&shell, cx, "the servers are listed", |cx| {
+        present(cx, "connection-notes")
+    });
+    let section = section(&shell, cx);
+    section.update(cx, |s, cx| s.share_with("notes", cx));
+    until(&shell, cx, "the machines are listed", |cx| {
+        section.read_with(cx, |s, _| s.share_machines().is_some())
+    });
+    settle(cx);
+    // The window reads an answer only as it is polled.
+    click("connection-share-to-server", cx);
+    section.update(cx, |s, cx| {
+        assert!(s.is_sharing(), "the answer waits");
+        s.share_with("wiki", cx);
+    });
+    until(&shell, cx, "the toast says it is shared", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t.starts_with("Connection notes shared with server"))
+    });
+    assert!(section.read_with(cx, |s, _| s.is_sharing()));
+}

@@ -33,6 +33,7 @@ use crate::machines::{
     role_words, shade,
 };
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 
 /// The dialog that connects this machine to the user's hub, drawn by the window's host of dialogs.
 pub const CONNECT_MODAL: &str = "hub-connect";
@@ -94,9 +95,9 @@ pub struct MachinesSection {
     modals: Entity<Modals>,
     remote: Remote,
     read: Option<Machines>,
-    /// The dialog that connects to the hub: whether it is open, its fields, the icon and the role
-    /// chosen, and its refusal, shown in it.
-    connect_open: bool,
+    /// The dialog that connects to the hub, whether a pairing is on its way, its fields, the icon
+    /// and the role chosen, and its refusal, shown in it.
+    connect_form: Opened,
     connecting: bool,
     connect_code: Option<Entity<InputState>>,
     connect_name: Option<Entity<InputState>>,
@@ -137,7 +138,7 @@ impl MachinesSection {
             modals,
             remote,
             read: None,
-            connect_open: false,
+            connect_form: Opened::default(),
             connecting: false,
             connect_code: None,
             connect_name: None,
@@ -172,7 +173,7 @@ impl MachinesSection {
     }
 
     pub fn connect_is_open(&self) -> bool {
-        self.connect_open
+        self.connect_form.is_open()
     }
 
     /// The icon chosen in Connect to your hub, as `ICONS` numbers it.
@@ -312,19 +313,29 @@ impl MachinesSection {
         cx: &mut Context<Self>,
     ) {
         match (asked, done) {
-            (Asked::Pair, Ok(())) => {
+            (Asked::Pair(asked), Ok(())) => {
                 self.connecting = false;
-                self.connect_open = false;
-                self.connect_replaces = false;
-                if let Some(code) = &self.connect_code {
-                    code.update(cx, |field, cx| field.set_value("", window, cx));
+                self.connect_form.answered(&asked, true);
+                // Opened again since, what is typed in it stays.
+                if !self.connect_form.is_open() {
+                    self.connect_replaces = false;
+                    if let Some(code) = &self.connect_code {
+                        code.update(cx, |field, cx| field.set_value("", window, cx));
+                    }
                 }
                 toast(Toast::success("This machine is connected to your hub"), cx);
             }
-            // The refusal stays in the dialog, beside what the user typed.
-            (Asked::Pair, Err(why)) => {
+            // The refusal stays in the dialog it was asked from, beside what the user typed.
+            (Asked::Pair(asked), Err(why)) => {
                 self.connecting = false;
-                self.connect_error = Some(why.into());
+                if self.connect_form.answered(&asked, false) {
+                    self.connect_error = Some(why.into());
+                } else {
+                    toast(
+                        Toast::failure("This machine was not connected to your hub").detail(why),
+                        cx,
+                    );
+                }
             }
             (Asked::Configure { on }, done) => {
                 self.configuring = false;
@@ -418,7 +429,7 @@ impl MachinesSection {
             .position(|(key, _, _)| *key == proposed.role)
             .unwrap_or(1);
         self.connect_error = None;
-        self.connect_open = true;
+        self.connect_form.open(());
         self.modals
             .update(cx, |modals, cx| modals.open(CONNECT_MODAL, cx));
         cx.notify();
@@ -492,6 +503,7 @@ impl MachinesSection {
             icon: ICONS[self.connect_icon].0.to_owned(),
             role: ROLES[self.connect_role].0.to_owned(),
             replace: self.connect_replaces,
+            asked: self.connect_form.ask(()),
         });
         cx.notify();
     }
@@ -615,7 +627,7 @@ impl MachinesSection {
         );
         let (replaces, open, error, connecting) = (
             s.connect_replaces,
-            s.connect_open,
+            s.connect_form.is_open(),
             s.connect_error.clone(),
             s.connecting,
         );
@@ -671,7 +683,7 @@ impl MachinesSection {
             .takes_focus()
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.connect_open = false;
+                    this.connect_form.close();
                     cx.notify();
                 })
                 .ok();

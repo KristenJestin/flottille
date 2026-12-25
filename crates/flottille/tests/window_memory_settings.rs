@@ -550,3 +550,61 @@ fn the_global_entries_show_more_than_a_page(cx: &mut TestAppContext) {
     click(&shell, cx, "memory-global-more");
     until(&shell, cx, "the next page", |cx| read(cx) == page + 3);
 }
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_dialog_of_the_memory_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = memory_tab(&user, cx);
+    let memory = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).settings_page().unwrap().read(cx);
+        page.memory().clone()
+    });
+    // The window reads an answer only as it is polled.
+    let save = |id: &'static str, cx: &mut VisualTestContext| {
+        settle(cx);
+        cx.update(|window, cx| window.click(id, cx));
+    };
+    let typed = |id: &'static str, cx: &mut VisualTestContext| {
+        memory.read_with(cx, |m, cx| {
+            m.input(id).unwrap().read(cx).value().to_string()
+        })
+    };
+
+    // How long it is kept.
+    memory.update_in(cx, |m, window, cx| m.open_keep(window, cx));
+    set(&shell, cx, "memory-keep-recorded-days", "90");
+    save("memory-keep-save", cx);
+    memory.update_in(cx, |m, window, cx| {
+        assert!(m.keep_is_open(), "the answer waits");
+        m.open_keep(window, cx);
+    });
+    set(&shell, cx, "memory-keep-recorded-days", "30");
+    shows(&shell, cx, "memory-keep-recorded", "90 days");
+    assert!(memory.read_with(cx, |m, _| m.keep_is_open()));
+    assert_eq!(typed("memory-keep-recorded-days", cx), "30");
+
+    // A type, kept, then one refused: its name is no name.
+    for (name, said) in [
+        ("runbook", "runbook is a type of the memory"),
+        ("Not a name", "Not a name was not kept"),
+    ] {
+        memory.update_in(cx, |m, window, cx| m.open_type(None, window, cx));
+        set(&shell, cx, "memory-type-name", name);
+        set(&shell, cx, "memory-type-when", "How to run it by hand.");
+        save("memory-type-save", cx);
+        memory.update_in(cx, |m, window, cx| {
+            assert!(m.type_is_open(), "the answer waits");
+            m.open_type(None, window, cx);
+        });
+        set(&shell, cx, "memory-type-name", "incident");
+        until(&shell, cx, said, |cx| {
+            shell.read_with(cx, |s, cx| {
+                let mut toasts = s.toasts().read(cx).toasts();
+                toasts.any(|toast| toast.title() == said)
+            })
+        });
+        assert!(memory.read_with(cx, |m, _| m.type_is_open()), "{said}");
+        assert_eq!(typed("memory-type-name", cx), "incident");
+        assert!(!present(cx, "memory-type-problem"));
+    }
+}

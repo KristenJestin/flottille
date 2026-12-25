@@ -5757,12 +5757,12 @@ impl Shell {
                 self.settings
                     .update(cx, |page, cx| page.new_session_answered(refused, cx));
             }
-            Outcome::AccountWritten { refused } => {
+            Outcome::AccountWritten { asked, refused } => {
                 if refused.is_none() {
                     self.actions.send(Command::ReadProviders);
                 }
                 let section = self.settings.read(cx).accounts().clone();
-                section.update(cx, |section, cx| section.written(refused, cx));
+                section.update(cx, |section, cx| section.written(asked, refused, cx));
             }
             Outcome::TitleRule(saved) => {
                 if saved.is_ok() {
@@ -5803,6 +5803,8 @@ impl Shell {
                     && page.read(cx).name() == project
                 {
                     page.update(cx, |page, cx| page.answered(read, saved, window, cx));
+                } else if let (Some(_), Err(why)) = (saved, read) {
+                    toast(Toast::failure("Not saved").detail(why), cx);
                 }
             }
             Outcome::Convention {
@@ -5947,10 +5949,10 @@ impl Shell {
                 self.add_project
                     .update(cx, |form, cx| form.detect_answered(seq, read, cx));
             }
-            Outcome::ProjectAdded { read, .. } => {
+            Outcome::ProjectAdded { read, asked, .. } => {
                 let added = self
                     .add_project
-                    .update(cx, |form, cx| form.add_answered(read, window, cx));
+                    .update(cx, |form, cx| form.add_answered(asked, read, window, cx));
                 // Its settings, on the machine it was added on.
                 if let Some(name) = added {
                     let machine = self.answering.clone();
@@ -6008,10 +6010,17 @@ impl Shell {
                     });
                 }
             }
-            Outcome::CommandWritten { project, refused } => {
+            Outcome::CommandWritten {
+                project,
+                asked,
+                refused,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).commands().clone();
-                    section.update(cx, |section, cx| section.written(refused, cx));
+                    section.update(cx, |section, cx| section.written(asked, refused, cx));
+                } else if let Some(why) = refused {
+                    // Its page gave way to another project's.
+                    toast(Toast::failure(asked.what.refused()).detail(why), cx);
                 }
             }
             Outcome::SignIns(listed) => {
@@ -6064,14 +6073,19 @@ impl Shell {
             Outcome::VaultShared {
                 name,
                 machine,
+                asked,
                 refused,
             } => {
                 let section = self.settings.read(cx).vault().clone();
-                section.update(cx, |section, cx| section.shared(name, machine, refused, cx));
+                section.update(cx, |section, cx| {
+                    section.shared(asked, name, machine, refused, cx)
+                });
             }
-            Outcome::VaultWritten { refused } => {
+            Outcome::VaultWritten { asked, refused } => {
                 let section = self.settings.read(cx).vault().clone();
-                section.update(cx, |section, cx| section.written(refused, window, cx));
+                section.update(cx, |section, cx| {
+                    section.written(asked, refused, window, cx)
+                });
                 // An entry made for an agent's request to write a connection: its dialog, still
                 // open under the entry's, reads the request again.
                 // The request is the vault's machine's, whichever machine is in front.
@@ -6547,10 +6561,17 @@ impl Shell {
                     }
                 }
             }
-            Outcome::SkillWritten { project, refused } => {
+            Outcome::SkillWritten {
+                project,
+                asked,
+                refused,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).skills().clone();
-                    section.update(cx, |section, cx| section.written(refused, cx));
+                    section.update(cx, |section, cx| section.written(asked, refused, cx));
+                } else if let Some(why) = refused {
+                    // Its page gave way to another project's.
+                    toast(Toast::failure(asked.what.refused()).detail(why), cx);
                 }
             }
             Outcome::Tasks { project, listed } => {
@@ -6604,10 +6625,17 @@ impl Shell {
                     });
                 }
             }
-            Outcome::TaskWritten { project, refused } => {
+            Outcome::TaskWritten {
+                project,
+                asked,
+                refused,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).tasks().clone();
-                    section.update(cx, |section, cx| section.written(refused, cx));
+                    section.update(cx, |section, cx| section.written(asked, refused, cx));
+                } else if let Some(why) = refused {
+                    // Its page gave way to another project's.
+                    toast(Toast::failure(asked.what.refused()).detail(why), cx);
                 }
             }
             Outcome::TaskRun {
@@ -6659,9 +6687,9 @@ impl Shell {
                 }
                 self.services.update(cx, |page, cx| page.listed(listed, cx));
             }
-            Outcome::ServiceWritten { refused } => {
+            Outcome::ServiceWritten { asked, refused } => {
                 self.services
-                    .update(cx, |page, cx| page.written(refused, cx));
+                    .update(cx, |page, cx| page.written(asked, refused, cx));
             }
             Outcome::ServiceActed {
                 name,
@@ -6703,6 +6731,21 @@ impl Shell {
                     section.update(cx, |section, cx| section.written(refused, cx));
                 }
             }
+            Outcome::WorkspaceCreated {
+                project,
+                name,
+                refused,
+                asked,
+            } => {
+                if let Some(form) = self.new_workspace_of(&project).cloned() {
+                    let for_composer = form.update(cx, |form, cx| {
+                        form.answered(asked, &name, refused, window, cx)
+                    });
+                    if for_composer && let Some(composer) = self.composer_of(&project).cloned() {
+                        composer.update(cx, |composer, cx| composer.choose_when_listed(name, cx));
+                    }
+                }
+            }
             Outcome::WorkspaceDone {
                 project,
                 name,
@@ -6713,11 +6756,11 @@ impl Shell {
                     warned: warned.as_deref(),
                     left: left.as_deref(),
                 };
-                self.workspace_answered(&project, &name, None, done, window, cx)
+                self.workspace_answered(&project, &name, None, done, cx)
             }
             Outcome::WorkspaceRefused { project, name, why } => {
                 let done = crate::session::Removed::default();
-                self.workspace_answered(&project, &name, Some(&why), done, window, cx)
+                self.workspace_answered(&project, &name, Some(&why), done, cx)
             }
         }
     }
@@ -6902,19 +6945,9 @@ impl Shell {
         name: &str,
         refused: Option<&str>,
         done: crate::session::Removed<'_>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.new_workspace_of(project).cloned()
-            && form.read(cx).creating() == Some(name)
-        {
-            let for_composer = form.update(cx, |form, cx| form.answered(refused, window, cx));
-            if for_composer && let Some(composer) = self.composer_of(project).cloned() {
-                composer.update(cx, |composer, cx| {
-                    composer.choose_when_listed(name.to_owned(), cx)
-                });
-            }
-        } else if let Some(page) = self.main.read(cx).project_page().cloned()
+        if let Some(page) = self.main.read(cx).project_page().cloned()
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
@@ -12181,7 +12214,11 @@ impl Shell {
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "default": true}),
-            crate::bots::Then::Set(id.to_owned(), serde_json::Value::Null, None),
+            crate::bots::Then::Set(
+                id.to_owned(),
+                serde_json::Value::Null,
+                crate::opening::For::no_form(()),
+            ),
             machine,
             cx,
         );
@@ -12189,11 +12226,11 @@ impl Shell {
 
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
     /// the one before it for the last) are taken now; with no other bot, the first project's opens.
-    /// `opening`: that of the confirmation it is asked from, if any.
+    /// `asked`: the confirmation it is asked from.
     pub fn remove_bot(
         &mut self,
         bot: &crate::model::Bot,
-        opening: Option<u64>,
+        asked: crate::opening::For,
         cx: &mut Context<Self>,
     ) {
         // Never a bot this machine hides: its page would open with no row in the sidebar.
@@ -12203,7 +12240,7 @@ impl Shell {
         self.ask_bot(
             "bot.remove",
             serde_json::json!({"bot": bot.id}),
-            crate::bots::Then::Removed(bot.id.clone(), opening),
+            crate::bots::Then::Removed(bot.id.clone(), asked),
             bot.machine.clone(),
             cx,
         );
@@ -12269,10 +12306,10 @@ impl Shell {
             crate::bots::Then::Created {
                 sent,
                 machine,
-                opening,
+                asked,
             } => {
                 let open = self.new_bot.update(cx, |dialog, cx| {
-                    dialog.answered(opening, refused.clone(), cx)
+                    dialog.answered(&asked, refused.clone(), cx)
                 });
                 if let Some(why) = refused.filter(|_| !open) {
                     toast(Toast::failure("The bot was not created").detail(why), cx);
@@ -12310,7 +12347,7 @@ impl Shell {
                     .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "The bot".to_owned());
                 let open = self.bot_settings.update(cx, |settings, cx| {
-                    settings.answered(asked, refused.clone(), cx)
+                    settings.answered(&asked, refused.clone(), cx)
                 });
                 match refused {
                     Some(why) if !open => {
@@ -12329,7 +12366,7 @@ impl Shell {
             }
             crate::bots::Then::Removed(id, asked) => {
                 let open = self.bot_settings.update(cx, |settings, cx| {
-                    settings.answered(asked, refused.clone(), cx)
+                    settings.answered(&asked, refused.clone(), cx)
                 });
                 if let Some(why) = refused.clone().filter(|_| !open) {
                     toast(Toast::failure("The bot was not removed").detail(why), cx);

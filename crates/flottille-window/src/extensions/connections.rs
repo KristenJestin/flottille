@@ -34,6 +34,7 @@ use crate::commands::{
     spaced, stack,
 };
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -648,7 +649,7 @@ pub enum Then {
     Listed {
         asked: u64,
     },
-    Written(Writing, Option<u64>),
+    Written(For<Writing>),
     /// `connection.review` of `name`.
     Reviewed {
         name: String,
@@ -667,6 +668,7 @@ pub enum Then {
     Shared {
         name: String,
         machine: String,
+        asked: For,
     },
     /// The sign-in of `name` on `machine` begun there: the address to open in the browser.
     SignInOpened {
@@ -685,14 +687,6 @@ pub enum Then {
 enum Reach {
     Command,
     Url,
-}
-
-/// What the form dialog is doing.
-#[derive(Clone, Debug, PartialEq)]
-enum Form {
-    Closed,
-    /// A new server, or the one named edited.
-    Editing(Option<String>),
 }
 
 /// The fields of the form dialog.
@@ -986,10 +980,6 @@ pub struct ConnectionsSection {
     limits: Vec<Limit>,
     limit_rows: RefCell<Listing<String>>,
     made: u64,
-    saving: bool,
-    /// How many times the form was opened: the answer of a save closes only the opening it was
-    /// asked from.
-    opening: u64,
     form_error: Option<SharedString>,
     /// Why the URL of the connection edited is not reached: under its field, left empty, until
     /// the user types one.
@@ -1009,8 +999,8 @@ pub struct ConnectionsSection {
     asked_name: String,
     /// The agent's request the form answers, when it was opened from its dialog's Edit.
     request: Option<u64>,
-    /// The connection the sharing dialog shares, while it is open.
-    sharing: Option<String>,
+    /// The dialog that shares a connection.
+    sharing: Opened,
     /// Its name, kept while the dialog fades away.
     shared_name: String,
     /// The runners online the dialog offers, once read.
@@ -1018,7 +1008,6 @@ pub struct ConnectionsSection {
     share_rows: RefCell<Listing<String>>,
     /// Whether the vault entries the connection names go with it.
     share_entries: bool,
-    share_busy: bool,
     /// The connections this window shared, by name: the machine and the copy's state there.
     elsewhere: HashMap<String, (String, Elsewhere)>,
     _subscriptions: Vec<Subscription>,
@@ -1042,7 +1031,7 @@ impl ConnectionsSection {
             problem: None,
             asked: 0,
             listed_at: 0,
-            form: Form::Closed,
+            form: Opened::default(),
             fields: None,
             reach: Reach::Command,
             variables: Vec::new(),
@@ -1052,8 +1041,6 @@ impl ConnectionsSection {
             limits: Vec::new(),
             limit_rows: RefCell::default(),
             made: 0,
-            saving: false,
-            opening: 0,
             form_error: None,
             url_fault: None,
             review: None,
@@ -1063,19 +1050,18 @@ impl ConnectionsSection {
             signing: Default::default(),
             asked_name: String::new(),
             request: None,
-            sharing: None,
+            sharing: Opened::default(),
             shared_name: String::new(),
             share_machines: None,
             share_rows: RefCell::default(),
             share_entries: false,
-            share_busy: false,
             elsewhere: HashMap::new(),
             _subscriptions: Vec::new(),
         }
     }
 
     pub fn is_sharing(&self) -> bool {
-        self.sharing.is_some()
+        self.sharing.is_open()
     }
 
     /// The runners the sharing dialog offers, once read.
@@ -1086,11 +1072,10 @@ impl ConnectionsSection {
     /// Opens the dialog that shares `name` with another machine, and reads which runners are
     /// online.
     pub fn share_with(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.sharing = Some(name.to_owned());
+        self.sharing.open(());
         self.shared_name = name.to_owned();
         self.share_machines = None;
         self.share_entries = false;
-        self.share_busy = false;
         self.ask("remote.machines", json!({}), Then::ShareMachines, cx);
         self.modals
             .update(cx, |modals, cx| modals.open(SHARE_MODAL, cx));
@@ -1098,8 +1083,7 @@ impl ConnectionsSection {
     }
 
     fn close_share(&mut self, cx: &mut Context<Self>) {
-        self.sharing = None;
-        self.share_busy = false;
+        self.sharing.close();
         cx.notify();
     }
 
@@ -1122,13 +1106,10 @@ impl ConnectionsSection {
     }
 
     fn share_to(&mut self, machine: &str, cx: &mut Context<Self>) {
-        let Some(name) = self.sharing.clone() else {
-            return;
-        };
-        if self.share_busy {
+        if !self.sharing.is_open() || self.sharing.is_waiting() {
             return;
         }
-        self.share_busy = true;
+        let name = self.shared_name.clone();
         let entries = match self.share_entries {
             true => self.named_entries(&name),
             false => Vec::new(),
@@ -1140,6 +1121,7 @@ impl ConnectionsSection {
             then: super::Then::Connections(Then::Shared {
                 name: name.clone(),
                 machine: machine.to_owned(),
+                asked: self.sharing.ask(()),
             }),
         };
         perform_later(&self.shell, command, cx);
@@ -1168,7 +1150,7 @@ impl ConnectionsSection {
         let s = this.read(cx);
         let (title, open) = (
             format!("Share the connection {} with…", s.shared_name),
-            s.sharing.is_some(),
+            s.sharing.is_open(),
         );
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(SHARE_MODAL, title, open, this, cx)
@@ -1387,7 +1369,7 @@ impl ConnectionsSection {
                     Err(why) => self.problem = Some(why.into()),
                 }
             }
-            Then::Written(writing, asked) => self.written(writing, asked, answer, cx),
+            Then::Written(asked) => self.written(asked, answer, cx),
             Then::Reviewed { name } => {
                 if let Some(mut review) = self.review_mut().filter(|r| r.name == name) {
                     let answer = answer.map(|diff| Diff::of(&diff));
@@ -1407,7 +1389,7 @@ impl ConnectionsSection {
                 }
             }
             Then::ShareMachines => {
-                if self.sharing.is_some() {
+                if self.sharing.is_open() {
                     self.share_machines = Some(answer.map(|listed| {
                         listed["machines"]
                             .as_array()
@@ -1421,9 +1403,12 @@ impl ConnectionsSection {
                     }));
                 }
             }
-            Then::Shared { name, machine } => {
-                self.share_busy = false;
-                self.sharing = None;
+            Then::Shared {
+                name,
+                machine,
+                asked,
+            } => {
+                self.sharing.answered(&asked, true);
                 match answer {
                     Ok(_) => {
                         self.elsewhere
@@ -1549,20 +1534,16 @@ impl ConnectionsSection {
         cx.notify();
     }
 
-    /// The daemon answered a write; `asked` is the opening of the form it was asked from, `None`
-    /// from the list.
+    /// The daemon answered a write: the form it was asked from closes, or says why; any other
+    /// answer leaves the form as it is.
     fn written(
         &mut self,
-        writing: Writing,
-        asked: Option<u64>,
+        asked: For<Writing>,
         answer: Result<Value, String>,
         cx: &mut Context<Self>,
     ) {
-        // Asked from the form as it is open now: another answer leaves it as it is.
-        let its = asked == Some(self.opening);
-        if its {
-            self.saving = false;
-        }
+        let its = self.form.answered(&asked, answer.is_ok());
+        let writing = asked.what;
         match answer {
             Ok(saved) => {
                 // The daemon says whether this very write gave the tool to agents (it pins what a
@@ -1632,17 +1613,11 @@ impl ConnectionsSection {
                     }
                     _ => said,
                 };
-                if its {
-                    self.form = Form::Closed;
-                    self.form_error = None;
-                }
                 toast(said, cx);
                 self.read(cx);
             }
+            Err(why) if its => self.form_error = Some(why.into()),
             Err(why) => match writing {
-                Writing::Added(_) | Writing::Edited(_) if its && self.form != Form::Closed => {
-                    self.form_error = Some(why.into())
-                }
                 Writing::Switched(name, _) => toast(
                     Toast::failure(format!("Server {name} was not switched")).detail(why),
                     cx,
@@ -1840,13 +1815,11 @@ impl ConnectionsSection {
         self.variable_rows = RefCell::new(Listing::default().at_rest());
         self.secret_rows = RefCell::new(Listing::default().at_rest());
         self.limit_rows = RefCell::new(Listing::default().at_rest());
-        self.form = Form::Editing(server.map(|s| s.name.clone()));
+        self.form.open(server.map(|s| s.name.clone()));
         self.form_error = None;
         self.url_fault = server
             .and_then(|s| s.url_fault.clone())
             .map(SharedString::from);
-        self.saving = false;
-        self.opening += 1;
         self.request = None;
         self.vault.update(cx, |vault, cx| vault.read(cx));
         let focus = match server {
@@ -1864,7 +1837,7 @@ impl ConnectionsSection {
 
     /// Whether the server's form is open.
     pub fn form_is_open(&self) -> bool {
-        self.form != Form::Closed
+        self.form.is_open()
     }
 
     /// Whether a connection's review is open.
@@ -1891,7 +1864,7 @@ impl ConnectionsSection {
     ) {
         self.fill(Some(server), window, cx);
         if adding {
-            self.form = Form::Editing(None);
+            self.form.open(None);
         }
         self.request = Some(number);
         cx.notify();
@@ -1978,17 +1951,17 @@ impl ConnectionsSection {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.form = Form::Closed;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
 
     /// Saves the dialog: a new server, or the one edited.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let Form::Editing(original) = self.form.clone() else {
+        let Some(original) = self.form.on().cloned() else {
             return;
         };
-        if self.saving {
+        if self.form.is_waiting() {
             return;
         }
         match self.declaration(original.as_deref(), cx) {
@@ -2000,14 +1973,9 @@ impl ConnectionsSection {
                     Some(_) => "connection.edit",
                     None => "connection.add",
                 };
-                self.saving = true;
+                let asked = self.form.ask(writing);
                 self.form_error = None;
-                self.ask(
-                    method,
-                    params,
-                    Then::Written(writing, Some(self.opening)),
-                    cx,
-                );
+                self.ask(method, params, Then::Written(asked), cx);
             }
             Err(why) => self.form_error = Some(why.into()),
         }
@@ -2191,7 +2159,7 @@ impl ConnectionsSection {
         self.ask(
             "connection.edit",
             json!({"name": name, "enabled": on}),
-            Then::Written(Writing::Switched(name.to_owned(), on), None),
+            Then::Written(For::no_form(Writing::Switched(name.to_owned(), on))),
             cx,
         );
     }
@@ -2208,7 +2176,7 @@ impl ConnectionsSection {
         self.ask(
             "connection.remove",
             json!({"name": name}),
-            Then::Written(Writing::Removed(name.to_owned()), None),
+            Then::Written(For::no_form(Writing::Removed(name.to_owned()))),
             cx,
         );
         cx.notify();
@@ -2531,11 +2499,7 @@ impl ConnectionsSection {
                     .child(browser),
             )
             .more(menu)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.saving {
-                    this.edit(&name, window, cx)
-                }
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&name, window, cx)))
     }
 
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
@@ -2797,8 +2761,8 @@ impl ConnectionsSection {
     pub fn form_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let p = palette(cx);
         let s = this.read(cx);
-        let title = match &s.form {
-            Form::Editing(Some(name)) => format!("Edit {name}"),
+        let title = match s.form.on() {
+            Some(Some(name)) => format!("Edit {name}"),
             _ => "New server".to_owned(),
         };
         // A form that answers an agent's request says so, and what Save and Cancel do to it.
@@ -2812,7 +2776,7 @@ impl ConnectionsSection {
             ),
             None => (title, FORM_SENTENCE.to_owned()),
         };
-        let open = s.form != Form::Closed;
+        let open = s.form.is_open();
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(FORM_MODAL, title, open, this, cx)
             .wide()
@@ -2820,7 +2784,7 @@ impl ConnectionsSection {
                 closed.update(cx, |this, cx| this.close(cx)).ok();
             });
         let s = this.read(cx);
-        let Form::Editing(original) = s.form.clone() else {
+        let Some(original) = s.form.on().cloned() else {
             return modal;
         };
         let Some(fields) = s.fields.clone() else {
@@ -3142,14 +3106,14 @@ impl ConnectionsSection {
         modal.sentence(sentence).child(body).kept(error).action(
             Button::primary(
                 "save-connection",
-                match (s.saving, original.is_some()) {
+                match (s.form.is_waiting(), original.is_some()) {
                     (true, true) => "Saving…",
                     (true, false) => "Adding…",
                     (false, true) => "Save",
                     (false, false) => "Add",
                 },
             )
-            .disabled(s.saving)
+            .disabled(s.form.is_waiting())
             .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
         )
     }

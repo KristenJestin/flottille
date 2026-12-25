@@ -488,3 +488,31 @@ fn share_with_shares_the_entry_of_the_machine_shown(cx: &mut TestAppContext) {
         sent.len()
     );
 }
+
+#[gpui_kit::test]
+fn a_late_share_does_not_close_the_sharing_of_another_entry(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server(common::User::new());
+    for name in ["tracker", "wiki"] {
+        pc.user
+            .call("vault.set", json!({"name": name, "secret": SECRET}))
+            .unwrap();
+    }
+    let (shell, cx) = window(&pc, cx);
+    shell.update(cx, |s, _| s.sign_with(signing(&pc)));
+    let section = open_vault(&shell, cx);
+    section.update(cx, |s, cx| s.share_with("tracker", cx));
+    until(&shell, cx, "the machines online are listed", |cx| {
+        section.read_with(cx, |s, _| s.machines().is_some())
+    });
+    settle(cx);
+    // The window reads an answer only as it is polled.
+    click("share-to-server", cx);
+    section.update(cx, |s, cx| {
+        assert!(s.is_sharing(), "the answer waits");
+        s.share_with("wiki", cx);
+    });
+    until(&shell, cx, "the toast says it is shared", |cx| {
+        toasts(&shell, cx).contains(&"Entry tracker shared with server".to_owned())
+    });
+    assert!(section.read_with(cx, |s, _| s.is_sharing()));
+}

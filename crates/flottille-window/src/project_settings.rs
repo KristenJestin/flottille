@@ -42,6 +42,7 @@ use crate::commit_checks::CommitChecks;
 use crate::conventions::{Convention, Kind};
 use crate::message_checks::MessageChecks;
 use crate::notification_settings::NotificationSettings;
+use crate::opening::{For, Opened};
 use crate::programs::{ProgramChecks, ProgramState, ProgramValue, program_block};
 use crate::project::{only_at_root, repository_label};
 use crate::project_removal::ProjectRemoval;
@@ -410,7 +411,7 @@ pub enum Dialog {
 
 /// What a save of `project.set_settings` is for, said in its toast.
 #[derive(Clone, Debug, PartialEq)]
-enum Saving {
+pub enum Saving {
     Forge { path: String, used: bool },
     Tracker,
     BranchPrefix,
@@ -513,7 +514,7 @@ pub struct ProjectSettingsPage {
     repository_rows: Listing<RepositoryRow>,
     menus: HashMap<String, Entity<Menu>>,
     more: Entity<Menu>,
-    dialog: Option<Dialog>,
+    dialog: Opened<Dialog>,
     /// What the dialog chooses.
     forge_kind: ForgeKind,
     tracker_kind: TrackerKind,
@@ -541,7 +542,8 @@ pub struct ProjectSettingsPage {
     delete_branch: bool,
     fields: Option<Fields>,
     dialog_error: Option<SharedString>,
-    saving: Option<Saving>,
+    /// A save the daemon has not answered yet: one at a time, as each sends the settings whole.
+    saving: bool,
     /// The confirmation of its removal, which reads what the removal would do.
     removal: Entity<ProjectRemoval>,
     narrow: bool,
@@ -576,8 +578,8 @@ pub struct ProjectSettingsPage {
     branch_prefix: Option<String>,
     /// Made when its dialog first opens, since a text field needs a window.
     prefix_field: Option<Entity<InputState>>,
-    /// The branch prefix's dialog is open.
-    prefix_editing: bool,
+    /// The branch prefix's dialog.
+    prefix_form: Opened,
     /// Why the daemon refused the prefix, under its field until it is typed again.
     prefix_error: Option<SharedString>,
     /// Its agents' runs may open windows on the user's screen: what the file says, or what the
@@ -690,7 +692,7 @@ impl ProjectSettingsPage {
             repository_rows: Listing::default(),
             menus: HashMap::new(),
             more,
-            dialog: None,
+            dialog: Opened::default(),
             forge_kind: ForgeKind::None,
             tracker_kind: TrackerKind::None,
             tracker_repository: None,
@@ -707,7 +709,7 @@ impl ProjectSettingsPage {
             delete_branch: false,
             fields: None,
             dialog_error: None,
-            saving: None,
+            saving: false,
             removal,
             narrow: false,
             machine_menu: false,
@@ -727,7 +729,7 @@ impl ProjectSettingsPage {
             notifications,
             branch_prefix: None,
             prefix_field: None,
-            prefix_editing: false,
+            prefix_form: Opened::default(),
             prefix_error: None,
             windows: false,
             _subscriptions: [observed, checked, focused]
@@ -800,7 +802,7 @@ impl ProjectSettingsPage {
     /// Whether Save has something to write: the field differs from what is kept. Empty is a
     /// prefix like another (`docs/projects.md`).
     pub fn branch_prefix_savable(&self, cx: &App) -> bool {
-        self.saving.is_none()
+        !self.saving
             && self
                 .branch_prefix
                 .as_deref()
@@ -816,22 +818,22 @@ impl ProjectSettingsPage {
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.prefix_error = None;
-        self.prefix_editing = true;
+        self.prefix_form.open(());
         cx.notify();
     }
 
     /// The branch prefix's dialog closed by Cancel, Escape or its scrim: what was typed is
     /// dropped as it opens again.
     pub fn close_branch_prefix(&mut self, cx: &mut Context<Self>) {
-        if self.prefix_editing {
-            self.prefix_editing = false;
+        if self.prefix_form.is_open() {
+            self.prefix_form.close();
             cx.notify();
         }
     }
 
     /// Whether the branch prefix's dialog is open.
     pub fn is_editing_branch_prefix(&self) -> bool {
-        self.prefix_editing
+        self.prefix_form.is_open()
     }
 
     fn prefix_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
@@ -869,7 +871,8 @@ impl ProjectSettingsPage {
             "branch_prefix": self.branch_prefix_typed(cx).trim(),
         });
         self.prefix_error = None;
-        self.send(settings, Saving::BranchPrefix, cx);
+        let asked = self.prefix_form.ask(Saving::BranchPrefix);
+        self.send(settings, asked, cx);
     }
 
     pub fn setup(&self) -> &Entity<SetupSection> {
@@ -889,7 +892,7 @@ impl ProjectSettingsPage {
     /// The switch of the windows: it moves at once and the file follows; a refused save puts it
     /// back.
     pub fn toggle_windows(&mut self, cx: &mut Context<Self>) {
-        if self.saving.is_some() || !self.loaded {
+        if self.saving || !self.loaded {
             return;
         }
         self.windows = !self.windows;
@@ -899,7 +902,7 @@ impl ProjectSettingsPage {
             "tracker": self.tracker,
             "windows": self.windows,
         });
-        self.send(settings, Saving::Windows, cx);
+        self.send(settings, For::no_form(Saving::Windows), cx);
     }
 
     /// The command lines its forges and tracker need, checked.
@@ -956,7 +959,7 @@ impl ProjectSettingsPage {
     }
 
     pub fn dialog(&self) -> Option<&Dialog> {
-        self.dialog.as_ref()
+        self.dialog.on()
     }
 
     pub fn dialog_error(&self) -> Option<&str> {
@@ -1015,53 +1018,43 @@ impl ProjectSettingsPage {
     }
 
     /// The daemon's answer to a read or a save: the repositories' forges and the tracker as the
-    /// file declares them now. What a save did is a toast; its refusal stays in its dialog.
+    /// file declares them now. What a save did (`saved`, what it was for) is a toast; its refusal
+    /// stays in the dialog it was asked from, and another opened since is left as it is.
     pub fn answered(
         &mut self,
         read: Result<Value, String>,
-        saved: bool,
+        saved: Option<For<Saving>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let saves = saved.is_some();
         let mut wrote_prefix = false;
-        if saved {
-            let saving = self.saving.take();
-            wrote_prefix = saving == Some(Saving::BranchPrefix);
-            if saving == Some(Saving::Windows) && read.is_err() {
+        if let Some(asked) = saved {
+            self.saving = false;
+            if asked.what == Saving::Windows && read.is_err() {
                 self.windows = !self.windows;
             }
             // A new forge or tracker may need another program: read them anew.
-            if saving.is_some() && read.is_ok() {
+            if read.is_ok() {
                 self.programs.update(cx, |checks, cx| checks.reread(cx));
             }
+            let dialog = self.dialog.answered(&asked, read.is_ok());
+            let prefix = self.prefix_form.answered(&asked, read.is_ok());
             match &read {
-                Ok(_) => {
-                    if self.dialog.is_some() {
-                        self.dialog = None;
-                        self.dialog_error = None;
-                    }
+                Ok(settings) => {
+                    wrote_prefix = prefix;
+                    self.toast_saved(asked.what, settings, cx);
                 }
-                Err(why) if self.dialog.is_some() => {
-                    self.dialog_error = Some(why.clone().into());
-                }
+                Err(why) if dialog => self.dialog_error = Some(why.clone().into()),
                 // A prefix refused is said under its field, and its dialog stays (rule 3).
-                Err(why) if wrote_prefix && self.prefix_editing => {
-                    self.prefix_error = Some(why.clone().into());
-                }
+                Err(why) if prefix => self.prefix_error = Some(why.clone().into()),
                 Err(why) => toast(Toast::failure("Not saved").detail(why.clone()), cx),
-            }
-            if let Ok(settings) = &read {
-                // A prefix saved closes its dialog.
-                if wrote_prefix {
-                    self.prefix_editing = false;
-                }
-                self.toast_saved(saving, settings, cx);
             }
         }
         let settings = match read {
             Ok(settings) => settings,
             Err(why) => {
-                if !saved {
+                if !saves {
                     self.error = Some(why);
                 }
                 cx.notify();
@@ -1131,9 +1124,9 @@ impl ProjectSettingsPage {
         cx.notify();
     }
 
-    fn toast_saved(&self, saving: Option<Saving>, settings: &Value, cx: &mut App) {
+    fn toast_saved(&self, saving: Saving, settings: &Value, cx: &mut App) {
         let said = match saving {
-            Some(Saving::Forge { path, used }) => {
+            Saving::Forge { path, used } => {
                 let label = repository_label(&self.name, &path);
                 let declared = settings["repositories"]
                     .as_array()
@@ -1176,7 +1169,7 @@ impl ProjectSettingsPage {
                     )),
                 }
             }
-            Some(Saving::Tracker) => {
+            Saving::Tracker => {
                 let tracker =
                     serde_json::from_value::<ProjectTracker>(settings["tracker"].clone()).ok();
                 Toast::success("Tracker saved").detail(match tracker {
@@ -1190,7 +1183,7 @@ impl ProjectSettingsPage {
                     }
                 })
             }
-            Some(Saving::BranchPrefix) => Toast::success("Branch prefix saved").detail(
+            Saving::BranchPrefix => Toast::success("Branch prefix saved").detail(
                 match settings["branch_prefix"].as_str() {
                     Some("") | None => "New workspaces have their name as branch.".to_owned(),
                     Some(prefix) => {
@@ -1198,7 +1191,7 @@ impl ProjectSettingsPage {
                     }
                 },
             ),
-            Some(Saving::Windows) => match settings["windows"] == true {
+            Saving::Windows => match settings["windows"] == true {
                 true => Toast::success("Windows allowed").detail(
                     "Each run of its agents may open windows on your screen, from its next \
                      run.",
@@ -1243,15 +1236,16 @@ impl ProjectSettingsPage {
         })
     }
 
-    fn send(&mut self, settings: Value, saving: Saving, cx: &mut Context<Self>) {
-        if self.saving.is_some() || !self.loaded {
+    fn send(&mut self, settings: Value, asked: For<Saving>, cx: &mut Context<Self>) {
+        if self.saving || !self.loaded {
             return;
         }
-        self.saving = Some(saving);
+        self.saving = true;
         self.dialog_error = None;
         let command = Command::SaveProjectSettings {
             project: self.name.clone(),
             settings,
+            asked,
         };
         crate::commands::perform_later(&self.shell, command, cx);
         cx.notify();
@@ -1272,7 +1266,7 @@ impl ProjectSettingsPage {
             path: path.to_owned(),
             used: true,
         };
-        self.send(settings, saving, cx);
+        self.send(settings, For::no_form(saving), cx);
     }
 
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Fields {
@@ -1359,7 +1353,7 @@ impl ProjectSettingsPage {
         // The rows of another repository's dialog are not this one's to fold away.
         self.base_rows = RefCell::default();
         self.base_error = None;
-        self.dialog = Some(Dialog::Repository(path.to_owned()));
+        self.dialog.open(Dialog::Repository(path.to_owned()));
         self.dialog_error = None;
         cx.notify();
     }
@@ -1482,13 +1476,13 @@ impl ProjectSettingsPage {
             Some(ProjectTracker::Github { repository }) => Some(repository.clone()),
             _ => None,
         };
-        self.dialog = Some(Dialog::Tracker);
+        self.dialog.open(Dialog::Tracker);
         self.dialog_error = None;
         cx.notify();
     }
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.dialog.close();
         self.dialog_error = None;
         cx.notify();
     }
@@ -1635,7 +1629,7 @@ impl ProjectSettingsPage {
             return;
         };
         let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
-        match self.dialog.clone() {
+        match self.dialog.on().cloned() {
             Some(Dialog::Repository(path)) => {
                 let repository = value(&fields.repository);
                 let forge = match self.forge_kind {
@@ -1671,7 +1665,8 @@ impl ProjectSettingsPage {
                     self.delete_branch,
                 );
                 let settings = self.params(Some((&path, forge)), Some(lists), None);
-                self.send(settings, Saving::Forge { path, used: false }, cx);
+                let asked = self.dialog.ask(Saving::Forge { path, used: false });
+                self.send(settings, asked, cx);
             }
             Some(Dialog::Tracker) => {
                 let tracker = match self.tracker_kind {
@@ -1718,15 +1713,16 @@ impl ProjectSettingsPage {
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
                 let settings = self.params(None, None, Some(tracker));
-                if self.saving.is_some() || !self.loaded {
+                if self.saving || !self.loaded {
                     return;
                 }
-                self.saving = Some(Saving::Tracker);
+                self.saving = true;
                 self.dialog_error = None;
                 let command = Command::SaveTracker {
                     project: self.name.clone(),
                     settings,
                     key,
+                    asked: self.dialog.ask(Saving::Tracker),
                 };
                 crate::commands::perform_later(&self.shell, command, cx);
                 cx.notify();
@@ -2165,7 +2161,7 @@ impl ProjectSettingsPage {
         let s = this.read(cx);
         let name = s.name.clone();
         let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{name}").into());
-        let open = s.prefix_editing;
+        let open = s.prefix_form.is_open();
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(id("dialog"), "Branch prefix", open, this, cx)
             .on_close(move |_, cx| {
@@ -2513,7 +2509,7 @@ impl ProjectSettingsPage {
     /// of it (#2019).
     fn dialog_modal(section: &Entity<Self>, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let s = section.read(cx);
-        let (title, sentence) = match &s.dialog {
+        let (title, sentence) = match s.dialog.on() {
             Some(Dialog::Repository(path)) => {
                 let label = repository_label(&s.name, path);
                 let form = s.forms.iter().find(|form| &form.path == path);
@@ -2538,7 +2534,7 @@ impl ProjectSettingsPage {
                 "Where the project's tickets are.".to_owned(),
             ),
         };
-        let open = s.dialog.is_some();
+        let open = s.dialog.is_open();
         let closed = section.downgrade();
         let modal = crate::dialogs::modal_of("settings-modal", title, open, section, cx)
             .sentence(sentence)
@@ -2551,7 +2547,7 @@ impl ProjectSettingsPage {
             return modal;
         };
         // Made before the lines that borrow `cx` for as long as they live.
-        let lists = match s.dialog.clone() {
+        let lists = match s.dialog.on().cloned() {
             Some(Dialog::Repository(path)) => {
                 let bases = s.base_field(section.downgrade(), &fields.branch, cx);
                 Some((
@@ -2565,11 +2561,11 @@ impl ProjectSettingsPage {
         let worklog = s.key_field(section.downgrade(), &fields, cx);
         let error = problem_line("settings-modal-error", s.dialog_error.clone(), px(0.), cx);
         let save = Button::primary("save-settings-modal", "Save")
-            .disabled(s.saving.is_some())
+            .disabled(s.saving)
             .on_click(
                 window.listener_for(section, |this, _, window, cx| this.save_dialog(window, cx)),
             );
-        match s.dialog.clone() {
+        match s.dialog.on().cloned() {
             None => modal,
             Some(Dialog::Repository(path)) => {
                 let form = s.forms.iter().find(|form| form.path == path).cloned();

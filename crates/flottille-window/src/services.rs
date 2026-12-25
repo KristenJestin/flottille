@@ -31,6 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
+use crate::opening::{For, Opened};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
@@ -170,7 +171,7 @@ impl ServiceInfo {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
     Saved(String),
     Removed(String),
@@ -192,13 +193,12 @@ struct Fields {
 pub struct ServiceForm {
     page: WeakEntity<ServicesPage>,
     /// Open on a new service (`Some(None)`) or the one named.
-    editing: Option<Option<String>>,
+    form: Opened<Option<String>>,
     /// The flags, the needs and the kinds of ready and address the form shows.
     shown: ServiceInfo,
     fields: Option<Fields>,
     /// The other services, which it may need, each with its command line.
     services: Vec<(String, String)>,
-    saving: bool,
     form_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -207,18 +207,17 @@ impl ServiceForm {
     fn new(page: WeakEntity<ServicesPage>) -> Self {
         Self {
             page,
-            editing: None,
+            form: Opened::default(),
             shown: ServiceInfo::default(),
             fields: None,
             services: Vec::new(),
-            saving: false,
             form_error: None,
             _subscriptions: Vec::new(),
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.editing.is_some()
+        self.form.is_open()
     }
 
     pub fn form_error(&self) -> Option<&str> {
@@ -317,15 +316,14 @@ impl ServiceForm {
         .focus_handle(cx);
         window.focus(&focus, cx);
         self.services = services;
-        self.editing = Some(info.map(|info| info.name.clone()));
+        self.form.open(info.map(|info| info.name.clone()));
         self.shown = shown;
         self.form_error = None;
-        self.saving = false;
         cx.notify();
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
@@ -354,7 +352,7 @@ impl ServiceForm {
 
     /// Saves the form: a new service, or the one being edited.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(original), Some(fields)) = (self.editing.clone(), self.fields.as_ref()) else {
+        let (Some(original), Some(fields)) = (self.form.on().cloned(), self.fields.as_ref()) else {
             return;
         };
         let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
@@ -381,33 +379,39 @@ impl ServiceForm {
             Some(_) => ("service.edit", Writing::Saved(name)),
             None => ("service.add", Writing::Added(name)),
         };
-        self.saving = true;
+        let asked = self.form.ask(writing);
         self.form_error = None;
         self.page
-            .update(cx, |page, cx| page.write(method, params, writing, cx))
+            .update(cx, |page, cx| page.write(method, params, asked, cx))
             .ok();
         cx.notify();
     }
 
-    /// The daemon's answer to the form's write: it closes, or says why under its fields.
-    fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.saving = false;
-        match refused {
-            None => self.editing = None,
-            Some(why) => self.form_error = Some(why.into()),
+    /// The daemon's answer to a write: the form it was asked from closes, or says why under its
+    /// fields. Whether that form was still open.
+    fn written(
+        &mut self,
+        asked: &For<Writing>,
+        refused: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let its = self.form.answered(asked, refused.is_none());
+        if its {
+            self.form_error = refused.map(|why| why.to_owned().into());
+            cx.notify();
         }
-        cx.notify();
+        its
     }
 }
 
 impl Render for ServiceForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let title = match &self.editing {
+        let title = match self.form.on() {
             Some(Some(name)) => format!("Service {name}"),
             _ => "New service".to_owned(),
         };
-        let modal = crate::dialogs::modal("service-modal", title, self.editing.is_some(), cx)
+        let modal = crate::dialogs::modal("service-modal", title, self.form.is_open(), cx)
             .sentence(
                 "A program of the machine every project shares: run once, started by the tasks \
                  that need it. Never through a shell.",
@@ -415,7 +419,7 @@ impl Render for ServiceForm {
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
-        let (Some(original), Some(fields)) = (self.editing.clone(), self.fields.as_ref()) else {
+        let (Some(original), Some(fields)) = (self.form.on().cloned(), self.fields.as_ref()) else {
             return modal;
         };
         let p = palette(cx);
@@ -511,7 +515,7 @@ impl Render for ServiceForm {
                 "save-service",
                 if original.is_some() { "Save" } else { "Add" },
             )
-            .disabled(self.saving)
+            .disabled(self.form.is_waiting())
             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
     }
@@ -531,7 +535,6 @@ pub struct ServicesPage {
     /// Each service's mark, kept while it is listed: it turns as its state changes.
     marks: HashMap<String, (Entity<Status>, Entity<StateIcon>)>,
     form: Entity<ServiceForm>,
-    writing: Option<Writing>,
     /// The service whose removal is asked.
     confirming: Option<String>,
     /// The service whose stop is asked, since something running needs it.
@@ -573,7 +576,6 @@ impl ServicesPage {
             menus: HashMap::new(),
             marks: HashMap::new(),
             form,
-            writing: None,
             confirming: None,
             asked: String::new(),
             stopping: None,
@@ -819,39 +821,47 @@ impl ServicesPage {
             .update(cx, |form, cx| form.open(info, services, window, cx));
     }
 
-    fn write(&mut self, method: &'static str, params: Value, writing: Writing, cx: &mut App) {
-        self.writing = Some(writing);
-        perform_later(&self.shell, Command::ServiceWrite { method, params }, cx);
+    fn write(&self, method: &'static str, params: Value, asked: For<Writing>, cx: &mut App) {
+        let command = Command::ServiceWrite {
+            method,
+            params,
+            asked,
+        };
+        perform_later(&self.shell, command, cx);
     }
 
     /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
-    /// the form's stays in it.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let writing = self.writing.take();
-        if matches!(writing, Some(Writing::Added(_) | Writing::Saved(_))) {
-            let refused = refused.clone();
-            self.form.update(cx, |form, cx| form.written(refused, cx));
-        }
-        match (refused, writing) {
-            (None, writing) => {
-                let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Service {name} added"))
+    /// the form it was asked from stays in it, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let its = self
+            .form
+            .update(cx, |form, cx| form.written(&asked, refused.as_deref(), cx));
+        match refused {
+            None => {
+                let said = match asked.what {
+                    Writing::Added(name) => Toast::success(format!("Service {name} added"))
                         .detail("A task that needs it starts it; Start runs it now."),
-                    Some(Writing::Saved(name)) => Toast::success(format!("Service {name} saved"))
+                    Writing::Saved(name) => Toast::success(format!("Service {name} saved"))
                         .detail("A change reaches its next start."),
-                    Some(Writing::Removed(name)) => {
-                        Toast::success(format!("Service {name} removed"))
-                    }
-                    None => Toast::success("Services saved"),
+                    Writing::Removed(name) => Toast::success(format!("Service {name} removed")),
                 };
                 toast(said, cx);
                 self.read(cx);
             }
-            (Some(why), Some(Writing::Removed(name))) => toast(
-                Toast::failure(format!("The service {name} was not removed")).detail(why),
-                cx,
-            ),
-            (Some(_), _) => {}
+            Some(why) if !its => {
+                let said = match asked.what {
+                    Writing::Added(name) => format!("The service {name} was not added"),
+                    Writing::Saved(name) => format!("The service {name} was not saved"),
+                    Writing::Removed(name) => format!("The service {name} was not removed"),
+                };
+                toast(Toast::failure(said).detail(why), cx)
+            }
+            Some(_) => {}
         }
         cx.notify();
     }
@@ -865,8 +875,8 @@ impl ServicesPage {
             return;
         }
         self.confirming = None;
-        let writing = Writing::Removed(name.to_owned());
-        self.write("service.remove", json!({"name": name}), writing, cx);
+        let asked = For::no_form(Writing::Removed(name.to_owned()));
+        self.write("service.remove", json!({"name": name}), asked, cx);
         cx.notify();
     }
 

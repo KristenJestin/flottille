@@ -1646,7 +1646,7 @@ fn the_tabs_sit_under_the_header_with_the_page_s_usual_space(cx: &mut TestAppCon
     let page = open_settings(&shell, "app", cx);
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), false, window, cx)
+        page.answered(Ok(settings), None, window, cx)
     });
     settle(cx);
 
@@ -1674,7 +1674,7 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
     let page = open_settings(&shell, "app", cx);
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), false, window, cx)
+        page.answered(Ok(settings), None, window, cx)
     });
     settle(cx);
     let usual = f32::from(gpui_design_system::space::LG);
@@ -1683,7 +1683,7 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
 
     // A settings read that fails says so above the tabs: the notice unfolds, the tabs slide down.
     page.update_in(cx, |page, window, cx| {
-        page.answered(Err("the store is busy".into()), false, window, cx)
+        page.answered(Err("the store is busy".into()), None, window, cx)
     });
     run_for(gpui_design_system::motion::PANEL / 2, cx);
     let midway = top(cx, "project-settings-tabs");
@@ -1705,7 +1705,7 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
     // Read again, it folds away with its space: the tabs slide back under the header.
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), false, window, cx)
+        page.answered(Ok(settings), None, window, cx)
     });
     run_for(gpui_design_system::motion::PANEL / 2, cx);
     let midway = top(cx, "project-settings-tabs");
@@ -1725,4 +1725,53 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
         0,
         "nothing moves at rest"
     );
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppContext) {
+    use flottille_window::project_settings::Dialog;
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    let said = |title: &'static str, cx: &mut VisualTestContext| {
+        until(&shell, cx, title, |cx| {
+            shell.read_with(cx, |s, cx| {
+                let mut toasts = s.toasts().read(cx).toasts();
+                toasts.any(|toast| toast.title() == title)
+            })
+        });
+    };
+    // The window reads an answer only as it is polled: a repository's dialog is saved, then the
+    // tracker's is opened.
+    page.update_in(cx, |page, window, cx| {
+        page.open_repository(".", window, cx);
+        page.save_dialog(window, cx);
+        assert!(page.dialog().is_some(), "the answer waits");
+        page.close_dialog(cx);
+        page.open_tracker(window, cx);
+    });
+    said("Repository app saved", cx);
+    let dialog = page.read_with(cx, |page, _| page.dialog().cloned());
+    assert_eq!(dialog, Some(Dialog::Tracker));
+
+    // The branch prefix's, saved, then opened again.
+    let field = page.update_in(cx, |page, window, cx| {
+        page.close_dialog(cx);
+        page.edit_branch_prefix(window, cx);
+        page.branch_prefix_field().cloned().unwrap()
+    });
+    field.update_in(cx, |f, window, cx| f.set_value("team", window, cx));
+    page.update_in(cx, |page, window, cx| {
+        page.save_branch_prefix(cx);
+        page.close_branch_prefix(cx);
+        page.edit_branch_prefix(window, cx);
+    });
+    field.update_in(cx, |f, window, cx| f.set_value("crew", window, cx));
+    said("Branch prefix saved", cx);
+    let held = page.read_with(cx, |page, cx| {
+        let typed = field.read(cx).value().to_string();
+        (page.is_editing_branch_prefix(), typed)
+    });
+    assert_eq!(held, (true, "crew".to_owned()));
 }

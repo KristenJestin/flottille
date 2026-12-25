@@ -24,6 +24,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
+use crate::opening::{For, Opened};
 use crate::project::input_frame;
 use crate::project_settings::styled_input;
 
@@ -81,7 +82,7 @@ struct Texts {
 pub struct RoutineForm {
     shell: ShellOf,
     project: String,
-    open: bool,
+    form: Opened,
     /// The routine edited, by its id; none for a new one.
     editing: Option<String>,
     /// Its fields, made the first time the form opens (they need the window).
@@ -102,10 +103,6 @@ pub struct RoutineForm {
     new_session: bool,
     mode: usize,
     rings: usize,
-    saving: bool,
-    /// How many times it was opened: the answer of a save closes only the opening it was asked
-    /// from.
-    opening: u64,
 }
 
 impl RoutineForm {
@@ -115,7 +112,7 @@ impl RoutineForm {
             project,
             zone: None,
             machine_zone: None,
-            open: false,
+            form: Opened::default(),
             editing: None,
             fields: None,
             model: Chosen::First,
@@ -129,8 +126,6 @@ impl RoutineForm {
             new_session: false,
             mode: 0,
             rings: 0,
-            saving: false,
-            opening: 0,
         }
     }
 
@@ -191,7 +186,7 @@ impl RoutineForm {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn name_field(&self) -> &Entity<InputState> {
@@ -237,9 +232,7 @@ impl RoutineForm {
         self.new_session = false;
         self.mode = 0;
         self.rings = 0;
-        self.saving = false;
-        self.opening += 1;
-        self.open = true;
+        self.form.open(());
         cx.notify();
     }
 
@@ -323,28 +316,15 @@ impl RoutineForm {
         self.machine_zone = zone;
     }
 
-    /// The daemon kept the routine saved from the opening `asked`: the form closes, unless it is
-    /// another opening.
-    pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>) {
-        if asked != self.opening {
-            return;
-        }
-        self.saving = false;
-        self.open = false;
-        cx.notify();
-    }
-
-    /// The daemon refused it: the form stays, to be corrected.
-    pub fn refused(&mut self, asked: u64, cx: &mut Context<Self>) {
-        if asked != self.opening {
-            return;
-        }
-        self.saving = false;
+    /// The daemon's answer to a save: kept, the opening it was asked from closes; refused, it
+    /// stays, to be corrected.
+    pub fn answered(&mut self, asked: &For, kept: bool, cx: &mut Context<Self>) {
+        self.form.answered(asked, kept);
         cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         cx.notify();
     }
 
@@ -395,7 +375,7 @@ impl RoutineForm {
             Trigger::Schedule => self.hour_problem(cx).is_none(),
             Trigger::Event => self.not_before_problem(cx).is_none(),
         };
-        named && prompt && when && !self.saving
+        named && prompt && when && !self.form.is_waiting()
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -451,7 +431,7 @@ impl RoutineForm {
                 "routine.add"
             }
         };
-        self.saving = true;
+        let asked = self.form.ask(());
         cx.notify();
         perform_later(
             &self.shell,
@@ -461,7 +441,7 @@ impl RoutineForm {
                 then: Extension::Routines(Then::Saved {
                     project: self.project.clone(),
                     name,
-                    opening: self.opening,
+                    asked,
                 }),
             },
             cx,
@@ -854,14 +834,14 @@ impl Render for RoutineForm {
             .child(spaced(space::MD, mode))
             .child(spaced(space::MD, rings));
         let ready = self.ready(cx);
-        let saving = self.saving;
+        let saving = self.form.is_waiting();
         let editing = self.editing.is_some();
         let title = if editing {
             format!("Edit routine in {}", self.project)
         } else {
             format!("New routine in {}", self.project)
         };
-        crate::dialogs::modal("routine-form", title, self.open, cx)
+        crate::dialogs::modal("routine-form", title, self.form.is_open(), cx)
             .sentence("A prompt that starts a session by itself, and where its result goes.")
             .wide()
             .on_close(move |_, cx| {

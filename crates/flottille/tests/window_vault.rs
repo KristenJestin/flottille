@@ -1511,3 +1511,75 @@ fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
     });
     assert_eq!(listed(&user)[0]["name"], "shop-login");
 }
+
+/// What New entry holds: whether it is open, its name, its secret and its refusal.
+fn entry_held(
+    section: &Entity<VaultSection>,
+    cx: &mut VisualTestContext,
+) -> (bool, String, String, Option<String>) {
+    section.read_with(cx, |s, cx| {
+        (
+            s.is_open(),
+            s.name_field().unwrap().read(cx).value().to_string(),
+            s.secret_field().unwrap().read(cx).value().to_string(),
+            s.form_error().map(str::to_owned),
+        )
+    })
+}
+
+/// Saves a new entry named `name`, then opens New entry again before the answer comes and writes
+/// "shop-login" and [`SECRET`] in it.
+fn entry_over_a_save(section: &Entity<VaultSection>, name: &str, cx: &mut VisualTestContext) {
+    section.update_in(cx, |s, window, cx| s.add(window, cx));
+    type_in(section, VaultSection::name_field, name, cx);
+    type_in(section, VaultSection::secret_field, "an-earlier-secret", cx);
+    // The window reads an answer only as it is polled.
+    section.update_in(cx, |s, window, cx| {
+        s.save(window, cx);
+        assert!(s.is_open(), "the answer waits");
+        s.close(window, cx);
+        s.add(window, cx);
+    });
+    type_in(section, VaultSection::name_field, "shop-login", cx);
+    type_in(section, VaultSection::secret_field, SECRET, cx);
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_vault_entry_opened_since(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    // One kept, one refused: its name is no name.
+    for (name, said) in [
+        ("tracker", "Entry tracker added"),
+        ("not a name", "The entry not a name was not added"),
+    ] {
+        entry_over_a_save(&section, name, cx);
+        until(&shell, cx, said, |cx| {
+            toasts(&shell, cx).iter().any(|toast| toast == said)
+        });
+        let kept = (true, "shop-login".to_owned(), SECRET.to_owned(), None);
+        assert_eq!(entry_held(&section, cx), kept, "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_secret_typed_never_comes_back_for_a_refusal_that_comes_later(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    entry_over_a_save(&section, "not a name", cx);
+    // Sent too: the refusal of the first is not for this one, whose secret stays out of the field.
+    section.update_in(cx, |s, window, cx| s.save(window, cx));
+    until(&shell, cx, "both are answered", |cx| {
+        let said = toasts(&shell, cx);
+        [
+            "The entry not a name was not added",
+            "Entry shop-login added",
+        ]
+        .iter()
+        .all(|toast| said.iter().any(|title| title == toast))
+    });
+    let (open, _, secret, error) = entry_held(&section, cx);
+    assert_eq!((open, secret.as_str(), error), (false, "", None));
+}

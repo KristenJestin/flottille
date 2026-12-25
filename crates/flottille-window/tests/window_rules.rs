@@ -1182,3 +1182,143 @@ fn a_label_of_the_window_has_a_role() {
         found.join("\n")
     );
 }
+
+// ── 16. An answer closes the form it was asked from, and no other ──────────────────────────────
+
+/// The functions of `source` that take an answer of the daemon (a refusal, a `Result`) and close a
+/// form by hand: with the line, the name of the function.
+fn closed_by_an_answer(source: &str) -> Vec<(usize, String)> {
+    let closes = |line: &str| {
+        let ends = |field: &str, to: &str| line.contains(&format!("{field} = {to}"));
+        line.contains(".close(")
+            || line.contains("= Form::Closed;")
+            || ends("open", "false;")
+            || ends("editing", "false;")
+            || [
+                "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
+            ]
+            .iter()
+            .any(|field| {
+                line.trim_end_matches(',')
+                    .ends_with(&format!(".{field} = None"))
+            })
+            || [
+                "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
+            ]
+            .iter()
+            .any(|field| line.ends_with(&format!(".{field} = None;")))
+    };
+    let mut found = Vec::new();
+    // The function read: its name, and whether its parameters are still being read, then whether
+    // one of them is an answer.
+    let (mut name, mut signature, mut answered) = (String::new(), false, false);
+    for (at, line) in code(source) {
+        let bare = line
+            .trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub ");
+        if let Some(rest) = bare.strip_prefix("fn ") {
+            name = rest.split(['(', '<']).next().unwrap_or_default().to_owned();
+            (signature, answered) = (true, false);
+        }
+        if signature {
+            let given = line.split("->").next().unwrap_or_default();
+            answered |= given.contains("refused: ") || given.contains(": Result<");
+            signature = !line.ends_with('{') && !line.ends_with(';');
+        } else if answered && closes(line) {
+            found.push((at, name.clone()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_form_closed_by_an_answer_that_does_not_say_its_opening_is_found() {
+    let written = "    pub fn written(\n        &mut self,\n        refused: Option<String>,\n    ) {\n\
+                   \x20       match refused {\n            None => {\n                self.CLOSE\n";
+    for close in [
+        "form = Form::Closed;",
+        "open = false;",
+        "keep_open = false;",
+        "editing = None;",
+        "editing = false;",
+        "dialog.close(cx);",
+    ] {
+        let sample = written.replace("CLOSE", close);
+        assert_eq!(
+            closed_by_an_answer(&sample),
+            [(7, "written".to_owned())],
+            "{close}"
+        );
+    }
+    let answered =
+        "fn done(asked: Asked, done: Result<(), String>) {\n    self.connect_open = false;";
+    assert_eq!(closed_by_an_answer(answered).len(), 1);
+    // Closed by the user, or by the opening the answer names.
+    let user = "pub fn close(&mut self, cx: &mut Context<Self>) {\n    self.open = false;";
+    assert!(closed_by_an_answer(user).is_empty());
+    let named = "fn written(&mut self, asked: For, refused: Option<String>) {\n    \
+                 let its = self.form.answered(&asked, refused.is_none());";
+    assert!(closed_by_an_answer(named).is_empty());
+}
+
+/// Not an [`Opened`] yet: its late answer closes the form opened since (found by this scan).
+const NOT_YET: &str = "its answer does not say its opening yet";
+
+/// The answers that close by hand: the file, the function, and why. Only ever shorter: a new form
+/// is an `Opened`.
+const CLOSED_BY_HAND: [(&str, &str, &str); 14] = [
+    ("about.rs", "answered", NOT_YET),
+    ("commit_checks.rs", "answered", NOT_YET),
+    ("conventions.rs", "settled", NOT_YET),
+    ("extensions/specs.rs", "answered", NOT_YET),
+    ("memory/project.rs", "answered", NOT_YET),
+    ("message_checks.rs", "answered", NOT_YET),
+    ("setup.rs", "written", NOT_YET),
+    ("travelled_folder.rs", "answered", NOT_YET),
+    ("workspaces_folder.rs", "answered", NOT_YET),
+    (
+        "extensions/connection_request.rs",
+        "answered",
+        "compares the number of the request",
+    ),
+    (
+        "extensions/connections.rs",
+        "answered",
+        "compares the name of the connection reviewed",
+    ),
+    ("findings.rs", "answered", "compares the finding"),
+    (
+        "project_removal.rs",
+        "answered",
+        "compares the number of the read",
+    ),
+    ("run_block.rs", "started", "a block that folds, not a form"),
+];
+
+#[test]
+fn no_answer_closes_a_form_without_saying_its_opening() {
+    let mut listed = Vec::new();
+    let found = offenders_in(window(), |source| closed_by_an_answer(source));
+    let found: Vec<_> = found
+        .into_iter()
+        .filter(|line| {
+            let known = CLOSED_BY_HAND.iter().find(|(file, name, _)| {
+                line.contains(&format!("/src/{file}:")) && line.ends_with(&format!(": {name}"))
+            });
+            listed.extend(known);
+            known.is_none()
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "an answer that comes late closes the form opened since: the form is an `Opened`, the \
+         request carries the `For` it gives and the answer brings it back (`opening.rs`):\n{}",
+        found.join("\n")
+    );
+    for known in &CLOSED_BY_HAND {
+        assert!(
+            listed.contains(&known),
+            "no longer closes by hand: {known:?}"
+        );
+    }
+}
