@@ -217,6 +217,23 @@ class AppScreensTest {
         rule.onNodeWithTag("hub").assertTextContains("unreachable since 22:20", substring = true)
     }
 
+    /** #2481: what a machine of a released version cannot give is said where the user is, once. */
+    @Test
+    fun what_a_machine_cannot_give_is_said_once_as_a_toast() {
+        val missing = "server: Some sessions are not shown: the Flottille of that machine is too old to give them all. Update it there to see them."
+        val phone = FakePhone(joined(machines = listOf(machine("server"))))
+        start(phone)
+        rule.onNodeWithText(missing).assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(said = listOf(missing))
+        rule.onNodeWithText(missing).assertIsDisplayed()
+
+        // Another sentence comes alone: the first is not said again.
+        phone.state.value = phone.state.value.copy(said = listOf(missing, "server refused to send its events: busy"))
+        rule.onNodeWithText("server refused to send its events: busy").assertIsDisplayed()
+        rule.onNodeWithText(missing).assertDoesNotExist()
+    }
+
     @Test
     fun the_hub_dialled_again_says_reconnecting_with_the_last_reason_under_it() {
         val lost = "the session to the hub at hub.example.net:443 ended: software caused connection abort (os error 103)"

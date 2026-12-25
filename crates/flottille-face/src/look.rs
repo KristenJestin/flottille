@@ -10,11 +10,9 @@ use std::collections::HashSet;
 use super::model::Rng;
 use super::{Head, PALETTE};
 
-/// A family: its values, each with its name and what the user reads for it.
+/// A family: its values, each with its name.
 macro_rules! family {
-    ($(#[$doc:meta])* $family:ident {
-        $($(#[$about:meta])* $value:ident $name:literal $label:literal,)*
-    }) => {
+    ($(#[$doc:meta])* $family:ident { $($(#[$about:meta])* $value:ident $name:literal,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
         pub enum $family {
@@ -32,13 +30,6 @@ macro_rules! family {
                 }
             }
 
-            /// What the user reads for it.
-            pub fn label(self) -> &'static str {
-                match self {
-                    $(Self::$value => $label,)*
-                }
-            }
-
             /// The one of this name.
             pub fn named(name: &str) -> Option<Self> {
                 Self::ALL.iter().copied().find(|value| value.name() == name)
@@ -50,29 +41,29 @@ macro_rules! family {
 family! {
     /// The eyes, which every expression keeps.
     Eyes {
-        Round "round" "Round",
+        Round "round",
         /// Upright ovals.
-        Tall "tall" "Tall",
+        Tall "tall",
         /// Two beads.
-        Dots "dots" "Small dots",
+        Dots "dots",
         /// Large, with a big light in each.
-        Glossy "glossy" "Large, glossy",
+        Glossy "glossy",
         /// Side by side in the middle.
-        CloseSet "close-set" "Close together",
+        CloseSet "close-set",
         /// At the edges, a little low.
-        WideSet "wide-set" "Wide apart",
+        WideSet "wide-set",
         /// A heavy lid in every expression, which lifts in those that look at you.
-        Sleepy "sleepy" "Half-lidded",
+        Sleepy "sleepy",
         /// Pointed, the outer corner up.
-        Almond "almond" "Almond",
+        Almond "almond",
         /// Two soft squares.
-        Square "square" "Square",
+        Square "square",
         /// Two lashes at each outer corner.
-        Lashes "lashes" "Lashes",
+        Lashes "lashes",
         /// A coloured iris.
-        Iris "iris" "Coloured iris",
+        Iris "iris",
         /// A small one and a large one.
-        Mismatched "mismatched" "A dot and a round",
+        Mismatched "mismatched",
     }
 }
 
@@ -80,43 +71,43 @@ family! {
     /// What is on the head: one thing, of its own or a hat.
     Top {
         /// Nothing.
-        None "none" "Nothing",
-        Cat "cat" "Cat ears",
-        Bear "bear" "Bear ears",
-        Rabbit "rabbit" "Rabbit ears",
-        Floppy "floppy" "Floppy ears",
-        Antenna "antenna" "Antenna",
-        Sprout "sprout" "Sprout",
+        None "none",
+        Cat "cat",
+        Bear "bear",
+        Rabbit "rabbit",
+        Floppy "floppy",
+        Antenna "antenna",
+        Sprout "sprout",
         /// A crown of leaves.
-        Leaves "leaves" "Crown of leaves",
-        Flower "flower" "Flower",
-        Fringe "fringe" "Fringe",
-        Mohawk "mohawk" "Mohawk",
-        Bun "bun" "Bun",
-        Beanie "beanie" "Beanie",
-        Mushroom "mushroom" "Mushroom cap",
+        Leaves "leaves",
+        Flower "flower",
+        Fringe "fringe",
+        Mohawk "mohawk",
+        Bun "bun",
+        Beanie "beanie",
+        Mushroom "mushroom",
         // Hats: they make one think of someone.
-        Musician "musician" "Musician",
-        Builder "builder" "Builder",
-        Cook "cook" "Cook",
-        Painter "painter" "Painter",
-        Gardener "gardener" "Gardener",
-        Scientist "scientist" "Scientist",
-        Student "student" "Student",
-        Detective "detective" "Detective",
-        Captain "captain" "Captain",
-        Pilot "pilot" "Pilot",
-        Astronaut "astronaut" "Astronaut",
-        Doctor "doctor" "Doctor",
-        Athlete "athlete" "Athlete",
-        Banker "banker" "Banker",
-        Shopkeeper "shopkeeper" "Shopkeeper",
-        Reporter "reporter" "Reporter",
-        Knight "knight" "Knight",
-        Wizard "wizard" "Wizard",
-        Jester "jester" "Jester",
-        Pirate "pirate" "Pirate",
-        Crown "crown" "King or queen",
+        Musician "musician",
+        Builder "builder",
+        Cook "cook",
+        Painter "painter",
+        Gardener "gardener",
+        Scientist "scientist",
+        Student "student",
+        Detective "detective",
+        Captain "captain",
+        Pilot "pilot",
+        Astronaut "astronaut",
+        Doctor "doctor",
+        Athlete "athlete",
+        Banker "banker",
+        Shopkeeper "shopkeeper",
+        Reporter "reporter",
+        Knight "knight",
+        Wizard "wizard",
+        Jester "jester",
+        Pirate "pirate",
+        Crown "crown",
     }
 }
 
@@ -124,38 +115,38 @@ family! {
     /// What the face is marked with, under its eyes and its mouth.
     Mark {
         /// Nothing.
-        None "none" "Nothing",
+        None "none",
         /// A pale patch around one eye.
-        Patch "patch" "Eye patch of colour",
+        Patch "patch",
         /// A pale band behind the eyes.
-        Mask "mask" "Mask",
-        Chin "chin" "Light chin",
+        Mask "mask",
+        Chin "chin",
         /// One side pale.
-        Half "half" "Two halves",
-        Muzzle "muzzle" "Muzzle",
-        RoundGlasses "round-glasses" "Round glasses",
-        SquareGlasses "square-glasses" "Square glasses",
-        Cheeks "cheeks" "Cheeks",
-        Freckles "freckles" "Freckles",
+        Half "half",
+        Muzzle "muzzle",
+        RoundGlasses "round-glasses",
+        SquareGlasses "square-glasses",
+        Cheeks "cheeks",
+        Freckles "freckles",
         /// A dab of paint.
-        Paint "paint" "Dab of paint",
-        Stripes "stripes" "Stripes",
-        Spot "spot" "Spot",
-        Brows "brows" "Brows",
-        Moustache "moustache" "Moustache",
-        Whiskers "whiskers" "Whiskers",
+        Paint "paint",
+        Stripes "stripes",
+        Spot "spot",
+        Brows "brows",
+        Moustache "moustache",
+        Whiskers "whiskers",
     }
 }
 
 family! {
     /// Its habits at rest and at work: its acts, their pace, its posture.
     Temper {
-        Calm "calm" "Calm",
-        Lively "lively" "Lively",
-        Dreamy "dreamy" "Dreamy",
-        Shy "shy" "Shy",
-        Proud "proud" "Proud",
-        Grumpy "grumpy" "Grumpy",
+        Calm "calm",
+        Lively "lively",
+        Dreamy "dreamy",
+        Shy "shy",
+        Proud "proud",
+        Grumpy "grumpy",
     }
 }
 

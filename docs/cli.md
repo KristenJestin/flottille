@@ -1808,8 +1808,8 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 ### `flottille bot looks`
 
 Lists what a face takes, a line a family: `head`, `colour`, `eyes`, `top`, `mark` and `temper`, each
-with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. The window offers them in
-New bot and in a bot's settings (`docs/bots.md`, "Choosing a face").
+with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. For scripts, until the
+window chooses them (#2429).
 
 ### `flottille bot send <bot> <message>`
 
@@ -2235,11 +2235,12 @@ Stop one with `flottille runs stop <run>`.
 Stops the command and everything it started, and tells the agent that started it, if one did,
 that you did (`run.stop`).
 
-### `flottille runs restart <run>`
+### `flottille runs restart <run> [--read <digest>]`
 
 Stops the command if it runs and starts the same line again in the same place, as a new run that
 stays the agent's, if an agent started it; the agent is told (`run.restart`). A command of an agent
-that ended restarts as yours, which the command says.
+that ended restarts as yours, which the command says. A task that changed since is not run: the
+command says what it runs now, and the `--read` that runs it so.
 
 ### `flottille service list`
 

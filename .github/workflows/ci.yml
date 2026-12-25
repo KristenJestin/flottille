@@ -110,7 +110,9 @@ jobs:
       # once `verify` passed (`build`, `publish`): it has no push run to do it. Only when asked:
       # those are four jobs more per push, for a build few install. Only a branch of this
       # repository, named `feat/...` or `fix/...` as the pushes that published were: a fork's token
-      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. The labels are
+      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. After it, ASCII
+      # letters, digits and dashes only: the alpha is named after the branch with dashes, so
+      # `feat/a_b` and `feat/a-b` would share theirs. The labels are
       # those of now, not the event's: running all the jobs again picks up a label added after the
       # push. Labels that cannot be read publish nothing.
       - name: Does this pull request publish an alpha
@@ -124,7 +126,10 @@ jobs:
         run: |
           alpha=false
           if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && [[ $HEAD_REF == feat/* || $HEAD_REF == fix/* ]]; then
-            if ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
+            LC_ALL=C name='^(feat|fix)/[A-Za-z0-9-]+$'
+            if ! [[ $HEAD_REF =~ $name ]]; then
+              echo "::notice::$HEAD_REF holds more than letters, digits and dashes after its prefix: no alpha is published for it, whatever its labels (docs/releases.md)."
+            elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
               echo "::warning::The labels could not be read: no alpha is published. Run all the jobs again for one."
             elif grep -qxF alpha <<< "$labels"; then
               alpha=true
@@ -1231,6 +1236,51 @@ jobs:
     # files come from the branch's code (a repository's layout there would hand its config to
     # git). Only `gh` runs, naming the files it uploads.
     steps:
+      # The channel, the version and the tag come from `build`, which ran the branch's code: a
+      # broken `tools/version.sh` there could name a stable tag, which every later version would
+      # count from and nobody may delete. The event alone says the one shape they may have.
+      - name: The tag is one this event may publish
+        id: shape
+        env:
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          refuse() { echo "::error::$1: nothing was published."; exit 1; }
+          # A letter is an ASCII one.
+          LC_ALL=C
+          n='(0|[1-9][0-9]*)'
+          line="^refs/heads/(stable|next)/$n\\.$n\$"
+          alpha='^(feat|fix)/[A-Za-z0-9-]+$'
+          from=$GITHUB_REF channel= shape= pattern=
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              from="a pull request from $HEAD_REF"
+              if [[ $HEAD_REF =~ $alpha ]]; then
+                slug=${HEAD_REF/\//-}
+                channel=alpha shape="vX.Y.Z-alpha.$slug.N" pattern="v$n\\.$n\\.$n-alpha\\.$slug\\.$n"
+              fi ;;
+            push | workflow_dispatch)
+              if [ "$GITHUB_REF" = refs/heads/main ]; then
+                channel=stable shape=vX.Y.Z pattern="v$n\\.$n\\.$n"
+              elif [ "$GITHUB_REF" = refs/heads/dev ]; then
+                channel=beta shape=vX.Y.Z-beta.N pattern="v$n\\.$n\\.$n-beta\\.$n"
+              elif [[ $GITHUB_REF =~ ^refs/tags/v$n\.$n\.$n$ ]]; then
+                # A stable line's release: the tag is there already, and is the one published.
+                channel=stable shape=${GITHUB_REF#refs/tags/} pattern=${shape//./\\.}
+              elif [[ $GITHUB_REF =~ $line ]]; then
+                major=${BASH_REMATCH[2]} minor=${BASH_REMATCH[3]}
+                if [ "${BASH_REMATCH[1]}" = stable ]; then
+                  channel=rc shape="v$major.$minor.Z-rc.N" pattern="v$major\\.$minor\\.$n-rc\\.$n"
+                else
+                  channel=next shape="v$major.$minor.0-next.N" pattern="v$major\\.$minor\\.0-next\\.$n"
+                fi
+              fi ;;
+          esac
+          [ -n "$channel" ] || refuse "$from publishes no release on $GITHUB_EVENT_NAME"
+          [[ $TAG =~ ^$pattern$ ]] || refuse "The build says the tag ${TAG@Q}, and $from publishes $shape only"
+          [ "$CHANNEL" = "$channel" ] || refuse "The build says the channel ${CHANNEL@Q}, and $from publishes on $channel only"
+          [ "v$VERSION" = "$TAG" ] || refuse "The build says the version ${VERSION@Q}, which is not the one of its tag $TAG"
       - uses: actions/download-artifact@v4
         with:
           name: release

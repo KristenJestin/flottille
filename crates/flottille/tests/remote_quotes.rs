@@ -94,3 +94,48 @@ fn quotes_sent_to_a_session_of_another_machine_reach_its_agent_and_come_back_to_
         .unwrap();
     assert_eq!(event["data"]["typed"][0]["text"], "and the docs", "{event}");
 }
+
+#[test]
+fn a_quote_to_a_bot_whose_machine_is_off_reaches_it_where_it_was_put() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::new(), User::with_fake_agent());
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || {
+        let listed = pc.user.call("bot.list", json!({}));
+        listed.is_ok_and(|it| it["bots"].to_string().contains(&bot))
+    });
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    let quotes = json!([{"text": "Merged this morning.", "from": {"agent": bot, "seq": 4}}]);
+    let kept = pc.raw(&signed(
+        &pc.device(),
+        "q1",
+        "server",
+        "bot.send",
+        json!({"bot": bot, "message": "I agree with [Quote 1] but not yet", "quotes": quotes,
+            "delivery": "user-0123456789abcdef"}),
+    ));
+    assert!(kept["result"]["waits"].is_string(), "{kept}");
+
+    server.user.status();
+    eventually("the bot reads the passage where it was put", || {
+        prompts(&server).iter().any(|read| {
+            read.contains("[flottille:user]\nI agree with\n> Merged this morning.\n\nbut not yet")
+        })
+    });
+    eventually("its conversation says the quote", || {
+        let shown = server.user.call("agent.show", json!({"agent": bot}));
+        shown.is_ok_and(|shown| {
+            shown["events"].as_array().unwrap().iter().any(|event| {
+                event["name"] == "agent.prompted" && event["data"]["typed"][0]["quotes"] == quotes
+            })
+        })
+    });
+}

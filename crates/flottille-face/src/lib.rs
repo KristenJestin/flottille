@@ -97,22 +97,6 @@ impl Head {
             Self::Cloud => "cloud",
         }
     }
-
-    /// What the user reads for it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Squircle => "Squircle",
-            Self::Dome => "Dome",
-            Self::Pill => "Pill",
-            Self::Circle => "Circle",
-            Self::Hexagon => "Soft hexagon",
-            Self::Tv => "TV",
-            Self::Bean => "Bean",
-            Self::Egg => "Egg",
-            Self::Eared => "Capsule with ears",
-            Self::Cloud => "Cloud",
-        }
-    }
 }
 
 /// What a face says.

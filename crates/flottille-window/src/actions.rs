@@ -149,6 +149,20 @@ pub struct RunAnswer {
     pub restarted: Option<String>,
     /// What the daemon says of the restart: the command of an agent that ended is the user's now.
     pub notice: Option<String>,
+    /// A restart refused since its task changed: what names the task as the refusal says it,
+    /// which the user's next Restart of the same run quotes.
+    pub read: Option<String>,
+}
+
+impl RunAnswer {
+    /// Why it was refused, with what the user can do of a task that changed.
+    pub fn refusal(&self) -> Option<String> {
+        let why = self.refused.as_ref()?;
+        Some(match self.read {
+            Some(_) => format!("{why}. Restart it again to run it as it is now."),
+            None => why.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -649,6 +663,8 @@ pub enum Command {
         project: String,
         run: String,
         act: RunAct,
+        /// What the user read of a task that changed (`RunAnswer::read`).
+        read: Option<String>,
     },
     /// The services of the machine (`service.list`).
     Services,
@@ -884,21 +900,27 @@ pub enum Command {
         session: String,
         run: String,
         act: RunAct,
+        /// What the user read of a task that changed (`RunAnswer::read`).
+        read: Option<String>,
     },
     /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
-    /// dialog's question `ask`.
+    /// block `block`, which waits for the answer `ask`.
     CheckLine {
         session: String,
         agent: String,
         line: String,
+        language: String,
+        block: String,
         ask: u64,
     },
-    /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140), as the
-    /// dialog's question `ask` was answered.
+    /// Runs the block `block` of the conversation of `agent` for the user (`run.start`, #2140), as
+    /// it was `read`.
     RunLine {
         session: String,
         agent: String,
         line: String,
+        language: String,
+        block: String,
         ask: u64,
         read: Box<crate::run_line::LineRead>,
     },
@@ -2972,7 +2994,12 @@ fn hold_tunnel(
         let run = match (&ask.run, ask.port) {
             (Some(run), _) => run.clone(),
             (None, Some(port)) => {
-                let listed = tunnel.ask_within("run.list", json!({}), bounds.quick)??;
+                let (listed, refused) = crate::link::whole_by("run.list", json!({}), |params| {
+                    tunnel.ask_within("run.list", params, bounds.quick)
+                })?;
+                if let Some(why) = refused {
+                    return Err(why);
+                }
                 run_for_port(&listed, port, &ask.machine)?
             }
             (None, None) => return Err("nothing to reach".to_owned()),
@@ -3193,12 +3220,35 @@ fn ask_with_files(
 }
 
 /// What the user does to a command, and what the daemon answered.
-fn ask_run(connect: &Connect, act: RunAct, run: &str, bound: Duration) -> RunAnswer {
-    run_answer(
-        act,
-        run,
-        ask_alone(connect, act.method(), json!({"run": run}), bound),
-    )
+fn ask_run(
+    connect: &Connect,
+    act: RunAct,
+    run: &str,
+    read: Option<String>,
+    bound: Duration,
+) -> RunAnswer {
+    let mut params = json!({"run": run});
+    // A daemon that never said a task changed does not know it.
+    if let Some(read) = read {
+        params["read"] = read.into();
+    }
+    let asked =
+        connected(connect).and_then(|mut conn| conn.ask_within_coded(act.method(), params, bound));
+    let mut changed = None;
+    let answered = asked.map(|answer| {
+        answer.map_err(|refused| {
+            if refused.code == "changed" {
+                changed = refused
+                    .data
+                    .and_then(|data| data["read"].as_str().map(str::to_owned));
+            }
+            refused.message
+        })
+    });
+    RunAnswer {
+        read: changed,
+        ..run_answer(act, run, answered)
+    }
 }
 
 fn run_answer(
@@ -3229,6 +3279,7 @@ fn run_answer(
         refused,
         restarted,
         notice,
+        read: None,
     }
 }
 
@@ -4610,9 +4661,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 output,
             }
         }
-        Command::ProjectRun { project, run, act } => Outcome::ProjectRunAnswered {
+        Command::ProjectRun {
             project,
-            answer: ask_run(connect, act, &run, bounds.quick),
+            run,
+            act,
+            read,
+        } => Outcome::ProjectRunAnswered {
+            project,
+            answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::Services => {
             let listed = ask_alone(connect, "service.list", json!({}), bounds.quick);
@@ -4778,30 +4834,32 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
             }
-            // A bot's method takes no quotes: they go in its words, as an agent reads them.
-            match (to_bot, quotes.is_empty()) {
-                (_, true) => {}
-                (true, false) => {
-                    params["message"] = json!(flottille_core::quote::prompt(&quotes, &message))
-                }
-                (false, false) => params["quotes"] = json!(quotes),
+            if !quotes.is_empty() {
+                params["quotes"] = json!(quotes);
+            }
+            if let Some(seen) = &seen {
+                params["seen"] = json!(seen);
             }
             let send = |params: Value| {
                 let files = (&images[..], &texts[..], &files[..]);
                 ask_with_files(connect, method, params, files, bounds.quick)
             };
-            let mut sent = match &seen {
-                None => send(params.clone()),
-                Some(seen) => {
-                    let mut params = params.clone();
-                    params["seen"] = json!(seen);
-                    send(params)
+            let mut sent = send(params.clone());
+            // A machine of before refuses the message for one field it does not know, and gets it
+            // without: any message answers what was asked there (`seen`, #2219), and the passages
+            // go in the words (`quotes`, #2428).
+            for field in ["quotes", "seen"] {
+                let unknown = format!("unknown field `{field}`");
+                if !matches!(&sent, Ok(Err(why)) if why.contains(&unknown)) {
+                    continue;
                 }
-            };
-            // A machine of before #2219 refused the message for that alone: any message answers
-            // what was asked there.
-            if matches!(&sent, Ok(Err(why)) if why.contains("unknown field `seen`")) {
-                sent = send(params);
+                match field {
+                    "quotes" => flottille_core::quote::in_words(&mut params),
+                    _ => {
+                        params.as_object_mut().map(|params| params.remove(field));
+                    }
+                }
+                sent = send(params.clone());
             }
             let answer = match sent {
                 Ok(Ok(taken)) => Ok(crate::session::Accepted {
@@ -5061,19 +5119,38 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::Interrupted { session, refused }
         }
-        Command::Run { session, run, act } => Outcome::RunAnswered {
+        Command::Run {
             session,
-            answer: ask_run(connect, act, &run, bounds.quick),
+            run,
+            act,
+            read,
+        } => Outcome::RunAnswered {
+            session,
+            answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::CheckLine {
             session,
             agent,
             line,
+            language,
+            block,
             ask,
         } => {
-            let params = json!({"agent": agent, "line": line});
+            let params =
+                json!({"agent": agent, "line": line, "language": language, "block": block});
             let read = connected(connect)
-                .and_then(|mut conn| conn.ask_within_coded("run.check", params, bounds.quick))
+                .and_then(|mut conn| {
+                    let read = conn.ask_within_coded("run.check", params, bounds.quick)?;
+                    match read {
+                        // An older machine knows no `block` nor `language`, and gives nothing to
+                        // a shell: it is asked as it was then.
+                        Err(refused) if refused.code == "invalid-params" => {
+                            let params = json!({"agent": agent, "line": line});
+                            conn.ask_within_coded("run.check", params, bounds.quick)
+                        }
+                        read => Ok(read),
+                    }
+                })
                 .and_then(crate::run_line::checked);
             Outcome::LineChecked { session, ask, read }
         }
@@ -5081,10 +5158,16 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             agent,
             line,
+            language,
+            block,
             ask,
             read,
         } => {
-            let params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            let mut params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            if !read.older {
+                params["block"] = block.into();
+                params["language"] = language.into();
+            }
             let answer = connected(connect)
                 .and_then(|mut conn| conn.ask_within_coded("run.start", params, bounds.quick));
             let started = crate::run_line::started(answer);
@@ -5576,15 +5659,14 @@ fn details(
             )
         })
         .collect();
-    let listed = ask(
-        connect,
-        conn,
-        "workspace.list",
-        json!({"project": project}),
-        bound,
-    )
-    .ok()?
-    .ok()?;
+    let (listed, refused) =
+        crate::link::whole_by("workspace.list", json!({"project": project}), |params| {
+            ask(connect, conn, "workspace.list", params, bound)
+        })
+        .ok()?;
+    if refused.is_some() {
+        return None;
+    }
     let mut changes = HashMap::new();
     let mut pulls = HashMap::new();
     let mut statuses = HashMap::new();
@@ -6027,14 +6109,62 @@ mod tests {
     }
 
     #[test]
-    fn a_message_to_a_bot_writes_its_quotes_in_its_words() {
+    fn a_message_to_a_bot_carries_its_quotes_as_a_session_s_does() {
         let request = asked_for(quoted(true));
         assert_eq!(request["method"], "bot.send");
+        assert_eq!(request["params"]["message"], "and restart it");
+        assert_eq!(request["params"]["quotes"][0]["text"], "Which port?");
+        assert_eq!(request["params"]["quotes"][0]["from"]["seq"], 4);
+    }
+
+    #[test]
+    fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
+        let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keeping = taken.clone();
+        let connect: Connect = Arc::new(move || {
+            let (window, daemon) = UnixStream::pair()?;
+            let taken = keeping.clone();
+            std::thread::spawn(move || {
+                let mut writer = daemon.try_clone().unwrap();
+                for line in BufReader::new(daemon).lines() {
+                    let Ok(line) = line else { return };
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let params = &request["params"];
+                    let unknown = ["quotes", "seen"].iter().find(|it| !params[**it].is_null());
+                    let answer = match unknown {
+                        None => {
+                            taken.lock().unwrap().push(request.clone());
+                            json!({"id": request["id"],
+                                "result": {"delivery": "user-0a", "after": 3}})
+                        }
+                        Some(field) => json!({"id": request["id"], "error": {
+                            "code": "invalid-params",
+                            "message": format!("unknown field `{field}`, expected `agent`")}}),
+                    };
+                    writeln!(writer, "{answer}").unwrap();
+                }
+            });
+            Ok(window)
+        });
+        let mut command = quoted(true);
+        if let Command::Reply { message, seen, .. } = &mut command {
+            *message = "I say [Quote 1] and restart it".into();
+            *seen = Some(vec![7]);
+        }
+        let (sender, mut updates) = unbounded();
+        Actions::spawn(connect, sender).send(command);
+        let Some(Outcome::Replied { answer, .. }) = next(&mut updates, Duration::from_secs(10))
+        else {
+            panic!("no answer");
+        };
+        assert_eq!(answer.unwrap().after, 3);
+        let taken = taken.lock().unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0]["method"], "bot.send");
         assert_eq!(
-            request["params"]["message"], "> Which port?\n\n8080\n\nand restart it",
-            "the same Markdown an agent reads, as `bot.send` takes no quotes"
+            taken[0]["params"]["message"],
+            "I say\n> Which port?\n\n8080\n\nand restart it"
         );
-        assert!(request["params"].get("quotes").is_none(), "{request}");
     }
 
     #[test]

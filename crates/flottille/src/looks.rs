@@ -3,7 +3,6 @@
 
 use flottille_core::bot::{Bot, FaceStyle, Look as Kept, face_families};
 use flottille_face::{Head, Locked, Look, PALETTE, Style, Surprise, Temper, Top, hat_of, seed_of};
-use flottille_window::face::{look_of, style_of};
 use serde_json::{Map, Value, json};
 
 // The flags of `bot create` and `bot set` that say what a face has beside its head, its colour and
@@ -49,13 +48,11 @@ impl Worn {
 
     /// The look they make: of the face `given` by `--look`, else of the one the bot `had` (null
     /// for none), unlike the looks of the `others`, for the bot's `role`. `seed` is the chance of a
-    /// surprise. For a bot that has a face it says what changes alone: the rest is the bot's, as is
-    /// what its face `wore` when its look is another now (null for nothing).
+    /// surprise.
     pub fn look(
         &self,
         given: Option<&Value>,
         had: &Value,
-        wore: &Value,
         others: &[Value],
         role: &str,
         seed: u32,
@@ -64,8 +61,7 @@ impl Worn {
         if !self.keep.is_empty() && face.is_empty() && given.is_none() {
             return Err("--keep: it has no face to keep anything of".to_owned());
         }
-        let given = given.and_then(|look| look["face"].as_object());
-        if let Some(given) = given {
+        if let Some(given) = given.and_then(|look| look["face"].as_object()) {
             // No mouth said is no mouth.
             face.remove("mouth");
             face.extend(given.clone());
@@ -86,23 +82,9 @@ impl Worn {
             );
         }
         // A face given now is a whole one: only a bot of before has no temper.
-        if had["face"].is_null() && wore["temper"].is_string() {
-            // What is not said comes back: the bot keeps it.
-        } else if had["face"].is_null() {
+        if had["face"].is_null() {
             face.entry("temper")
                 .or_insert_with(|| Temper::default().name().into());
-        } else {
-            face.retain(|family, name| {
-                let mut said = self.said().into_iter();
-                said.any(|(of, said)| of == family && said.is_some())
-                    || given.is_some_and(|given| given.contains_key(family))
-                    || had["face"][family.as_str()] != *name
-            });
-        }
-        // One said with its head and its colour is whole: without its mouth it would have none.
-        let whole = face.contains_key("head") && face.contains_key("colour");
-        if whole && given.is_none() && had["face"]["mouth"] == true {
-            face.insert("mouth".to_owned(), true.into());
         }
         Ok(json!({ "face": face }))
     }
@@ -130,7 +112,7 @@ impl Worn {
             head: Head::Squircle,
             colour: PALETTE[0].1,
             mouth: false,
-            style: style_of(&base),
+            style: flottille_window::face::style_of(&base),
         });
         let others: Vec<Look> = others
             .iter()
@@ -162,8 +144,23 @@ impl Worn {
 
 /// The `face` of a look as the model draws it: `None` without a head and a colour it knows.
 fn drawn(face: &Value) -> Option<Look> {
-    let (head, colour) = (face["head"].as_str()?, face["colour"].as_str()?);
-    look_of(head, colour, face["mouth"] == true, style_of(face))
+    let head = face["head"].as_str()?;
+    let colour = face["colour"].as_str()?;
+    let shade = match PALETTE.iter().find(|(name, _)| *name == colour) {
+        Some((_, shade)) => *shade,
+        None if flottille_core::bot::is_hex(colour) => {
+            let [_, r, g, b] = u32::from_str_radix(&colour[1..], 16).ok()?.to_be_bytes();
+            let [r, g, b] = flottille_face::free_shade([r, g, b].map(f64::from));
+            u32::from_be_bytes([0, r.round() as u8, g.round() as u8, b.round() as u8])
+        }
+        None => return None,
+    };
+    Some(Look {
+        head: Head::ALL.into_iter().find(|known| known.name() == head)?,
+        colour: shade,
+        mouth: face["mouth"] == true,
+        style: flottille_window::face::style_of(face),
+    })
 }
 
 /// Every family of a face and its names, as `bot looks --json` says them.
@@ -249,76 +246,22 @@ mod tests {
                 keep: ["colour", "eyes", "top"].map(str::to_owned).to_vec(),
                 ..worn()
             };
-            let look = asked
-                .look(None, &had, &Value::Null, &others, "", seed)
-                .unwrap();
+            let look = asked.look(None, &had, &others, "", seed).unwrap();
             let face = &look["face"];
-            // It is not said again: the bot keeps what is not.
-            for family in ["colour", "eyes", "top", "mouth"] {
-                assert!(face[family].is_null(), "{family}: {look}");
+            // A hat of a later version is kept too, by its name.
+            for (family, name) in [("colour", "#12ab34"), ("eyes", "iris"), ("top", "halo")] {
+                assert_eq!(face[family], name, "{look}");
             }
             assert_eq!(face["mark"], "freckles");
-            let changed = asked
-                .look(None, &had, &Value::Null, &others, "", seed)
-                .unwrap();
-            assert_eq!(changed, look, "the same chance, the same face");
-        }
-    }
-
-    #[test]
-    fn what_is_asked_of_a_face_is_said_alone() {
-        let had = json!({"face": {"head": "egg", "colour": "teal", "mouth": true,
-            "eyes": "iris", "top": "halo", "mark": "none", "temper": "shy"}});
-        let asked = Worn {
-            top: Some("none".into()),
-            surprise: false,
-            ..worn()
-        };
-        let look = asked.look(None, &had, &Value::Null, &[], "", 1).unwrap();
-        assert_eq!(look, json!({"face": {"top": "none"}}));
-        let given = json!({"face": {"head": "dome", "colour": "red"}});
-        let look = asked
-            .look(Some(&given), &had, &Value::Null, &[], "", 1)
-            .unwrap();
-        assert_eq!(
-            look,
-            json!({"face": {"head": "dome", "colour": "red", "top": "none"}})
-        );
-        // A surprise that says a head and a colour says the mouth it has.
-        for seed in 0..40 {
-            let look = worn()
-                .look(None, &had, &Value::Null, &[], "", seed)
-                .unwrap();
-            let face = &look["face"];
-            if face["head"].is_string() && face["colour"].is_string() {
-                assert_eq!(face["mouth"], true, "{look}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_face_given_to_a_bot_that_was_one_leaves_it_what_it_wore() {
-        let given = json!({"face": {"head": "egg", "colour": "teal"}});
-        let icon = json!({"icon": {"name": "key", "colour": "blue"}});
-        let wore = json!({"eyes": "iris", "top": "cook", "mark": "none", "temper": "shy"});
-        let plain = Worn {
-            surprise: false,
-            ..worn()
-        };
-        let look = plain.look(Some(&given), &icon, &wore, &[], "", 1).unwrap();
-        assert_eq!(look, given);
-        for never in [Value::Null, json!({})] {
-            let look = plain.look(Some(&given), &icon, &never, &[], "", 1).unwrap();
-            assert_eq!(look["face"]["temper"], "calm");
+            assert_eq!(face["mouth"], true);
+            assert!(face["head"].is_string() && face["temper"].is_string());
         }
     }
 
     #[test]
     fn a_surprise_for_a_new_bot_says_a_whole_face_the_daemon_takes() {
         for seed in 0..40 {
-            let look = worn()
-                .look(None, &Value::Null, &Value::Null, &[], "", seed)
-                .unwrap();
+            let look = worn().look(None, &Value::Null, &[], "", seed).unwrap();
             let kept: Kept = serde_json::from_value(look.clone()).unwrap();
             assert_eq!(kept.refusal(), None, "{look}");
             for (family, _) in face_families() {
@@ -329,10 +272,6 @@ mod tests {
             keep: vec!["head".into()],
             ..worn()
         };
-        assert!(
-            keeps
-                .look(None, &Value::Null, &Value::Null, &[], "", 1)
-                .is_err()
-        );
+        assert!(keeps.look(None, &Value::Null, &[], "", 1).is_err());
     }
 }

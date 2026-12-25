@@ -26,16 +26,11 @@
 //! outline grown with round joins, a glint fitted to what the lids leave of its eye.
 
 mod dim;
-mod picture;
 #[cfg(feature = "test-support")]
 pub mod seen;
 mod still;
 
-pub use flottille_face::{
-    Expression, Eyes, FaceSize, Head, Locked, Look, Mark, PALETTE, Style, Surprise, Temper, Top,
-    hat_of,
-};
-pub(crate) use picture::Picture;
+pub use flottille_face::{Expression, Eyes, FaceSize, Head, Mark, Style, Temper, Top};
 pub use still::Still;
 
 use std::cell::RefCell;
@@ -86,13 +81,11 @@ pub struct Face {
     colour: Hsla,
     expression: Expression,
     size: FaceSize,
-    side: Option<f32>,
     mouth: bool,
     style: Style,
     since: Option<u64>,
     reaction: Option<Reaction>,
     life: Option<SharedString>,
-    eager: bool,
 }
 
 impl Face {
@@ -103,13 +96,11 @@ impl Face {
             colour,
             expression,
             size: FaceSize::Small,
-            side: None,
             mouth: false,
             style: Style::default(),
             since: None,
             reaction: None,
             life: None,
-            eager: false,
         }
     }
 
@@ -129,19 +120,6 @@ impl Face {
 
     pub fn size(mut self, size: FaceSize) -> Self {
         self.size = size;
-        self
-    }
-
-    /// `side` px, tuned as the size it is nearest to.
-    pub fn side(mut self, side: f32) -> Self {
-        self.size = FaceSize::of_side(side);
-        self.side = Some(side);
-        self
-    }
-
-    /// Its first act comes as it is first drawn: it is looked at for its habits.
-    pub fn eager(mut self) -> Self {
-        self.eager = true;
         self
     }
 
@@ -303,26 +281,6 @@ pub fn style_of(face: &serde_json::Value) -> Style {
     Style::named(said("eyes"), said("top"), said("mark"), said("temper"))
 }
 
-/// The look the names of a bot's face draw: its colour is one of the palette's, or any `#rrggbb` in
-/// the rule's shade. `None` for a head or a colour it does not know.
-pub fn look_of(head: &str, colour: &str, mouth: bool, style: Style) -> Option<Look> {
-    let shade = match PALETTE.iter().find(|(name, _)| *name == colour) {
-        Some((_, shade)) => *shade,
-        None if flottille_core::bot::is_hex(colour) => {
-            let [_, r, g, b] = u32::from_str_radix(&colour[1..], 16).ok()?.to_be_bytes();
-            let [r, g, b] = flottille_face::free_shade([r, g, b].map(f64::from));
-            u32::from_be_bytes([0, r.round() as u8, g.round() as u8, b.round() as u8])
-        }
-        None => return None,
-    };
-    Some(Look {
-        head: Head::ALL.into_iter().find(|known| known.name() == head)?,
-        colour: shade,
-        mouth,
-        style,
-    })
-}
-
 /// The shade a face takes for a free colour (`#rrggbb`), in every theme: its hue kept, its
 /// lightness held in the palette's band, so that its eyes and glints read on it.
 pub fn free_shade(colour: Hsla) -> Hsla {
@@ -357,16 +315,12 @@ impl RenderOnce for Face {
         };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let whose = self.life.clone();
-        let eager = self.eager;
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
                 // A first look is simply there, its mouth and what it wears with it.
                 let mut life = Life::new(seed, told.expression, told.head, told.rgb, size);
                 life.set_mouth(told.mouth, 0.0, true);
                 life.set_style(told.style, 0.0, true);
-                if eager {
-                    life.hurry(0.0);
-                }
                 Rc::new(RefCell::new(Lived {
                     epoch: now,
                     life,
@@ -535,7 +489,7 @@ impl RenderOnce for Face {
             .id(self.id)
             .noted(self.expression.label())
             .flex_none()
-            .size(px(self.side.unwrap_or(size.side())))
+            .size(px(size.side()))
             .child(
                 canvas(
                     // One out of sight asks for nothing: what brings it back draws it again.

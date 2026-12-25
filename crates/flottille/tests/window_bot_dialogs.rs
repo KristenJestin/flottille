@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::bots::Looks as _;
-use flottille_window::face::seen::{picture, seen};
+use flottille_window::face::seen::seen;
 use flottille_window::link::Connect;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -282,9 +282,8 @@ fn new_bot_fields_stand_apart_by_the_field_gap(cx: &mut TestAppContext) {
     open_new_bot(&shell, cx);
     stand_apart(cx, &["new-bot-name", "new-bot-look"]);
     click(&shell, cx, "new-bot-look-kind-face");
-    stand_apart(cx, &["new-bot-look-kind", "new-bot-face-field-label"]);
-    click(&shell, cx, "new-bot-look-kind-icon");
     stand_apart(cx, &["new-bot-colour", "new-bot-look-kind-field-label"]);
+    stand_apart(cx, &["new-bot-look-kind", "new-bot-face-field-label"]);
 }
 
 #[gpui_kit::test]
@@ -344,12 +343,7 @@ fn each_kind_shows_only_its_control(cx: &mut TestAppContext) {
     for kind in ["face", "icon", "picture", "colour"] {
         click(&shell, cx, &format!("new-bot-look-kind-{kind}"));
         only_control_of(cx, "new-bot", kind);
-        // A face's colour is one of its grids.
-        assert_eq!(
-            shown(cx, "new-bot-colour"),
-            kind != "face",
-            "the swatches under {kind}"
-        );
+        assert!(shown(cx, "new-bot-colour"), "the swatches under {kind}");
     }
 }
 
@@ -360,7 +354,7 @@ fn switching_kind_clears_the_other(cx: &mut TestAppContext) {
     open_new_bot(&shell, cx);
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-head-egg");
+    click(&shell, cx, "new-bot-face-egg");
     assert!(dialog.update(cx, |d, _| d.look().face) > 0);
     click(&shell, cx, "new-bot-look-kind-icon");
     let look = dialog.update(cx, |d, _| d.look().clone());
@@ -401,7 +395,7 @@ fn the_settings_open_on_the_bots_current_kind(cx: &mut TestAppContext) {
     settle(&shell, cx);
     open_settings(&shell, &face, cx);
     only_control_of(cx, "bot-settings", "face");
-    assert_eq!(selected(cx, "bot-settings-face-head-egg"), Some(true));
+    assert_eq!(selected(cx, "bot-settings-face-egg"), Some(true));
 }
 
 #[gpui_kit::test]
@@ -411,24 +405,20 @@ fn the_face_tiles_offer_the_ten_heads_and_the_chosen_one_is_shown_big(cx: &mut T
     open_new_bot(&shell, cx);
     click(&shell, cx, "new-bot-look-kind-face");
     for head in flottille_core::bot::FACE_HEADS {
-        let tile = format!("new-bot-face-head-{head}");
+        let tile = format!("new-bot-face-{head}");
         let b = bounds(cx, &tile).unwrap_or_else(|| panic!("{tile} drawn"));
         assert!(
             f32::from(b.size.width) >= 32. && f32::from(b.size.height) >= 32.,
             "{tile} readable: {b:?}"
         );
         assert!(
-            picture(format!("{tile}-face")).is_some_and(|(look, ..)| look.head.name() == head),
+            seen(format!("{tile}-face-shape")).is_some(),
             "{tile} draws its head"
         );
     }
-    click(&shell, cx, "new-bot-face-head-cloud");
-    assert_eq!(
-        selected(cx, "new-bot-face-head-cloud"),
-        Some(true),
-        "ringed"
-    );
-    assert_eq!(selected(cx, "new-bot-face-head-squircle"), Some(false));
+    click(&shell, cx, "new-bot-face-cloud");
+    assert_eq!(selected(cx, "new-bot-face-cloud"), Some(true), "ringed");
+    assert_eq!(selected(cx, "new-bot-face-squircle"), Some(false));
     let hero = bounds(cx, "new-bot-face-preview").expect("the chosen face, shown");
     assert!(f32::from(hero.size.width) >= 64., "big: {hero:?}");
     let at = seen("new-bot-face-preview-shape").expect("a head drawn");
@@ -658,6 +648,7 @@ fn nothing_in_the_settings_overlaps_the_routines_line_least_of_all(cx: &mut Test
     none_overlaps(
         cx,
         &[
+            "bot-settings-colour",
             "bot-settings-look-kind-field-label",
             "bot-settings-look-kind",
             "bot-settings-face-field-label",
@@ -837,6 +828,18 @@ fn the_icons_are_a_row_of_tiles_and_a_click_picks_one(cx: &mut TestAppContext) {
     named_ada(&shell, cx);
     click(&shell, cx, "new-bot-create");
     assert_eq!(created(&user)["look"]["icon"]["name"], "bell");
+}
+
+#[gpui_kit::test]
+fn the_head_tiles_are_awake(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-face");
+    for head in flottille_core::bot::FACE_HEADS {
+        let said = label(cx, &format!("new-bot-face-{head}-face"));
+        assert_ne!(said.as_deref(), Some("Asleep"), "{head} awake");
+    }
 }
 
 #[gpui_kit::test]
