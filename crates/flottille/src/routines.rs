@@ -1356,6 +1356,8 @@ pub fn reads(tool: &str, args: &Value) -> bool {
     match tool {
         "fs_read" | "fs_list" | "search" | "skill_read" | "agent_status" | "session_read"
         | "session_title" | "wake" | "report" | "ask" | "ask_user" | "ask_parent" | TOOL => true,
+        // Handing its user a text writes nowhere but in Flottille, as a report does.
+        crate::documents::TOOL => true,
         "run_status" => matches!(action, "" | "output"),
         // Not `rerun`: it starts the failed runs of the branch's last commit again.
         "forge" => matches!(

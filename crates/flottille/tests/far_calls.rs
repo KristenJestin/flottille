@@ -261,6 +261,26 @@ fn a_call_reads_the_secrets_of_its_place_twice_at_most() {
 }
 
 #[test]
+fn a_document_handed_reads_the_secrets_of_its_place_once_for_all_it_says() {
+    let user = user("20000");
+    let (folder, _, mcp) = session(&user, "auto");
+
+    let read = opened(&folder.join(".env"), || {
+        let text = format!("The key is {SECRET}.\n");
+        let hand = json!({"action": "hand", "title": "Keys", "kind": "note", "text": text});
+        let answer = mcp.call("document", hand);
+        assert!(!answer.error, "{}", answer.text);
+    });
+
+    // As its call arrives, for what it says, and once it is done.
+    assert!(read <= 3, "it opens them {read} times");
+    let listed = user.call("document.list", json!({})).unwrap();
+    let asked = json!({"document": listed["documents"][0]["id"]});
+    let shown = user.call("document.show", asked).unwrap();
+    assert_eq!(shown["text"], "The key is [masked].\n");
+}
+
+#[test]
 fn a_look_through_a_link_to_a_dead_share_shuts_no_other_call_out() {
     let user = User::with_fake_agent();
     let data = user.path("work/app/data");
