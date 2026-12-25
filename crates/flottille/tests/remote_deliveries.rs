@@ -1302,6 +1302,19 @@ fn a_message_sent_from_another_machine_is_masked_with_the_receiver_s_place() {
     );
 }
 
+/// The user of `server` allows the launch it holds: its setup writes a `.env`, which only the user
+/// allows, in Auto too, as for a new workspace on one machine (#2407). Its brief is given to no one
+/// before.
+fn allow_its_setup(server: &Machine) {
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let reasons = requests[0]["reasons"].to_string();
+    assert!(reasons.contains(".env is a sensitive place"), "{reasons}");
+    assert_eq!(prompts_with(server, "Sign the export tests"), 0);
+    let number = json!({"number": requests[0]["number"]});
+    server.user.call("approval.approve", number).unwrap();
+}
+
 #[test]
 fn a_brief_from_another_machine_given_again_after_a_compaction_is_masked() {
     let user = server_user(allowing());
@@ -1324,6 +1337,7 @@ fn a_brief_from_another_machine_given_again_after_a_compaction_is_masked() {
     );
 
     done(&answer);
+    allow_its_setup(&server);
     eventually("the brief again", || {
         prompts_with(&server, "Your brief, again") == 1
     });
@@ -1353,6 +1367,7 @@ fn a_brief_from_another_machine_is_masked_with_the_receiver_s_place() {
     );
 
     done(&answer);
+    allow_its_setup(&server);
     prompted(&server, "Sign the export tests with [masked].");
     assert_eq!(
         stored_or_prompted(&server, SERVER_SECRET),
