@@ -4782,30 +4782,32 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
             }
-            // A bot's method takes no quotes: they go in its words, as an agent reads them.
-            match (to_bot, quotes.is_empty()) {
-                (_, true) => {}
-                (true, false) => {
-                    params["message"] = json!(flottille_core::quote::prompt(&quotes, &message))
-                }
-                (false, false) => params["quotes"] = json!(quotes),
+            if !quotes.is_empty() {
+                params["quotes"] = json!(quotes);
+            }
+            if let Some(seen) = &seen {
+                params["seen"] = json!(seen);
             }
             let send = |params: Value| {
                 let files = (&images[..], &texts[..], &files[..]);
                 ask_with_files(connect, method, params, files, bounds.quick)
             };
-            let mut sent = match &seen {
-                None => send(params.clone()),
-                Some(seen) => {
-                    let mut params = params.clone();
-                    params["seen"] = json!(seen);
-                    send(params)
+            let mut sent = send(params.clone());
+            // A machine of before refuses the message for one field it does not know, and gets it
+            // without: any message answers what was asked there (`seen`, #2219), and the passages
+            // go in the words (`quotes`, #2428).
+            for field in ["quotes", "seen"] {
+                let unknown = format!("unknown field `{field}`");
+                if !matches!(&sent, Ok(Err(why)) if why.contains(&unknown)) {
+                    continue;
                 }
-            };
-            // A machine of before #2219 refused the message for that alone: any message answers
-            // what was asked there.
-            if matches!(&sent, Ok(Err(why)) if why.contains("unknown field `seen`")) {
-                sent = send(params);
+                match field {
+                    "quotes" => flottille_core::quote::in_words(&mut params),
+                    _ => {
+                        params.as_object_mut().map(|params| params.remove(field));
+                    }
+                }
+                sent = send(params.clone());
             }
             let answer = match sent {
                 Ok(Ok(taken)) => Ok(crate::session::Accepted {
@@ -6051,14 +6053,62 @@ mod tests {
     }
 
     #[test]
-    fn a_message_to_a_bot_writes_its_quotes_in_its_words() {
+    fn a_message_to_a_bot_carries_its_quotes_as_a_session_s_does() {
         let request = asked_for(quoted(true));
         assert_eq!(request["method"], "bot.send");
+        assert_eq!(request["params"]["message"], "and restart it");
+        assert_eq!(request["params"]["quotes"][0]["text"], "Which port?");
+        assert_eq!(request["params"]["quotes"][0]["from"]["seq"], 4);
+    }
+
+    #[test]
+    fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
+        let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keeping = taken.clone();
+        let connect: Connect = Arc::new(move || {
+            let (window, daemon) = UnixStream::pair()?;
+            let taken = keeping.clone();
+            std::thread::spawn(move || {
+                let mut writer = daemon.try_clone().unwrap();
+                for line in BufReader::new(daemon).lines() {
+                    let Ok(line) = line else { return };
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let params = &request["params"];
+                    let unknown = ["quotes", "seen"].iter().find(|it| !params[**it].is_null());
+                    let answer = match unknown {
+                        None => {
+                            taken.lock().unwrap().push(request.clone());
+                            json!({"id": request["id"],
+                                "result": {"delivery": "user-0a", "after": 3}})
+                        }
+                        Some(field) => json!({"id": request["id"], "error": {
+                            "code": "invalid-params",
+                            "message": format!("unknown field `{field}`, expected `agent`")}}),
+                    };
+                    writeln!(writer, "{answer}").unwrap();
+                }
+            });
+            Ok(window)
+        });
+        let mut command = quoted(true);
+        if let Command::Reply { message, seen, .. } = &mut command {
+            *message = "I say [Quote 1] and restart it".into();
+            *seen = Some(vec![7]);
+        }
+        let (sender, mut updates) = unbounded();
+        Actions::spawn(connect, sender).send(command);
+        let Some(Outcome::Replied { answer, .. }) = next(&mut updates, Duration::from_secs(10))
+        else {
+            panic!("no answer");
+        };
+        assert_eq!(answer.unwrap().after, 3);
+        let taken = taken.lock().unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0]["method"], "bot.send");
         assert_eq!(
-            request["params"]["message"], "> Which port?\n\n8080\n\nand restart it",
-            "the same Markdown an agent reads, as `bot.send` takes no quotes"
+            taken[0]["params"]["message"],
+            "I say\n> Which port?\n\n8080\n\nand restart it"
         );
-        assert!(request["params"].get("quotes").is_none(), "{request}");
     }
 
     #[test]
