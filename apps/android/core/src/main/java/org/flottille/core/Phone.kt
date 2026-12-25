@@ -72,7 +72,15 @@ data class Entry(
     val at: Long = 0,
     /** The memory an agent was given, as the list a `memory` delivery unfolds to in place of [text]. */
     val given: List<GivenLine> = emptyList(),
+    /** A message of the user that quotes: what they wrote, cut at its quotes, drawn in place of [text]. */
+    val parts: List<Part> = emptyList(),
 )
+
+/**
+ * A part of a message that quotes: its [words], or with a [number] the [quote] that stands there and
+ * where it was written, the conversation of [agent] (empty when it is not said) and its entry's [seq].
+ */
+data class Part(val words: String, val number: Int = 0, val quote: String = "", val agent: String = "", val seq: Long = 0)
 
 /** One line of the memory given: [kind] is `part` (a heading), `memory` ([about]: its kind and its date) or `more`. */
 data class GivenLine(val kind: String, val text: String, val about: String = "")

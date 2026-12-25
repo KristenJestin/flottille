@@ -614,10 +614,12 @@ The bot's own free-text working state, for itself: what it is in the middle of, 
 for, its next steps. No types. The user can read it and never has to.
 
 - **One text per bot**, kept with its settings in the store, at most **8,000 characters**.
-- **Written by the bot alone**, with its tool `notebook {action: read | write, text?}`
-  (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
-  refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
-  other agent has the tool, and no method writes it for the user.
+- **Written by the bot alone**, with its tool `notebook {action: read | edit | write, edits?,
+  text?}` (`docs/tools.md`, "The tree's tools"): `edit` corrects it where it changed (#2442), each
+  `{old, new}` of `edits` as `fs_edit`'s, the old text found exactly once, every one made or none;
+  `write` replaces the whole text; a text over the cap is refused, saying its size and the cap, so
+  that the bot prunes, and the text kept is unchanged. No other agent has the tool, and no method
+  writes it for the user.
 - **In the first prompt after its process starts**, before what woke it, framed as its data
   (`<notebook>`): after a restart, or on the new session of a compaction. **Never in its
   instructions**, which stay byte for byte the same at every start (`docs/design.md` §8), so that
@@ -732,16 +734,41 @@ session resumed after its cache expired**).
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
-  last (`memory note`), bring its notebook and its tasks up to date, then answer with its
-  checkpoint; it is given its previous checkpoint, to update rather than start over, and what
-  Flottille holds of its work (its open tasks, each with its sessions and their states). Its
-  prompts wait meanwhile.
-- **The checkpoint** has fixed sections, in this order: Goal, Waiting for the user, Open tasks,
-  Next, Done, Decisions, Constraints, Exact names and identifiers, Not verified. Flottille keeps
-  each section of the bot's answer, `None.` under one it left out or empty, masked.
+  last (`memory note`), bring its tasks up to date, correct its notebook where it changed
+  (`notebook edit`), then answer with its checkpoint; it is given its previous checkpoint, to update
+  rather than start over, and what Flottille holds of its work. Its prompts wait meanwhile.
+- **Each fact is asked once** (#2442), in the first of these that fits it, since the new session is
+  given them all: what lasts beyond the work, in its memory; the tasks, by `bot_task`; what it is in
+  the middle of, why, what else it waits for and its next steps, in its notebook; the rest, in its
+  checkpoint. **Two exceptions, so that nothing is lost.** The checkpoint keeps every decision and
+  constraint that still binds the work under way, noted in memory or not: the digest is short and
+  cuts the rest, and the memory writer drops what looks like a plan; one that no longer binds is left
+  to the memory. And next steps the notebook refused are written under `## Next`, a last section of the
+  checkpoint.
+- **What Flottille holds of its work** (`<flottille_state>`): its open tasks, each with its pull
+  requests, tickets, handoff, watches and sessions, each `working`, `idle` or `waits for the user` in
+  the same words on every machine, one that is off said to be; its last 20 tasks that ended, with
+  their proof or reason; its questions and requests that wait for their answer; its notes
+  the memory writer has not filed yet, which its digest does not hold (read before the digest is
+  built, so that one filed meanwhile is not missed); its agents that run. Read as
+  it is then, masked, for the memory-first turn and again for the new session. **At most 24,000
+  characters** (some 6,000 tokens): the least useful is cut first, the tasks that ended, then the why
+  of the notes, then the notes, the oldest first, then the agents, what the open tasks hold and what
+  waits. What is cut is said, with where to read it (`history`, `agent_status`). An open task is
+  always named: only their names can pass the bound.
+- **The more recent of the two is said**: the new session is told whether the notebook was written in
+  the memory-first turn or since, and wins over the checkpoint, or was not, and the checkpoint wins,
+  the notebook's next steps being maybe old.
+- **The checkpoint** has fixed sections, in this order: Goal, Done, Decisions, Constraints, Exact
+  names and identifiers, Not verified. Flottille keeps each section of the bot's answer, `None.` under one it left out or empty, masked. One of before
+  #2442 had three more (Waiting for the user, Open tasks, Next): it is given back whole, the next
+  memory-first turn asks the bot to move what still holds of them to its tasks or its notebook, and
+  one the bot still writes something under is kept, after the others. A heading that starts with a
+  section's name (`Next steps`) is that section; a section is empty when it says `None` alone.
 - **The new session** starts from its instructions (the role, the rules, the tools, cached), and its
   first message: its notebook ("Its notebook"), the checkpoint
-  (`<checkpoint>`), the messages the user wrote to it since it started, word for word with their
+  (`<checkpoint>`), what Flottille holds of its work (`<flottille_state>`), the
+  messages the user wrote to it since it started, word for word with their
   date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
 - **The user's messages have a budget**: a tenth of its context window (20k tokens while the
   window is not known), never more than a quarter of the size that compacts it, so that a bot of
@@ -763,7 +790,8 @@ session resumed after its cache expired**).
   (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
   memory-first turn: its instructions, its notebook, its digest built again as of then
   (`docs/memory.md`, "A bot's memory"), the checkpoint of its last
-  compaction (none when it was never compacted), the most recent messages the user wrote to it
+  compaction (none when it was never compacted), what Flottille holds of its work, the most recent
+  messages the user wrote to it
   within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 
 ## Its agents
@@ -865,7 +893,7 @@ expression is the first of these that holds:
 | its process starts, or its context is compacted | loading |
 | something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | its turn failed, its process died by itself (until it is back), or its account is signed out, until it works again | error |
-| its usage limit is reached, until the reset its provider gives, else the one its last turn said, else until it works again | blocked |
+| it waits for its usage limit to be over (`design.md` §5.9) | blocked |
 | its own turn, whatever it does in it | busy |
 | a message of it the user has not seen: the notification centre's unread `told`, seen on any machine | unread |
 | at rest, a session or an agent it launched works, on this machine or another as that machine's lists say it | waiting |
@@ -937,9 +965,8 @@ built drawing when its pose did not change. A page with a composer is such a vie
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
 in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a session's
-row it leads (14 px, the slot's own size). New bot and its settings choose the head in a picker,
-the colour in the palette's swatches or the custom one after them and the mouth with a switch
-beside the head (it unfolds with a face), the face chosen shown beside them.
+row it leads (14 px, the slot's own size). New bot and its settings show the face being
+chosen, large, over the grids that choose it ("Choosing a face").
 
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
 (`#rrggbb`) is drawn by one rule, the face model's `free_shade`: its
@@ -1020,26 +1047,62 @@ With the system's animations off it is a still, and it stops when they are turne
 
 The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
 store and in the protocol, by the names `flottille bot looks` lists (those of
-`flottille-face`, written nowhere else). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
-`--mark`, `--temper`, or `--surprise` with what `--keep` names), and `bot_create` takes them. The
-window draws them and does not choose them yet (#2429).
+`flottille-face`, written nowhere else, each beside what the user reads for it). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
+`--mark`, `--temper`, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
+window chooses them ("Choosing a face").
 
 - **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
-  the command line or by a bot says all four, and so does one of which any is chosen. A face that
-  says none of them is a bot's of before, or one made in the window, which does not choose them yet.
+  the command line, by a bot or by the window says all four, and so does one of which any is chosen.
+  A face that says none of them is a bot's of before, or one a client of before chose.
 - **What a look does not say, the bot keeps**: a client of before that saves another head says a
   head, a colour and a mouth alone, and loses nothing of the rest. The mouth is the exception: left
-  out it is none, as that client says it.
+  out it is none, as that client says it. A face said without its head or its colour is a part of
+  one: all it leaves out is kept, the mouth too (`{"face": {"top": "none"}}` takes the hat off alone).
+- **What its face wears is kept beside its look too** (`bots.worn`): a bot that is an icon or a
+  picture for a while wears it again once it is a face (`bot set --look face:egg:teal` too), and so does one whose machine ran a former
+  build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
+- **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
+  of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
   characters at most in another machine's list of bots and refuses the whole list for a longer one:
-  the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone.
-- **A bot of before gets a face of its own once**: a face with no temper is given its eyes and its
-  temper, drawn from its id, and the hat of its role, at the start of its daemon; its head, its
-  colour and its mouth are kept. They are written then, so never again.
-  A look that is no face is left alone. **Off** until the window lets the user change it
-  (`OWN_FACES`, `crates/flottille/src/bots.rs`; #2429).
+  the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone. A
+  machine of before takes a face saved for one of its bots and keeps the three: the window compares
+  what comes back with what it sent, and says that Flottille has to be updated there to keep the rest.
+- **A bot of before gets a face of its own once**, at the first start of its daemon that knows them:
+  its eyes and its temper, drawn from its id, and the hat of its role; its head, its colour and its
+  mouth are kept, and all of it can be changed in its settings. The user is told once, in What's new.
+  The store keeps that it was given one (`bots.worn` is no longer null), so never again, and a face
+  anyone chose is never one of before. A look that is no face is left alone.
+
+### Choosing a face
+
+**The maker** (`crates/flottille-window/src/face_maker.rs`), in New bot and in a bot's settings when
+the look is a face, is the validated prototype's:
+
+- **The large face** lives and shows what is chosen at once, with the change of its own ("What tells
+  one bot from another"). Beside it, **Surprise me** and what it keeps.
+- **A grid a family**, in this order: on the head, the head, the colour (then any other colour, in the
+  custom swatch), the eyes, the mark, the temper; then the mouth, a switch. Each option is drawn on
+  the bot's own face: its head, its colour, its eyes and its mouth, and what is on its head and its
+  mark in the grids of the head and of the colour. The one chosen is ringed. The name of the option
+  under the pointer, else of the one chosen, is on the family's line, and each says its own to a
+  screen reader.
+- **The hat of the role** ("Suggested") slides to the first place as the role is written. It is never
+  put on by itself.
+- **A padlock a family**: closed, "Surprise me" keeps it. What is chosen by hand locks itself. In a
+  bot's settings the head and the colour start locked: it is known by them.
+- **Surprise me** gives a face never given before, unlike those of the user's bots on every machine;
+  when nothing new is left with what is locked, it says so.
+- **The keyboard** goes through a grid as through a group of choices: one stop of the Tab key, the
+  arrows, Home and End choosing. The option chosen is brought in sight; where none is, a screen reader
+  is given the first.
+- **It costs no frame at rest**: an option is a still picture, built again only when the head, the
+  colour, the eyes or the mouth under it change (`face/picture.rs`; once a colour being picked rests),
+  each family is a view of its own, only the large face lives, and the temper looked at, which shows
+  its habits. Nothing of it is built once the dialog is closed.
+- It is kept with Create or Save, as the rest of the form.
 
 ## Machines are one
 
@@ -1108,14 +1171,16 @@ what waits for it waits there; it comes back by itself with its machine.
   front in a focused window) until its page is seen, its row shows the small dot a session's row
   shows for something new, when no other mark takes its place. It is the notification centre's
   unread, counted once: seeing its page reads both.
-- **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
+- **New bot** asks a name, a look (a colour, an icon, a face made as "Choosing a face" says, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
   of its machine when it is another), then its rail's toggle, a Settings button and its "⋯"; the
-  messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
+  messages; the composer, whose placeholder is `Write to Ada…`. A passage quoted in a message to it
+  is a session's in every way (`docs/design.md` §10, #2428): its chip in the field and in the
+  message sent, a click on it back to the passage. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
   (#2043).

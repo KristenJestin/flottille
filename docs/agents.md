@@ -471,7 +471,10 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   write to it until then: what it sends waits. A login refused when the session is loaded or
   resumed is said the same way, as a sign-in, whether or not the process exits after refusing
   it, and what it was given goes back to the queue, to be sent in one prompt once the user
-  writes. What makes the session unusable still fails it: the process cannot start, its session
+  writes. A folder that does not answer when the process is to start (a disk or a network that is
+  gone) ends nothing either: what woke the agent is given back, the agent is idle with that line, its
+  parent (`child-idle`) or the agent that leads it is told once, and it starts at the next message, or by itself once the folder
+  answers. What makes the session unusable still fails it: the process cannot start, its session
   cannot be opened for any other reason, the connection breaks.
 - **The agent's own permission prompts** (`session/request_permission`) are answered at once:
   a tool of the agent's own list, named by the provider's own field (Claude:
@@ -743,8 +746,13 @@ catalogue equal to that one never replaces a copy the server gave, unless the pr
 no copy at all and none to read, the session is refused: Codex would offer its own tools.
 One process reads at a time, under a file lock (`models.lock`): the sessions opened meanwhile wait
 and use what it read. A reading takes about a tenth of a second, 5 s when the server does not
-answer (Codex's own limit), and 30 s at most (each of its two commands is ended after 15 s). The
-bridge reads off its loop: a session stopped meanwhile ends at once.
+answer (Codex's own limit), and 30 s at most (each of its two commands is waited for 15 s). **The
+one that asks the server is not ended then**: it may be refreshing the shared login, and ended
+before a slow login server answers, it would lose the new tokens and sign the user out. Its reading
+is given up and it ends by itself, after 5 minutes at most (the daemon's sweep ends it, also when
+its bridge is gone), and with the daemon. It is named in `models-asking.json` (boot, pid, start), and while it runs
+no other asks the server. The bridge reads
+off its loop: a session stopped meanwhile ends at once.
 
 **The environment** (`codex::environment`, table-tested), set on `codex` by the bridge:
 
@@ -834,8 +842,10 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
   50 clashes out of 50 left both signed in, their next turns done, exactly as two Codexes in one
   `CODEX_HOME`. What it rests on is **the link**: with a copy of the login in its place, the
   refused one stayed signed out. Two limits, the same for two Codexes of the user's in one home:
-  - a turn the refused one starts before the other has its answer fails as `unauthorized`, and
-    Flottille says the login expired, though it is good: the next turn works, with no new sign-in;
+  - a turn the refused one starts before the other has its answer fails as `unauthorized`, though
+    the login is good. So the bridge asks a turn refused for its login **once more**, 2 s later,
+    before Flottille says the login expired; never a turn that already said, thought or called
+    anything;
   - a login server that voids the whole login when a refresh token comes twice would sign both
     out. Whether OpenAI's ever does is not known: only a real login could tell.
 - **What it keeps**: its threads, state and logs are in `<data>/agents/codex/codex`, apart from the
@@ -1076,7 +1086,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   are a `session_info_update` with `_meta.flottille.limits`, said again at the end of a turn when an
   `account/rateLimits/updated` changed them. A Codex that refuses the read (`-32600`, `-32601`), or
   gives no window, says an empty list; a read that fails otherwise says nothing, and what was known
-  stays. A session of one question (the judge, the compactor, the memory writer:
+  stays. While something waits for that account's limit, the daemon reads them again every 15 minutes
+  from a `codex app-server` started for that alone (`design.md` §5.9). A session of one question (the judge, the compactor, the memory writer:
   `_meta.flottille.one_question`) reads none. The daemon keeps them for the provider, not for the
   session, in memory (`limits` of `provider.list`), until the user signs that provider in or out
   from Flottille: the provider's row in Settings, `flottille provider list` and the phone's New
@@ -1489,11 +1500,12 @@ Every 5 seconds, the daemon looks at what only time decides:
   socket: its clock moves that far ahead, and the sweep runs at once. The tests see minutes pass
   this way without waiting for them. Without it, `test.advance` is an unknown method.
 - `FLOTTILLE_TEST_RELEASE_WAIT_MS`, `FLOTTILLE_TEST_SITE_WAIT_MS`, `FLOTTILLE_TEST_RUN_GRACE_MS`,
-  `FLOTTILLE_TEST_READER_MS`: in a test build (`debug_assertions`), the waits a test would
-  otherwise sit through, in milliseconds: the wait for the processes of a removed project's agents
-  (15 s), what a call to a ticket site may take (30 s), the grace a run asked to stop has before
+  `FLOTTILLE_TEST_READER_MS`, `FLOTTILLE_TEST_CODEX_READING_MS`, `FLOTTILLE_TEST_CODEX_LEFT_MS`:
+  in a test build (`debug_assertions`), the waits a test would otherwise sit through, in milliseconds:
+  the wait for the processes of a removed project's agents (15 s), what a call to a ticket site may take (30 s), the grace a run asked to stop has before
   its group is killed (5 s), and a page reader's time on the clock (25 s, with a second less of
-  CPU). A release build reads none of them (`src/test_time.rs`). The tests' wall clock for an
+  CPU), how long Codex's catalogue is waited for (15 s) and the `codex` that asks for it may run
+  (5 min). A release build reads none of them (`src/test_time.rs`). The tests' wall clock for an
   invitation's five minutes moves by `FLOTTILLE_TEST_WALL_AHEAD_FILE` (`docs/remote.md`).
 
 All of them are read by the daemon (or the bridge it starts) from its environment, which is the environment of the command that

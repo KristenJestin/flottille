@@ -197,14 +197,19 @@ impl Place {
         repository: Option<&str>,
         field: Folder,
     ) -> Result<(&str, &Path), String> {
+        self.known_base(repository)
+            .ok_or_else(|| self.not_a_repository(repository.unwrap_or_default(), field))
+    }
+
+    /// [`Place::base_for`] without its refusal, which looks at the disk: nothing is read here.
+    pub fn known_base(&self, repository: Option<&str>) -> Option<(&str, &Path)> {
         let Some(asked) = repository else {
-            return Ok((".", &self.root));
+            return Some((".", &self.root));
         };
         self.repositories
             .iter()
             .find(|(path, _)| path == asked)
             .map(|(path, folder)| (path.as_str(), folder.as_path()))
-            .ok_or_else(|| self.not_a_repository(asked, field))
     }
 
     /// The refusal of a `repository` that is none: a folder of one, with the field that takes a
@@ -324,24 +329,35 @@ impl Place {
     /// The values of the files holding secrets (`.env`, `.env.*`) at the top of the place and of
     /// each of its repositories: masked out of what Flottille keeps or shows of a call.
     pub fn secret_values(&self) -> Vec<String> {
+        secrets_in(&self.tops(), |file| Ok(std::fs::read_to_string(file).ok())).unwrap_or_default()
+    }
+
+    /// [`Place::secret_values`], for a thread aside: an error when one of the files is a pipe that
+    /// nobody writes, which is not waited for as long as its folder.
+    pub fn read_secrets(&self) -> Result<Vec<String>, String> {
+        read_secrets_of(&self.tops())
+    }
+
+    /// [`Place::read_secrets`], off the runtime's thread.
+    pub async fn secrets(&self) -> Result<Vec<String>, String> {
+        self.aside(Place::read_secrets).await?
+    }
+
+    fn tops(&self) -> Vec<&Path> {
         let mut folders: Vec<&Path> = vec![&self.root];
         folders.extend(self.repositories.iter().map(|(_, folder)| folder.as_path()));
         folders.dedup();
-        let mut values = Vec::new();
-        for folder in folders {
-            let Ok(entries) = std::fs::read_dir(folder) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                if name.to_str().is_some_and(secrets::secret_file)
-                    && let Ok(text) = std::fs::read_to_string(entry.path())
-                {
-                    values.extend(secrets::file_values(&text));
-                }
-            }
-        }
-        values
+        folders
+    }
+
+    /// `read`, which asks the place's folder, off the runtime's thread: an error when it does not
+    /// answer. What it read is checked again before it is used where a session may have moved.
+    pub async fn aside<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Place) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let of = self.clone();
+        crate::git::held::read_in(&self.root, crate::git::Class::Read, move || read(&of)).await
     }
 
     /// How a path inside the place is shown.
@@ -352,6 +368,30 @@ impl Place {
             Err(_) => self.shown_outside(path),
         }
     }
+}
+
+/// The values of the secret files at the top of `folders`, read on a thread aside
+/// ([`Place::read_secrets`]).
+pub fn read_secrets_of(folders: &[&Path]) -> Result<Vec<String>, String> {
+    use crate::git::held::{pipe_wait, text_of};
+    secrets_in(folders, |file| text_of(file, pipe_wait()))
+}
+
+fn secrets_in(
+    folders: &[&Path],
+    text: impl Fn(&Path) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    for folder in folders {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_some_and(secrets::secret_file)
+                && let Some(text) = text(&entry.path())?
+            {
+                values.extend(secrets::file_values(&text));
+            }
+        }
+    }
+    Ok(values)
 }
 
 fn shown_inside(relative: &Path) -> String {
@@ -541,6 +581,115 @@ fn leads_elsewhere(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files whose requests read the user's folders off the runtime's thread
+    /// (`docs/reference/daemon.md`), each with the functions of it that read them all the same:
+    /// played aside (`Place::aside`, `git::held::read_in`), of a tool's own part of a call, not off it yet
+    /// (#2259), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
+    /// made by a function of another file they call is not seen, nor what waits after a decision.
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 11] = [
+        (
+            "mcp.rs",
+            include_str!("mcp.rs"),
+            &[
+                "masked",
+                "of",
+                "masked_cut",
+                "judged_off",
+                "decided",
+                "with_services",
+                "remote_refs",
+                "performed",
+            ],
+        ),
+        ("judge.rs", include_str!("judge.rs"), &["own"]),
+        ("read_commands.rs", include_str!("read_commands.rs"), &[]),
+        ("project_rules.rs", include_str!("project_rules.rs"), &[]),
+        (
+            "agents.rs",
+            include_str!("agents.rs"),
+            &["ready", "files_here", "start_time"],
+        ),
+        (
+            "bots.rs",
+            include_str!("bots.rs"),
+            &["create_tool", "real", "sessions"],
+        ),
+        ("approvals.rs", include_str!("approvals.rs"), &["ask"]),
+        (
+            "runs.rs",
+            include_str!("runs.rs"),
+            &[
+                "entered",
+                "is_program",
+                "look_at_block",
+                "not_runnable",
+                "placed",
+                "request_of",
+                "restart",
+                "run_for_user",
+                "service_start",
+                "start_user_line",
+            ],
+        ),
+        ("run_methods.rs", include_str!("run_methods.rs"), &[]),
+        (
+            "services.rs",
+            include_str!("services.rs"),
+            &["load", "named", "reaches", "rewrite"],
+        ),
+        ("tasks.rs", include_str!("tasks.rs"), &[]),
+    ];
+
+    /// Whether the line calls `masked` of `mcp`, by any path: not a method, nor another function
+    /// whose name ends so.
+    fn masks(line: &str) -> bool {
+        line.match_indices("masked(").any(|(at, _)| {
+            let before = &line[..at];
+            !before.ends_with(['_', '.']) && !before.ends_with("fn ")
+        })
+    }
+
+    #[test]
+    fn the_families_off_the_thread_read_no_folder_on_it() {
+        const READS: [&str; 15] = [
+            ".secret_values()",
+            "read_secrets",
+            "masked_whole(",
+            "masked_cut(",
+            "record_of(",
+            ".is_dir()",
+            ".exists()",
+            "metadata(",
+            "canonicalize(",
+            ".resolve(",
+            "base_for(",
+            "project_files(",
+            "of.at(",
+            "read_dir(",
+            "read_to_string(",
+        ];
+        for (file, source, aside) in OFF_THE_THREAD {
+            let mut function = "";
+            let lines = source
+                .lines()
+                .take_while(|line| !line.ends_with("mod tests {"));
+            for line in lines.filter(|line| !line.trim_start().starts_with("//")) {
+                if let Some((_, named)) = line.split_once("fn ")
+                    && let Some((name, _)) = named.split_once(['(', '<'])
+                {
+                    function = name;
+                }
+                assert!(
+                    !(masks(line) || READS.iter().any(|read| line.contains(read)))
+                        || aside.contains(&function),
+                    "{file}: `{function}` reads a folder of the user's, which may never answer: \
+                     play it aside (`Place::aside`), check again what it found, then name it \
+                     here:\n{line}"
+                );
+            }
+        }
+    }
 
     fn place(root: &Path) -> Place {
         Place {

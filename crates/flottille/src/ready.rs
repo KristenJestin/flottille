@@ -96,6 +96,8 @@ pub async fn address(
     };
     let words = words(command, names, &[])?;
     let shown = words.join(" ");
+    // The spawn waits for the child to enter its folder: it is seen to answer first.
+    crate::git::held::answers(folder).await?;
     let mut child = spawn(&words, env, folder, true, "address")
         .map_err(|e| format!("the command for its address, `{shown}`, cannot run: {e}"))?;
     let _group = Group::new(daemon, &child, "address");
@@ -235,6 +237,10 @@ pub async fn command_passes(
     env: &BTreeMap<OsString, OsString>,
     folder: &Path,
 ) -> bool {
+    // The spawn waits for the child to enter its folder: it is seen to answer first.
+    if crate::git::held::answers(folder).await.is_err() {
+        return false;
+    }
     let Ok(mut child) = spawn(words, env, folder, false, run) else {
         return false;
     };

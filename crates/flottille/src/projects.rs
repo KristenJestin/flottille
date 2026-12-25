@@ -161,6 +161,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             let finding = crate::pushed::finding();
             let mut held = daemon.projects.lock().unwrap();
             announce_edits(daemon, &mut held)?;
+            // Until the removal of one of its name is over, what that one had is being forgotten.
+            refuse_removing(daemon, &project.name)?;
             if let Some(there) = held
                 .known
                 .values()
@@ -399,11 +401,24 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
             "project {name} is being removed already"
         )));
     }
-    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
-    daemon.removing_projects.lock().unwrap().remove(&name);
-    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys").
-    if removed.is_ok() {
+    let mut gone = None;
+    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed, &mut gone).await;
+    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys"), while it is marked: never
+    // the key of one added again under its name, nor of one whose file came back.
+    if removed
+        .as_ref()
+        .is_ok_and(|removed| !removed["removed"].is_null())
+    {
         crate::feature_keys::forget_project(&daemon, &name).await;
+    }
+    daemon.removing_projects.lock().unwrap().remove(&name);
+    // All of it is forgotten, and its name is free. What is left reads its folders, off the
+    // runtime's thread: done at once where they answer, by itself once they do where their disk is
+    // gone, which holds no answer. What another project has by then is kept.
+    if let Some(gone) = gone {
+        let changing =
+            crate::timings::spawn_blocking(move || crate::pushed::work_changed(&[], &gone));
+        let _ = tokio::time::timeout(Duration::from_secs(1), changing).await;
     }
     removed
 }
@@ -458,6 +473,7 @@ async fn remove_marked(
     name: &str,
     discard: Option<&[ShownWorkspace]>,
     filed: bool,
+    gone: &mut Option<Vec<PathBuf>>,
 ) -> std::result::Result<Value, Failure> {
     let mut done = Done::default();
     // Read before the agents stop, whose runs end with them: all are said stopped. None starts
@@ -590,39 +606,37 @@ async fn remove_marked(
         return Err(done.partway(name, &failed.join("; ")));
     }
 
-    let mut projects = daemon.projects.lock().unwrap();
-    if filed {
-        if !projects.registry.remove(name)? {
-            return Err(done.partway(name, "its file is gone already"));
+    let known = {
+        let mut projects = daemon.projects.lock().unwrap();
+        if filed {
+            if !projects.registry.remove(name)? {
+                return Err(done.partway(name, "its file is gone already"));
+            }
+        } else if projects.registry.file(name).exists() {
+            // A project whose file was gone at the start has no file to delete. One that came back
+            // during the wait (a `project add`, a file put back) is the user's new project: what was
+            // asked is done, the project and its file stay.
+            drop(projects);
+            return Ok(json!({
+                "removed": null,
+                "project_kept": format!(
+                    "its file came back during the removal, so the project {name} and its file stay"
+                ),
+                "stopped": {"agents": done.agents, "runs": done.runs},
+                "workspaces": {"removed": done.removed, "kept": done.kept},
+            }));
         }
-    } else if projects.registry.file(name).exists() {
-        // A project whose file was gone at the start has no file to delete. One that came back
-        // during the wait (a `project add`, a file put back) is the user's new project: what was
-        // asked is done, the project and its file stay.
-        drop(projects);
-        return Ok(json!({
-            "removed": null,
-            "project_kept": format!(
-                "its file came back during the removal, so the project {name} and its file stay"
-            ),
-            "stopped": {"agents": done.agents, "runs": done.runs},
-            "workspaces": {"removed": done.removed, "kept": done.kept},
-        }));
-    }
-    let known = projects.known.remove(name);
-    drop(projects);
-    // Not where a workspace of it stays: runs' work is still there.
-    if let Some(known) = known.filter(|_| done.kept.is_empty()) {
-        let gone: Vec<PathBuf> = [known.folder, known.workspaces_root]
-            .into_iter()
-            .chain(gone_workspaces)
-            .collect();
-        crate::pushed::work_changed(&[], &gone);
-    }
+        projects.known.remove(name)
+    };
     let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
     crate::drafts::forget_project(daemon, name, &sessions);
     crate::notification_settings::forget_project(daemon, name);
     emit(daemon, "project.removed", json!({"name": name}))?;
+    // Not where a workspace of it stays: runs' work is still there.
+    if let Some(known) = known.filter(|_| done.kept.is_empty()) {
+        let folders = [known.folder, known.workspaces_root].into_iter();
+        *gone = Some(folders.chain(gone_workspaces).collect());
+    }
     Ok(json!({
         "removed": name,
         "stopped": {"agents": done.agents, "runs": done.runs},
@@ -1830,6 +1844,8 @@ pub fn make_travelled(
     from: &str,
 ) -> std::result::Result<Project, Failure> {
     let mut projects = daemon.projects.lock().unwrap();
+    // Until the removal of one of its name is over, what that one had is being forgotten.
+    refuse_removing(daemon, name)?;
     let projects = &mut *projects;
     let mut project = Project::new(name, folder.to_owned(), paths.to_vec(), &projects.data);
     project.from_machine = Some(from.to_owned());

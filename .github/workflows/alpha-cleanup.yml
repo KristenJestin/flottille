@@ -1,9 +1,14 @@
-# A deleted feature branch takes all its alpha pre-releases, and their tags, with it
-# (docs/releases.md).
+# A deleted feature branch takes all its alpha pre-releases, and their tags, with it, and a sweep
+# finishes what a run left (docs/releases.md).
 name: alpha-cleanup
 
 on:
   delete:
+  # A branch of many alphas is more than one run may delete, and a run may fail half-way: what is
+  # left is looked for on a schedule, and by hand.
+  schedule:
+    - cron: "47 */6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -24,15 +29,76 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.ref }}
+          # As beta-cleanup.yml: each deletion is two writes, and GitHub's secondary rate limit
+          # refuses a burst. The sweep takes what is over.
+          MAX_DELETIONS: 30
+          # Seconds between two deletions.
+          PAUSE: 2
         run: |
           # A listing that fails fails the job, not a deletion that finds nothing.
           set -o pipefail
-          # Each byte but ASCII letters, digits and dashes is a dash (docs/releases.md).
-          slug=$(printf '%s' "$BRANCH" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')
+          # The names that have alphas (`changes`): the slug of another may be a living branch's.
+          LC_ALL=C name='^(feat|fix)/[A-Za-z0-9-]+$'
+          if ! [[ $BRANCH =~ $name ]]; then
+            echo "::notice::$BRANCH has no alpha of its own: nothing is deleted."
+            exit 0
+          fi
+          slug=${BRANCH/\//-}
           # Every `v<version>-alpha.<slug>.<n>`, the slug whole (`feat-a` is not `feat-a-b`), and
           # the rolling `alpha-<slug>` of the former design. Drafts are listed with the token.
           gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' |
             { grep -E -x "v[0-9]+\.[0-9]+\.[0-9]+-alpha\.$slug\.[0-9]+|alpha-$slug" || true; } |
+            sed -n "1,${MAX_DELETIONS}p" |
             while read -r tag; do
               gh release delete "$tag" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
+              sleep "$PAUSE"
             done
+
+  # It holds the token that deletes releases and nothing else, as beta-cleanup.yml: no checkout, no
+  # action, no code of a branch.
+  sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    # Two at once would delete the same release twice.
+    concurrency:
+      group: alpha-cleanup
+      cancel-in-progress: false
+    steps:
+      - name: Delete the alphas of the branches that are gone
+        id: sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_DELETIONS: 30
+          PAUSE: 2
+        run: |
+          # A listing that fails fails the job before anything is deleted.
+          set -o pipefail
+          # The releases first, the branches after: the branch of an alpha published in between is
+          # then listed.
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/branches?per_page=100" --paginate --jq '.[].name')
+          if [ -z "$branches" ]; then
+            echo "::error::GitHub lists no branch at all: nothing was deleted."
+            exit 1
+          fi
+          # The slug of each living branch: each byte but ASCII letters, digits and dashes is a dash
+          # (docs/releases.md). Two branches of one slug keep its alphas while either lives.
+          living=$(while read -r branch; do
+            printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9-' '-'
+            echo
+          done <<< "$branches")
+          # `v<version>-alpha.<slug>.<n>` and the rolling `alpha-<slug>` of the former design, no other.
+          alpha='^(v[0-9]+\.[0-9]+\.[0-9]+-alpha\.([A-Za-z0-9-]+)\.[0-9]+|alpha-([A-Za-z0-9-]+))$'
+          deleted=0
+          while read -r tag; do
+            [[ $tag =~ $alpha ]] || continue
+            slug=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+            if grep -qxF -e "$slug" <<< "$living"; then continue; fi
+            if [ "$deleted" -ge "$MAX_DELETIONS" ]; then
+              echo "::notice::$deleted alphas deleted, the most a run may: the next one goes on."
+              break
+            fi
+            gh release delete "$tag" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
+            deleted=$((deleted + 1))
+            sleep "$PAUSE"
+          done <<< "$tags"

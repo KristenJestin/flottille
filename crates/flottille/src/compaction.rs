@@ -1021,8 +1021,9 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         Some(Phase::Running | Phase::Remembering) => return,
         Some(Phase::Handing) => return handed(daemon, agent),
         Some(Phase::Asked) => {}
+        // Its usage limit is reached: a summary would hit it too.
         None => {
-            if !due(daemon, agent) {
+            if crate::quota::waits(daemon, agent) || !due(daemon, agent) {
                 return;
             }
         }
@@ -1211,7 +1212,11 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
         .read(|store| store.deliveries(&agent.id, "queued"))
         .unwrap_or_default();
     // Once expired, the next message decides (`before_turn`).
-    if settings.before_expiry && queued.is_empty() && inside_margin(&settings, expires, now) {
+    if settings.before_expiry
+        && queued.is_empty()
+        && inside_margin(&settings, expires, now)
+        && !crate::quota::limited(daemon, agent)
+    {
         start(daemon, &agent.id);
         return;
     }
@@ -1268,6 +1273,10 @@ pub fn before_turn(daemon: &Arc<Daemon>, agent: &str) {
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return;
     };
+    // What waits for its usage limit starts no turn now.
+    if crate::quota::holds(daemon, &found, &queued) {
+        return;
+    }
     if found.state.is_final()
         || expiry(daemon, &found, &settings).is_none_or(|expires| now_ms() < expires)
     {
@@ -1444,6 +1453,7 @@ fn handed(daemon: &Arc<Daemon>, agent: &str) {
                     by_agent: true,
                     interrupted: handoff.interrupted,
                     digest: None,
+                    unfiled: Vec::new(),
                 })),
             );
         }
@@ -1494,6 +1504,7 @@ pub fn handoff_failed(daemon: &Daemon, agent: &str, reason: &str) -> Option<Comp
         by_agent: true,
         interrupted: handoff.interrupted,
         digest: None,
+        unfiled: Vec::new(),
     })
 }
 
@@ -1574,6 +1585,9 @@ pub struct Compacted {
     /// The digest of the memory built for the new session, in place of the one given at the
     /// start: a bot's, built again at each compaction (`docs/memory.md`, "A bot's memory").
     pub digest: Option<String>,
+    /// A bot's notes that were not filed yet before that digest was built: what the new session is
+    /// given beside it, so that one filed meanwhile is not in neither.
+    pub unfiled: Vec<flottille_core::memory::Note>,
 }
 
 /// `agent.compacting`: the compaction began, `source` writing the summary (`compactor`, or the
@@ -1751,6 +1765,7 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         by_agent: false,
         interrupted: false,
         digest: None,
+        unfiled: Vec::new(),
     })
 }
 
@@ -2004,7 +2019,9 @@ fn compacts_at(window: Option<u64>, settings: &Settings) -> Option<u64> {
 pub fn resumed(daemon: &Daemon, agent: &str, compacted: &Compacted, kept: u64) -> (String, u64) {
     let bot = crate::bots::is_bot(daemon, agent);
     let body = match (compacted.by_agent, &compacted.summary) {
-        (true, Some(checkpoint)) if bot => bot::body(daemon, agent, checkpoint, kept),
+        (true, Some(checkpoint)) if bot => {
+            bot::body(daemon, agent, checkpoint, &compacted.unfiled, kept)
+        }
         (true, summary) => handed_body(daemon, agent, summary.as_deref(), compacted.interrupted),
         (false, summary) => {
             compactor_body(daemon, agent, summary.as_deref().unwrap_or_default(), kept)

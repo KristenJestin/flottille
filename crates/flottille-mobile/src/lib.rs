@@ -35,7 +35,7 @@ pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
     ArgumentView, AskOption, AskQuestion, AskView, BotReactionView, BotView, ChildView,
     ConversationView, DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView,
-    MachineView, MemberView, NoticeView, ProjectView, RequestView, RunView, SessionView,
+    MachineView, MemberView, NoticeView, Part, ProjectView, RequestView, RunView, SessionView,
     SubjectView, TaskSessionView, TaskView, ViewState, WorkspaceView,
 };
 

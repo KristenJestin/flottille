@@ -34,6 +34,7 @@ pub mod end_led;
 pub mod exceptions;
 pub mod extensions;
 pub mod face;
+pub mod face_maker;
 pub mod findings;
 pub mod glyphs;
 pub mod group_name;
@@ -80,6 +81,7 @@ pub mod rename;
 pub mod repositories;
 pub mod routines;
 pub mod rules;
+pub mod run_block;
 pub mod run_line;
 pub mod run_params;
 pub mod runs;
@@ -227,7 +229,7 @@ pub fn run(
                 icon: Some(icon()),
                 ..Default::default()
             };
-            let window = gpui_kit::open_window(options, cx, |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 let shell = cx.new(|cx| {
                     let mut shell = Shell::new(connect, device, window, cx);
                     shell.set_build(build.full, build.reexec);
@@ -255,10 +257,13 @@ pub fn run(
                 }
                 shell
             });
-            if let Err(error) = window {
-                eprintln!("flottille: the window cannot open: {error}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    eprintln!("flottille: the window cannot open: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

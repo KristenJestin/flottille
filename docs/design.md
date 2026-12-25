@@ -682,7 +682,8 @@ agent wrote is data.
    turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
    turn of its own that nobody sees files its memory, updates its notebook and its tasks and
    writes its checkpoint in fixed sections; its new session starts from its instructions and
-   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   notebook, the checkpoint, what Flottille holds of its work (its tasks, what waits for the user),
+   the user's most recent messages word for word within a budget (a
    share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
    and a failure changes nothing. Its cache is not let go cold on a whole context: a bot at rest
    whose context is worth it (a third of the size that compacts it) compacts the same way the
@@ -694,31 +695,70 @@ agent wrote is data.
 When an agent's quota runs out, its provider ends the turn with words of its own, for Claude
 "You've hit your weekly limit · resets 1pm (Europe/Paris)", and the agent is idle like one that
 finished its work. Flottille tells them apart by what the provider reports, never by what the agent
-says: at the end of each turn of a root, the limits its provider reported during it
-(`agent.provider_limit`) go through that provider's recogniser (Claude's reads the reset after
-`resets`; another provider's wording is one more recogniser). A reported limit makes the session
-**wait for its reset**: the instant read from the words, the next occurrence of that time of day
-(on that date when they give one) in the zone they name in brackets, the machine's when they name
-none, or the one passed up to ten minutes ago when the provider's clock is late; unknown when the
-words cannot be read. The wait is stored (`quota_waits`), so a restart keeps it, and it is said by
-`agent.quota` and in `agent.list`, `agent.tree` and `agent.show` (`quota`: `reset_at`, `resume`).
+says: at the end of each turn, the limits its provider reported during it
+(`agent.provider_limit`) go through that provider's recogniser (another provider's wording is one
+more recogniser). A refusal is the account's limit when its words are a usage limit's, when it says a
+reset or when one of the account's windows is full; any other passes (a rate limit), and holds that
+one session alone: 3 minutes, then twice as long each time, an hour at most. **The limit is the
+account's**, kept once for all its sessions (`quota_limits`,
+said by `provider.limited` and `provider.limit_over`): of the provider, its account
+(`docs/agents.md`, "Accounts") and, when the provider names one ("your Opus limit"), of the
+sessions on that model alone.
+
+**Its reset is a date**: read from the words after `resets` (Claude), the next occurrence of that
+time of day, on that date when they give one, in the zone they name in brackets, the machine's when
+they name none; else, from the windows the account last said, the last reset of those that are full
+(Codex, whose words are not read). One that passed (an hour of the day by less than an hour, a date
+by less than a week) is that one, and not known any more: a provider refuses a while after the reset
+it says. One more than 35 days ahead was not read right, and is unknown. It is said in the user's
+zone, its whole date when it is not today (`on 27 Dec 2026, 13:00`): a notification of another
+machine names it, and says the hour of where it rings.
+
+**Every agent of the account waits on it**, sessions, bots and children: the one whose turn it
+stopped, at once; another as soon as something would wake it (a report, a check that ended, a
+message of a bot or of a session, its first message when an agent or a routine started it).
+**Nothing is tried meanwhile**: what would wake it stays queued, no compaction starts, and a lead is
+not told how its children are. **The user's own message is tried at once**, with all that waits: the
+limit may have been lifted. The waits are stored (`quota_waits`), so a restart keeps them, and a
+root's is said by `agent.quota` and in `agent.list`, `agent.tree` and `agent.show` (`quota`:
+`reset_at`, `resume`). A child stopped is told to its parent, once, unless the limit is its parent's too.
+One notification tells the limit (`usage_limit`, which rings as a failure does), not one a session,
+nor one a try, resolved when it is over; said again within the hour with no session run since, it is
+the same one. A session that waits is not inactive (§5.7).
+
+The limit is over at its reset plus a minute; or before, when a session of the account runs (a tool
+called or a turn ended well, in a turn started since, or gone on from a tool's result given since),
+when the windows of the account are read again with none full and one that was full or whose share
+went down (a limit they never showed is not lifted by them), or when the user signs in again; an
+account removed takes its limit with it. While something waits, Codex's are read again every 15
+minutes, with no turn and nothing of the quota; Claude Code says them during a turn only.
+
+**No hold is without an end.** With no known reset, one session, the one that tried the least of those
+that may go on, the first stopped before the others, tries by itself, after 15 minutes, then every hour (after 5 minutes, then twice as long each
+time, for a reset just passed): it lifts the limit for all if it runs.
+
+**What waits then goes, by default**: the bots first, three at once, the next ones 30 seconds later,
+so that a limit that still holds stops only the first. An agent whose turn was stopped is delivered
+one message, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never
+the user's; `Your provider refused your last turn and may answer now: continue where you stopped.`
+for a try, since nobody knows), with all that was queued, in one turn; another is woken with what was queued. The sweep
+does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
+soon as it can. A wait is taken in one write, so each goes once; one whose turn fails before the
+provider answers (the network) waits on, as a passing refusal does. "Resume when the quota resets",
+`resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
+it off, for the sessions the limit stopped: one that only held what came is woken by it all the same,
+and goes on trying if it is refused then.
+The session's own choice wins over it (`agent.quota_resume`, for its tree). One not resumed is sent
+nothing when the limit is over, nor started by what came meanwhile, even at Flottille's next start: it
+reads it with what comes next, or when the user writes to it, which lets its tree go on too. A
+wait also ends with a message of the user's, a turn that ran without the limit, and the end of the
+agent. Each machine keeps the limits of the accounts it runs on, by the same code.
 
 The window says it as the session's state, once: waiting, its words `Out of quota, resets at
-13:00` (the reset in the user's local time; `Out of quota` when unknown), on the session's row in
-the sidebar and in the rail of its page, in place of idle.
-
-A setting resumes the session at its reset, **off by default**: "Resume sessions when the quota
-resets", `resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`.
-While a session waits for a known reset, its composer's toolbar shows a chip, `Resume at 13:00`,
-at the end of its controls, ticked or not from that setting, which the user toggles for this session alone
-(`agent.quota_resume`). When it is on, the sweep (no timer of its own) delivers the session one message at the reset plus a
-minute, `Your quota has reset: continue where you stopped.` (a `quota-reset` delivery, never the
-user's), and the session runs again. The wait for that instant is taken in one write, so the
-message goes once; a reset that could not be read resumes nothing; a reset that came while it is
-off ends the wait and sends nothing. A reset already past when the daemon starts is looked at
-then: it resumes at once when allowed. The wait ends with a message of the user's (which starts a
-turn anyway), a turn that ran without the limit, the reset, and the end of the session. Only a
-root waits: a child's limit is its parent's to read (§5.3).
+13:00` (`Out of quota` when unknown), on the session's row in the sidebar and in the rail of its
+page, in place of idle. While a session waits for a known reset, its composer's toolbar shows a chip,
+`Resume at 13:00`, at the end of its controls, ticked or not from that setting, which the user toggles
+for this session alone; its tooltip says the date when it is another day.
 
 ### 5.10 Routines
 
@@ -797,8 +837,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   `missed_hours`), never once for each missed day (off from Saturday to Monday 07:30, Monday's
   07:00 runs); when even the last is older, it is skipped and said. The next run is the
   schedule's next after now.
-- **A spent quota** delays the run to the reset: while a session of the routine's provider waits
-  for its quota's known reset (§5.9), the run waits until a minute after it, said in the
+- **A spent quota** delays the run to the reset: while the usage limit its session would hit is
+  reached and its reset is known (§5.9), the run waits until a minute after it, said in the
   routine's `delayed`.
 - **One at a time**: a run due while an earlier one still runs, or while the session of one whose
   work goes on is still open, is skipped, and said in the history and by `routine.ran`;
@@ -1959,7 +1999,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   off by default; switched on it chooses 7 days and **After**, a select of the days, unfolds
   under it: 1, 3, 7, 14, 30, 60 or 90, and what a file edited by hand says (`sessions.set`,
   §5.7); under it a switch, "Resume when the quota resets" ("A session stopped by its quota goes
-  on at the reset. Each session can change it in its composer."), off by default, §5.9.
+  on at the reset. Each session can change it in its composer."), on by default, §5.9.
   **Approvals** holds the **Auto judge**, drawn as a feature's page (`reference/gpui.md`, rule
   14): its switch, "Let a model decide in Auto" ("The rules let through what is known to be harmless;
   the model allows the rest or asks you. It never denies."), its usage line ("Used by sessions in
@@ -2367,20 +2407,37 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
-- **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
-  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
-  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
-  run and not only the text: the program and each argument on a row of its own, as the machine it
-  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
-  out; the machine and the folder, always; that the agent sees its output; and, when the command is
-  higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
-  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
-  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
-  update it. Confirmed, it is a run of the agent of the
-  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
-  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
-  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
-  on the machine of the session, which is not the screen in hand;
+- **Run on a shell block** (#2140, #2445): a fenced block of an agent's message whose language is a shell
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Copy, then Run** at its right, two icons with
+  their tooltips. There is no dialog: the commands are read in the message, and one click is the go
+  for the whole block. Run's tooltip says where: `Run in ~/work/app/apps/api`, `Run on server, in …`
+  when it is not this machine. It is asked of the machine of the conversation once, when the reply
+  has ended (a command still arriving may be cut) and the block is drawn (`run.check`). What cannot
+  run has its Run dimmed, with the reason in the tooltip (a folder that is not there, a character
+  that does not show, a machine whose Flottille is older); it is asked again when the pointer comes
+  back to it.
+  - **The result is in the block.** A foot unfolds under the code: a spinner, `2 of 3 · <the
+    command> · 1.2s`, and what it writes under it as it comes, its last 20 lines, at a bounded
+    height that scrolls and follows its end; a click on the line folds it. It ends as `Done · 3
+    commands · 0.4s`, `Failed · <the command> · exit 1 · …` or `Stopped · …` (a quiet square). With
+    no output it is its line alone. While it runs, Run is Stop and the commands not started are
+    dimmed; they stay so after a failure or a stop. Then it is Run again. One click of a double one
+    counts, and Stop or Run again does nothing for the first 600 ms after a start or an end.
+  - A block given to a shell is one command, which ends by the shell's own rules (`docs/tools.md`).
+    What needs one in a block marked `fish`, `zsh` or `ksh` cannot run, and says so.
+  - What runs is the code the Markdown parser reads in the block, the one drawn.
+  - **A block finds its last run again**, folded, after the page is left, the window closed or the
+    daemon restarted, in another window too: the daemon keeps the block's name with the run.
+  - When the place changed between what Run said and the click, nothing runs and the foot says so;
+    Run then says the new place.
+  - It is a run of the conversation's agent, on its machine, started by the user (`docs/tools.md`,
+    "Tasks and runs"): a row in the Runs and a drawer, whole. Its end is a toast only when its block
+    is not in sight.
+  - Copy, Run and the foot are stops of the Tab key; the foot is a button that says whether it is
+    open.
+  - One written in a quote, or on the line of its list item's marker, has Copy alone. So has every
+    block on the phone: the command would act on the machine of the session, which is not the screen
+    in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
