@@ -602,6 +602,81 @@ fn a_save_refused_once_another_bot_s_settings_are_open_is_said_beside_them(
     );
 }
 
+/// Asks New bot for a bot named `asked`, closes it, then opens it again before the answer comes and
+/// writes "Grace" in it.
+fn new_bot_over_a_creation<'a>(
+    user: &User,
+    asked: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    let name = dialog.read_with(cx, |dialog, _| dialog.name_field().clone());
+    name.update_in(cx, |field, window, cx| field.set_value(asked, window, cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("new-bot-create", cx));
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert!(dialog.is_open(), "the answer waits");
+        dialog.close(cx);
+        dialog.open(window, cx);
+    });
+    name.update_in(cx, |field, window, cx| field.set_value("Grace", window, cx));
+    (shell, cx)
+}
+
+/// What New bot holds: whether it is open, the name written in it, and its refusal.
+fn new_bot_held(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> (bool, String, Option<String>) {
+    shell.read_with(cx, |shell, cx| {
+        let dialog = shell.new_bot_dialog().read(cx);
+        (
+            dialog.is_open(),
+            dialog.name_field().read(cx).value().to_string(),
+            dialog.error().map(str::to_owned),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_late_creation_does_not_close_a_new_bot_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = new_bot_over_a_creation(&user, "Ada", cx);
+    until(&shell, cx, "the creation said", |cx| {
+        let said = toasts(&shell, cx);
+        said.iter().any(|toast| toast.starts_with("Ada created."))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        new_bot_held(&shell, cx),
+        (true, "Grace".to_owned(), None),
+        "what was typed since stays"
+    );
+    assert!(
+        !present(cx, "bot-header"),
+        "Ada's page does not open under the form"
+    );
+}
+
+#[gpui_kit::test]
+fn a_refused_creation_whose_form_is_gone_is_said(cx: &mut TestAppContext) {
+    let user = user();
+    // Longer than a bot's name may be.
+    let (shell, cx) = new_bot_over_a_creation(&user, &"Ada".repeat(100), cx);
+    until(&shell, cx, "the refusal said", |cx| {
+        let said = toasts(&shell, cx);
+        said.iter()
+            .any(|toast| toast.starts_with("The bot was not created"))
+    });
+    assert_eq!(new_bot_held(&shell, cx), (true, "Grace".to_owned(), None));
+}
+
 /// The window of `user` that signs as its device, for the requests to its other machines.
 pub fn window_signing<'a>(
     machine: &crate::remote::Machine,

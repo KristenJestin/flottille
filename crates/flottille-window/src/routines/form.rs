@@ -103,6 +103,9 @@ pub struct RoutineForm {
     mode: usize,
     rings: usize,
     saving: bool,
+    /// How many times it was opened: the answer of a save closes only the opening it was asked
+    /// from.
+    opening: u64,
 }
 
 impl RoutineForm {
@@ -127,6 +130,7 @@ impl RoutineForm {
             mode: 0,
             rings: 0,
             saving: false,
+            opening: 0,
         }
     }
 
@@ -234,6 +238,7 @@ impl RoutineForm {
         self.mode = 0;
         self.rings = 0;
         self.saving = false;
+        self.opening += 1;
         self.open = true;
         cx.notify();
     }
@@ -318,15 +323,22 @@ impl RoutineForm {
         self.machine_zone = zone;
     }
 
-    /// The daemon kept the routine: the form closes.
-    pub fn saved(&mut self, cx: &mut Context<Self>) {
+    /// The daemon kept the routine saved from the opening `asked`: the form closes, unless it is
+    /// another opening.
+    pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>) {
+        if asked != self.opening {
+            return;
+        }
         self.saving = false;
         self.open = false;
         cx.notify();
     }
 
     /// The daemon refused it: the form stays, to be corrected.
-    pub fn refused(&mut self, cx: &mut Context<Self>) {
+    pub fn refused(&mut self, asked: u64, cx: &mut Context<Self>) {
+        if asked != self.opening {
+            return;
+        }
         self.saving = false;
         cx.notify();
     }
@@ -449,6 +461,7 @@ impl RoutineForm {
                 then: Extension::Routines(Then::Saved {
                     project: self.project.clone(),
                     name,
+                    opening: self.opening,
                 }),
             },
             cx,

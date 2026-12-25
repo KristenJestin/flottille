@@ -53,8 +53,12 @@ pub enum Then {
         what: &'static str,
         name: String,
     },
-    /// The form's save, of a routine made or edited.
-    Saved { project: String, name: String },
+    /// The form's save, of a routine made or edited, with the opening it was asked from.
+    Saved {
+        project: String,
+        name: String,
+        opening: u64,
+    },
 }
 
 impl Then {
@@ -299,13 +303,13 @@ impl RoutinesTab {
                     toast(Toast::failure(title).detail(why), cx);
                 }
             }
-            Then::Saved { name, .. } => match answer {
+            Then::Saved { name, opening, .. } => match answer {
                 Ok(_) => {
-                    self.form.update(cx, |form, cx| form.saved(cx));
+                    self.form.update(cx, |form, cx| form.saved(opening, cx));
                     toast(Toast::success(format!("{name} is kept")), cx);
                 }
                 Err(why) => {
-                    self.form.update(cx, |form, cx| form.refused(cx));
+                    self.form.update(cx, |form, cx| form.refused(opening, cx));
                     toast(
                         Toast::failure(format!("{name} was not kept")).detail(why),
                         cx,

@@ -50,10 +50,14 @@ pub enum Then {
     Shown { id: String },
     /// `pin`, `unpin` or `remove` of `id`.
     Acted { what: &'static str, id: String },
-    /// The form's save: `memory.write`, or `memory.edit` of the entry `editing`.
-    Saved { editing: Option<String> },
-    /// `memory.move` of `id`.
-    Moved { id: String },
+    /// The form's save: `memory.write`, or `memory.edit` of the entry `editing`, with the opening
+    /// it was asked from.
+    Saved {
+        editing: Option<String>,
+        opening: u64,
+    },
+    /// `memory.move` of `id`, with the opening it was asked from.
+    Moved { id: String, opening: u64 },
     /// `rules.append` of an entry: to `project`'s rules, or to the user's for a global entry.
     Copied { project: Option<String> },
     /// `memory.notes` of a bot's memory, the read `asked`: its notes waiting.
@@ -587,9 +591,9 @@ impl MemoryTab {
                 }
                 Ok(_) => {}
             },
-            Then::Saved { editing } => match answer {
+            Then::Saved { editing, opening } => match answer {
                 Ok(answer) => {
-                    self.form.update(cx, |form, cx| form.saved(cx));
+                    self.form.update(cx, |form, cx| form.saved(opening, cx));
                     let id = answer["entry"]["id"]
                         .as_str()
                         .unwrap_or_default()
@@ -601,11 +605,18 @@ impl MemoryTab {
                     toast(Toast::success(said), cx);
                     self.read(cx);
                 }
-                Err(why) => self.form.update(cx, |form, cx| form.refused(why, cx)),
+                Err(why) => {
+                    let open = self
+                        .form
+                        .update(cx, |form, cx| form.refused(opening, why.clone(), cx));
+                    if !open {
+                        toast(Toast::failure("The entry was not kept").detail(why), cx);
+                    }
+                }
             },
-            Then::Moved { id } => match answer {
+            Then::Moved { id, opening } => match answer {
                 Ok(answer) => {
-                    self.mover.update(cx, |mover, cx| mover.moved(cx));
+                    self.mover.update(cx, |mover, cx| mover.moved(opening, cx));
                     let to = answer["entry"]["id"]
                         .as_str()
                         .unwrap_or_default()
@@ -618,7 +629,17 @@ impl MemoryTab {
                     toast(Toast::success(said), cx);
                     self.read(cx);
                 }
-                Err(why) => self.mover.update(cx, |mover, cx| mover.refused(why, cx)),
+                Err(why) => {
+                    let open = self
+                        .mover
+                        .update(cx, |mover, cx| mover.refused(opening, why.clone(), cx));
+                    if !open {
+                        toast(
+                            Toast::failure(format!("{id} was not moved")).detail(why),
+                            cx,
+                        );
+                    }
+                }
             },
             Then::Copied { project } => match answer {
                 Ok(_) => {

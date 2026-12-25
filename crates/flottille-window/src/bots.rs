@@ -338,8 +338,13 @@ pub fn bots_machine_id(machine: &str) -> ElementId {
 /// What an answer of the daemon about bots is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
-    /// `bot.create`, with the face sent (null for another look): its machine may keep a part of it.
-    Created(Value),
+    /// `bot.create`, with the face sent (null for another look), of which its machine may keep a
+    /// part, and the opening of New bot it was asked from ([`NewBot::answered`]).
+    Created {
+        sent: Value,
+        machine: Option<String>,
+        opening: u64,
+    },
     /// `bot.set` of this bot, with the face sent, and the opening of the settings it was asked from
     /// ([`BotSettings::answered`]); `None` from a menu.
     Set(String, Value, Option<u64>),
@@ -2219,6 +2224,8 @@ pub struct NewBot {
     machine: Option<String>,
     error: Option<SharedString>,
     asking: bool,
+    /// How many times it was opened, as [`BotSettings::opening`].
+    opening: u64,
     _subscriptions: [Subscription; 2],
 }
 
@@ -2274,6 +2281,7 @@ impl NewBot {
             machine: None,
             error: None,
             asking: false,
+            opening: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -2380,6 +2388,7 @@ impl NewBot {
         self.open = true;
         self.error = None;
         self.asking = false;
+        self.opening += 1;
         self.look = LookChoice::new();
         self.machine = None;
         self.scope_all = true;
@@ -2460,10 +2469,15 @@ impl NewBot {
                 let sent = params["look"]["face"].clone();
                 let shell = self.shell.clone();
                 let machine = self.machine.clone();
+                let then = Then::Created {
+                    sent,
+                    machine: machine.clone(),
+                    opening: self.opening,
+                };
                 cx.defer(move |cx| {
                     shell
                         .update(cx, |shell, cx| {
-                            shell.ask_bot("bot.create", params, Then::Created(sent), machine, cx)
+                            shell.ask_bot("bot.create", params, then, machine, cx)
                         })
                         .ok();
                 });
@@ -2472,14 +2486,24 @@ impl NewBot {
         }
     }
 
-    /// The daemon answered `bot.create`.
-    pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+    /// The daemon answered the `bot.create` asked from the opening `asked`. Whether it is still
+    /// open: the answer is for no other, whose fields are not lost for it.
+    pub fn answered(
+        &mut self,
+        asked: u64,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.open || asked != self.opening {
+            return false;
+        }
         self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
             None => self.close(cx),
         }
         cx.notify();
+        true
     }
 }
 
