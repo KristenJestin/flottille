@@ -530,6 +530,45 @@ fn the_rail_lists_the_documents_folded(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_list_of_documents_longer_than_one_answer_is_whole_in_the_rail(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    // 200 more made before it, each with 10,000 characters: twice what one answer holds.
+    let mut db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let writing = db.transaction().unwrap();
+    for n in 1..=200 {
+        let one = format!("d{n:03}");
+        writing
+            .execute(
+                "INSERT INTO documents (id, agent, project, title, kind, known, created_at) \
+                 SELECT ?1, agent, project, title, kind, known, created_at - ?2 FROM documents \
+                 WHERE id = ?3",
+                rusqlite::params![one, n, id],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "INSERT INTO document_versions SELECT ?1, number, writer, ?2, text, given, \
+                 at - ?3 FROM document_versions WHERE document = ?4",
+                rusqlite::params![one, "x".repeat(10_000), n, id],
+            )
+            .unwrap();
+    }
+    writing.commit().unwrap();
+
+    let (shell, cx) = window(&user, 1440., cx);
+    until(&shell, cx, "its documents", |cx| present(cx, row_id(&id)));
+    let page = session_page(&shell, cx);
+    page.read_with(cx, |page, cx| {
+        let list = page.documents().read(cx).list().read(cx);
+        assert_eq!(list.documents().len(), 201);
+        assert_eq!(list.documents()[0].id, id, "the last changed first");
+    });
+}
+
+#[gpui_kit::test]
 fn a_session_s_document_is_in_its_rail_and_opens_beside_it(cx: &mut TestAppContext) {
     let user = user();
     let opened_before = user.received_requests("session/new").len();

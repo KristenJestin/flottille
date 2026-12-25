@@ -2174,8 +2174,10 @@ impl Link {
     /// The documents the session handed, sent. A machine of before knows none, which is no error
     /// of the connection.
     fn read_documents(&self, conn: &mut Conn) -> Result<(), String> {
-        if let Ok(answer) = conn.ask("document.list", json!({"agent": self.root}))? {
-            let documents = crate::documents::Document::all(&answer);
+        let asked = json!({"agent": self.root});
+        let (read, refused) = crate::link::whole(conn, "document.list", asked)?;
+        if refused.is_none() {
+            let documents = crate::documents::Document::all(&read);
             self.send(SessionUpdate::Documents(documents));
         }
         Ok(())

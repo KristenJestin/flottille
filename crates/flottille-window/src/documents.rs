@@ -2,6 +2,8 @@
 //! them: the card of each version in the conversation, and the Documents section of the rail. A
 //! click opens the document beside the conversation (`document_page.rs`).
 
+use std::cmp::Reverse;
+
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
@@ -63,12 +65,15 @@ impl Document {
 
     /// The documents of a `document.list` answer, the last changed first.
     pub fn all(answer: &Value) -> Vec<Document> {
-        answer["documents"]
+        let mut documents: Vec<Document> = answer["documents"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Document::of)
-            .collect()
+            .collect();
+        // Read by pages, they come by creation.
+        documents.sort_by_key(|document| Reverse(document.version.at));
+        documents
     }
 
     /// `Plan · 4m ago`: the second line of its row.
@@ -601,6 +606,18 @@ mod tests {
         assert_eq!(found[0].line(1_000), "Plan · now");
         assert_eq!(found[0].line(1_000 + 4 * 60_000), "Plan · 4m ago");
         assert_eq!(capital(""), "");
+    }
+
+    #[test]
+    fn documents_read_by_pages_are_listed_the_last_changed_first() {
+        let one = |id: &str, at: u64| {
+            json!({"id": id, "title": id, "kind": "plan",
+                "version": {"number": 1, "by": "agent", "said": "", "at": at}})
+        };
+        let listed = json!({"documents": [one("a", 5), one("b", 9), one("c", 7)]});
+        let found = Document::all(&listed);
+        let ids: Vec<&str> = found.iter().map(|document| document.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "a"]);
     }
 
     #[test]
