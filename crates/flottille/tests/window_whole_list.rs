@@ -508,13 +508,8 @@ fn the_requests_the_vault_asks_the_runs_and_the_bots_are_given_by_pages() {
             .execute(
                 "INSERT INTO approval_requests (agent, tool, arguments, shown, reasons, sensitive, \
                  identity, held_by, forwards, state, created_at) \
-                 VALUES (?1, 'run', ?2, ?2, '[]', 0, ?3, 'user', '[]', 'pending', ?4)",
-                params![
-                    agent,
-                    json!({"line": heavy}).to_string(),
-                    format!("run {n}"),
-                    now()
-                ],
+                 VALUES (?1, 'run', '{}', '{}', ?2, 0, ?3, 'user', '[]', 'pending', ?4)",
+                params![agent, json!([heavy]).to_string(), format!("run {n}"), now()],
             )
             .unwrap();
         writing
