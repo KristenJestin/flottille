@@ -66,10 +66,14 @@ private fun clockwise(points: List<P>): List<P> {
     return out
 }
 
+/** Past this turn, a corner is the tip of a hair, as the window's. */
+private const val HAIR = 3.1
+
 /**
  * A filled outline stroked `width` wide with round joins: the outline grown by half the width,
  * each corner an arc. Meant for convex outlines (an eye); at a corner that turns the other way,
- * the two offset points are joined straight.
+ * the two offset points are joined straight. An eye quite shut is flat, there and back on a line: both
+ * its ends are round, whichever way the last bit of its numbers says they turn ([HAIR]).
  */
 internal fun grow(outline: List<P>, width: Double): List<P> {
     val points = clockwise(outline)
@@ -92,6 +96,7 @@ internal fun grow(outline: List<P>, width: Double): List<P> {
         val a0 = atan2(n0.y, n0.x)
         var turn = atan2(n1.y, n1.x) - a0
         if (turn > PI) turn -= 2.0 * PI else if (turn <= -PI) turn += 2.0 * PI
+        if (turn < -HAIR) turn += 2.0 * PI
         if (turn <= 0.0) {
             out.add(P(c.x + r * n0.x, c.y + r * n0.y))
             out.add(P(c.x + r * n1.x, c.y + r * n1.y))
