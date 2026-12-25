@@ -1,6 +1,6 @@
 //! A bot's page reads as a conversation (#2325): no line of its work stands between its messages,
-//! a small time does where half an hour passed or the day changed, and the work that led to a
-//! message unfolds above it from that message, by the pointer and by the keyboard. On GPUI's test
+//! each message it told has its time above it (#2526), one of the user's has a centred one where half
+//! an hour passed or the day changed, and the work that led to a message unfolds above it from that message, by the pointer and by the keyboard. On GPUI's test
 //! platform in front of a real daemon whose agent is the fake ACP agent, with throwaway users. No
 //! window opens on a screen.
 
@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
-use flottille_window::session::SessionPage;
+use flottille_window::session::{SessionPage, said_at};
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
@@ -215,7 +215,7 @@ fn a_bot_s_messages_have_no_line_of_its_work_between_them(cx: &mut TestAppContex
     let page = its_page(&shell, cx);
     woken_twice(&shell, &page, cx);
 
-    // From one message to the next, the usual gap alone, as between any two rows.
+    // From one message to the next, the second one's time alone.
     let (first, second) = (
         row(&page, cx, TOLD).unwrap(),
         row(&page, cx, RETRIED).unwrap(),
@@ -225,7 +225,7 @@ fn a_bot_s_messages_have_no_line_of_its_work_between_them(cx: &mut TestAppContex
         cx.update(|window, _| window.find(id).bounds())
     };
     let gap = f32::from(said(cx, second).top() - said(cx, first).bottom());
-    assert!((gap - 18.).abs() < 1., "{gap}");
+    assert!((gap - 25.).abs() < 1., "{gap}");
     // Nor under the last one, whose bot was woken since.
     for at in second + 1..blocks(&page, cx).len() {
         assert!(!present(cx, format!("row-{at}-text")), "row {at}");
@@ -233,13 +233,20 @@ fn a_bot_s_messages_have_no_line_of_its_work_between_them(cx: &mut TestAppContex
     }
 }
 
-#[gpui_kit::test]
-fn a_time_stands_where_half_an_hour_passed_and_where_the_day_changed(cx: &mut TestAppContext) {
-    let user = user();
-    let id = bot(&user);
-    // The window is read two days later.
+/// The page of the bot, read two days after it told [`TOLD`], and what it told since: two messages
+/// close together the day before, one half an hour ago, then the user's and its answer. The time
+/// it is read at, and its page.
+fn over_days<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (
+    u64,
+    Entity<Shell>,
+    Entity<SessionPage>,
+    &'a mut VisualTestContext,
+) {
     flottille_window::shell::move_clock_on_this_thread(Duration::from_millis(48 * HOUR));
-    let (shell, cx) = window(&user, cx);
+    let (shell, cx) = window(user, cx);
     let page = its_page(&shell, cx);
     let now = now() + 48 * HOUR;
     let told = |text: &str| json!({"text": text});
@@ -270,43 +277,221 @@ fn a_time_stands_where_half_an_hour_passed_and_where_the_day_changed(cx: &mut Te
             (900_004, now + 1000, "agent.told", told("Nothing new.")),
         ],
     );
-    let time = |cx: &mut VisualTestContext, seq: u64| label(cx, format!("time-{id}-{seq}-0"));
+    (now, shell, page, cx)
+}
 
-    // The day changed: the time says which.
-    let said = time(cx, 900_000).expect("the day changed");
-    assert!(said.starts_with("Yesterday "), "{said}");
-    // Half an hour passed, before the bot's message and before the user's.
-    assert!(time(cx, 900_002).is_some());
-    let said = time(cx, 900_003).expect("half an hour passed");
+/// What the time over the message of the event `seq` says.
+fn time(cx: &mut VisualTestContext, bot: &str, seq: u64) -> Option<String> {
+    label(cx, format!("time-{bot}-{seq}-0"))
+}
+
+fn bounds(cx: &mut VisualTestContext, id: String) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update(|window, _| window.find(ElementId::from(id)).bounds())
+}
+
+#[gpui_kit::test]
+fn each_message_a_bot_told_has_its_time_above_it(cx: &mut TestAppContext) {
+    let user = user();
+    let id = bot(&user);
+    let (now, shell, page, cx) = over_days(&user, cx);
+    let first = row(&page, cx, TOLD).unwrap();
+    let first = page.read_with(cx, |p, cx| p.conversation().read(cx).seq_of(first));
+    let told = [
+        (first, TOLD),
+        (900_000, "Yesterday's."),
+        (900_001, "Close to it."),
+        (900_002, "This morning's."),
+        (900_004, "Nothing new."),
+    ];
+    let mut above: Option<f32> = None;
+    for (seq, text) in told {
+        assert!(time(cx, &id, seq).is_some(), "{text} has its time");
+        let at = row(&page, cx, text).unwrap();
+        let time = bounds(cx, format!("time-{id}-{seq}-0"));
+        let message = bounds(cx, format!("row-{at}-said"));
+        // At the left of its message, and nearer to it than to the words above it.
+        assert_eq!(time.left(), message.left());
+        let under = f32::from(message.top() - time.bottom());
+        assert!((0. ..=8.).contains(&under), "{under}");
+        if let Some(above) = above {
+            assert!(f32::from(time.top()) - above > under);
+        }
+        above = Some(f32::from(bounds(cx, format!("row-{at}-text")).bottom()));
+    }
+
+    // It is there from the first frame of its message, which does not move once it is.
+    let event = flottille_core::protocol::Event {
+        seq: 900_005,
+        at: now + 2000,
+        name: "agent.told".into(),
+        data: json!({"text": "One more."}),
+    };
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        p.apply(token, SessionUpdate::Live(event), cx)
+    });
+    until(&shell, cx, "its message", |cx| {
+        row(&page, cx, "One more.").is_some_and(|at| present(cx, format!("row-{at}-said")))
+    });
+    let at = row(&page, cx, "One more.").unwrap();
+    let apart = |cx: &mut VisualTestContext| {
+        let time = bounds(cx, format!("time-{id}-900005-0"));
+        bounds(cx, format!("row-{at}-said")).top() - time.top()
+    };
+    let at_first = apart(cx);
+    settle(&shell, cx);
+    assert_eq!(apart(cx), at_first);
+
+    // With its work shown, the same: its own words, which it told nobody, have none.
+    turn_its_work(&shell, cx);
+    for (seq, text) in told {
+        assert!(time(cx, &id, seq).is_some(), "{text} keeps its time");
+    }
+    let work = row(&page, cx, WORK).unwrap();
+    let work = page.read_with(cx, |p, cx| p.conversation().read(cx).seq_of(work));
+    assert_eq!(time(cx, &id, work), None);
+}
+
+#[gpui_kit::test]
+fn a_bot_s_message_of_another_day_says_the_day(cx: &mut TestAppContext) {
+    let user = user();
+    let id = bot(&user);
+    let (_, shell, page, cx) = over_days(&user, cx);
+    let said = time(cx, &id, 900_000).unwrap();
+    let clock = said.strip_prefix("Yesterday ").expect("yesterday's");
+    let said = time(cx, &id, 900_004).unwrap();
     assert!(
-        said.starts_with(|c: char| c.is_ascii_digit()) && said.contains(':'),
+        said.starts_with(|c: char| c.is_ascii_digit()),
         "today's is a time alone: {said}"
     );
-    // None between two close messages, whoever's, nor over the first of all.
-    assert_eq!(time(cx, 900_001), None);
-    assert_eq!(time(cx, 900_004), None);
-    let first = page.read_with(cx, |p, cx| p.conversation().read(cx).seq_of(0));
-    assert_eq!(time(cx, first), None);
 
-    // It stands between the two messages, centred.
-    let (before, after) = (
-        row(&page, cx, "Yesterday's.").unwrap(),
-        row(&page, cx, TOLD).unwrap(),
-    );
-    let bounds = |cx: &mut VisualTestContext, id: String| {
-        cx.update(|window, _| window.find(ElementId::from(id)).bounds())
+    // A day later, on the page still open: the times say it, and no message is drawn again.
+    cx.update(|window, _| window.set_scroll_layers(false));
+    settle(&shell, cx);
+    let renders = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| p.conversation().read(cx).rows().to_vec())
+            .iter()
+            .map(|row| row.read_with(cx, |row, _| row.renders()))
+            .collect::<Vec<_>>()
     };
-    let stands = bounds(cx, format!("time-{id}-900000-0"));
-    let message = bounds(cx, format!("row-{before}-said"));
-    assert!(stands.bottom() < message.top());
-    assert!(stands.top() > bounds(cx, format!("row-{after}-said")).bottom());
-    let off = f32::from(stands.center().x - message.center().x);
-    assert!(off.abs() < 1., "{off}");
+    let before = renders(cx);
+    flottille_window::shell::move_clock_on_this_thread(Duration::from_millis(24 * HOUR));
+    // The window looks at its clock every thirty seconds.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    settle(&shell, cx);
+    let said = time(cx, &id, 900_000).unwrap();
+    let day = said.strip_suffix(clock).expect("the same time").trim();
+    assert!(
+        [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday"
+        ]
+        .contains(&day),
+        "{said}"
+    );
+    assert!(
+        time(cx, &id, 900_004).unwrap().starts_with("Yesterday "),
+        "today's became yesterday's"
+    );
+    assert_eq!(renders(cx), before);
+}
 
-    // With its work shown, the times stay.
+#[gpui_kit::test]
+fn a_message_s_time_is_said_once(cx: &mut TestAppContext) {
+    let user = user();
+    let id = bot(&user);
+    let (now, shell, page, cx) = over_days(&user, cx);
+    let hover = |cx: &mut VisualTestContext, id: String| {
+        cx.update(|window, cx| window.hover(ElementId::from(id), cx));
+        // A tooltip comes after a rest.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(&shell, cx);
+    };
+
+    // The line under a message the bot told: Copy, and no date.
+    let told = row(&page, cx, "Close to it.").unwrap();
+    hover(cx, format!("row-{told}-said"));
+    assert!(present(cx, format!("row-{told}-copy")));
+    assert!(!present(cx, format!("row-{told}-time")));
+
+    // The whole date is the tooltip of the time above it.
+    let time = format!("time-{id}-900001-0");
+    assert!(!present(cx, format!("{time}-tooltip")));
+    hover(cx, time.clone());
+    assert_eq!(
+        label(cx, format!("{time}-tooltip")),
+        Some(said_at(now - 24 * HOUR + 1000))
+    );
+
+    // The user's message keeps its own under it.
+    let mine = blocks(&page, cx)
+        .iter()
+        .rposition(|b| matches!(b, Block::Message { text, .. } if text == "Anything new?"))
+        .unwrap();
+    hover(cx, format!("row-{mine}-said"));
+    assert_eq!(label(cx, format!("row-{mine}-time")), Some(said_at(now)));
+
+    // So does what it wrote and told nobody, with its work shown.
     turn_its_work(&shell, cx);
-    assert!(time(cx, 900_000).is_some());
-    assert_eq!(time(cx, 900_001), None);
+    let work = row(&page, cx, WORK).unwrap();
+    hover(cx, format!("row-{work}-said"));
+    assert!(present(cx, format!("row-{work}-time")));
+}
+
+#[gpui_kit::test]
+fn the_centred_time_stands_only_before_a_message_of_the_user(cx: &mut TestAppContext) {
+    let user = user();
+    let id = bot(&user);
+    let (now, shell, page, cx) = over_days(&user, cx);
+    let centred = |cx: &mut VisualTestContext, seq: u64, at: usize| {
+        let time = bounds(cx, format!("time-{id}-{seq}-0"));
+        let row = bounds(cx, format!("row-{at}-said"));
+        // The column's middle, whose left is where the bot's messages start.
+        let column = bounds(cx, format!("conversation-{id}"));
+        assert!(time.bottom() < row.top());
+        f32::from(time.center().x - column.center().x).abs() < 1.
+    };
+
+    // Half an hour passed before the user's: its time stands over it, centred, between the two.
+    let mine = blocks(&page, cx)
+        .iter()
+        .rposition(|b| matches!(b, Block::Message { text, .. } if text == "Anything new?"))
+        .unwrap();
+    assert!(centred(cx, 900_003, mine));
+    let before = row(&page, cx, "This morning's.").unwrap();
+    let time_of_mine = bounds(cx, format!("time-{id}-900003-0"));
+    assert!(time_of_mine.top() >= bounds(cx, format!("row-{before}-said")).bottom());
+    // The day changed, or half an hour passed, before the bot's: its own time alone.
+    for (seq, text) in [(900_000, "Yesterday's."), (900_002, "This morning's.")] {
+        let at = row(&page, cx, text).unwrap();
+        assert!(!centred(cx, seq, at), "{text}");
+    }
+
+    // None before a message of the user's close to the one before, nor over the first of all.
+    live(
+        &shell,
+        &page,
+        cx,
+        &[(
+            900_005,
+            now + 2000,
+            "agent.prompted",
+            json!({"text": "[flottille:user]\nThanks."}),
+        )],
+    );
+    assert_eq!(time(cx, &id, 900_005), None);
+    let first = page.read_with(cx, |p, cx| p.conversation().read(cx).seq_of(0));
+    assert_eq!(time(cx, &id, first), None);
+
+    // With its work shown, the same.
+    turn_its_work(&shell, cx);
+    assert!(time(cx, &id, 900_003).is_some());
+    assert_eq!(time(cx, &id, 900_005), None);
 }
 
 #[gpui_kit::test]

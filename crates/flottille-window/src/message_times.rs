@@ -1,5 +1,5 @@
-//! The time that stands between two messages of a bot's page ([`flottille_protocol::message_times`]),
-//! on this machine's clock and in its hour format.
+//! The times of a bot's page ([`flottille_protocol::message_times`]), on this machine's clock and in
+//! its hour format.
 
 use std::ffi::CStr;
 use std::sync::OnceLock;
@@ -8,13 +8,26 @@ use flottille_protocol::message_times::{self, Moment};
 
 use crate::session::local_offset;
 
-/// What stands between a message said at `before` and the next one said at `at`, read at `now`:
-/// `None` when they are close.
-pub fn between(before: u64, at: u64, now: u64) -> Option<String> {
-    let moment = |ms| Moment {
+fn moment(ms: u64) -> Moment {
+    Moment {
         ms,
         offset: local_offset(ms),
-    };
+    }
+}
+
+/// When a message said at `at` was, read at `now`: what stands over each message a bot told.
+pub fn said(at: u64, now: u64) -> String {
+    message_times::said(moment(at), moment(now), twelve_hours())
+}
+
+/// The day it is at `ms`, counted since 1970: what a time says changes with it alone.
+pub fn day(ms: u64) -> i64 {
+    moment(ms).day()
+}
+
+/// What stands between a message said at `before` and the user's next one, said at `at`, read at
+/// `now`: `None` when they are close.
+pub fn between(before: u64, at: u64, now: u64) -> Option<String> {
     message_times::between(moment(before), moment(at), moment(now), twelve_hours())
 }
 

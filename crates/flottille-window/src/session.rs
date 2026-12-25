@@ -6100,6 +6100,8 @@ pub struct ConversationView {
     /// The work that led to a message a bot told, unfolded from that message while the rest is
     /// folded away, by the message's event: its own fold, apart from Show its work's (#2325).
     stretches: HashMap<u64, Motion>,
+    /// The day the times over a bot's messages were last said on ([`crate::message_times::day`]).
+    day: i64,
     renders: usize,
 }
 
@@ -6221,6 +6223,19 @@ fn row_gap() -> Pixels {
     px(18.)
 }
 
+/// How high the time over a message a bot told is.
+const TIME_LINE: f32 = 17.;
+
+/// The conversation's column, which its items are centred in.
+fn column(window: &Window) -> Div {
+    let narrow = window.viewport_size().width < px(crate::shell::NARROW);
+    div()
+        .max_w(px(780.))
+        .w_full()
+        .mx_auto()
+        .px(if narrow { space::LG } else { space::XXL })
+}
+
 /// The groups the user unfolded, by agent: kept while the window is open, never stored.
 #[derive(Default)]
 struct Unfolded(HashMap<String, HashSet<Key>>);
@@ -6278,6 +6293,7 @@ impl ConversationView {
             work_heights: RefCell::default(),
             told: Default::default(),
             stretches: HashMap::new(),
+            day: crate::message_times::day(now_ms()),
             renders: 0,
         };
         this.watch(cx);
@@ -7514,9 +7530,11 @@ impl ConversationView {
                 continue;
             }
             let work = self.work_told(at);
-            if self.rows[at].read(cx).work != work {
+            let row = self.rows[at].read(cx);
+            if row.work != work || !row.timed {
                 self.rows[at].update(cx, |row, cx| {
                     row.work = work;
+                    row.timed = true;
                     cx.notify();
                 });
                 let item = self.item(at);
@@ -8176,15 +8194,70 @@ impl ConversationView {
         }
     }
 
+    /// Another day began: the times over a bot's messages say it (`Yesterday 18:40`), and their
+    /// messages are not drawn again.
+    pub(crate) fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        let day = crate::message_times::day(now);
+        if self.model.is_bot() && self.day != day {
+            cx.notify();
+        }
+        self.day = day;
+    }
+
     /// The id of the time that stands over the message `at`, when one does.
     fn time_id(&self, at: usize) -> ElementId {
         let (seq, same) = self.key_of(at);
         ElementId::Name(format!("time-{}-{seq}-{same}", self.id).into())
     }
 
-    /// The time over the list's item `ix`, when it is a message of a bot's conversation: its id,
-    /// what it says where one stands ([`crate::message_times`]), and whether it enters with its
-    /// message (one that was being sent is in its place already).
+    /// The message a bot told that the list's item `ix` starts.
+    fn told_from(&self, ix: usize) -> Option<usize> {
+        let (segment, piece) = self.segment_at(ix)?;
+        match self.segments.get(segment)? {
+            Segment::Row(at) if piece == 0 && self.model.is_bot() && self.model.is_told(*at) => {
+                Some(*at)
+            }
+            _ => None,
+        }
+    }
+
+    /// The time over the message `at` a bot told, at its left: when it was, the whole date in its
+    /// tooltip. It enters with its message.
+    fn render_told_time(
+        &self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let when = self.model.at(at)?;
+        let id = self.time_id(at);
+        let part = |part: &str| ElementId::NamedChild(Arc::new(id.clone()), part.to_owned().into());
+        let (text, entrance) = (part("text"), part("enter"));
+        let said = SharedString::from(crate::message_times::said(when, now_ms()));
+        let line = div()
+            .id(id)
+            .h(px(TIME_LINE))
+            .line_height(px(TIME_LINE))
+            .mono(12.)
+            .text_color(palette(cx).faint)
+            .reads(said.clone())
+            .child(changing(text, said, |said| {
+                div().child(said).into_any_element()
+            }));
+        // As wide as its words: its tooltip is centred under them.
+        let line = column(window).flex().pb(space::XS).child(tipped(
+            line,
+            said_at(when),
+            TIME_LINE,
+            window,
+            cx,
+        ));
+        Some(enter(entrance, 0, line).into_any_element())
+    }
+
+    /// The time over the list's item `ix`, when it is a message of the user's in a bot's
+    /// conversation: its id, what it says where one stands ([`crate::message_times`]), and whether
+    /// it enters with its message (one that was being sent is in its place already).
     fn time_over(&self, ix: usize) -> Option<(ElementId, Option<String>, bool)> {
         if !self.model.is_bot() {
             return None;
@@ -8229,6 +8302,15 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = self.render_shown_item(ix, window, cx);
+        if let Some(at) = self.told_from(ix) {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(self.render_told_time(at, window, cx))
+                .child(item)
+                .into_any_element();
+        }
         let Some((id, said, enters)) = self.time_over(ix) else {
             return item;
         };
@@ -8353,18 +8435,24 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let (segment, piece) = self.segment_at(ix).unwrap_or((usize::MAX, 0));
         let last = ix + 1 == self.pending_item() + self.pending.len();
-        let column = |below: Pixels| {
-            div()
-                .max_w(px(780.))
-                .w_full()
-                .mx_auto()
-                .px(if narrow { space::LG } else { space::XXL })
-                .pb(below)
+        let base = column(window);
+        let column = move |below: Pixels| base.pb(below);
+        // In a bot's conversation the line under a message, unseen until the pointer is on it, is
+        // the space under it already, with room for a focus ring; the same whether it is the last,
+        // so that nothing moves when more comes.
+        let message = self.model.is_bot()
+            && match self.segments.get(segment) {
+                Some(Segment::Row(at)) => self.is_message(*at),
+                Some(Segment::Group(_)) => false,
+                None => ix >= self.pending_item(),
+            };
+        let gap = match (message, last) {
+            (true, _) => space::XS,
+            (false, true) => px(20.),
+            (false, false) => row_gap(),
         };
-        let gap = if last { px(20.) } else { row_gap() };
         // A list's item is not stretched to its width: the column is centred in a full one.
         let centred = |column: Div| div().w_full().child(column).into_any_element();
         if self.head() == 1 && ix == 0 {
@@ -8933,6 +9021,8 @@ pub struct Row {
     bot: Option<Rc<OfBot>>,
     task: Option<crate::bot_tasks::Task>,
     work: Option<bool>,
+    /// It is a message a bot told: its time stands over it, and is not said again under it.
+    timed: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -9029,6 +9119,7 @@ impl Row {
                 bot: None,
                 task: None,
                 work: None,
+                timed: false,
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -10512,8 +10603,8 @@ impl ItsWork {
     }
 }
 
-/// A message with what a hover shows under it: when it was said, and Copy, which puts its text
-/// on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
+/// A message with what a hover shows under it: when it was said (`when`, none for a message whose
+/// time stands over it), and Copy, which puts its text on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
 /// that is always there, so that nothing moves around them. `end`: on the right, under the user's
 /// bubble. `work`: See its work beside them, which the Tab key reaches too.
 fn said(
@@ -12280,7 +12371,7 @@ impl Row {
             format!("row-{}", self.at),
             content,
             false,
-            self.when,
+            self.when.filter(|_| !self.timed),
             text,
             work,
             p,

@@ -215,6 +215,9 @@ class RealPhone(
     override fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? =
         FlottilleCore.timeBetween(before, at, now, zone, twelve)
 
+    override fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
+        FlottilleCore.timeSaid(at, now, zone, twelve)
+
     override fun isLocal(url: String): Boolean = FlottilleCore.isLocal(url)
 
     override fun keepConnected(): AutoCloseable {

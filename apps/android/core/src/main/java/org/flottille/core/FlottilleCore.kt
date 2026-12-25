@@ -25,6 +25,7 @@ import org.flottille.core.ffi.hubCard as hubCardOf
 import org.flottille.core.ffi.keepPanics as keepPanicsIn
 import org.flottille.core.ffi.lastPanic as lastPanicIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
+import org.flottille.core.ffi.timeSaid as timeSaidIn
 
 /**
  * The mobile core, as the screens use it (`docs/remote.md`, "The Android app"): `connect` is
@@ -209,11 +210,15 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         /** Whether an address names the machine it is read on (so that it opens through a tunnel). */
         fun isLocal(url: String): Boolean = addressIsLocalIn(url)
 
-        /** The time over a message of a bot's page, the one before it said at [before]; null when they are close. */
-        fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? {
-            fun moment(ms: Long) = Moment(ms.toULong(), zone.rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds)
-            return timeBetweenIn(moment(before), moment(at), moment(now), twelve)
-        }
+        private fun moment(ms: Long, zone: ZoneId) = Moment(ms.toULong(), zone.rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds)
+
+        /** The time over a message of the user's on a bot's page, the one before it said at [before]; null when they are close. */
+        fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? =
+            timeBetweenIn(moment(before, zone), moment(at, zone), moment(now, zone), twelve)
+
+        /** The time over a message a bot told. */
+        fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
+            timeSaidIn(moment(at, zone), moment(now, zone), twelve)
 
         /** At the app's start: a panic of the core is kept in `folder`. */
         fun keepPanics(folder: File) = keepPanicsIn(folder.path)

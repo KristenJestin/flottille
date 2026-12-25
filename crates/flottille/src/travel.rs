@@ -310,6 +310,12 @@ async fn send_place<'a>(
             launch: Some(launch.to_owned()),
         };
         let has = ask(remote, link, Git::Has(asked)).await?;
+        // What a shallow clone lacks, only a machine that has the repository may have.
+        let shallow = bundle::shallow(folder).await;
+        let lacking = || bundle::unshallow(&folder.display().to_string());
+        if shallow && has["commits"].is_null() {
+            return Err(lacking().into());
+        }
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -337,7 +343,12 @@ async fn send_place<'a>(
             sha256,
             back: false,
         };
-        offer_on(remote, link, offer).await?;
+        offer_on(remote, link, offer)
+            .await
+            .map_err(|why| match shallow {
+                true => format!("{why}; {}", lacking()),
+                false => why,
+            })?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -633,6 +644,7 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         stream(&remote, &from, fetch, received).await;
         return;
     }
+    let place = matches!(git, Git::Place(_));
     // The launch the code is for: one this machine's gate did not refuse, waiting for its code.
     let named = match &git {
         Git::Has(asked) => asked.launch.clone(),
@@ -695,6 +707,7 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Some(launch) => localised(git, &launch.project),
         None => git,
     };
+    let sent = launch.clone();
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
@@ -736,6 +749,16 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
             },
         },
     };
+    if let (Some(launch), Err(why)) = (&sent, &answer) {
+        eprintln!(
+            "flottille daemon: the code of launch {} from {name} is not taken: {why}",
+            launch.launch
+        );
+        // Its machine sends it no more, and nothing is started of it.
+        if place {
+            crate::launches::forget_unplaced(&daemon, launch).await;
+        }
+    }
     received.answer(answer);
     // Its machine was told meanwhile that this launch, or another of its own, never came: nothing
     // of it stays.
