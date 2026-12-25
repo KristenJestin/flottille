@@ -968,7 +968,7 @@ pub struct ConnectionsSection {
     problem: Option<SharedString>,
     asked: u64,
     listed_at: u64,
-    form: Form,
+    form: Opened<Option<String>>,
     fields: Option<FormFields>,
     reach: Reach,
     variables: Vec<Variable>,

@@ -33,7 +33,7 @@ use crate::machines::{
     role_words, shade,
 };
 use crate::modals::Modals;
-use crate::opening::{For, Opened};
+use crate::opening::Opened;
 
 /// The dialog that connects this machine to the user's hub, drawn by the window's host of dialogs.
 pub const CONNECT_MODAL: &str = "hub-connect";

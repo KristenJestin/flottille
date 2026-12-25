@@ -1199,7 +1199,6 @@ impl ProjectSettingsPage {
                 false => Toast::success("Windows turned off")
                     .detail("Its agents' runs open no window on your screen."),
             },
-            None => Toast::success("Settings saved"),
         };
         toast(said, cx);
     }
