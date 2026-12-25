@@ -1379,6 +1379,8 @@ async fn with_agent(
         .map_err(|error| format!("the launch cannot be read: {error}"))?;
     let workspace = placed["workspace"].as_str().unwrap_or_default().to_owned();
     // Read first: all that follows is decided and written with no wait between.
+    let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
+    let masks = Masks::read(&Place::main(&project, project.folder.clone())).await?;
     let ready = agents::ready(daemon, &launch.project, Some(&workspace), true)
         .await
         .map_err(|failure| failure.message)?;
@@ -1456,7 +1458,7 @@ async fn with_agent(
             serde_json::from_value(launch.asked["says"].clone()).unwrap_or_default();
         let judgement: Option<Judgement> =
             serde_json::from_value(launch.asked["judgement"].clone()).unwrap_or_default();
-        let shown = call_shown(daemon, &launch, &asked);
+        let shown = call_shown(daemon, &launch, &asked, &masks);
         let request = Request {
             number: 0,
             agent: agent.id.clone(),
@@ -1562,8 +1564,9 @@ fn go_on(daemon: &Arc<Daemon>, launch: &Launch, agent: &str) {
     }
 }
 
-/// The call of the request of `launch`, as a client shows it.
-fn call_shown(daemon: &Daemon, launch: &Launch, asked: &LaunchAsk) -> Value {
+/// The call of the request of `launch`, as a client shows it, masked with `masks` as any call a
+/// request keeps.
+fn call_shown(daemon: &Daemon, launch: &Launch, asked: &LaunchAsk, masks: &Masks) -> Value {
     let mut shown = json!({"kind": asked.kind, "machine": launch.asked["from"],
         "title": asked.title, "brief": asked.brief});
     // What the user is asked to share from the caller's machine, by the entries' names: what a
@@ -1576,7 +1579,7 @@ fn call_shown(daemon: &Daemon, launch: &Launch, asked: &LaunchAsk) -> Value {
         shown["needs"] = json!({"from": launch.asked["from"], "to": this_machine(daemon),
             "project": asked.project, "files": launch.asked["missing"]});
     }
-    shown
+    crate::mcp::whole_with(&shown, masks)
 }
 
 /// The reasons of the request of a launch of the machine `from`: that it is one, then its own.
@@ -1649,7 +1652,7 @@ async fn asked_again(
     for (field, value) in &fields {
         now.asked[*field] = value.clone();
     }
-    let shown = call_shown(daemon, &now, &asked);
+    let shown = call_shown(daemon, &now, &asked, &carded.masks);
     let mut reasons = request_reasons(&names.from, reasons);
     reasons.push(format!(
         "{}: what its setup runs changed since the user allowed it",

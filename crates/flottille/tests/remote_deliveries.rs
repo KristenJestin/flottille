@@ -1315,6 +1315,71 @@ fn allow_its_setup(server: &Machine) {
     server.user.call("approval.approve", number).unwrap();
 }
 
+/// The user's request `number` on `server` says `said`, and holds the secret of its project nowhere:
+/// not where the user reads it, in the store, in its events, nor in the notification of it.
+fn request_masked(server: &Machine, number: &Value, said: &str) {
+    let shown = server
+        .user
+        .call("approval.show", json!({"number": number}))
+        .unwrap()
+        .to_string();
+    assert!(shown.contains(said), "{shown}");
+    assert!(!shown.contains(SERVER_SECRET), "{shown}");
+    let store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    for kept in [
+        "SELECT COUNT(*) FROM approval_requests \
+         WHERE instr(arguments || shown || says || reasons, ?1) > 0",
+        "SELECT COUNT(*) FROM events WHERE name LIKE 'approval.%' AND instr(data, ?1) > 0",
+        "SELECT COUNT(*) FROM notifications WHERE instr(title || excerpt, ?1) > 0",
+    ] {
+        let found: usize = store
+            .query_row(kept, [SERVER_SECRET], |row| row.get(0))
+            .unwrap();
+        assert_eq!(found, 0, "{kept}");
+    }
+}
+
+#[test]
+fn a_request_for_a_launch_from_another_machine_is_masked_with_the_receiver_s_place() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (from, to) = (pc.folder(), server.folder());
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(to.join(".env"), format!("EXPORT_KEY={SERVER_SECRET}\n")).unwrap();
+    server.register("[[setup]]\nrun = \"git status --short\"\n");
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+
+    done(&launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Write the tests",
+            "brief": format!("Sign the export tests with {SERVER_SECRET}.")}),
+    ));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let number = requests[0]["number"].clone();
+    request_masked(&server, &number, "Sign the export tests with [masked].");
+
+    // Asked again, its setup edited meanwhile: the same.
+    server.register("[[setup]]\nrun = \"git log -1\"\n");
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = server.user.asked_again(number.as_u64().unwrap());
+    assert!(again["says"].to_string().contains("git log -1"), "{again}");
+    request_masked(&server, &number, "Sign the export tests with [masked].");
+}
+
 #[test]
 fn a_brief_from_another_machine_given_again_after_a_compaction_is_masked() {
     let user = server_user(allowing());
