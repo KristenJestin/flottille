@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The phone's face is the window's (`crates/flottille-window/src/face`, #2027): its heads, its
+ * The phone's face is the window's (`crates/flottille-face`, #2027): its heads, its
  * expressions, its timing and its life, drawn from the same numbers. The window's own scenarios,
  * played on the phone's model, and what the window draws, drawn the same here.
  */

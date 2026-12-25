@@ -2095,7 +2095,7 @@ fn a_waiting_ask_is_docked_above_the_composer_and_stays_in_view_while_the_conver
     assert!(following(&page, cx), "at the end");
     let middle = conversation.center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
             ..Default::default()
@@ -2391,7 +2391,7 @@ fn a_tall_ask_scrolls_inside_its_card(cx: &mut TestAppContext) {
 
     let over = body.center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()
@@ -2608,7 +2608,7 @@ fn the_steps_stay_in_sight_while_the_questions_scroll(cx: &mut TestAppContext) {
     // Down to the last option, as the user scrolls the questions.
     let over = bounds(format!("ask-{ask}-question-0-area-scroll"), cx).center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()

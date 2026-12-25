@@ -233,7 +233,7 @@ fun facePicture(head: Head, colour: Color, expression: Expression, mouth: Boolea
 
 /**
  * A face (`docs/bots.md`, "Its face"): round eyes on a chosen [head], filled with [colour], whose
- * [expression] follows a state; the window's (`crates/flottille-window/src/face`), its numbers,
+ * [expression] follows a state; the window's (`crates/flottille-face`), its numbers,
  * its timing and its life. Build it with the expression of the moment: a change starts from what
  * is on screen, with anticipation and overshoot; a new head morphs and a new colour eases in over
  * the theme's cross-fade.

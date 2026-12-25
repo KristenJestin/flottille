@@ -1,10 +1,8 @@
 //! What a face is at a time: its expression's pose, a change under way, the entry beat of the new
 //! expression, the blinks and the acts it lives by (`acts.rs`), as the prototype's model says. Time
-//! is in seconds since the face was first drawn. [`Life::draw`] gives the outlines to paint, in the
+//! is in seconds since the face was first drawn. [`Life::build`] gives the outlines to paint, in the
 //! 32-unit square of the head, and the head's transform. A mouth, when the look has one, is part of
 //! it: each expression's own, mixed from the mouth on screen as the eyes are.
-
-use gpui_design_system::motion::{COVER, ease_out_cubic};
 
 use super::acts::{Act, Acts, BACK_KEYS, KEYS, Key, POSE_KEYS, Playing};
 use super::geometry::{circle, fit_glint, grow, smooth};
@@ -14,7 +12,7 @@ use super::model::{
     expression_def, glint, head_def, in_cubic, in_out_back, lerp, mouth_def, out_back, out_cubic,
     smooth as smoothstep, timing::*,
 };
-use super::{Expression, FaceSize, Head};
+use super::{COVER, Expression, FaceSize, Head, ease_out_cubic};
 
 const TAU: f64 = std::f64::consts::TAU;
 
@@ -192,7 +190,7 @@ impl Shape {
 
 /// A value that eases to a new one from wherever it was: a head that morphs, a colour that
 /// changes. They move as the window's palette does when the theme changes (the kit's
-/// [`COVER`](gpui_design_system::motion::COVER), on its ease-out), so a colour that follows the
+/// [`COVER`], on its ease-out), so a colour that follows the
 /// theme moves with it, never behind. The kit's `Motion` holds one number on the executor's
 /// clock; a face's life is a pure function of its own seconds, which its tests drive, so it
 /// takes the kit's duration and curve and not the struct. It replaces the prototype's 0.4 s
@@ -327,7 +325,7 @@ struct Tuned {
 
 /// What a face is, over time.
 #[derive(Clone, Debug)]
-pub(crate) struct Life {
+pub struct Life {
     rand: Rng,
     size: FaceSize,
     detail: Detail,
@@ -376,7 +374,7 @@ pub(crate) struct Life {
 /// What a face's drawing is built from at one time: two equal sketches build the same drawing,
 /// so a face whose sketch did not change keeps the drawing it has.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Sketch {
+pub struct Sketch {
     pose: Pose,
     eye: EyeShape,
     blink: [f64; 2],
@@ -389,7 +387,7 @@ pub(crate) struct Sketch {
 /// What the face is drawn as at one time: outlines in the 32-unit square of the head, before the
 /// head's transform, which [`Drawing::place`] applies.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Drawing {
+pub struct Drawing {
     pub head: Vec<P>,
     /// The head's colour, 0–255 sRGB, and the opacity of the whole face.
     pub rgb: [f64; 3],
@@ -399,13 +397,11 @@ pub(crate) struct Drawing {
     pub eyes: [Vec<P>; 2],
     pub glints: Vec<(Vec<P>, f64, usize)>,
     /// What the lids leave of each eye, inside its stroke: what a glint is fitted to.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub visible: [Vec<P>; 2],
     /// The mouth as filled and stroked, empty when there is none, and its ink's opacity.
     pub mouth: Vec<P>,
     pub mouth_alpha: f64,
     /// The blink's lid, for the tests.
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub blink: f64,
     translate: [f64; 2],
     roll: f64,
@@ -415,14 +411,13 @@ pub(crate) struct Drawing {
 
 impl Drawing {
     /// How far the head is tilted, in degrees.
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
-    pub(crate) fn tilt(&self) -> f64 {
+    pub fn tilt(&self) -> f64 {
         self.roll
     }
 
     /// The head as it is filled, even-odd: whole, or, of a face that lets what is behind it show,
     /// with its eyes and its mouth cut out of it, so that they are as dim as it is and not dimmer.
-    pub(crate) fn ground(&self) -> Vec<&[P]> {
+    pub fn ground(&self) -> Vec<&[P]> {
         let mut outlines = vec![&self.head[..]];
         if self.alpha < 1.0 {
             outlines.extend(self.eyes.iter().map(|eye| &eye[..]));
@@ -433,7 +428,7 @@ impl Drawing {
 
     /// The mouth's colour and opacity: over a head cut out under it, its ink is mixed with the
     /// head's colour.
-    pub(crate) fn mouth_ink(&self) -> (Rgb, f64) {
+    pub fn mouth_ink(&self) -> (Rgb, f64) {
         if self.alpha < 1.0 {
             let mixed = [0, 1, 2].map(|i| lerp(self.rgb[i], EYE_INK[i], self.mouth_alpha));
             (mixed, 1.0)
@@ -443,7 +438,7 @@ impl Drawing {
     }
 
     /// A point of the head's square where it is drawn: scaled and tilted about the base, moved.
-    pub(crate) fn place(&self, [x, y]: P) -> P {
+    pub fn place(&self, [x, y]: P) -> P {
         let (cx, cy) = (16.0, self.base);
         let (x, y) = ((x - cx) * self.scale[0], (y - cy) * self.scale[1]);
         let (s, c) = self.roll.to_radians().sin_cos();
@@ -455,17 +450,17 @@ impl Drawing {
 }
 
 /// The 0–255 sRGB of a colour.
-pub(crate) type Rgb = [f64; 3];
+pub type Rgb = [f64; 3];
 
 /// A seed for a face from its name: the same face, the same life.
-pub(crate) fn seed_of(name: &str) -> u32 {
+pub fn seed_of(name: &str) -> u32 {
     name.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     })
 }
 
 impl Life {
-    pub(crate) fn new(seed: u32, state: Expression, head: Head, rgb: Rgb, size: FaceSize) -> Self {
+    pub fn new(seed: u32, state: Expression, head: Head, rgb: Rgb, size: FaceSize) -> Self {
         let d = detail(size);
         let mut rand = Rng::new(seed);
         let first = target(state, &d);
@@ -558,7 +553,7 @@ impl Life {
 
     /// Draws it at `size` from here on: one life is drawn at each size its faces have, one after
     /// the other at the same time.
-    pub(crate) fn tune(&mut self, size: FaceSize) {
+    pub fn tune(&mut self, size: FaceSize) {
         if size == self.size {
             return;
         }
@@ -590,15 +585,14 @@ impl Life {
     }
 
     /// What it shows now: the state said, or the reaction that plays over it.
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
-    pub(crate) fn shows(&self) -> Expression {
+    pub fn shows(&self) -> Expression {
         self.state
     }
 
     /// The state said is `state`, since `since` (which only an unread message's face reads). A
     /// reaction that plays holds it back, but asking and what stops the bot are shown at once.
     /// `jump` (reduced motion) is there at once.
-    pub(crate) fn say(&mut self, state: Expression, since: f64, t: f64, jump: bool) {
+    pub fn say(&mut self, state: Expression, since: f64, t: f64, jump: bool) {
         let same = state == self.said;
         self.said = state;
         if state == Expression::Unread && since != self.said_since {
@@ -623,7 +617,7 @@ impl Life {
 
     /// Something of the bot's went well ([`Expression::Done`]) or wrong ([`Expression::Error`]): a
     /// few seconds of it over its state, never over asking, nor a bot that is off.
-    pub(crate) fn react(&mut self, kind: Expression, t: f64, jump: bool) {
+    pub fn react(&mut self, kind: Expression, t: f64, jump: bool) {
         if matches!(self.said, Expression::Asking | Expression::Offline) {
             return;
         }
@@ -636,7 +630,7 @@ impl Life {
     }
 
     /// A reaction that is over leaves the state it played over.
-    pub(crate) fn settle(&mut self, t: f64, jump: bool) {
+    pub fn settle(&mut self, t: f64, jump: bool) {
         if self.reacts_till.is_some_and(|till| t >= till) {
             self.reacts_till = None;
             self.set(self.said, t, jump);
@@ -690,11 +684,11 @@ impl Life {
 
     /// Turns the mouth on or off at `t`: it grows in and fades in, or out, while the eyes rise or
     /// sink; `jump` (reduced motion) is there at once.
-    pub(crate) fn set_mouth(&mut self, on: bool, t: f64, jump: bool) {
+    pub fn set_mouth(&mut self, on: bool, t: f64, jump: bool) {
         self.mouth.set(if on { 1.0 } else { 0.0 }, t, jump);
     }
 
-    pub(crate) fn set_head(&mut self, head: Head, t: f64, jump: bool) {
+    pub fn set_head(&mut self, head: Head, t: f64, jump: bool) {
         if head == self.head_now {
             return;
         }
@@ -707,7 +701,7 @@ impl Life {
         };
     }
 
-    pub(crate) fn set_colour(&mut self, rgb: Rgb, t: f64, jump: bool) {
+    pub fn set_colour(&mut self, rgb: Rgb, t: f64, jump: bool) {
         if rgb == self.colour.to {
             return;
         }
@@ -721,20 +715,18 @@ impl Life {
     }
 
     /// How far the change under way is, 0 to 1.
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
-    pub(crate) fn progress(&self, t: f64) -> f64 {
+    pub fn progress(&self, t: f64) -> f64 {
         clamp01((t - self.t0) / self.len)
     }
 
     /// How far the head's last change is, 0 to 1.
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
-    pub(crate) fn head_progress(&self, t: f64) -> f64 {
+    pub fn head_progress(&self, t: f64) -> f64 {
         self.head.share(t)
     }
 
     /// Whether anything moves at `t` and needs the next frame. Nothing does between two acts, nor
     /// while a glance or a held part of an act holds.
-    pub(crate) fn moving(&self, t: f64) -> bool {
+    pub fn moving(&self, t: f64) -> bool {
         let acts = self.playing.as_ref().is_some_and(|act| {
             let d = (t - act.t0) * act.speed;
             act.score.moves.iter().any(|m| (m[0]..=m[1]).contains(&d))
@@ -753,7 +745,7 @@ impl Life {
     /// Whether what moves at `t` is only an act of an expression that lasts, at rest or stuck: a
     /// slow one (a look aside, a breath), of which fewer frames are drawn. A blink, a change, what
     /// a bot at work does and the start of an unread message are quick, and so is asking's glance.
-    pub(crate) fn at_ease(&self, t: f64) -> bool {
+    pub fn at_ease(&self, t: f64) -> bool {
         let lasts = match self.state {
             Expression::Awake
             | Expression::Asleep
@@ -774,7 +766,7 @@ impl Life {
 
     /// When the next event of a face at rest is due (a blink, an act or the next move of one, a
     /// glance, the end of a reaction), if it has one. With reduced motion only a reaction ends.
-    pub(crate) fn next_event(&self, t: f64, still: bool) -> Option<f64> {
+    pub fn next_event(&self, t: f64, still: bool) -> Option<f64> {
         let reacts = self.reacts_till.unwrap_or(f64::INFINITY);
         if still {
             return reacts.is_finite().then_some(reacts);
@@ -802,7 +794,7 @@ impl Life {
     }
 
     /// It is seen again after a while: its events start again from now, not all at once.
-    pub(crate) fn wake(&mut self, t: f64) {
+    pub fn wake(&mut self, t: f64) {
         let e = expression_def(self.state);
         let r = &mut self.rand;
         if let Some(life) = e.life
@@ -977,7 +969,7 @@ impl Life {
     }
 
     /// The face at `t`. `still` draws the expression at rest (reduced motion: no blink, no act).
-    /// The window sketches and builds apart, to keep a drawing whose sketch did not change.
+    /// Whoever draws it sketches and builds apart, to keep a drawing whose sketch did not change.
     #[cfg(test)]
     pub(crate) fn draw(&mut self, t: f64, still: bool) -> Drawing {
         let sketch = self.sketch(t, still);
@@ -995,7 +987,7 @@ impl Life {
 
     /// What the face is at `t`, cheaply: the numbers its drawing is built from. The life moves
     /// on (blinks and acts drawn) as it is asked.
-    pub(crate) fn sketch(&mut self, t: f64, still: bool) -> Sketch {
+    pub fn sketch(&mut self, t: f64, still: bool) -> Sketch {
         let now = match still {
             true => Now {
                 pose: self.to.pose,
@@ -1084,7 +1076,7 @@ impl Life {
     }
 
     /// The drawing of `sketch`: the outlines, smoothed and stroked, which costs.
-    pub(crate) fn build(&self, sketch: &Sketch) -> Drawing {
+    pub fn build(&self, sketch: &Sketch) -> Drawing {
         let Sketch {
             pose,
             eye: eye_shape,
@@ -1422,48 +1414,6 @@ mod tests {
         FaceSize::Large,
     ];
     const TEAL: Rgb = [46.0, 196.0, 182.0];
-
-    #[test]
-    fn a_new_colour_eases_as_the_theme_cross_fades() {
-        use gpui_design_system::motion::{COVER, Motion};
-        // The theme's palette moves over COVER with the kit's easing: a face's colour that
-        // follows it moves on the same curve, never behind it.
-        let red: Rgb = [229.0, 83.0, 75.0];
-        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
-        let at = 10.0;
-        life.set_colour(red, at, false);
-        let start = std::time::Instant::now();
-        let mut theme = Motion::settled(0.0);
-        theme.animate(1.0, COVER, start, false);
-        for step in 0..=10 {
-            let gone = COVER.mul_f64(f64::from(step) / 10.0);
-            let k = f64::from(theme.value(start + gone));
-            let drawn = life.draw(at + gone.as_secs_f64(), false).rgb;
-            for i in 0..3 {
-                let theirs = TEAL[i] + (red[i] - TEAL[i]) * k;
-                assert!(
-                    (drawn[i] - theirs).abs() < 0.5,
-                    "{step}/10 of COVER: {drawn:?}, the theme's curve says {k}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_new_head_eases_as_the_kits_motion_does() {
-        use gpui_design_system::motion::{COVER, ease_out_cubic};
-        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
-        let at = 10.0;
-        life.set_head(Head::Cloud, at, false);
-        for step in 0..=10 {
-            let x = f64::from(step) / 10.0;
-            let share = life.head_progress(at + x * COVER.as_secs_f64());
-            assert!(
-                (share - f64::from(ease_out_cubic(x as f32))).abs() < 1e-3,
-                "{step}/10 of COVER: {share}"
-            );
-        }
-    }
 
     /// What of `drawing` is drawn outside its head, if anything: a point of an eye with its
     /// stroke, a point of the head inside an eye (a concave head's edge cutting through it, its
