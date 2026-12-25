@@ -166,6 +166,11 @@ and never run, by a preparation or by `workspace prepare`. The setup and the pro
 variables are **snapshotted** in the store: editing the project's file later never changes the
 steps of a workspace that exists.
 
+What a task's step needs is read when it plays, but only the services read when the workspace was
+made (those the card said, for an agent's) are started, as they were then: one edited, added or, for
+an agent's call that found it up, stopped since is not started, and the step fails naming it. One
+that is up is not started, and compares nothing.
+
 `workspace create` answers once the worktree steps are done (or one failed); the other steps go on
 in the background, one preparation at a time for a workspace. Each step goes `pending`, `running`,
 then `done`, `skipped` (its repository is not in the workspace, or the creation left it out) or `failed`, every change an event
@@ -235,6 +240,7 @@ does elsewhere (`0.4s`, `38s`, `4m`).
 - puts back a `done` step whose result is gone from the disk: no `.git` for a worktree, something
   left to copy, nothing at a link's place, an entry left to link;
 - **never runs a `done` run again**;
+- takes the services its task steps need as they are now, which the card of an agent's call says;
 - writes `workspace.resumed` with how many steps were redone and retried, then goes on in the
   background.
 

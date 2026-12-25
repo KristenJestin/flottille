@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
+use flottille_protocol::Quote;
 use flottille_protocol::attached;
 use flottille_protocol::memory_given;
 use flottille_protocol::pictures::by_section;
 use flottille_protocol::prompt::{is_replay, same_message, sections};
+use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
@@ -378,6 +380,58 @@ pub struct Entry {
     /// The memory an agent was given, as a list: what a `memory` delivery unfolds to in place of
     /// its `text`. Empty for the rest.
     pub given: Vec<GivenLine>,
+    /// A message of the user that quotes: what they wrote, cut at its quotes, which is drawn in
+    /// place of `text` (the same as the agent read it). Empty for the rest, and for an older
+    /// window's, whose quotes have no place in its words.
+    pub parts: Vec<Part>,
+}
+
+/// A part of a message that quotes: words, or the quote that stands there.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Part {
+    pub words: String,
+    /// The number its chip says (`Quote 1`); 0 for words.
+    pub number: u32,
+    /// The passage quoted, and where it was written: the agent whose conversation holds it (empty
+    /// when it is not said) and the number of its entry.
+    pub quote: String,
+    pub agent: String,
+    pub seq: u64,
+}
+
+/// The parts of a message whose record beside the prompt (`typed` of `agent.prompted`) says that
+/// it quoted; none otherwise.
+fn parts(typed: &Value) -> Vec<Part> {
+    let quotes: Vec<Quote> = serde_json::from_value(typed["quotes"].clone()).unwrap_or_default();
+    if quotes.is_empty() {
+        return Vec::new();
+    }
+    // An attached file is said by its number and its name, as in any message.
+    let text = attached::named(typed["text"].as_str().unwrap_or_default());
+    quote::pieces(&text, &quotes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|piece| match piece {
+            quote::Piece::Words(words) => Part {
+                words: words.to_owned(),
+                number: 0,
+                quote: String::new(),
+                agent: String::new(),
+                seq: 0,
+            },
+            quote::Piece::Quote(number, quote) => Part {
+                words: String::new(),
+                number: number as u32,
+                quote: quote.text.clone(),
+                agent: quote
+                    .from
+                    .as_ref()
+                    .map(|it| it.agent.clone())
+                    .unwrap_or_default(),
+                seq: quote.from.as_ref().map_or(0, |it| it.seq),
+            },
+        })
+        .collect()
 }
 
 /// One line of the memory an agent was given (`flottille_protocol::memory_given`).
@@ -673,6 +727,8 @@ pub(crate) struct View {
     notices: Vec<NoticeView>,
     dismissed: Vec<DismissedView>,
     said: Vec<String>,
+    /// What [`View::say_once`] said.
+    told: std::collections::HashSet<String>,
 }
 
 /// The session whose page is on screen.
@@ -1015,6 +1071,14 @@ impl View {
         }
     }
 
+    /// [`View::say`], a sentence said already left unsaid: what a machine cannot do is said once, not
+    /// at each link to it.
+    pub(crate) fn say_once(&mut self, sentence: String) {
+        if self.told.insert(sentence.clone()) {
+            self.say(sentence);
+        }
+    }
+
     /// The name of the bot `id` of `machine`, when the phone holds it.
     pub(crate) fn bot_name(&self, machine: &str, id: &str) -> Option<String> {
         self.bots
@@ -1104,8 +1168,11 @@ impl View {
             .flatten()
             .filter_map(|request| request["number"].as_u64())
             .collect();
-        self.requests
-            .retain(|(of, number), _| of != machine || held.contains(number));
+        // A part of the list says nothing of the others.
+        if requests["partial"] != true {
+            self.requests
+                .retain(|(of, number), _| of != machine || held.contains(number));
+        }
         let linked = now_millis();
         for request in requests["requests"].as_array().into_iter().flatten() {
             let at = request["created_at"].as_u64().unwrap_or(linked);
@@ -1145,9 +1212,12 @@ impl View {
     pub(crate) fn bots(&mut self, machine: &str, listed: &Value) {
         let bots = listed["bots"].as_array().cloned().unwrap_or_default();
         let own: Vec<&Value> = bots.iter().filter(|bot| bot["machine"].is_null()).collect();
-        self.bots.retain(|(of, id), _| {
-            of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
-        });
+        // A part of the list says nothing of the others.
+        if listed["partial"] != true {
+            self.bots.retain(|(of, id), _| {
+                of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
+            });
+        }
         for bot in &bots {
             let Some(id) = bot["id"].as_str() else {
                 continue;
@@ -2411,6 +2481,7 @@ fn entries<'a>(
                     led_to: 0,
                     at: event["at"].as_u64().unwrap_or_default(),
                     given: Vec::new(),
+                    parts: Vec::new(),
                 });
                 message = None;
             }
@@ -2516,6 +2587,7 @@ fn entries<'a>(
                 led_to: 0,
                 at: event["at"].as_u64().unwrap_or_default(),
                 given: Vec::new(),
+                parts: Vec::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -2629,6 +2701,7 @@ fn delivered(
         led_to: 0,
         at: event["at"].as_u64().unwrap_or_default(),
         given: Vec::new(),
+        parts: Vec::new(),
     };
     let mut out = Vec::new();
     if !bare.is_empty() {
@@ -2661,10 +2734,14 @@ fn delivered(
             led_to: 0,
             at: event["at"].as_u64().unwrap_or_default(),
             given: Vec::new(),
+            parts: Vec::new(),
         };
         out.push(match kind.as_str() {
             // An attached file is said by its number and its name, not by where the machine has it.
-            "" | "user" => entry("user", attached::named(&body), "", String::new()),
+            "" | "user" => Entry {
+                parts: parts(&data["typed"][at]),
+                ..entry("user", attached::named(&body), "", String::new())
+            },
             "brief" if !child => entry("user", attached::named(&body), "", String::new()),
             "subscription" => {
                 let line = woken_by(&body);
@@ -3135,6 +3212,51 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_message_that_quotes_is_cut_at_its_quotes_a_bot_s_as_a_session_s() {
+        let read = "[flottille:user]\nI agree with\n> Merged this\n\nbut not yet";
+        let quotes = serde_json::json!([
+            {"text": "Merged this", "from": {"agent": "b1", "seq": 4}}
+        ]);
+        let events = [prompted(
+            7,
+            serde_json::json!({"text": read, "typed": [
+                {"text": "I agree with [Quote 1] but not yet", "commands": [], "quotes": quotes}
+            ]}),
+        )];
+        for bot in [true, false] {
+            let shown = entries(events.iter(), false, &[], bot);
+            assert_eq!(shown.len(), 1);
+            let drawn: Vec<(&str, u32, &str, &str, u64)> = shown[0]
+                .parts
+                .iter()
+                .map(|part| {
+                    let (words, quote) = (part.words.as_str(), part.quote.as_str());
+                    (words, part.number, quote, part.agent.as_str(), part.seq)
+                })
+                .collect();
+            assert_eq!(
+                drawn,
+                [
+                    ("I agree with ", 0, "", "", 0),
+                    ("", 1, "Merged this", "b1", 4),
+                    (" but not yet", 0, "", "", 0),
+                ]
+            );
+        }
+
+        // An older window's, its answer beside the passage, stays as the agent read it.
+        let old = [prompted(
+            8,
+            serde_json::json!({"text": "[flottille:user]\n> q1\n\na1\n\nand this", "typed": [
+                {"text": "and this", "commands": [], "quotes": [{"text": "q1", "answer": "a1"}]}
+            ]}),
+        )];
+        let shown = entries(old.iter(), false, &[], true);
+        assert!(shown[0].parts.is_empty());
+        assert_eq!(shown[0].text, "> q1\n\na1\n\nand this");
     }
 
     #[test]

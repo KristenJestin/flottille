@@ -130,6 +130,12 @@ fn made(user: &User, name: &str, head: &str, colour: &str, default: bool) -> Str
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
+/// The look of a face of the window with nothing chosen but its head and its colour.
+fn plain(head: &str, colour: &str) -> Value {
+    json!({"face": {"head": head, "colour": colour, "eyes": "round", "top": "none",
+        "mark": "none", "temper": "calm"}})
+}
+
 fn bots(user: &User) -> Vec<Value> {
     user.call("bot.list", json!({})).unwrap()["bots"]
         .as_array()
@@ -523,8 +529,8 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     assert!(!present(cx, "new-bot-face-preview"), "none chosen yet");
     // The kind, a tile and the swatches, clicked.
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-hexagon");
-    click(&shell, cx, "new-bot-colour-orange");
+    click(&shell, cx, "new-bot-face-head-hexagon");
+    click(&shell, cx, "new-bot-face-colour-orange");
     assert!(present(cx, "new-bot-face-preview"), "the face chosen shows");
     assert_eq!(head_drawn("new-bot-face-preview".into()), Some("hexagon"));
     let orange = flottille_window::machines::shade("orange");
@@ -536,12 +542,7 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     click(&shell, cx, "new-bot-create");
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
     let made = bots(&user);
-    assert_eq!(
-        made[0]["look"],
-        json!({"face": {"head": "hexagon", "colour": "orange"}}),
-        "{}",
-        made[0]
-    );
+    assert_eq!(made[0]["look"], plain("hexagon", "orange"), "{}", made[0]);
     let id = made[0]["id"].as_str().unwrap().to_owned();
     until(&shell, cx, "its row", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&id))
@@ -559,13 +560,13 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
         head_drawn("bot-settings-face-preview".into()),
         Some("hexagon")
     );
-    click(&shell, cx, "bot-settings-face-pill");
+    click(&shell, cx, "bot-settings-face-head-pill");
     assert_eq!(head_drawn("bot-settings-face-preview".into()), Some("pill"));
     // The toast that said the bot was made has gone from over the buttons.
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new head saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "pill", "colour": "orange"}})
+        bots(&user)[0]["look"] == plain("pill", "orange")
     });
 }
 
@@ -575,6 +576,8 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
 ) {
     let user = user();
     let (shell, cx) = window(&user, cx);
+    // The mouth is under the grids of the face.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     until(&shell, cx, "the Bots section", |cx| {
         present(cx, flottille_window::bots::new_bot_id())
     });
@@ -584,7 +587,7 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
         "no mouth to give without a face"
     );
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-dome");
+    click(&shell, cx, "new-bot-face-head-dome");
     assert!(present(cx, "new-bot-mouth"), "the mouth, beside the head");
     assert_eq!(
         seen("new-bot-face-preview-mouth"),
@@ -602,10 +605,11 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
-    assert_eq!(
-        bots(&user)[0]["look"],
-        json!({"face": {"head": "dome", "colour": "blue", "mouth": true}})
-    );
+    assert_eq!(bots(&user)[0]["look"], {
+        let mut look = plain("dome", "blue");
+        look["face"]["mouth"] = true.into();
+        look
+    });
     let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
     until(&shell, cx, "its row", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&id))
@@ -631,7 +635,7 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the mouth off saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "dome", "colour": "blue"}})
+        bots(&user)[0]["look"] == plain("dome", "blue")
     });
 }
 
@@ -654,7 +658,7 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-egg");
+    click(&shell, cx, "new-bot-face-head-egg");
     assert!(present(cx, "new-bot-face-preview"));
 
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
@@ -1011,10 +1015,10 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-egg");
-    pick_custom(&shell, cx, "new-bot", "#12ab34");
-    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
-    assert_eq!(chosen(cx, "new-bot-colour-blue"), Some(false));
+    click(&shell, cx, "new-bot-face-head-egg");
+    pick_custom(&shell, cx, "new-bot-face", "#12ab34");
+    assert_eq!(chosen(cx, "new-bot-face-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "new-bot-face-colour-blue"), Some(false));
     // The preview takes the colour's shade by the face's rule (too dark: lifted).
     let shade = flottille_window::bots::face_shade("#12ab34");
     assert!(
@@ -1030,7 +1034,7 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
     assert_eq!(
         bots(&user)[0]["look"],
-        json!({"face": {"head": "egg", "colour": "#12ab34"}}),
+        plain("egg", "#12ab34"),
         "the hex is kept"
     );
     let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
@@ -1043,18 +1047,18 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
         shell.open_bot_settings(&id, window, cx)
     });
     until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-colour-custom")
+        present(cx, "bot-settings-face-colour-custom")
     });
     settle(&shell, cx);
-    assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "bot-settings-face-colour-custom"), Some(true));
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
-    pick_custom(&shell, cx, "bot-settings", "#a0c4ff");
+    pick_custom(&shell, cx, "bot-settings-face", "#a0c4ff");
     let shade = flottille_window::bots::face_shade("#a0c4ff");
     let drawn = head_colour("bot-settings-face-preview".into()).unwrap();
     assert!(near(drawn, shade), "{drawn:?} is {shade:?}");
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new colour saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "egg", "colour": "#a0c4ff"}})
+        bots(&user)[0]["look"] == plain("egg", "#a0c4ff")
     });
 }
 

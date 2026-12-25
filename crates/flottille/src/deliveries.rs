@@ -468,7 +468,7 @@ const RING_NOBODY: [&str; 7] = [
 pub const RESUMED: &str = "resumed-";
 
 /// Whether the delivery `id` of `kind` is one queued without a ring, which wakes nobody.
-fn rings_nobody(kind: &str, id: &str) -> bool {
+pub(crate) fn rings_nobody(kind: &str, id: &str) -> bool {
     RING_NOBODY.contains(&kind) || id.starts_with(RESUMED)
 }
 
@@ -895,6 +895,11 @@ fn take(
         !given_up
     });
     if queued.is_empty() {
+        return None;
+    }
+    // Its account's usage limit is reached: what came waits for it to be over. A prompt taken
+    // already is joined as ever.
+    if joined.is_none() && kind.is_none() && crate::quota::holds(daemon, &found, &queued) {
         return None;
     }
     // The first message by its id: a root's is the user's (`user`), as any message of theirs.

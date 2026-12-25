@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, now_ms};
 use crate::Result;
 use crate::agent::GateMode;
-use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskHandoff, TaskState};
+use crate::bot::{Bot, BotTask, FaceStyle, Look, Models, Scope, TaskHandoff, TaskState};
 
 /// A watch another machine holds for a task of a bot of this one (`docs/bots.md`, "Its tasks").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +101,14 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
     })
 }
 
+/// What `look` has the bot keep beside it of its face (`worn`): nothing when it is no face.
+fn worn_by(look: &Look) -> Result<Option<String>> {
+    Ok(match look {
+        Look::Face { style, .. } => Some(serde_json::to_string(style)?),
+        _ => None,
+    })
+}
+
 impl Store {
     /// Keeps a new bot, its picture with it when its look is one; a bot marked default unmarks
     /// the one that was.
@@ -111,8 +119,8 @@ impl Store {
         }
         transaction.execute(
             &format!(
-                "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
+                "INSERT INTO bots ({BOT}, picture, worn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"
             ),
             params![
                 bot.id,
@@ -136,6 +144,7 @@ impl Store {
                 bot.ceiling,
                 bot.apart,
                 picture,
+                worn_by(&bot.look)?,
             ],
         )?;
         transaction.commit()?;
@@ -143,7 +152,8 @@ impl Store {
     }
 
     /// Writes the bot's settings as they are now, its picture too when `picture` is given (`None`
-    /// inside clears it); a bot marked default unmarks the one that was.
+    /// inside clears it); a bot marked default unmarks the one that was. What its face wears is kept
+    /// beside its look too, and stays while it is no face.
     pub fn update_bot(&mut self, bot: &Bot, picture: Option<Option<&[u8]>>) -> Result<()> {
         let transaction = self.connection.transaction()?;
         if bot.default {
@@ -157,7 +167,9 @@ impl Store {
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
-             apart = ?19 WHERE id = ?1",
+             apart = ?19, \
+             worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
+             WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -178,6 +190,7 @@ impl Store {
                 bot.show_work,
                 bot.ceiling,
                 bot.apart,
+                worn_by(&bot.look)?,
             ],
         )?;
         if let Some(picture) = picture {
@@ -239,6 +252,19 @@ impl Store {
             .prepare_cached(&format!("SELECT {BOT} FROM bots ORDER BY created_at, id"))?;
         let rows = statement.query_map([], bot_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What the bot's face wears, or wore before it was given another look (`docs/bots.md`, "Its
+    /// look"): `None` for a bot of before, whose face was never chosen nor given.
+    pub fn bot_worn(&self, id: &str) -> Result<Option<FaceStyle>> {
+        let worn = self
+            .connection
+            .query_row("SELECT worn FROM bots WHERE id = ?1", params![id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(worn.map(|worn| serde_json::from_str(&worn).unwrap_or_default()))
     }
 
     /// The bot's picture, when it has one.

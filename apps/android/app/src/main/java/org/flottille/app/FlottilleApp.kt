@@ -4,8 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +47,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -97,19 +101,24 @@ fun FlottilleApp(
     sharedNote: String? = null,
     onSharedPlaced: () -> Unit = {},
     open: SessionKey? = null,
+    onOpened: () -> Unit = {},
     tunnels: TunnelHost = TunnelHost.None,
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
+    updates: UpdateModel? = null,
 ) {
-    FlottilleTheme {
+    Themed(updates) {
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val context = LocalContext.current
         var view by remember { mutableStateOf(phone.view) }
         // Joining ends when the user says so (the result is shown first), and starts again when the
         // phone is no member: it was removed.
         var joining by rememberSaveable { mutableStateOf(!phone.view.joined) }
         var tab by rememberSaveable { mutableStateOf(Tab.NeedsYou) }
         var settings by rememberSaveable { mutableStateOf(false) }
+        // The update's page, over the first page or Settings, whichever led to it.
+        var updating by rememberSaveable { mutableStateOf(false) }
         var newSession by rememberSaveable { mutableStateOf(false) }
         var toast by remember { mutableStateOf<String?>(null) }
         // The session page on screen: one entry point, by machine and session id, for the list and
@@ -119,7 +128,15 @@ fun FlottilleApp(
         if (page != null) shownPage = page
         // What each page last drew while it was shown: a page leaving is drawn from it, still.
         val stillViews = remember { mutableMapOf<SessionKey, org.flottille.core.PhoneView>() }
-        LaunchedEffect(open) { if (open != null) page = open }
+        // A notification's session comes over whatever was open.
+        LaunchedEffect(open) {
+            if (open != null) {
+                page = open
+                settings = false
+                updating = false
+                onOpened()
+            }
+        }
         // The app opens on the default bot's page (`docs/bots.md`), once its machine listed it,
         // unless the user went somewhere first; with no default bot it stays on Needs you.
         var settled by rememberSaveable { mutableStateOf(open != null) }
@@ -146,10 +163,20 @@ fun FlottilleApp(
             if (!view.joined) {
                 joining = true
                 settings = false
+                updating = false
+                Drafts(context).clear()
             }
         }
         // What of a share could not be taken is said once, as the other results are.
         LaunchedEffect(sharedNote) { if (sharedNote != null) toast = sharedNote }
+        // What the core says is on the join screen until the phone is joined, then a toast, each
+        // sentence once.
+        var heard by rememberSaveable { mutableStateOf(emptyList<String>()) }
+        LaunchedEffect(view.said, joining) {
+            val fresh = view.said - heard.toSet()
+            if (!joining && fresh.isNotEmpty()) toast = fresh.joinToString("\n")
+            heard = view.said
+        }
         LaunchedEffect(toast) {
             if (toast != null) {
                 delay(TOAST_MILLIS)
@@ -189,6 +216,8 @@ fun FlottilleApp(
                         onSharedPlaced()
                     },
                     onToast = { toast = it },
+                    updates = updates,
+                    onUpdate = { updating = true },
                 )
                 NewSessionSheet(
                     visible = newSession && view.role != "viewer",
@@ -255,6 +284,8 @@ fun FlottilleApp(
                         view = view,
                         background = background,
                         sounds = sounds,
+                        updates = updates,
+                        onUpdate = { updating = true },
                         onBack = { settings = false },
                         onRemove = {
                             scope.launch {
@@ -268,6 +299,14 @@ fun FlottilleApp(
                         },
                     )
                 }
+                AnimatedVisibility(
+                    visible = updating && updates != null,
+                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
+                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
+                ) {
+                    BackHandler { updating = false }
+                    if (updates != null) UpdatePage(updates, view.machines, onBack = { updating = false })
+                }
             }
             // A result, as a toast: it comes in and goes out, and goes by itself.
             Message(
@@ -280,6 +319,12 @@ fun FlottilleApp(
 }
 
 private const val TOAST_MILLIS = 5_000L
+
+/** The app's theme, and what the screens hold the app's own update with. */
+@Composable
+private fun Themed(updates: UpdateModel?, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalUncut provides (updates?.uncut ?: LocalUncut.current)) { FlottilleTheme(content = content) }
+}
 
 @Composable
 private fun Main(
@@ -295,6 +340,8 @@ private fun Main(
     sharing: Boolean,
     onDiscard: () -> Unit,
     onToast: (String) -> Unit,
+    updates: UpdateModel?,
+    onUpdate: () -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxSize()) {
@@ -320,6 +367,14 @@ private fun Main(
             AnimatedVisibility(sharing, enter = fadeIn(Motion.spec(Motion.ENTER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
                 FButton("Discard", onDiscard, kind = ButtonKind.Ghost, modifier = Modifier.testTag("share-discard"))
             }
+        }
+        // The next version, on the first page only.
+        if (updates != null) {
+            AnimatedVisibility(
+                tab == Tab.NeedsYou,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) { UpdateLine(updates, onUpdate, Modifier.padding(horizontal = Space.Lg)) }
         }
         Box(Modifier.weight(1f)) {
             AnimatedContent(

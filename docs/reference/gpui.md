@@ -5,13 +5,14 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
 
 ## The stack
 
-- **gpui-kit** (crates.io, 0.7.x, by Longbridge): components (lists, tables, inputs, icons
-  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine. It pins a GPUI snapshot (`gpui-pre`).
-- **GPUI Fast** (`gpui-fast`, 0.1.x, by Longbridge): a fork of GPUI in retained mode, which
-  redraws only the views that changed. The kit (below) always builds gpui-kit's `gpui-fast`
-  feature (no `[patch]` needed): the window has no plain-GPUI build. Keep `gpui-fast` at 0.1.10
-  in `Cargo.lock` (0.1.11 breaks `gpui-base` 0.8). `GPUI_VIEW_RETENTION=0` turns retention off
-  to compare or to rule out a stale display.
+- **gpui-kit** (crates.io, `=1.1.0`, by Longbridge): components (lists, tables, inputs, icons
+  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine.
+- **GPUI Fast** (`gpui-fast`, 0.1.24 in `Cargo.lock`, by Longbridge): a fork of GPUI in retained
+  mode, which redraws only the views that changed. The kit (below) always builds gpui-kit's
+  `gpui-fast` feature (no `[patch]` needed): the window has no plain-GPUI build. gpui-kit,
+  `gpui-base` and `gpui-fast` move together, the kit first, then here: a version of `gpui-fast`
+  alone may break `gpui-base`, and gpui-kit says which one it is made for. They need Rust 1.100.
+  `GPUI_VIEW_RETENTION=0` turns retention off to compare or to rule out a stale display.
 - **The kit** ([`gpui-design-system`](https://github.com/KristenJestin/gpui-design-system)): the
   components, tokens and motion of the window, shared with other GPUI applications. It is a git
   dependency of `flottille-window` (and of `flottille`'s window tests) pinned to one of its tags,
@@ -77,6 +78,11 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What is out of sight in a long column is not built**: wrap each row in `in_sight`
+  (`sight.rs`), as the sidebar's sessions and a project's workspaces are. A frame costs what the
+  window holds, not what shows of it: GPUI Fast goes over every record kept (views, hit boxes, tab
+  stops, reads) each time anything moves (#2426). A row built again remembers nothing: what it had
+  must not enter as new (`InSight::returns`). A conversation is a list and already does so.
 - **A text's selection scope is written only while a text is being selected** (`text_scope.rs`):
   `.text_selection_scope(..)` writes a global each time it is drawn, which every selectable text
   reads, so one text drawn in a scope has all of them built again on every frame.
@@ -527,8 +533,9 @@ scrolled to.
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button. A shell block of an agent's
-  reply has Run before Copy (#2140, `run_line.rs`): only a piece holding one has the padding of two
-  buttons.
+  reply is a Markdown piece of its own (#2445, `run_block.rs`, `cut`), out of the list it is in too,
+  so that its foot unfolds under it on the same ground: Copy, then Run, and the commands not started
+  dimmed by the piece's highlighter.
 - A reply's fenced code block whose info string names a known language is coloured (#1806,
   `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
   The view asks for a block's colours where it draws it, on the main thread, and reuses them

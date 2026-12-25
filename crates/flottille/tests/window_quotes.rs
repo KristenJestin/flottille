@@ -64,6 +64,9 @@ fn script() -> Value {
     let long: String = (0..150)
         .map(|n| format!("Paragraph {n} of a long answer about the preview server.\n\n"))
         .collect();
+    let note: String = (0..60)
+        .map(|n| format!("Line {n} of a long note about the export.\n\n"))
+        .collect();
     // It takes pictures: one may follow a chip.
     json!({"images": true, "turns": [
         {"when": "lead the work", "do": [{"say": REPLY}]},
@@ -72,6 +75,9 @@ fn script() -> Value {
         {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
         {"when": "status", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": TOLD}}},
+            {"say": "Told the user."}]},
+        {"when": "long note", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": note}}},
             {"say": "Told the user."}]},
     ]})
 }
@@ -1351,20 +1357,112 @@ fn press_quote(cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-#[gpui_kit::test]
-fn quote_on_a_passage_a_bot_told_puts_it_in_the_composer(cx: &mut TestAppContext) {
-    let user = user();
-    let bot = bot_told(&user);
-    let (shell, cx) = window(&user, cx);
+/// The window on the page of `bot`, the default one: what it told shows.
+fn open_bot<'a>(
+    user: &User,
+    bot: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    Entity<SessionPage>,
+    &'a mut VisualTestContext,
+) {
+    let (shell, cx) = window(user, cx);
     until(&shell, cx, "the bot's page shows what it told", |cx| {
         page_of(&shell, cx).is_some_and(|page| {
             page.read_with(cx, |page, _| page.id() == bot)
                 && row(&page, cx, is_told).is_some()
                 && page.read_with(cx, |page, _| page.reply().is_some())
-        }) && shell.read_with(cx, |s, _| s.reply_of(&bot).is_some())
+        }) && shell.read_with(cx, |s, _| s.reply_of(bot).is_some())
     });
     settle(cx);
     let page = page_of(&shell, cx).unwrap();
+    (shell, page, cx)
+}
+
+/// Writes `I agree with [what the bot told] but not yet` to `bot` and sends it: the row of the
+/// message once the conversation has it.
+fn answer_a_bot(
+    shell: &Entity<Shell>,
+    page: &Entity<SessionPage>,
+    bot: &str,
+    cx: &mut VisualTestContext,
+) -> usize {
+    cx.update(|window, cx| window.click("reply-field", cx));
+    type_in("I agree with ", cx);
+    select(page, cx, is_told);
+    quote_keys(cx);
+    type_in(" but not yet", cx);
+    let reply = reply_of(shell, bot, cx);
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    until(shell, cx, "the message is recorded with its quote", |cx| {
+        quoting(page, cx).is_some() && reply.read_with(cx, |reply, _| !reply.is_sending())
+    });
+    settle(cx);
+    quoting(page, cx).unwrap().0
+}
+
+#[gpui_kit::test]
+fn a_quote_sent_to_a_bot_shows_its_chip_in_the_message(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_told(&user);
+    let (shell, page, cx) = open_bot(&user, &bot, cx);
+    let at = answer_a_bot(&shell, &page, &bot, cx);
+    let Some((_, Block::Message { text, quotes, .. })) = quoting(&page, cx) else {
+        panic!("no message that quotes");
+    };
+    assert_eq!(
+        text, "I agree with [Quote 1] but not yet",
+        "what the user wrote, its answer right after the quote"
+    );
+    assert_eq!(quotes[0].text, TOLD, "its passage whole");
+    cx.update(|window, _| {
+        assert_eq!(window.find(message_chip(at, 0)).label(), Some("Quote 1"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_quote_sent_to_a_bot_goes_back_to_its_passage(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_told(&user);
+    // A long note after it: the passage is out of sight once the window opens.
+    user.call("bot.send", json!({"bot": bot, "message": "long note"}))
+        .unwrap();
+    eventually("the long note", || {
+        prompts(&user).len() == 2 && idle(&user, &bot)
+    });
+    let (shell, page, cx) = open_bot(&user, &bot, cx);
+    let source = row(&page, cx, is_told).unwrap();
+    let sent = answer_a_bot(&shell, &page, &bot, cx);
+    assert!(!in_sight(&page, source, cx), "the passage is out of sight");
+
+    cx.update(|window, cx| window.click(message_chip(sent, 0), cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(
+        has(format!("row-{source}-lit"), cx),
+        "the passage lights up"
+    );
+    settle(cx);
+    assert!(in_sight(&page, source, cx), "the list went to the passage");
+}
+
+#[gpui_kit::test]
+fn a_bot_reads_a_quoted_passage_where_it_was_put(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_told(&user);
+    let (shell, page, cx) = open_bot(&user, &bot, cx);
+    answer_a_bot(&shell, &page, &bot, cx);
+    let expected = format!("[flottille:user]\nI agree with\n> {TOLD}\n\nbut not yet");
+    let read = prompts(&user);
+    assert!(read.iter().any(|it| it.contains(&expected)), "{read:?}");
+}
+
+#[gpui_kit::test]
+fn quote_on_a_passage_a_bot_told_puts_it_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_told(&user);
+    let (shell, page, cx) = open_bot(&user, &bot, cx);
     let at = row(&page, cx, is_told).unwrap();
 
     drag_along(at, cx);
@@ -1591,7 +1689,7 @@ fn wheel(agent: &str, by: f32, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: over,
         delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
         ..Default::default()

@@ -68,6 +68,10 @@ pub struct Bot {
     pub name: String,
     pub role: String,
     pub look: BotLook,
+    /// What its face wears, or wore when its look is none now: read with `bot.show`.
+    pub worn: Option<crate::face::Style>,
+    /// Its machine takes a part of a face alone; one of before takes a whole one only.
+    pub takes_parts: bool,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
     /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
@@ -161,6 +165,10 @@ impl Bot {
             name: text("name")?,
             role: text("role").unwrap_or_default(),
             look,
+            takes_parts: value.get("worn").is_some(),
+            worn: value["worn"]["temper"]
+                .is_string()
+                .then(|| crate::face::style_of(&value["worn"])),
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             expression: text("expression"),
             unread_since: value["unread_since"].as_u64(),
@@ -1229,7 +1237,14 @@ impl BellItem {
             key: format!("n-{id}"),
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
-            label: text(row, "title"),
+            label: match row["resets_at"].as_u64() {
+                Some(at) => flottille_core::provider::reset_retold(
+                    &text(row, "title"),
+                    at,
+                    crate::shell::now_ms(),
+                ),
+                None => text(row, "title"),
+            },
             // An agent's text is shown as its words, never its raw Markdown.
             detail: flottille_core::notification::shown(
                 row["kind"].as_str().unwrap_or_default(),
