@@ -102,8 +102,17 @@ aside first (`across::giving`), and so is the last message of a turn told to the
 read as the turn ends (`Recorder::settle`). When they do not answer, the agent is told so in the
 place of the words, and nothing behind it waits. A report was masked as it was made.
 
-The connections, `items.*`, `remote.*`, `tunnel.*` and `signin.*` still read them on the thread
-(#2259). The test
+**The other families.** What masks a page of a connection's browser and the files an upload sends are
+read aside; so are, for a launch from another machine, the project it is recognised in, what that
+one lacks, and where the repositories of every project are (`projects::led`: one that does not
+answer is taken as it is written, and holds no launch into another), before its card and once more
+before its answer is done (`launches::looked_at`). The vault reads the file it makes an entry of,
+and `signin.*` looks for the programs (10 s), the same way. `items.*` read the user's repositories by
+git alone, and `tunnel.*` `/proc`: neither had a folder to take aside. A `copy`, `link` or
+`root_entries` step has the time of a walk (30 min) once both folders were seen to answer; past it the
+step fails, and is done again with the workspace prepared again.
+
+The test
 `the_families_off_the_thread_read_no_folder_on_it` refuses such a read written in the files of the
 first ones, outside the functions it names; it does not follow a call into another file, nor sees a
 decision made before a wait: that is the review's.

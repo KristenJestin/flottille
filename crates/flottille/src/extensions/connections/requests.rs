@@ -1429,7 +1429,7 @@ pub(super) fn told(
 /// `connection.proposed {number}`: what an agent's request would write, for its card: the
 /// declaration before and after, the keys it changes, the settings of a `set`, and whether it is
 /// still what the request said (`current`): one that is not would not be done.
-pub(super) fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, Failure> {
+pub(super) async fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, Failure> {
     let number = params["number"]
         .as_u64()
         .ok_or_else(|| Failure::refused("the request's `number` is required"))?;
@@ -1455,7 +1455,18 @@ pub(super) fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, Failure
         }
     };
     let place = place_of(daemon, &request);
-    let current = current(daemon, &request, &proposal, place.as_ref());
+    let current = match &place {
+        Some(of) => {
+            let read = mcp::read_of(of).await;
+            if let (_, Err(why)) = &read {
+                return Err(Failure::new("unavailable", why.clone()));
+            }
+            mcp::with_read(read, || {
+                current(daemon, &request, &proposal, place.as_ref())
+            })
+        }
+        None => false,
+    };
     let asker = place.as_ref().map(|place| place.project.as_str());
     let changed = match (&proposal.before, &proposal.after) {
         (Some(before), Some(after)) => changed(before, after),

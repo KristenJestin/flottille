@@ -654,16 +654,14 @@ struct Of {
 
 /// `text`, a word of the page's, masked as the browser's card is: with the place its last agent
 /// worked in.
-fn masked(daemon: &Daemon, of: &Of, text: &str) -> String {
+async fn masked(daemon: &Daemon, of: &Of, text: &str) -> String {
     let card = daemon
         .extensions
         .connections
         .views
         .card(&of.name, &of.session);
-    match card.and_then(|card| card.place) {
-        Some(place) => crate::mcp::masked(text, &place),
-        None => flottille_core::secrets::mask(text, &std::env::vars_os().collect()),
-    }
+    let masks = super::views::Masking::read(card.and_then(|card| card.place)).await;
+    masks.text(text)
 }
 
 /// The stream `stream` of `key` forgotten, when it is still the one kept.
@@ -745,11 +743,11 @@ async fn run(
                     // The page's words, masked before they leave the daemon.
                     let dialog = match (dialog.is_object(), daemon.upgrade()) {
                         (true, Some(daemon)) => {
-                            let text = |field: &str| {
-                                masked(&daemon, &of, dialog[field].as_str().unwrap_or_default())
-                            };
-                            Some(json!({"type": dialog["type"], "message": text("message"),
-                                "default": text("default")}))
+                            let text = |field: &str| dialog[field].as_str().unwrap_or_default();
+                            let message = masked(&daemon, &of, text("message")).await;
+                            let default = masked(&daemon, &of, text("default")).await;
+                            Some(json!({"type": dialog["type"], "message": message,
+                                "default": default}))
                         }
                         _ => None,
                     };
@@ -836,7 +834,10 @@ async fn run(
             let lives = &daemon.extensions.connections.lives;
             let wrong = match unsupported {
                 true => UNSUPPORTED.to_owned(),
-                false => said_wrong.map_or(why, |wrong| masked(&daemon, &of, &wrong)),
+                false => match said_wrong {
+                    Some(wrong) => masked(&daemon, &of, &wrong).await,
+                    None => why,
+                },
             };
             lives.failed(&key, &wrong, unsupported);
             lives.waiting(&key).unwrap_or(wrong)

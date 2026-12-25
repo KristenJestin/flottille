@@ -297,12 +297,16 @@ pub(crate) async fn lay(
     }
     let project =
         projects::load_project(daemon, &launch.project).map_err(|failure| failure.message)?;
-    let root = std::fs::canonicalize(&project.folder)
-        .map_err(|error| format!("{}: {error}", project.folder.display()))?;
+    let of = project.folder.clone();
+    let root =
+        move || std::fs::canonicalize(&of).map_err(|error| format!("{}: {error}", of.display()));
+    let root = git::held::read_in(&project.folder, Class::Read, root).await??;
     let mut lacking = Vec::new();
     let mut laid: BTreeMap<String, Mark> = BTreeMap::new();
     for need in needs {
-        if !fit_path(&need.path) || std::fs::symlink_metadata(root.join(&need.path)).is_ok() {
+        let at = root.join(&need.path);
+        let there = move || std::fs::symlink_metadata(at).is_ok();
+        if !fit_path(&need.path) || git::held::read_in(&project.folder, Class::Read, there).await? {
             continue;
         }
         let Some(secret) = crate::vault::of_file(daemon, &need.entry, &need.bound, from).await
@@ -311,7 +315,11 @@ pub(crate) async fn lay(
             continue;
         };
         crate::vault::mask_lines(&secret, Some(&need.bound));
-        let mark = write_new(&root, &need.path, &secret)
+        let (of, path) = (root.clone(), need.path.clone());
+        let write = move || write_new(&of, &path, &secret);
+        let mark = git::held::read_in(&project.folder, Class::Read, write)
+            .await
+            .and_then(|mark| mark)
             .map_err(|why| format!("{} cannot be made: {why}", need.path))?;
         laid.insert(need.path.clone(), mark);
         launch.asked["laid"] = serde_json::json!(laid);
@@ -411,18 +419,23 @@ pub(crate) async fn recognise(
     // The launch's own name first: when two projects hold the same repositories, it is that one.
     candidates.sort_by_key(|project| project.name != asked.project);
     for project in &candidates {
-        if is_the_launch_s(project, asked, true).await {
-            whole(asked, Some(project), here)?;
+        // Another project whose disk is gone is none of this launch's; its own is waited for.
+        let is = match is_the_launch_s(project, asked, true).await {
+            Err(_) if project.name != asked.project => false,
+            is => is?,
+        };
+        if is {
+            whole(asked, Some(project), here).await?;
             return Ok(Found::Here(Box::new(project.clone())));
         }
     }
     if let Some(named) = candidates.first().filter(|p| p.name == asked.project)
-        && is_the_launch_s(named, asked, false).await
+        && is_the_launch_s(named, asked, false).await?
     {
-        whole(asked, Some(named), here)?;
+        whole(asked, Some(named), here).await?;
         return Ok(Found::Here(Box::new(named.clone())));
     }
-    whole(asked, None, here)?;
+    whole(asked, None, here).await?;
     if !valid_name(&asked.project) {
         return Err(format!(
             "{:?} is not a project's name",
@@ -439,7 +452,7 @@ pub(crate) async fn recognise(
             break;
         }
         let folder = root.join(&name);
-        if !projects::exists(daemon, &name) && free(&folder) {
+        if !projects::exists(daemon, &name) && free(&folder).await? {
             return Ok(Found::Made { name, folder });
         }
     }
@@ -451,13 +464,24 @@ pub(crate) async fn recognise(
 
 /// Refused when a repository of the launch is a shallow clone, which gives no root, that `project`
 /// (none: one to make) has yet to receive: nothing here has the history it lacks.
-fn whole(asked: &LaunchAsk, project: Option<&Project>, here: &str) -> Result<(), String> {
-    let received =
-        |path: &str| project.is_some_and(|project| project.folder.join(path).join(".git").exists());
+async fn whole(asked: &LaunchAsk, project: Option<&Project>, here: &str) -> Result<(), String> {
+    let received = match project {
+        Some(project) => {
+            let (folder, paths) = (project.folder.clone(), asked.identities.clone());
+            let there = move || {
+                let paths = paths.into_iter().map(|identity| identity.path);
+                paths
+                    .filter(|path| folder.join(path).join(".git").exists())
+                    .collect()
+            };
+            git::held::read_in(&project.folder, Class::Read, there).await?
+        }
+        None => Vec::new(),
+    };
     let Some(shallow) = asked
         .identities
         .iter()
-        .find(|identity| identity.roots.is_empty() && !received(&identity.path))
+        .find(|identity| identity.roots.is_empty() && !received.contains(&identity.path))
     else {
         return Ok(());
     };
@@ -477,22 +501,29 @@ pub(crate) fn folder_for_others(daemon: &Daemon) -> PathBuf {
 }
 
 /// Whether nothing is at `folder`, or an empty folder.
-fn free(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
+async fn free(folder: &Path) -> Result<bool, String> {
+    let at = folder.to_owned();
+    let parent = folder.parent().unwrap_or(folder);
+    git::held::read_in(parent, Class::Read, move || match std::fs::read_dir(at) {
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         Ok(mut entries) => entries.next().is_none(),
-    }
+    })
+    .await
 }
 
 /// Whether `project` holds each repository of the launch at its path, the same repository: a
 /// root commit in common and, when both have a remote and unless not `addressed`, the same
 /// address. A shallow clone, there or here, says no root: the same address is then enough, and
 /// needed. A repository that is not there yet is the launch's only in a project of the launch's
-/// name: it is received there.
-async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) -> bool {
+/// name: it is received there. An error when its folder does not answer.
+async fn is_the_launch_s(
+    project: &Project,
+    asked: &LaunchAsk,
+    addressed: bool,
+) -> Result<bool, String> {
     for path in &asked.repositories {
         if !project.repositories.iter().any(|r| &r.path == path) {
-            return false;
+            return Ok(false);
         }
         let folder = match path.as_str() {
             "." => project.folder.clone(),
@@ -500,20 +531,24 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) 
         };
         // A link in a project Flottille made, which came with a launch's code, leads nowhere
         // else: never to one of the user's own repositories.
-        if project.from_machine.is_some()
-            && std::fs::symlink_metadata(&folder).is_ok()
-            && projects::leads_inside(&project.folder, path).is_err()
-        {
-            return false;
+        let (of, at, named) = (project.folder.clone(), folder.clone(), path.clone());
+        let look = move || {
+            let out = std::fs::symlink_metadata(&at).is_ok()
+                && projects::leads_inside(&of, &named).is_err();
+            (out, at.join(".git").exists())
+        };
+        let (out, there) = git::held::read_in(&project.folder, Class::Read, look).await?;
+        if project.from_machine.is_some() && out {
+            return Ok(false);
         }
-        if !folder.join(".git").exists() {
+        if !there {
             if project.name != asked.project {
-                return false;
+                return Ok(false);
             }
             continue;
         }
         let Some(identity) = asked.identities.iter().find(|i| &i.path == path) else {
-            return false;
+            return Ok(false);
         };
         // Known on both sides, or on neither: a shallow clone says none.
         let here = roots(&folder, "--all")
@@ -522,7 +557,7 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) 
         if let Some(here) = &here
             && !identity.roots.iter().any(|root| here.contains(root))
         {
-            return false;
+            return Ok(false);
         }
         let shared = here.is_some();
         if shared && !addressed {
@@ -545,10 +580,10 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) 
             _ => shared,
         };
         if !same {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// A remote's URL as the place it leads to, whatever the way it is written: its host and its path,
@@ -593,13 +628,14 @@ pub(crate) fn takes(project: &Project, machine: &str) -> bool {
 
 /// Classes what laying the settings of `asked`, from `from` (its machine's key `machine`), would
 /// change in the project `found` names (nothing for a project they are not laid on), as the gate
-/// classes the same writes of an agent here. Refused when the gate refuses one of them.
+/// classes the same writes of an agent here. Refused when the gate refuses one of them. `led` is where
+/// the projects' repositories are (`projects::led`).
 pub(crate) fn classed(
     daemon: &Daemon,
     found: &Found,
     asked: &LaunchAsk,
-    from: &str,
-    machine: &str,
+    (from, machine): (&str, &str),
+    led: &git::held::Led,
 ) -> Result<Classed, String> {
     let Some(settings) = &asked.settings else {
         return Ok(Classed::default());
@@ -642,7 +678,7 @@ pub(crate) fn classed(
     classing.never(&before);
     classing.rules(&before)?;
     classing.checks(&before);
-    classing.repositories(&before, &others)?;
+    classing.repositories(&before, &others, led)?;
     classing.conventions(&before);
     let classed = classing.classed;
     Ok(Classed {
@@ -956,7 +992,12 @@ impl Classing<'_> {
     /// Each repository's base branches and dependencies, classed as `project set_settings` is;
     /// a repository the project lacks, which no agent's tool adds, is the user's word, and checked
     /// as one the user adds (`projects::refused_repository`).
-    fn repositories(&mut self, before: &Project, others: &[Project]) -> Result<(), String> {
+    fn repositories(
+        &mut self,
+        before: &Project,
+        others: &[Project],
+        led: &git::held::Led,
+    ) -> Result<(), String> {
         let after = self.after;
         for repository in &after.repositories {
             let was = before
@@ -965,7 +1006,7 @@ impl Classing<'_> {
                 .find(|r| r.path == repository.path);
             let path = &repository.path;
             if was.is_none() {
-                if let Some(why) = projects::refused_repository(others, before, path) {
+                if let Some(why) = projects::refused_repository(others, led, before, path) {
                     return Err(format!("the repository {path} from {}: {why}", self.from));
                 }
                 self.say(format!("It adds the repository {path} to the project"));
@@ -1120,6 +1161,8 @@ pub(crate) async fn again<'a>(
     let making = daemon.making_projects.lock().await;
     let name = match &found {
         Found::Here(project) if projects::exists(daemon, &project.name) => {
+            // Its settings are laid with no wait after this: its folder is seen to answer first.
+            git::held::answers(&project.folder).await?;
             return Ok((found, making));
         }
         Found::Here(project) => &project.name,
@@ -1172,6 +1215,7 @@ pub(crate) fn take_settings(
     asked: &Value,
     machine: &str,
     classed: Option<&str>,
+    led: &git::held::Led,
 ) -> Result<(), String> {
     let Some(settings) = asked.get("settings").filter(|settings| !settings.is_null()) else {
         return Ok(());
@@ -1180,7 +1224,7 @@ pub(crate) fn take_settings(
     if !takes(&here, machine) {
         return Ok(());
     }
-    projects::take_travelled(daemon, project, settings, machine, classed)
+    projects::take_travelled(daemon, project, settings, machine, classed, led)
         .map(|_| ())
         .map_err(|failure| failure.message)
 }
@@ -1232,20 +1276,37 @@ struct Looked {
 /// A launch that came to a project made for one before it, whose code never came either, takes it
 /// back too: nothing was ever received in it.
 pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
-    let never_received = (launch.asked["made"] != true)
-        .then(|| projects::load_project(daemon, &launch.project).ok())
-        .flatten()
-        .filter(|project| {
-            project.from_machine.as_ref() == Some(&launch.machine)
-                && !project
-                    .repositories
-                    .iter()
-                    .any(|r| project.folder.join(&r.path).join(".git").exists())
-        });
+    let (daemon, launch) = (daemon.clone(), launch.clone());
+    tokio::spawn(async move {
+        if let Some(made) = made_for(&daemon, &launch).await {
+            unmade(&daemon, made).await;
+        }
+    });
+}
+
+/// The project to remove with `launch` ([`unmake`]), if any: read off the runtime's thread.
+async fn made_for(daemon: &Daemon, launch: &flottille_core::store::Launch) -> Option<Made> {
+    let never_received = match launch.asked["made"] == true {
+        true => None,
+        false => {
+            let project = projects::load_project(daemon, &launch.project).ok()?;
+            if project.from_machine.as_ref() != Some(&launch.machine) {
+                return None;
+            }
+            let of = project.clone();
+            let received = move || {
+                let mut repositories = of.repositories.iter();
+                repositories.any(|r| of.folder.join(&r.path).join(".git").exists())
+            };
+            // One that does not answer may have received something: it is kept.
+            let received = git::held::read_in(&project.folder, Class::Read, received).await;
+            (received == Ok(false)).then_some(project)
+        }
+    };
     if launch.asked["made"] != true && never_received.is_none() {
-        return;
+        return None;
     }
-    let made = Made {
+    Some(Made {
         project: launch.project.clone(),
         folder: never_received
             .map(|project| project.folder)
@@ -1262,9 +1323,7 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
         told: false,
         failed: 0,
         again: 0,
-    };
-    let daemon = daemon.clone();
-    tokio::spawn(async move { unmade(&daemon, made).await });
+    })
 }
 
 /// [`unmake`], of the project `made`.

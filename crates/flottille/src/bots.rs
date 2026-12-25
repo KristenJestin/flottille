@@ -1492,7 +1492,7 @@ pub struct CheckedIn {
 
 impl CheckedIn {
     /// `place`, in the deepest of its repositories that holds `at`, else at its top.
-    fn of(place: crate::place::Place, at: &Path, led: &Led) -> CheckedIn {
+    fn of(place: crate::place::Place, at: &Path, led: &crate::git::held::Led) -> CheckedIn {
         let (repository, folder) = place
             .repositories
             .iter()
@@ -1505,25 +1505,6 @@ impl CheckedIn {
             repository,
             folder,
         }
-    }
-}
-
-/// Where folders of the user's really are, looked at together off the runtime's thread: one that
-/// does not answer is where it is written, and holds none of the others.
-struct Led(std::collections::HashMap<PathBuf, PathBuf>);
-
-impl Led {
-    async fn of<'a>(folders: impl Iterator<Item = &'a PathBuf>) -> Led {
-        let looks = folders.cloned().map(|folder| async move {
-            let at = crate::message_checks::in_folder(&folder, |at| Ok(real(at))).await;
-            at.ok().map(|at| (folder, at))
-        });
-        let found = futures::future::join_all(looks).await;
-        Led(found.into_iter().flatten().collect())
-    }
-
-    fn at<'a>(&'a self, folder: &'a Path) -> &'a Path {
-        self.0.get(folder).map_or(folder, PathBuf::as_path)
     }
 }
 
@@ -1569,8 +1550,11 @@ pub async fn checked_in(
         .map_err(|error| unread(error.to_string()))?;
     let scope = scope_of(daemon, bot).unwrap_or(Scope::All);
     let env = crate::runs::environment(daemon, own, ".").map_err(unread)?;
-    let folders = loaded.projects.iter().map(|project| &project.folder);
-    let led = Led::of(folders.chain(workspaces.iter().map(|workspace| &workspace.folder))).await;
+    let folders = loaded.projects.iter().map(|project| project.folder.clone());
+    let led = crate::git::held::Led::of(
+        folders.chain(workspaces.iter().map(|workspace| workspace.folder.clone())),
+    )
+    .await;
     for git in gits {
         // Its folder says nothing of a commit or a push another program, an option or a variable
         // leads elsewhere.
@@ -1640,7 +1624,9 @@ pub async fn checked_in(
             }
             continue;
         };
-        let led = Led::of(place.repositories.iter().map(|(_, folder)| folder)).await;
+        let led =
+            crate::git::held::Led::of(place.repositories.iter().map(|(_, folder)| folder.clone()))
+                .await;
         let checked = CheckedIn::of(place, &at, &led);
         if !found.iter().any(|known| {
             (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)

@@ -290,6 +290,28 @@ pub async fn read_in<T: Send + 'static>(
     .await
 }
 
+/// Where folders of the user's really are, their links followed, looked at together off the
+/// runtime's thread: one that does not answer, or that was not looked at, is where it is written,
+/// and holds none of the others.
+#[derive(Default)]
+pub struct Led(HashMap<PathBuf, PathBuf>);
+
+impl Led {
+    pub async fn of(folders: impl Iterator<Item = PathBuf>) -> Led {
+        let looks = folders.map(|folder| async move {
+            let of = folder.clone();
+            let at = read_in(&folder, super::Class::Read, move || of.canonicalize().ok()).await;
+            at.ok().flatten().map(|at| (folder, at))
+        });
+        let found = futures::future::join_all(looks).await;
+        Led(found.into_iter().flatten().collect())
+    }
+
+    pub fn at<'a>(&'a self, folder: &'a Path) -> &'a Path {
+        self.0.get(folder).map_or(folder, PathBuf::as_path)
+    }
+}
+
 /// Whether `dir` answers, there or not: an error when it does not.
 pub async fn answers(dir: &Path) -> Result<(), String> {
     answers_in(dir, limit()).await

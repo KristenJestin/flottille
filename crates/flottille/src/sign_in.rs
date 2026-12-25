@@ -189,7 +189,27 @@ impl Program {
 /// Where the sign-in finds `program`: on the daemon's PATH, or in the test's folder of programs
 /// alone when `FLOTTILLE_TEST_PROGRAMS` names one in a test build, so that no test ever runs a
 /// program the machine has installed (a release build never reads it).
-fn locate(program: Program) -> Option<PathBuf> {
+async fn locate(program: Program) -> Option<PathBuf> {
+    aside(move || found(program)).await.flatten()
+}
+
+/// `look`, at the user's programs and logins, off the runtime's thread: none when they do not
+/// answer in the time of a check.
+async fn aside<T: Send + 'static>(look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let looking = crate::timings::spawn_blocking(look);
+    let looked = tokio::time::timeout(
+        crate::test_time::tuned("FLOTTILLE_TEST_PINS_MS", LOOKED_FOR),
+        looking,
+    )
+    .await;
+    looked.ok()?.ok()
+}
+
+/// How long the folders of the user's programs are waited for.
+const LOOKED_FOR: Duration = Duration::from_secs(10);
+
+/// [`locate`], on a thread that may wait.
+fn found(program: Program) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let tests = std::env::var_os("FLOTTILLE_TEST_PROGRAMS").filter(|_| cfg!(debug_assertions));
     let path = match tests {
@@ -198,6 +218,7 @@ fn locate(program: Program) -> Option<PathBuf> {
     };
     std::env::split_paths(&path)
         .filter(|dir| !dir.as_os_str().is_empty())
+        .inspect(|dir| crate::test_time::may_hang(dir))
         .map(|dir| dir.join(program.name()))
         .find(|file| {
             std::fs::metadata(file)
@@ -301,8 +322,9 @@ async fn status(program: Program, path: &PathBuf, host: Option<&str>) -> Status 
         // OpenCode's status is a list asked in a terminal: its login file is checked for its
         // presence only, as the providers' check does.
         Program::Opencode => {
+            let there = || crate::opencode::login_file().is_some_and(|file| file.exists());
             return Status {
-                signed_in: Some(crate::opencode::login_file().is_some_and(|file| file.exists())),
+                signed_in: aside(there).await,
                 ..unknown_status()
             };
         }
@@ -802,10 +824,10 @@ async fn listed(daemon: &Daemon, asked: Listed) -> Answer {
         return Ok(json!({"programs": [row(program, host).await]}));
     }
     if asked.checked == Some(false) {
-        let rows: Vec<Value> = programs(daemon)
+        let rows = programs(daemon)
             .into_iter()
-            .map(|(program, host)| unchecked_row(program, host))
-            .collect();
+            .map(|(program, host)| unchecked_row(program, host));
+        let rows = futures::future::join_all(rows).await;
         return Ok(json!({"programs": rows}));
     }
     Ok(list(daemon).await)
@@ -813,15 +835,15 @@ async fn listed(daemon: &Daemon, asked: Listed) -> Answer {
 
 /// The row of a program whose check has not run: what is known without running anything, `checking`
 /// until it is.
-fn unchecked_row(program: Program, host: Option<String>) -> Value {
-    let found = locate(program);
+async fn unchecked_row(program: Program, host: Option<String>) -> Value {
+    let found = locate(program).await;
     let mut state = shown_row(program, host, found.as_ref(), None, unknown_status());
     state["checking"] = json!(true);
     state
 }
 
 async fn row(program: Program, host: Option<String>) -> Value {
-    let found = locate(program);
+    let found = locate(program).await;
     let (version, status) = match &found {
         Some(path) => {
             let (version, status) = tokio::join!(
@@ -877,7 +899,7 @@ fn shown_row(
 /// the code it shows), or ended.
 async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
     let host = host_of(&daemon, program);
-    let Some(path) = locate(program) else {
+    let Some(path) = locate(program).await else {
         return Err(Failure::new(
             "refused",
             format!("{} is not installed on this machine", program.name()),
@@ -1164,7 +1186,7 @@ fn cancel(daemon: &Daemon, program: Program) -> Answer {
 /// `signin.sign_out`: runs the program's own sign-out, then says its state.
 async fn sign_out(daemon: &Daemon, program: Program) -> Answer {
     let host = host_of(daemon, program);
-    let Some(path) = locate(program) else {
+    let Some(path) = locate(program).await else {
         return Err(Failure::new(
             "refused",
             format!("{} is not installed on this machine", program.name()),

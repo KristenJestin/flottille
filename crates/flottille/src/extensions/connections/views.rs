@@ -237,6 +237,28 @@ impl Card {
     }
 }
 
+/// What masks the words of a page: of the daemon's secrets, and of those of the place its last agent
+/// worked in, read once, off the runtime's thread.
+pub struct Masking(Option<Result<crate::mcp::Masks, String>>);
+
+impl Masking {
+    pub async fn read(place: Option<Place>) -> Masking {
+        match place {
+            Some(place) => Masking(Some(crate::mcp::Masks::read(&place).await)),
+            None => Masking(None),
+        }
+    }
+
+    /// `text` masked, or why it cannot be shown when the place does not answer.
+    pub fn text(&self, text: &str) -> String {
+        match &self.0 {
+            Some(Ok(masks)) => masks.text(text),
+            Some(Err(why)) => crate::mcp::unshown(why),
+            None => flottille_core::secrets::mask(text, &std::env::vars_os().collect()),
+        }
+    }
+}
+
 /// The cards of every connection, by connection and session.
 #[derive(Default)]
 pub struct Views {

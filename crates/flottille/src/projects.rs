@@ -1915,6 +1915,7 @@ pub fn take_travelled(
     settings: &Value,
     from: &str,
     classed: Option<&str>,
+    led: &git::held::Led,
 ) -> std::result::Result<Project, Failure> {
     let came = came(name, settings, from)?;
     // Read before the file is: `rewrite` holds the projects.
@@ -1950,7 +1951,7 @@ pub fn take_travelled(
             .filter_map(|table| table.get("path").and_then(toml_edit::Item::as_str))
             .filter(|path| !project.repositories.iter().any(|r| r.path == *path));
         for path in added {
-            if let Some(why) = refused_repository(&others, project, path) {
+            if let Some(why) = refused_repository(&others, led, project, path) {
                 return Err(Failure::refused(why));
             }
         }
@@ -1961,8 +1962,14 @@ pub fn take_travelled(
 /// Why a repository a launch adds at `path` to `project` is refused, as one the user adds is
 /// (`add_repository`): a path out of its folder, a link leading out of it, or a repository of
 /// another project of `others`. Nothing there yet is not refused, unless a folder on its way
-/// leads out (`stays_inside`): its code comes from the launch's machine.
-pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> Option<String> {
+/// leads out (`stays_inside`): its code comes from the launch's machine. `led` is where the others'
+/// repositories are ([`led`]): none of them is read here.
+pub fn refused_repository(
+    others: &[Project],
+    led: &git::held::Led,
+    project: &Project,
+    path: &str,
+) -> Option<String> {
     if repository_path(path).as_deref() != Some(path) {
         return Some(format!("{path} is not a folder of {}", project.name));
     }
@@ -1983,7 +1990,7 @@ pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> 
                 .filter(move |r| other.name != project.name || r.path != path)
                 .map(move |r| (other, checkout_folder(other, &r.path)))
         })
-        .find(|(_, folder)| std::fs::canonicalize(folder).ok().as_ref() == Some(&inside));
+        .find(|(_, folder)| led.at(folder) == inside);
     elsewhere.map(|(other, _)| {
         format!(
             "{path} is a repository of the project {} already",
@@ -2019,6 +2026,16 @@ pub fn leads_inside(folder: &Path, path: &str) -> std::result::Result<PathBuf, (
         true => Ok(inside),
         false => Err(()),
     }
+}
+
+/// Where the repositories of every project really are, read off the runtime's thread.
+pub async fn led(daemon: &Daemon) -> git::held::Led {
+    let folders = all(daemon).into_iter().flat_map(|project| {
+        let paths = project.repositories.iter();
+        let folders: Vec<PathBuf> = paths.map(|r| checkout_folder(&project, &r.path)).collect();
+        folders
+    });
+    git::held::Led::of(folders).await
 }
 
 fn checkout_folder(project: &Project, path: &str) -> PathBuf {
