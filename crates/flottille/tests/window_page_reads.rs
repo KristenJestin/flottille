@@ -461,3 +461,30 @@ fn the_first_refusal_of_each_kind_is_a_line_of_the_log_without_its_arguments(
     );
     assert!(!log.contains("atlas"), "{log}");
 }
+
+/// A bot's page reads its composer's draft as a session's does: refused as of a project that is
+/// gone, what the user typed to a bot was lost with the window.
+#[test]
+fn a_bot_s_draft_is_kept_until_the_bot_is_removed() {
+    let user = user();
+    let id = bot(&user);
+    let draft = json!({"kind": "session", "target": id});
+    let read = || user.call("draft.get", draft.clone());
+    assert_eq!(read().unwrap()["draft"], Value::Null);
+
+    user.call(
+        "draft.set",
+        json!({"kind": "session", "target": id, "text": "Look at the export"}),
+    )
+    .unwrap();
+    // A daemon that starts forgets the drafts of what is gone, never a bot's.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(read().unwrap()["draft"]["text"], "Look at the export");
+
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+    assert_eq!(read().unwrap_err().0, "not-found");
+    assert_eq!(
+        user.call("draft.list", json!({})).unwrap()["drafts"],
+        json!([])
+    );
+}
