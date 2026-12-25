@@ -50,14 +50,20 @@ fn alone(user: User) -> Machine {
     machine
 }
 
-/// Asks a child in a new workspace of the machine of `mcp`, or on the machine `on`, with the
-/// secret in its brief.
+/// Asks an agent with the secret in its brief: a session in a new workspace of the machine of
+/// `mcp`, or a child on the machine `on`, in the one made for it there.
 fn asks(mcp: &Mcp, on: Option<&str>) {
-    let mut call = json!({"kind": "child", "title": "Write the tests",
+    let mut call = json!({"title": "Write the tests",
         "brief": format!("Sign the export tests with {SECRET}.")});
     match on {
-        Some(machine) => call["machine"] = machine.into(),
-        None => call["new_workspace"] = "export".into(),
+        Some(machine) => {
+            call["kind"] = "child".into();
+            call["machine"] = machine.into();
+        }
+        None => {
+            call["kind"] = "led".into();
+            call["new_workspace"] = "export".into();
+        }
     }
     done(&launched(mcp, call));
 }
@@ -179,19 +185,22 @@ fn a_launch_the_judge_allowed_keeps_no_secret_of_its_workspace() {
 
 #[test]
 fn a_brief_given_again_after_a_compaction_is_the_masked_one() {
-    let pc = alone(server_user(allowing()));
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(SETUP));
+    let folder = pc.folder();
+    with_script(&folder, &server.user, |args| pc.user.git(&folder, args));
     script(
-        &pc,
+        &server,
         json!([{"when": "Sign the export tests with", "times": 1, "do": [{"compaction": true}]}]),
     );
+    pc.wait_for_offer("server", 12);
     let (_root, mcp) = pc.root("auto");
-    asks(&mcp, None);
+    asks(&mcp, Some("server"));
 
     eventually("the brief again", || {
-        prompts_with(&pc, "Your brief, again") == 1
+        prompts_with(&server, "Your brief, again") == 1
     });
 
-    masked(&pc);
+    masked(&server);
 }
 
 #[test]
