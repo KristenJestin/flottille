@@ -899,6 +899,7 @@ fn the_sheet_wears_what_the_bot_wears() {
     // Its cells are the pictures the window's code draws of that very look, the first at rest.
     assert_eq!((&said["width"], &said["height"]), (&json!(76), &json!(76)));
     assert_eq!(said["loops"], true, "{said}");
+    assert_eq!(said["expression"], "asking", "{said}");
     let (columns, frames) = (
         said["columns"].as_u64().unwrap(),
         said["frames"].as_u64().unwrap(),
@@ -927,16 +928,6 @@ fn the_sheet_wears_what_the_bot_wears() {
     let (twice, _) = sheet_of(&user, &[&["Bo"], &asks[..], &["--scale", "2"]].concat());
     assert_eq!(twice["width"], 152, "{twice}");
 
-    // An expression with no sheet is refused by its name, and nothing is written.
-    let file = user.path("none.png");
-    let to = file.to_str().unwrap();
-    let args = ["bot", "face", "Bo", "--expression", "asleep", "--sheet", to];
-    let refused = user.run(&args);
-    assert!(!refused.status.success());
-    let words = String::from_utf8_lossy(&refused.stderr);
-    assert!(words.contains("asleep has no sheet"), "{words}");
-    assert!(!file.exists());
-
     // What only a sheet has is refused without one.
     for args in [&["--scale", "2"][..], &["--json"]] {
         let refused = user.run(&[&["bot", "face", "Bo"], args].concat());
@@ -961,6 +952,72 @@ fn a_look_that_changes_changes_its_sheet_and_says_bot_updated() {
             && event["data"]["bot"]["look"]["face"]["top"] == "rabbit"
     });
     assert!(sheet_of(&user, &asks).1 != before.1);
+}
+
+#[test]
+fn an_expression_with_no_sheet_has_an_exit_code_of_its_own() {
+    let user = user();
+    project(&user);
+    bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let file = user.path("none.png");
+    let to = file.to_str().unwrap();
+    for who in [&["Ada"][..], &["--look", "dandy"]] {
+        let ends = |expression: &str, to: &str| {
+            let asks = ["--expression", expression, "--sheet", to];
+            let refused = user.run(&[&["bot", "face"], who, &asks].concat());
+            let words = String::from_utf8_lossy(&refused.stderr).into_owned();
+            (refused.status.code(), words)
+        };
+        let (code, words) = ends("asleep", to);
+        assert_eq!(code, Some(4), "{words}");
+        assert!(words.contains("asleep has no sheet"), "{words}");
+        // A real failure: a name nobody knows, a folder that is not there.
+        assert_eq!(ends("grumpy", to).0, Some(1));
+        assert_eq!(ends("asking", &format!("{to}/in/it.png")).0, Some(1));
+    }
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_sheet_replaces_its_file_whole_or_leaves_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let user = user();
+    let folder = user.path("sheets");
+    std::fs::create_dir(&folder).unwrap();
+    let (file, kept) = (folder.join("ada.png"), folder.join("kept.png"));
+    let draws = |file: &std::path::Path| {
+        let asks = ["bot", "face", "--look", "dandy", "--size", "16", "--sheet"];
+        user.run(&[&asks[..], &[file.to_str().unwrap()]].concat())
+    };
+    std::fs::write(&file, "the last good one").unwrap();
+    // One who reads it meanwhile keeps the old one, whole: another file takes its place.
+    let mut reads = std::fs::File::open(&file).unwrap();
+    let was = file.metadata().unwrap();
+    assert!(draws(&file).status.success());
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut reads, &mut old).unwrap();
+    assert_eq!(old, "the last good one");
+    assert_ne!(file.metadata().unwrap().ino(), was.ino());
+    // It is as open to others as a file the user makes.
+    assert_eq!(file.metadata().unwrap().mode(), was.mode());
+
+    // A link is replaced itself.
+    std::fs::rename(&file, &kept).unwrap();
+    std::fs::write(&kept, "elsewhere").unwrap();
+    std::os::unix::fs::symlink(&kept, &file).unwrap();
+    assert!(draws(&file).status.success());
+    assert!(!file.is_symlink());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"elsewhere");
+    // Nothing is left beside them.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+
+    // What cannot be written leaves the last good one.
+    let good = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = draws(&file);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), good);
 }
 
 #[test]

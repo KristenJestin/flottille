@@ -678,9 +678,12 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{}: {error}", program::name());
-            match error.is::<client::NotRunning>() {
-                true => ExitCode::from(client::NotRunning::EXIT),
-                false => ExitCode::FAILURE,
+            if error.is::<client::NotRunning>() {
+                ExitCode::from(client::NotRunning::EXIT)
+            } else if error.is::<bot_command::NoSheet>() {
+                ExitCode::from(bot_command::NoSheet::EXIT)
+            } else {
+                ExitCode::FAILURE
             }
         }
     }
