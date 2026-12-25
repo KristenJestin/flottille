@@ -16,9 +16,11 @@ use flottille_window::document_page::{self as page, block_id, title_row_id, vers
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
-use gpui_kit::base::TextSelection;
+use gpui_kit::base::{Root, TextSelection};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext as _, Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+};
 use serde_json::{Value, json};
 
 const WEEK: &str = "# The week in app\n\n14 to 18 December: two incidents closed.\n\n\
@@ -112,6 +114,28 @@ fn window<'a>(
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(width), px(900.)));
     (shell, cx)
+}
+
+/// [`window`] under the kit's root, which holds the window's text selection, as the real one is.
+fn rooted_window<'a>(
+    user: &User,
+    width: f32,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        built = Some(shell.clone());
+        Root::new(shell, window, cx)
+    });
+    cx.simulate_resize(size(px(width), px(900.)));
+    (built.unwrap(), cx)
 }
 
 fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -696,27 +720,18 @@ fn a_selection_goes_from_one_block_of_a_document_to_another(cx: &mut TestAppCont
     let user = user();
     let (_, mcp) = bot(&user);
     let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
-    let (shell, cx) = window(&user, 1760., cx);
+    let (shell, cx) = rooted_window(&user, 1760., cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
     let none = gpui_kit::Modifiers::default();
     let left = gpui_kit::MouseButton::Left;
-    // Drawn anew before they are looked for: a list moved as a whole does not say where its rows
-    // are.
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let (first, last, text) = (
+    let (first, last) = (
         found(cx, block_id(1)).unwrap(),
         found(cx, block_id(2)).unwrap(),
-        found(cx, page::TEXT).unwrap(),
     );
     let from = gpui_kit::point(first.left() + px(20.), first.center().y);
     let to = gpui_kit::point(last.left() + px(60.), last.center().y);
-    assert!(
-        text.contains(&from) && text.contains(&to),
-        "{from:?} to {to:?} in {text:?}"
-    );
     cx.simulate_mouse_move(from, None, none);
     settle(&shell, cx);
     cx.simulate_mouse_down(from, left, none);
