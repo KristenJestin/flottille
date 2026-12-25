@@ -1934,6 +1934,16 @@ its id.
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |
 
+#### `run.step`
+
+The next command of a block the user runs (`run.start`) starts, or fails to, the one before it having
+ended well.
+
+| Field | |
+|---|---|
+| `agent`, `project`, `run` | |
+| `begun` | How many of its commands were started, this one included. |
+
 #### `run.ready`
 
 A run of a task that says when it is ready is: its probe passed. Once as it starts, and again

@@ -1556,6 +1556,8 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            // All that is left of one removed while it was off.
+            .chain(self.heard_there.keys())
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
@@ -1957,6 +1959,11 @@ impl Shell {
             .get(machine)
             .is_some_and(|bell| bell.read.is_some())
             && (self.ended_there.contains_key(machine) || self.unlisted.contains_key(machine))
+    }
+
+    /// Whether the window keeps what it heard of `machine` (its last event's number).
+    pub fn has_heard_of(&self, machine: &str) -> bool {
+        self.heard_there.contains_key(machine)
     }
 
     /// How many connections the bell links of `machine` made.
@@ -4754,7 +4761,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
             Outcome::LineStarted { ask, started, .. } => {
-                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                page.update(cx, |page, cx| page.line_started(ask, started, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5639,7 +5646,7 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.
