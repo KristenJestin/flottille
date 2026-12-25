@@ -639,17 +639,21 @@ fn an_approval_whose_call_was_cut_comes_whole_once_its_caller_s_folder_answers()
         .fake_script(json!({"images": true, "turns": [{"when": "", "do": [{"say": "Seen."}]}]}));
     let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
     waiting_no_time(&pc);
-    hold_the_next_write(&server);
-    cut_the_next_call(&server, "during");
+    // What became of the call is answered only once its caller's folder is silent.
+    let look = server.user.path("held-state");
+    std::fs::write(&look, "").unwrap();
+    cut_the_next_call(&server, "after");
     done(&mcp.call(
         "fs_read",
         json!({"project": "site", "path": outside.to_str().unwrap()}),
     ));
-    eventually("the call under way", || is_held(&server));
+    eventually("the call asked about", || {
+        server.user.path("held-state.reached").exists()
+    });
     let hangs = bots.join(".hangs");
     let made = std::process::Command::new("mkfifo").arg(&hangs).status();
     assert!(made.unwrap().success());
-    release(&server);
+    std::fs::remove_file(&look).unwrap();
 
     // Its call's own answer cannot be shown yet: what it is held for there is awaited all the same.
     prompted(&pc, "its answer cannot be shown yet");
