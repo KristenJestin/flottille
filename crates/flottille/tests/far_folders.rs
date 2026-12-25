@@ -857,3 +857,132 @@ fn a_task_whose_folder_goes_silent_as_it_is_judged_is_refused_for_that() {
     assert!(!said.contains("changed since"), "{said}");
     assert!(!folder.join("made").exists(), "it ran");
 }
+
+/// A user whose folder `disk`, of no project, can be made to never answer: that folder.
+fn user_with_a_disk(limit: &str) -> (User, PathBuf) {
+    let user = User::with_fake_agent();
+    let disk = user.path("disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", disk.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", limit);
+    (user, disk)
+}
+
+/// The block `line` of a message of `agent`, as `run.check` takes it.
+fn block(agent: &str, line: &str) -> Value {
+    json!({"agent": agent, "line": line, "language": "sh"})
+}
+
+/// Runs `line` as its dialog read it: the run's id.
+fn ran_block(user: &User, agent: &str, line: &str) -> String {
+    let mut asked = block(agent, line);
+    let read = user.call("run.check", asked.clone()).unwrap();
+    assert_eq!(read["refused"], Value::Null, "{read}");
+    asked["read"] = json!({"words": read["words"], "folder": read["folder"],
+        "machine": read["machine"]});
+    if read["commands"].as_array().is_some_and(|all| all.len() > 1) {
+        asked["read"]["commands"] = read["commands"].clone();
+    }
+    let started = user.call("run.start", asked).unwrap();
+    started["run"]["run"].as_str().unwrap().to_owned()
+}
+
+/// A block whose second command runs in `disk`, which never answers once the first command, in
+/// the folder of `app`, has started: the run, the first command having just ended well.
+fn gone_before_its_second_command(user: &User, agent: &str, disk: &Path) -> (String, PathBuf) {
+    let folder = user.path("work/app");
+    let first = folder.join("first.sh");
+    std::fs::write(
+        &first,
+        "#!/bin/sh\ntouch up\nwhile [ ! -e go ]; do sleep 0.05; done\ntouch over\n",
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&first, mode).unwrap();
+    let line = format!("./first.sh\ncd {}\ntouch made", disk.display());
+    let run = ran_block(user, agent, &line);
+    eventually("the first command", || folder.join("up").exists());
+    let hangs = disk.join(".hangs");
+    never_answers(&hangs);
+    std::fs::write(folder.join("go"), "").unwrap();
+    eventually("its end", || folder.join("over").exists());
+    (run, hangs)
+}
+
+#[test]
+fn a_cd_of_a_block_to_a_dead_disk_holds_only_that_block() {
+    let (user, disk) = user_with_a_disk(LIMIT);
+    let folder = app(&user);
+    let (agent, _mcp) = session(&user);
+    let hangs = disk.join(".hangs");
+    never_answers(&hangs);
+    let there = block(&agent, &format!("cd {}\ntouch made", disk.display()));
+
+    let why = refused(&user, "run.check", there.clone());
+
+    // The disk is said silent, never the project's folder, where a block runs at once.
+    assert!(why.contains(disk.to_str().unwrap()), "{why}");
+    let asked = Instant::now();
+    ran_block(&user, &agent, "touch here");
+    assert!(asked.elapsed() < Duration::from_secs(2), "it waited too");
+    eventually("the other block", || folder.join("here").exists());
+    answers_again(&hangs);
+    once_it_answers(&user, "run.check", &there);
+}
+
+#[test]
+fn a_later_command_of_a_block_whose_folder_goes_silent_is_said_not_to_have_run() {
+    let (user, disk) = user_with_a_disk(LIMIT);
+    app(&user);
+    let (agent, _mcp) = session(&user);
+
+    let (run, hangs) = gone_before_its_second_command(&user, &agent, &disk);
+
+    others_are_answered(&user);
+    let run = json!({"run": run});
+    let mut ended = Value::Null;
+    eventually("its end", || {
+        ended = user.call("run.output", run.clone()).unwrap();
+        ended["state"] != "running"
+    });
+    answers_again(&hangs);
+    assert_eq!(ended["exit_code"], 127, "{ended}");
+    let output = ended["output"].as_str().unwrap();
+    assert!(output.contains("does not answer"), "{output}");
+    // The first one ended well: the run is at the one that could not start.
+    assert_eq!(ended["begun"], 2, "{ended}");
+    eventually("what its agent is told", || {
+        prompted(
+            &user,
+            "Ran, in order: `./first.sh`, `touch made`, which failed.",
+        )
+    });
+    assert!(!disk.join("made").exists(), "it ran");
+}
+
+#[test]
+fn stop_ends_a_block_that_waits_for_the_folder_of_its_next_command() {
+    let (user, disk) = user_with_a_disk(LONG);
+    app(&user);
+    let (agent, _mcp) = session(&user);
+    let (run, hangs) = gone_before_its_second_command(&user, &agent, &disk);
+    std::thread::sleep(Duration::from_millis(500));
+
+    let asked = Instant::now();
+    let stopped = user.call("run.stop", json!({"run": run})).unwrap();
+
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "it stopped after {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(stopped["run"]["state"], "stopped", "{stopped}");
+    assert_eq!(stopped["run"]["stopped_by"], "user", "{stopped}");
+    eventually("what its agent is told", || {
+        prompted(&user, "Ran, in order: `./first.sh`. Not run: `touch made`.")
+    });
+    answers_again(&hangs);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!disk.join("made").exists(), "it ran");
+}
