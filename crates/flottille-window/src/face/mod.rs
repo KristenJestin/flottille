@@ -29,6 +29,7 @@ mod dim;
 mod picture;
 #[cfg(feature = "test-support")]
 pub mod seen;
+mod sheet;
 mod still;
 
 pub use flottille_face::{
@@ -36,6 +37,7 @@ pub use flottille_face::{
     hat_of,
 };
 pub(crate) use picture::Picture;
+pub use sheet::Sheet;
 pub use still::Still;
 
 use std::cell::RefCell;

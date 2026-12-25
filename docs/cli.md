@@ -25,7 +25,8 @@ through [`flottille mcp`](#the-pilot-door).
 - **Exit code**: 0 when the command did what it was asked, 1 when it did not. The reason is one
   sentence on the standard error, `flottille: <sentence>`: the sentence of the daemon's refusal
   when it refused. Nothing was done then. 2 when the command line itself is not understood, 3 with
-  `--no-start` when no daemon runs.
+  `--no-start` when no daemon runs, 4 from `flottille bot face --sheet` for an expression that has no
+  sheet.
 - **`--no-start`**, on every command that talks to the daemon: start none. When none runs, or the one
   that runs is finishing before it goes, the command says so on the standard error (`flottille: no
   daemon is running, and --no-start starts none`) and ends with exit code 3. A daemon that starts, or
@@ -1839,7 +1840,7 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 
 Removes the bot, its conversation and its settings.
 
-### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png]`
+### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png | --sheet <file.png> [--scale <n>] [--json]]`
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
@@ -1856,6 +1857,32 @@ name, this machine's own is drawn, else its id is asked for. `--look` draws one 
 (`docs/bots.md`, "Its face") in place of a bot, `awake` unless `--expression` says another: no
 daemon is asked, and no bot can have that look. For scripts: the window draws the face
 live where the bot is.
+
+`--sheet <file.png>` writes the face **alive** instead, for a program that only plays it: one PNG,
+its pictures in a grid, transparent around the face, everything the bot wears included. `--json`
+says what to play:
+
+```
+$ flottille bot face Ada --expression asking --size 76 --sheet ada-asking.png --json
+{"columns": 7, "expression": "asking", "frames": 48, "height": 76, "loops": true,
+ "play": [{"image": 0, "ms": 2200}, {"image": 1, "ms": 33}, …], "width": 76}
+```
+
+`width` and `height` are a picture's, in pixels of the PNG: `--size` times `--scale` (1 to 4, 1
+unless given; a picture is 512 px at most). `columns` pictures a row, `frames` in all, `image`
+counting from 0 at the top left, along the row then down. `play` is what to show, in order, and for
+how many milliseconds: a picture may come back, and a long one is a pause, in which there is nothing
+to draw. It begins and ends on picture 0, the face at rest. `loops` says whether to start again at
+its end, or to stay there (`done`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a
+sheet, and `expression` is the one drawn. Any other is refused by its name with **exit code 4**, its
+own: there is nothing wrong, show the still. Every real failure ends with 1, as anywhere. On one
+machine, one version of Flottille writes the same bytes for the same look, expression, size and
+scale (`docs/reference/face.md`, "Alive, with no port").
+
+**An existing file is replaced**, whole: the sheet is written beside it (`.sheet.….new`) and renamed
+over it, so that a program reading it has the old one or the new one, never a part, and a disk that
+is full leaves the old one. The folder must be there. A symbolic link is replaced itself by the
+sheet: the file it led to is left as it was.
 
 ## Routines
 

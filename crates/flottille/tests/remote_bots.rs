@@ -873,6 +873,13 @@ fn bot_face_draws_a_bot_of_another_machine() {
     // By its name and by its id, with no `--machine`.
     assert_eq!(drawn(&pc, &["ada"]), still("dome", "teal", "awake"));
     assert_eq!(drawn(&pc, &[&id]), still("dome", "teal", "awake"));
+    // Alive too, from its look.
+    let file = pc.user.path("sheet.png");
+    let to = file.to_str().unwrap();
+    let said = drawn(&pc, &[&id, "--size", "32", "--sheet", to, "--json"]);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((&said["width"], &said["loops"]), (&json!(32), &json!(true)));
+    assert!(std::fs::read(file).unwrap().starts_with(b"\x89PNG"));
 
     // A bot of the machine asked goes first by its name; the other one is drawn by its id.
     made_with(

@@ -7,6 +7,24 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 
+/// The expression asked has no sheet: the command ends with [`NoSheet::EXIT`], and the face at rest
+/// is what there is to show.
+#[derive(Debug)]
+pub struct NoSheet(String);
+
+impl NoSheet {
+    /// An exit code of its own (`docs/cli.md`), so that a program knows it from a failure.
+    pub const EXIT: u8 = 4;
+}
+
+impl std::fmt::Display for NoSheet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoSheet {}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
@@ -141,7 +159,8 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
-    /// Write a bot's face at rest, drawn as the window draws it, as an SVG or a PNG
+    /// Write a bot's face, drawn as the window draws it: at rest, as an SVG or a PNG, or alive, as
+    /// a sheet of pictures to play
     Face {
         /// Its name or its id
         #[arg(required_unless_present = "look")]
@@ -162,6 +181,16 @@ pub enum BotAction {
         /// A PNG on the standard output
         #[arg(long)]
         png: bool,
+        /// The face alive: its pictures in a grid, one PNG written to this file, and how long to
+        /// show each on the standard output
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["svg", "png"])]
+        sheet: Option<std::path::PathBuf>,
+        /// The pixels of a sheet's picture for each of its size, 1 to 4
+        #[arg(long, default_value_t = 1, requires = "sheet")]
+        scale: u32,
+        /// What to play of the sheet, as JSON
+        #[arg(long, requires = "sheet")]
+        json: bool,
     },
     /// Remove a bot, its conversation and its settings
     Remove {
@@ -408,12 +437,16 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             expression,
             svg: _,
             png,
+            sheet,
+            scale,
+            json,
         } => {
+            use flottille_window::face::{Sheet, Still};
             let sailor = look.as_deref().and_then(flottille_face::Sailor::named);
-            let still = if let Some(sailor) = sailor {
-                // No bot of anyone's: no daemon is asked.
-                let expression = expression.as_deref().unwrap_or("awake");
-                flottille_window::face::Still::sailor(sailor, expression, size)?
+            let asked = expression.as_deref();
+            // No bot of anyone's: no daemon is asked.
+            let found = if sailor.is_some() {
+                Value::Null
             } else {
                 let bot = bot.unwrap_or_default();
                 // What the list knows of it draws it: its machine may be another, on or off.
@@ -425,10 +458,51 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     .filter(|bot| bot["machine"].is_null())
                     .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
                     .collect();
-                let found = named(&listed, &bot, &own)?
+                named(&listed, &bot, &own)?
                     .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
-                    .ok_or_else(|| format!("there is no bot {bot}"))?;
-                still_of(found, expression.as_deref(), size)?
+                    .cloned()
+                    .ok_or_else(|| format!("there is no bot {bot}"))?
+            };
+            if let Some(file) = sheet {
+                let told = |expression: &str| match Sheet::none_for(expression) {
+                    Some(why) => Err(NoSheet(why)),
+                    None => Ok(()),
+                };
+                let drawn = match sailor {
+                    Some(sailor) => {
+                        let expression = asked.unwrap_or("awake");
+                        told(expression)?;
+                        Sheet::sailor(sailor, expression, [size, scale])?
+                    }
+                    None => {
+                        let face = face_of(&found, asked)?;
+                        told(face.expression)?;
+                        let (head, colour) = (face.head, face.colour);
+                        let sizes = [size, scale];
+                        Sheet::named(head, colour, face.expression, sizes, face.mouth, face.style)?
+                    }
+                };
+                replace(&file, &drawn.png()?)
+                    .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+                say(json, &played(&drawn), || {
+                    format!("Wrote {} pictures to {}.", drawn.frames(), file.display())
+                });
+                return Ok(());
+            }
+            let still = match sailor {
+                Some(sailor) => Still::sailor(sailor, asked.unwrap_or("awake"), size)?,
+                None => {
+                    let face = face_of(&found, asked)?;
+                    let (head, colour) = (face.head, face.colour);
+                    Still::named_dressed(
+                        head,
+                        colour,
+                        face.expression,
+                        size,
+                        face.mouth,
+                        face.style,
+                    )?
+                }
             };
             let mut out = std::io::stdout().lock();
             if png {
@@ -446,13 +520,52 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
     Ok(())
 }
 
-/// The bot's face at rest, `side` px, showing `expression` or the bot's own now: drawn by the
-/// window's code, never a copy of it.
-fn still_of(
-    bot: &Value,
-    expression: Option<&str>,
-    side: u32,
-) -> Result<flottille_window::face::Still> {
+/// `file` holds `bytes`, whole at any moment: written beside it, then renamed over it. One that
+/// cannot be written leaves what was there.
+fn replace(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let folder = file
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let mut new = tempfile::Builder::new()
+        .prefix(".sheet.")
+        .suffix(".new")
+        // As any file the user makes: their umask takes its share.
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(folder.unwrap_or(std::path::Path::new(".")))?;
+    new.write_all(bytes)?;
+    new.as_file().sync_all()?;
+    new.persist(file).map(drop).map_err(|failed| failed.error)
+}
+
+/// What a sheet is played by: the size of a picture, where each is in the grid, and which to show,
+/// for how long.
+fn played(sheet: &flottille_window::face::Sheet) -> Value {
+    let play = sheet.play.iter();
+    let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+    json!({
+        "expression": sheet.expression,
+        "width": sheet.cell,
+        "height": sheet.cell,
+        "columns": sheet.columns,
+        "frames": sheet.frames(),
+        "loops": sheet.loops,
+        "play": play.collect::<Vec<_>>(),
+    })
+}
+
+/// A bot's face by the names its look keeps, for the window's code to draw.
+struct Face<'a> {
+    head: &'a str,
+    colour: &'a str,
+    expression: &'a str,
+    mouth: bool,
+    style: flottille_window::face::Style,
+}
+
+/// The face of `bot`, showing `expression` or the bot's own now.
+fn face_of<'a>(bot: &'a Value, expression: Option<&'a str>) -> Result<Face<'a>> {
     let name = bot["name"].as_str().unwrap_or_default();
     let Some(face) = bot["look"]["face"].as_object() else {
         let kind = bot["look"]
@@ -472,14 +585,13 @@ fn still_of(
         .or_else(|| bot["expression"].as_str())
         .unwrap_or_else(|| flottille_core::bot::face_expression(state, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
-    Ok(flottille_window::face::Still::named_dressed(
-        text("head"),
-        text("colour"),
+    Ok(Face {
+        head: text("head"),
+        colour: text("colour"),
         expression,
-        side,
         mouth,
-        flottille_window::face::style_of(&bot["look"]["face"]),
-    )?)
+        style: flottille_window::face::style_of(&bot["look"]["face"]),
+    })
 }
 
 /// The scope as `bot.set` takes it: `all`, or the list of the projects named.
