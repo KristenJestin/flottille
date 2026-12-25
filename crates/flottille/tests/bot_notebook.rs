@@ -172,6 +172,71 @@ fn a_text_over_8000_characters_is_refused_with_the_sizes_and_the_stored_text_is_
 }
 
 #[test]
+fn the_notebook_is_corrected_without_being_written_whole() {
+    let user = user();
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    // Written whole, as before.
+    let text = "Waiting for the checks of #12.\nWhy: the export needs it.\nNext: merge it.";
+    let written = mcp.call("notebook", json!({"action": "write", "text": text}));
+    assert!(!written.error, "{}", written.text);
+
+    let edited = mcp.call(
+        "notebook",
+        json!({"action": "edit", "edits": [
+            {"old": "Waiting for the checks of #12.\n", "new": ""},
+            {"old": "Next: merge it.", "new": "Next: the importer."}]}),
+    );
+
+    assert!(!edited.error, "{}", edited.text);
+    let kept = "Why: the export needs it.\nNext: the importer.";
+    let size = format!("{} of 8000 characters", kept.chars().count());
+    assert!(edited.text.contains(&size), "{}", edited.text);
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        kept
+    );
+}
+
+#[test]
+fn an_edit_of_the_notebook_that_does_not_fit_changes_nothing_of_it() {
+    let user = user();
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let text = "Next: merge #12.\nNext: the export.";
+    let written = mcp.call("notebook", json!({"action": "write", "text": text}));
+    assert!(!written.error, "{}", written.text);
+
+    let good = json!({"old": "the export", "new": "the importer"});
+    for (edits, why) in [
+        (
+            json!([good, {"old": "no such text", "new": "x"}]),
+            "edit 2 appears 0 time(s)",
+        ),
+        (
+            json!([{"old": "Next: ", "new": "x"}]),
+            "edit 1 appears 2 time(s)",
+        ),
+        (json!([{"old": "", "new": "x"}]), "edit 1 is empty"),
+        (
+            json!([{"old": "#12", "new": "é".repeat(8_000)}]),
+            "8000 at most",
+        ),
+        (json!([]), "1 to 50 edits"),
+    ] {
+        let refused = mcp.call("notebook", json!({"action": "edit", "edits": edits}));
+        assert!(refused.error, "{}", refused.text);
+        assert!(refused.text.contains(why), "{why}: {}", refused.text);
+    }
+    let missing = mcp.call("notebook", json!({"action": "edit", "text": "x"}));
+    assert!(missing.error, "{}", missing.text);
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        text
+    );
+}
+
+#[test]
 fn after_a_write_the_bots_next_prompt_does_not_repeat_the_notebook() {
     let user = user();
     let id = bot(&user);

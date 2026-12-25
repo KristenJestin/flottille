@@ -2110,7 +2110,12 @@ recreated.
   be quoted before sending, numbered in their order. The message is sent as the window sends it
   (#2122): the words, then each chip as its marker (`[Quote 1]`) with what was typed after it, and
   the passages with where each was written (`{agent, seq}`); the agent reads each passage where
-  its chip was. Pictures
+  its chip was. The message sent, a session's or a bot's, shows each quote as its chip where it was
+  put, and so does a bot's while it is being sent (#2428): the core cuts what the user wrote at its
+  quotes (`parts` of an entry, from `typed` of `agent.prompted`), and its words are drawn as they
+  were written, as the window draws them. A tap on a chip takes the list to the message it was written in and lights it briefly, the
+  messages before read until it is there; one that is gone is said. An older window's, with an
+  answer and no marker, stays the block quotes the agent read. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in

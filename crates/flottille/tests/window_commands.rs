@@ -1990,6 +1990,8 @@ fn run_of(run: &str, agent: &str, task: Option<&str>, running: bool, at: u64) ->
         needs_stopped: Vec::new(),
         stopped_by: None,
         by_user: false,
+        block: None,
+        begun: 1,
     }
 }
 
