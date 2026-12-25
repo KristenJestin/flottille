@@ -1033,8 +1033,9 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   project of the same name included.
 - **The same project.** Two projects are the same when the remotes of their repositories are the
   same, each normalised (`github.com/acme/app` for `https://GitHub.com/acme/app.git`,
-  `git@github.com:acme/app` and `ssh://git@github.com:22/acme/app/`: no scheme, user, port nor
-  `.git`, the host in lower case, the case of the path kept), and a project of several
+  `git@github.com:acme/app` and `ssh://git@github.com:22/Acme/App/`: no scheme, user, port,
+  `.git` nor case; a machine sends the case of the path as it is written, which one of before
+  compares, and folds what it is sent, #2519), and a project of several
   repositories matches when all of them match. A repository with no remote, or at a path of the
   machine, says nothing: its project matches none. Each runner tells the machines it links to its
   projects by those remotes in a message of its own, after its sessions (`projects`, "What a
@@ -1258,8 +1259,14 @@ local child's work; nothing moves your branch.*
   the project: the project travels with the launch (below).
 - **Which project** (decided 2026-11-21, built #1188). The receiving machine recognises a project
   it has by its repositories, whatever its name or folder: each repository of the launch at the
-  same path in the project, with a root commit in common and, when both have a remote, the same URL
-  (`https://github.com/acme/ledgerly.git` and `git@github.com:acme/ledgerly` are the same). A
+  same path in the project, with a root commit in common and, when both have a remote, the same
+  address, read as a forge reads it (`https://github.com/Acme/Ledgerly.git` and
+  `git@github.com:acme/ledgerly` are the same: no scheme, user, port, `.git` nor case, #2519). When
+  no project is, the one of the launch's name is with a root commit in common alone: its address
+  may be written with an alias of SSH's configuration. A shallow clone, on either side, says no root
+  commit (the one it stops at is not one): the same address is then needed, and enough. Its code
+  goes whole or not at all: to a machine that has not the repository, the launch is refused at once
+  and nothing is made there, saying to run `git fetch --unshallow` in it. A
   project of the launch's name whose repository is not there yet takes it too: it is received
   there. One it has: a new workspace on the caller's branch, only the missing commits sent. None:
   it makes the project itself, under the caller's name of it (or `-2`, `-3`… when that name is

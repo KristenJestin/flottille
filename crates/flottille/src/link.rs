@@ -2522,6 +2522,16 @@ fn projects_of(
     flottille_link::ProjectList { projects }
 }
 
+/// The projects of `list` with their remotes as this machine compares and shows them, this
+/// machine's and another's alike (`remote_key::folded`). What is told to another machine is not:
+/// one of before compares what it is told as it is.
+fn compared(mut list: flottille_link::ProjectList) -> flottille_link::ProjectList {
+    for project in &mut list.projects {
+        project.remotes = flottille_core::remote_key::folded(std::mem::take(&mut project.remotes));
+    }
+    list
+}
+
 /// The addresses of the projects' repositories as `git remote get-url` last said them (#1742): a
 /// list asked every few seconds spawns no git while no project, and no repository's remotes,
 /// changed.
@@ -3091,7 +3101,8 @@ impl Remote {
             .daemon()
             .ok_or_else(|| "the daemon is stopping".to_owned())?;
         let machine = hex_of(key);
-        let projects = serde_json::to_value(&list.projects).map_err(|error| error.to_string())?;
+        let projects =
+            serde_json::to_value(compared(list).projects).map_err(|error| error.to_string())?;
         daemon
             .write(|store| {
                 store
@@ -3751,9 +3762,9 @@ impl Remote {
                 shown_as(session, shown.as_deref());
             }
         }
+        let projects = compared(projects_of(usable.unwrap_or_default(), &self.addresses));
         let projects =
-            serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
-                .map_err(|error| error.to_string())?;
+            serde_json::to_value(projects.projects).map_err(|error| error.to_string())?;
         Ok(
             json!({"this": this, "projects": projects, "this_routines": routines.projects,
             "machines": machines}),
@@ -5069,10 +5080,10 @@ pub(crate) fn projects_elsewhere(daemon: &Daemon) -> Vec<Elsewhere> {
         .collect()
 }
 
-/// The remotes `project` is told apart by, as this machine lists it to the others. It runs git:
-/// called on a blocking thread.
+/// The remotes `project` is told apart by, as the lists of the other machines are kept to be
+/// compared. It runs git: called on a blocking thread.
 pub(crate) fn remotes_here(project: &flottille_core::project::Project) -> Vec<String> {
-    projects_of(vec![project.clone()], &Addresses::default())
+    compared(projects_of(vec![project.clone()], &Addresses::default()))
         .projects
         .pop()
         .map(|listed| listed.remotes)
