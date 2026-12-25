@@ -2,9 +2,7 @@
 //! --sheet`, #2431): its pictures in the grid of one PNG, and how long each stays. What it does and
 //! when is the model's (`flottille_face::told`); each picture is drawn as a [`Still`] is.
 
-use std::collections::HashMap;
-
-use flottille_face::{FaceSize, Head, Look, Rgb, Sailor, Style, TOLD, stays, told};
+use flottille_face::{Expression, FaceSize, Head, Look, Rgb, Sailor, Style, TOLD, stays, told};
 use resvg::tiny_skia::Pixmap;
 
 use super::still::{Still, drawn_at, expression_of, head_in};
@@ -20,6 +18,8 @@ pub struct Sheet {
     pub play: Vec<(usize, u32)>,
     /// Whether it starts again at its end, or is played once.
     pub loops: bool,
+    /// The expression it tells, by its name.
+    pub expression: &'static str,
     pictures: Vec<Pixmap>,
 }
 
@@ -81,26 +81,18 @@ impl Sheet {
             ));
         }
         let size = FaceSize::of_side(side as f32);
-        let told = told(head, rgb, mouth, style, expression, size).ok_or_else(|| {
-            format!(
-                "{} has no sheet, its face stays still: {} have one",
-                expression.name(),
-                TOLD.map(|e| e.name()).join(", ")
-            )
-        })?;
+        let told =
+            told(head, rgb, mouth, style, expression, size).ok_or_else(|| no_sheet(expression))?;
         // Two frames may differ by less than a pixel shows: they are one picture.
         let mut pictures: Vec<Pixmap> = Vec::new();
-        let mut known = HashMap::new();
         let mut images = Vec::new();
         for frame in &told.frames {
             let picture = Still::of_drawing(frame, cell).pixels()?;
-            let image = *known
-                .entry(picture.data().to_vec())
-                .or_insert(pictures.len());
-            if image == pictures.len() {
+            let known = pictures.iter().position(|p| p.data() == picture.data());
+            images.push(known.unwrap_or(pictures.len()));
+            if known.is_none() {
                 pictures.push(picture);
             }
-            images.push(image);
         }
         let mut play = Vec::new();
         for (frame, ms) in told.play {
@@ -111,8 +103,16 @@ impl Sheet {
             columns: (pictures.len() as f64).sqrt().ceil() as u32,
             play,
             loops: told.loops,
+            expression: expression.name(),
             pictures,
         })
+    }
+
+    /// Why `expression` has no sheet, when it is one that has none: its face stays still. One nobody
+    /// knows is not told of here.
+    pub fn none_for(expression: &str) -> Option<String> {
+        let expression = expression_of(expression).ok()?;
+        (!TOLD.contains(&expression)).then(|| no_sheet(expression))
     }
 
     /// How many pictures there are.
@@ -140,10 +140,18 @@ impl Sheet {
     }
 }
 
+fn no_sheet(expression: Expression) -> String {
+    format!(
+        "{} has no sheet, its face stays still: {} have one",
+        expression.name(),
+        TOLD.map(Expression::name).join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flottille_face::{Expression, Mark, Temper, Top};
+    use flottille_face::{Mark, Temper, Top};
 
     fn style() -> Style {
         Style {
