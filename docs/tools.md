@@ -736,33 +736,69 @@ pending requests.
   (`docs/vault.md`, "The gaps"). The tools
   `forge` and `tickets` stay for what only they do: following checks and reviews, which wakes the
   agent, the window's view of pull requests and tickets, and every write to Jira.
-- **A command of a message the user runs** (#2140). A shell block of an agent's message has **Run**
-  in the window; confirmed, the command (`run.start`, `docs/protocol.md`) is a run of that
-  conversation's agent, started by the user. Their confirmation is the go: no gate, no card,
-  whatever the mode. It is the user's own, as a run in Full is (above): the daemon's environment
-  and the place's variables, no namespace and no Landlock, so `xdg-open` and graphical programs show
-  on the screen of the machine of the session. It runs at the top of the agent's place, or in the
-  user's home for an agent with no project (a bot).
-  - **What runs is what the user reads, or nothing.** There is no shell, but the line is split as a
-    POSIX shell splits it (`flottille_core::user_line`), since that is how the user reads it, where an
-    agent's own `run` takes a backslash as text: quotes, a backslash before a character, a line
-    continued by a final `\`, a comment (dropped), and a leading `~/`, the home of the machine it
-    runs on. The dialog shows the program and each argument apart, as the daemon read them
-    (`run.check`), and `run.start` reads them with the same code. **What was confirmed is what runs,
-    where it was shown**: `run.start` carries the words, the folder and the machine the dialog
-    showed, and starts nothing when its own reading differs (the agent's workspace was removed since,
-    and its session is in the project's own folder); the dialog then says that the place changed,
-    and asks again with what it would run now. The aliases and the functions of the user's shell are
-    not applied: `rm` is the program. All a shell would do more than
-    split is refused, in the user's words and before they answer: a variable, a pattern, a list in
-    braces, a call of the history (`!!`), a pipe, a redirection, a second command, a variable set in front, a command or a word of
-    the shell's own (`cd`, `export`, `time`…), a line `sh -c` that cannot be read. So are a
-    character that does not show or turns the text around it, a secret shown masked, a program that
-    is not there, and a command of Flottille's own (`flottille …`), whose client the daemon refuses
-    to anything it started.
+- **The commands of a message the user runs** (#2140, #2445). A shell block of an agent's message has
+  **Run** in the window; clicked, the block (`run.start`, `docs/protocol.md`) is a run of that
+  conversation's agent, started by the user. Their click is the go: no gate, no card, whatever the
+  mode. It is the user's own, as a run in Full is (above): the daemon's environment and the place's
+  variables, no namespace and no Landlock, so `xdg-open` and graphical programs show on the screen of
+  the machine of the session. It runs at the top of the agent's place, or in the user's home for an
+  agent with no project (a bot).
+  - **What runs is what the user reads, or nothing.** The block is split as a POSIX shell splits it
+    (`flottille_core::user_line`), since that is how the user reads it, where an agent's own `run`
+    takes a backslash as text: quotes, a backslash before a character, a line continued by a final
+    `\`, a comment (dropped), and a leading `~/`, the home of the machine it runs on. **What was read
+    is what runs, where it was said**: `run.start` carries the words and the folder of each command,
+    or the text for a shell, and the machine, as `run.check` read them, and starts nothing when its
+    own reading differs (the agent's workspace was removed since, and its session is in the project's
+    own folder).
+  - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
+    Flottille starts each itself, without a shell, once the one before exited with 0; the first that
+    fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
+    under way, and what those before it left open.
+  - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
+    from the folder before it (the agent's place at first), and `..` out of a link is the folder the
+    link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
+    folder and be one the user may enter when the block is read, even one an earlier command would
+    make: otherwise nothing runs, with why. `cd` alone, `cd -` and its options are refused.
+  - **A block that needs a shell gets one, on the user's click and nowhere else.** When it asks a
+    shell for more than to split its words (a pipe, a redirection, `;`, `&`, `||`, a variable, a
+    pattern, a list in braces, a loop, a variable set in front, a command of the shell's own such as
+    `export`), the whole block is given as written to `bash -e -c`, or `sh -e -c` where there is no
+    `bash`: no login nor interactive shell, so none of the user's aliases, and no `pipefail` (a
+    `head` would fail what it closes). **Such a block follows the shell's own rules**, as in the
+    user's terminal: it stops where `-e` stops, which is not at every failure. A command that fails on
+    the left of `&&` or `||`, in a condition, or in a pipe before its last part does not stop it
+    (`make test && ls | wc -l`, then `./deploy.sh`: the second line runs whatever the tests say). The
+    `cd`s it begins with are read as above and left out of the text: they are the folder it starts in.
+    It is one command, and its line is its text.
+  - **Only a block marked `sh`, `bash` or `shell` is given to one.** Another shell reads the same text
+    otherwise (fish's `set DIR build` leaves `$DIR` empty in `bash`): a `fish`, `zsh` or `ksh` block
+    that needs a shell is refused, and its plain commands run as any other's.
+  - **A restart runs what ran, where it ran**: the words and the folder of each command, or the text
+    given to the shell, are kept with the run and nothing is read again. One whose words hold a secret
+    is not kept, and is refused.
+  - **Refused with or without a shell**, with why: a character that does not show or turns the text
+    around it, a secret shown masked, a quote never closed, a program that is not there when the
+    block needs no shell (but one named by its path after the first command, which those before it
+    may make), and a command of Flottille's own (`flottille …`), whose client the daemon refuses to
+    anything it started.
+  - **Only the user's client reaches it.** `run.check` and `run.start` answer a connection to the
+    daemon and nothing else: a client of this machine that no agent started (the daemon is the
+    ancestor of every agent, of its commands and of what they leave behind, and refuses a client that
+    descends from it), or a request signed by the device of a runner or a controller, never of a
+    viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
+    there. A command an agent runs in Full is the user's own terminal, here as everywhere
+    (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
+    the user's own command) no longer descends from the next one, which does not tell it from the
+    user's (#2469).
+  - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
+    refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
+    language has Copy alone.
   - **The agent sees it**: `run_status` lists and reads it (`run by the user`), and its end wakes it
     as that of a run that outlived its call (`command-ended`: ``The user ran `<line>` (run <id>)
-    from your message: it exited with code 0 after 0.2 s.`` and its last lines).
+    from your message: it exited with code 0 after 0.2 s.`` and its last lines; of several commands,
+    told once, also which ran, the one that failed and those not run).
   - **What the command leaves open stays** once it ends by itself, where every other run ends what
     it left in the background; what that writes afterwards is read for nobody. **`xdg-open` may end
     at once or stay**: on a desktop it knows it hands the file over and ends, on another it may run

@@ -1626,6 +1626,16 @@ const MIGRATIONS: &[&str] = &[
     -- `run.start`).
     ALTER TABLE runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- The block of a message the user ran it from, by the window's own name for it, and how many
+    -- of its commands were started (`docs/protocol.md`, `run.check`): the block finds its last run
+    -- again. `commands` is what it ran, the words and the folder of each command, as JSON: what a
+    -- restart runs, its line never read a second time.
+    ALTER TABLE runs ADD COLUMN block TEXT;
+    ALTER TABLE runs ADD COLUMN commands TEXT;
+    ALTER TABLE runs ADD COLUMN begun INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX runs_by_block ON runs (agent, block) WHERE block IS NOT NULL;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -3703,6 +3713,80 @@ impl Store {
             )
             .optional()?;
         Ok(given.flatten())
+    }
+
+    /// Keeps the block of a message the user ran the run from.
+    pub fn set_run_block(&mut self, id: &str, block: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET block = ?2 WHERE id = ?1",
+            params![id, block],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps what a run of the user's ran, which a restart runs again: a JSON list.
+    pub fn set_run_commands(&mut self, id: &str, commands: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET commands = ?2 WHERE id = ?1",
+            params![id, commands],
+        )?;
+        Ok(())
+    }
+
+    /// What [`set_run_commands`](Self::set_run_commands) kept, none for any other run.
+    pub fn run_commands(&self, id: &str) -> Result<Option<String>> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT commands FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(kept.flatten())
+    }
+
+    /// The `begun`th command of the run starts, with its event, in one transaction.
+    pub fn begin_run_command(
+        &mut self,
+        id: &str,
+        begun: usize,
+        event: (&str, Value),
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE runs SET begun = ?2 WHERE id = ?1",
+            params![id, begun as u64],
+        )?;
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// The block of a message the user ran the run from, none for any other, and how many of its
+    /// commands were started.
+    pub fn run_block(&self, id: &str) -> Result<(Option<String>, usize)> {
+        let kept = self
+            .connection
+            .query_row(
+                "SELECT block, begun FROM runs WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get::<_, u64>(1)? as usize)),
+            )
+            .optional()?;
+        Ok(kept.unwrap_or((None, 1)))
+    }
+
+    /// The last run of a block of a message of `agent`, whoever dismissed it since.
+    pub fn last_run_of_block(&self, agent: &str, block: &str) -> Result<Option<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE agent = ?1 AND block = ?2 \
+             ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        ))?;
+        let run = statement
+            .query_row(params![agent, block], run_row)
+            .optional()?;
+        run.transpose()
     }
 
     /// Who stopped the run, when it was stopped.

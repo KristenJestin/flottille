@@ -160,6 +160,23 @@ pub struct Started {
     at: u64,
 }
 
+impl Started {
+    /// These, and the sessions of the run's commands that ended before the one stopped (`before`,
+    /// by the pid that led each), whose first started at `at`: what those left open.
+    pub fn and(started: Option<Self>, before: HashSet<u32>, at: u64) -> Option<Self> {
+        if before.is_empty() {
+            return started;
+        }
+        let mut all = started.unwrap_or(Self {
+            sessions: HashSet::new(),
+            at,
+        });
+        all.sessions.extend(before);
+        all.at = all.at.min(at);
+        Some(all)
+    }
+}
+
 /// How long reading `/proc` for a stopped run may take: a process stuck in the kernel may hold a
 /// read of it, and the run's end is recorded all the same.
 const READING: Duration = Duration::from_secs(2);
