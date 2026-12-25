@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::User;
-use common::mcp::{Mcp, server_of};
 use flottille_window::link::{self, Connect, Seen, Update};
 use flottille_window::model::Snapshot;
 use flottille_window::session_link::{self, SessionUpdate, TreeAgent, Where};
@@ -470,12 +469,19 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
     // No whole read makes up for a part that was left out.
     link::whole_every_on_this_thread(Duration::from_secs(3_600));
     let user = User::with_fake_agent();
+    let turn = |when: &str, tool: &str, arguments: Value| json!({"when": when, "do": [{"mcp": {"tool": tool, "arguments": arguments}}]});
+    user.fake_script(json!({"turns": [
+        turn("RUN ONE", "run", json!({"line": "sleep 300", "timeout": 1})),
+        turn("READ A SECRET", "fs_read", json!({"path": ".env"})),
+        turn("READ ANOTHER", "fs_read", json!({"path": ".env.local"})),
+        turn("ASK ME", "ask_user", json!({"question": "CSV or JSON first?"})),
+        turn("SORT THEM", "bot_task", json!({"action": "add", "title": "Sort the notes"})),
+    ]}));
     let id = with_a_session(&user);
     let file = user.project_file("atlas");
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str("\n[tasks.wait]\nline = \"sleep 300\"\nserve = true\n");
     std::fs::write(&file, text).unwrap();
-    let opened = user.received_requests("session/new").len();
     let answer = user
         .call(
             "agent.run",
@@ -483,12 +489,30 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
         )
         .unwrap();
     let agent = answer["agent"]["id"].as_str().unwrap().to_owned();
-    let (url, authorization) = server_of(&user, opened);
-    let mcp = Mcp::initialize(&url, &authorization);
     let mut window = Followed::of(&user);
     window.shows_the_whole(&user, "the opening");
 
     let call = |method: &str, params: Value| user.call(method, params).unwrap();
+    // The agent takes a turn that does `what`, to its end.
+    let says = |what: &str| {
+        let deadline = Instant::now() + WAIT;
+        let turns = || {
+            let shown = call("agent.show", json!({"agent": agent}));
+            let events = shown["events"].as_array().unwrap();
+            let ended = events.iter().filter(|e| e["name"] == "agent.turn_ended");
+            (ended.count(), shown["agent"]["state"] == "idle")
+        };
+        while !turns().1 {
+            assert!(Instant::now() < deadline, "before {what}: never at rest");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let before = turns().0;
+        call("agent.send", json!({"agent": agent, "message": what}));
+        while turns().0 == before || !turns().1 {
+            assert!(Instant::now() < deadline, "{what}: its turn never ends");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
     let in_parts = |asked: Vec<String>, what: &str| {
         assert!(
             !asked.contains(&"project.list".to_owned()),
@@ -512,17 +536,16 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
     call("run.stop", json!({"run": run}));
     in_parts(window.shows_the_whole(&user, "its end"), "its end");
     call("agent.mode", json!({"agent": agent, "mode": "full"}));
-    let ran = mcp.call("run", json!({"line": "sleep 300", "timeout": 1}));
-    assert!(!ran.error, "{}", ran.text);
+    says("RUN ONE");
     in_parts(window.shows_the_whole(&user, "its command"), "its command");
     call("agent.mode", json!({"agent": agent, "mode": "ask"}));
 
     // Two requests held for the user, one allowed and one denied, and what the bell says of them.
-    for (path, decided) in [
-        (".env", "approval.approve"),
-        (".env.local", "approval.deny"),
+    for (turn, decided) in [
+        ("READ A SECRET", "approval.approve"),
+        ("READ ANOTHER", "approval.deny"),
     ] {
-        mcp.call("fs_read", json!({"path": path}));
+        says(turn);
         in_parts(window.shows_the_whole(&user, "a request"), "a request");
         let listed = call("approval.list", json!({}));
         let number = listed["requests"][0]["number"].as_u64().expect("a request");
@@ -535,8 +558,7 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
         call(decided, json!({"number": number}));
         in_parts(window.shows_the_whole(&user, decided), decided);
     }
-    let asked = mcp.call("ask_user", json!({"question": "CSV or JSON first?"}));
-    assert!(!asked.error, "{}", asked.text);
+    says("ASK ME");
     in_parts(window.shows_the_whole(&user, "a question"), "a question");
     let tree = call("agent.tree", json!({"agent": agent}));
     let question = tree["agents"][0]["questions"][0]["seq"].as_u64().unwrap();
@@ -576,16 +598,12 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
     window.shows_the_whole(&user, "a bot");
     call("bot.set", json!({"bot": bot, "show_work": true}));
     window.shows_the_whole(&user, "its setting");
-    let opened = user.received_requests("session/new").len();
-    call("bot.send", json!({"bot": bot, "message": "hello"}));
-    window.shows_the_whole(&user, "a message to it");
-    let (url, authorization) = server_of(&user, opened);
-    let hers = Mcp::initialize(&url, &authorization);
-    let task = hers.call(
-        "bot_task",
-        json!({"action": "add", "title": "Sort the notes"}),
-    );
-    assert!(!task.error, "{}", task.text);
+    call("bot.send", json!({"bot": bot, "message": "SORT THEM"}));
+    let deadline = Instant::now() + WAIT;
+    while call("bot.tasks", json!({"bot": bot}))["open"] == json!([]) {
+        assert!(Instant::now() < deadline, "the bot never adds its task");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     window.shows_the_whole(&user, "a task of its");
 
     call("agent.stop", json!({"agent": agent}));
