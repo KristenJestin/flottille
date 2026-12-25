@@ -123,6 +123,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(made)
         }
         "bot.list" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::named_place(cursor.as_deref())?;
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;
             let elsewhere = {
@@ -139,10 +141,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             // This machine's first, as many as fit in one answer (`fits`).
             let page = crate::fits::page(
                 bots,
-                params["cursor"].as_str(),
+                cursor.as_deref(),
                 |bot| {
-                    let text = |key: &str| bot[key].as_str().unwrap_or_default().to_owned();
-                    format!("{}\n{}", text("machine"), text("id"))
+                    let text = |key: &str| bot[key].as_str().unwrap_or_default();
+                    crate::fits::named(text("machine"), text("id"))
                 },
                 Value::clone,
             );

@@ -72,6 +72,11 @@ impl Pages {
                 .is_some_and(|params| params.remove("cursor").is_some())
     }
 
+    /// Whether a page was read: a list that then fails is a part of what there is.
+    pub fn begun(&self) -> bool {
+        !self.read.is_null()
+    }
+
     /// What was read: its `more` is true when the daemon could not give the rest.
     pub fn read(self) -> Value {
         self.read
@@ -96,16 +101,13 @@ pub fn named(method: &str) -> &'static str {
     }
 }
 
-/// What is missing of a list whose rest its daemon cannot give, and what to do.
+/// What is missing of a list whose rest its daemon cannot give, and what to do. Which ones it left
+/// out depends on what it was asked: not said.
 pub fn cut(method: &str) -> String {
-    let which = match method {
-        "agent.list" => "sessions started last",
-        "notifications.list" => "oldest notifications",
-        method => named(method),
-    };
     format!(
-        "The {which} are not all shown: the Flottille of that machine is too old to give them. \
-         Update it there to see them all."
+        "Some {} are not shown: the Flottille of that machine is too old to give them all. Update \
+         it there to see them.",
+        named(method)
     )
 }
 

@@ -1949,6 +1949,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
     match method {
         "subscription.list" => {
             let List { tree, cursor } = serde_json::from_value(params)?;
+            crate::fits::made_place(cursor.as_deref())?;
             let ids = match tree {
                 None => None,
                 Some(agent) => {

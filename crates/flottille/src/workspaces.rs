@@ -95,11 +95,12 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Value::Null => WorkspaceList::default(),
                 params => serde_json::from_value(params)?,
             };
+            crate::fits::named_place(cursor.as_deref())?;
             let workspaces = daemon.read(|store| store.workspaces(project.as_deref()))?;
             let page = crate::fits::page(
                 workspaces,
                 cursor.as_deref(),
-                |workspace| format!("{}\n{}", workspace.project, workspace.name),
+                |workspace| crate::fits::named(&workspace.project, &workspace.name),
                 |workspace| with_its_wait(&daemon, workspace.clone()).to_json(),
             );
             Ok(crate::fits::answer("workspaces", page))

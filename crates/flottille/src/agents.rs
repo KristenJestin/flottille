@@ -42,6 +42,9 @@ use crate::tree;
 
 type Answer = Result<Value, Failure>;
 
+/// How many agents a page of every agent (`agent.list` with `cursor`) reads of the store.
+const PAGE_ROWS: usize = 1_000;
+
 /// A process idle this long is let go (`docs/reference/hemera.md` §1); the next prompt starts it
 /// again. `FLOTTILLE_IDLE_RELEASE_MS` changes it, for tests and development.
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
@@ -702,7 +705,24 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Value::Null => List::default(),
                 params => serde_json::from_value(params)?,
             };
+            let place = |agent: &Agent| crate::fits::made_at(agent.created_at, &agent.id);
+            let after = match cursor.as_deref() {
+                Some(cursor) => crate::fits::made(cursor)?,
+                None => None,
+            };
+            // Where the store stopped, when it may hold others.
+            let mut stopped = None;
             let mut agents = match live {
+                // A page of a long history reads its own rows alone, about as many as fit.
+                false if cursor.is_some() => {
+                    let agents = daemon
+                        .read(|store| store.agents_after(project.as_deref(), after, PAGE_ROWS))?;
+                    stopped = agents
+                        .last()
+                        .filter(|_| agents.len() == PAGE_ROWS)
+                        .map(place);
+                    agents
+                }
                 false => daemon.read(Store::agents)?,
                 true => daemon.read(|store| {
                     let mut agents = store.live_tree_agents()?;
@@ -726,10 +746,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let row = |agent: &Agent| tree::summary_known(daemon, agent, &elsewhere, &known);
             if cursor.is_some() {
                 // By creation, which no end and no resume moves (`fits::page`).
-                let page = crate::fits::page(
+                let (rows, next) = crate::fits::page(
                     agents.iter().collect(),
                     cursor.as_deref(),
-                    |agent| crate::fits::made_at(agent.created_at, &agent.id),
+                    |agent| place(agent),
                     |agent| {
                         let mut row = row(agent);
                         // What every open window reads again at each event: a client that asks
@@ -740,7 +760,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                         row
                     },
                 );
-                return Ok(crate::fits::answer("agents", page));
+                return Ok(crate::fits::answer("agents", (rows, next.or(stopped))));
             }
             let mut listed: Vec<Value> = agents.iter().map(row).collect();
             // As many as fit in one answer (`fits`): of the live list (its live trees, then the

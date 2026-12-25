@@ -120,6 +120,10 @@ fn long(n: usize) -> String {
     format!("{n} {}", "the notes of the release ".repeat(160))
 }
 
+/// What is said of a released daemon's cut list.
+const TOO_OLD: &str = "Some sessions are not shown: the Flottille of that machine is too old to \
+                       give them all. Update it there to see them.";
+
 /// What each answer the window read held: its method and its bytes.
 type Read = Arc<Mutex<Vec<(String, usize)>>>;
 
@@ -134,47 +138,56 @@ fn connect(user: &User, there: Option<DeviceKey>, released: bool, read: &Read) -
         let daemon = daemon()?;
         let (window, ours) = UnixStream::pair()?;
         let (read, there) = (read.clone(), there.clone());
-        std::thread::spawn(move || {
-            let mut answers = BufReader::new(daemon.try_clone().unwrap());
-            let mut to = &ours;
-            for line in BufReader::new(ours.try_clone().unwrap()).lines() {
-                let Ok(line) = line else { return };
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let method = request["method"].as_str().unwrap().to_owned();
-                if released && !request["params"]["cursor"].is_null() {
-                    let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
-                        "message": "unknown field `cursor`, expected one of `project`, `live`, `ended`"}});
-                    writeln!(to, "{refused}").unwrap();
-                    continue;
-                }
-                let line = match &*there {
-                    None => line,
-                    Some(device) => signed(
-                        device,
-                        request["id"].as_str().unwrap(),
-                        "server",
-                        &method,
-                        request["params"].clone(),
-                    ),
-                };
-                writeln!(&daemon, "{line}").unwrap();
-                let mut answer = String::new();
-                answers.read_line(&mut answer).unwrap();
-                read.lock().unwrap().push((method, answer.len()));
-                if released {
-                    let mut given: Value = serde_json::from_str(&answer).unwrap();
-                    if let Some(result) = given["result"].as_object_mut() {
-                        result.remove("cursor");
-                    }
-                    answer = format!("{given}\n");
-                }
-                if to.write_all(answer.as_bytes()).is_err() {
-                    return;
-                }
-            }
-        });
+        std::thread::spawn(move || carry(ours, daemon, (*there).as_ref(), released, &read));
         Ok(window)
     })
+}
+
+/// Carries each request `ours` sends to `daemon`, and its answer back, as [`connect`] says.
+fn carry(
+    ours: UnixStream,
+    daemon: UnixStream,
+    there: Option<&DeviceKey>,
+    released: bool,
+    read: &Read,
+) {
+    let mut answers = BufReader::new(daemon.try_clone().unwrap());
+    let mut to = &ours;
+    for line in BufReader::new(ours.try_clone().unwrap()).lines() {
+        let Ok(line) = line else { return };
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let method = request["method"].as_str().unwrap().to_owned();
+        if released && !request["params"]["cursor"].is_null() {
+            let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
+                "message": "unknown field `cursor`, expected one of `project`, `live`, `ended`"}});
+            writeln!(to, "{refused}").unwrap();
+            continue;
+        }
+        let line = match there {
+            None => line,
+            Some(device) => signed(
+                device,
+                request["id"].as_str().unwrap(),
+                "server",
+                &method,
+                request["params"].clone(),
+            ),
+        };
+        writeln!(&daemon, "{line}").unwrap();
+        let mut answer = String::new();
+        answers.read_line(&mut answer).unwrap();
+        read.lock().unwrap().push((method, answer.len()));
+        if released {
+            let mut given: Value = serde_json::from_str(&answer).unwrap();
+            if let Some(result) = given["result"].as_object_mut() {
+                result.remove("cursor");
+            }
+            answer = format!("{given}\n");
+        }
+        if to.write_all(answer.as_bytes()).is_err() {
+            return;
+        }
+    }
 }
 
 fn read_with(connect: &Connect) -> flottille_window::model::Snapshot {
@@ -236,13 +249,7 @@ fn a_released_daemon_that_cannot_give_the_rest_says_what_is_missing_in_plain_wor
     let gone = missing(&shown, &ids);
     assert!(!gone.is_empty() && gone.len() < ids.len());
     assert!(!gone.contains(&ids[0]));
-    assert_eq!(
-        shown.not_read,
-        [
-            "The sessions started last are not all shown: the Flottille of that machine is too old \
-             to give them. Update it there to see them all."
-        ]
-    );
+    assert_eq!(shown.not_read, [TOO_OLD]);
 }
 
 #[test]
@@ -417,6 +424,10 @@ fn a_refresh_of_200_live_sessions_reads_the_list_in_one_answer() {
                 .find(|row| row["id"] == id)
                 .map_or(0, |row| row.to_string().len())
         };
+        // A row says what it shows, no more: the fields that are null are left out of the pages.
+        let short = |id: &str| row(id, json!({"live": true, "cursor": ""}));
+        assert!(short("s0000") < 1_000, "{} bytes", short("s0000"));
+        assert!(short("s0000c1") < 650, "{} bytes", short("s0000c1"));
         println!(
             "{sessions} sessions: a session's row {} bytes, a child's {} bytes",
             row("s0000", json!({"live": true})),
@@ -447,4 +458,219 @@ fn a_refresh_of_200_live_sessions_reads_the_list_in_one_answer() {
             assert_eq!(lists.count(), 1);
         }
     }
+}
+
+/// The ids of the list `method`, its items under `key`, read page by page from the daemon, and how
+/// many pages it took.
+fn walked(user: &User, method: &str, key: &str, id: &str) -> (Vec<Value>, usize) {
+    let (mut ids, mut pages, mut params) = (Vec::new(), 0, json!({}));
+    loop {
+        let answer = user.call(method, params).unwrap();
+        pages += 1;
+        ids.extend(
+            answer[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item[id].clone()),
+        );
+        if answer["more"] == false {
+            return (ids, pages);
+        }
+        params = json!({"cursor": answer["cursor"]});
+    }
+}
+
+#[test]
+fn the_requests_the_vault_asks_the_runs_and_the_bots_are_given_by_pages() {
+    let user = User::with_fake_agent();
+    let agent = with_a_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Bea", "look": {"colour": "#3b82f6"}, "role": ""}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let heavy = "a line of what it says, as long as they come. ".repeat(150);
+    let mut store = store(&user);
+    let writing = store.transaction().unwrap();
+    writing
+        .execute(
+            "CREATE TEMP TABLE one AS SELECT * FROM bots WHERE id = ?1",
+            [&bot],
+        )
+        .unwrap();
+    for n in 0..200 {
+        writing
+            .execute(
+                "INSERT INTO approval_requests (agent, tool, arguments, shown, reasons, sensitive, \
+                 identity, held_by, forwards, state, created_at) \
+                 VALUES (?1, 'run', ?2, ?2, '[]', 0, ?3, 'user', '[]', 'pending', ?4)",
+                params![
+                    agent,
+                    json!({"line": heavy}).to_string(),
+                    format!("run {n}"),
+                    now()
+                ],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, 'vault.asked', ?2)",
+                params![
+                    now(),
+                    json!({"agent": agent, "project": "atlas", "name": format!("key-{n}"),
+                        "why": heavy})
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "INSERT INTO runs (id, agent, line, folder, state, started_at, output, project) \
+                 VALUES (?1, ?2, ?3, '/data/atlas', 'running', ?4, '', 'atlas')",
+                params![format!("r{n:03}"), agent, heavy, now()],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "UPDATE one SET id = ?1, name = ?2, role = ?3, is_default = 0",
+                params![format!("b{n:03}"), format!("Bot {n}"), heavy],
+            )
+            .unwrap();
+        writing
+            .execute("INSERT INTO bots SELECT * FROM one", [])
+            .unwrap();
+    }
+    writing.execute("DROP TABLE one", []).unwrap();
+    writing.commit().unwrap();
+
+    for (method, key, id, count) in [
+        ("approval.list", "requests", "number", 200),
+        ("vault.asks", "asks", "ask", 200),
+        ("run.list", "commands", "run", 200),
+        ("bot.list", "bots", "id", 201),
+    ] {
+        let (ids, pages) = walked(&user, method, key, id);
+        assert!(pages > 1, "{method} gave its rest");
+        let once: HashSet<String> = ids.iter().map(Value::to_string).collect();
+        assert_eq!((ids.len(), once.len()), (count, count), "{method}");
+    }
+}
+
+#[test]
+fn a_cursor_that_is_no_place_of_a_list_is_refused_in_words() {
+    let user = User::with_fake_agent();
+    for method in [
+        "agent.list",
+        "approval.list",
+        "bot.list",
+        "notifications.list",
+        "run.list",
+        "subscription.list",
+        "vault.asks",
+        "workspace.list",
+    ] {
+        let (code, why) = user
+            .call(method, json!({"cursor": "the rest"}))
+            .unwrap_err();
+        assert_eq!(code, "invalid-params", "{method}");
+        assert_eq!(
+            why, "there is no page after `the rest`: give the `cursor` of the answer before",
+            "{method}"
+        );
+    }
+}
+
+/// A user with 300 live sessions, then 60 that ended one after the other: the ids of those.
+fn with_many_ended(user: &User) -> Vec<String> {
+    let first = with_a_session(user);
+    add(user, &first, "s", 300, 0, long);
+    let ended = add(user, &first, "t", 60, 0, |n| format!("Notes, part {n}"));
+    let store = store(user);
+    for (n, id) in ended.iter().enumerate() {
+        store
+            .execute(
+                "UPDATE agents SET state = 'ended', ended_at = ?2 WHERE id = ?1",
+                params![id, now() + n as u64],
+            )
+            .unwrap();
+    }
+    ended
+}
+
+#[test]
+fn the_ended_group_of_another_machine_holds_the_latest_whatever_runs_there() {
+    let user = User::with_fake_agent();
+    let ended = with_many_ended(&user);
+
+    let read = link::read_ended(&connect(&user, None, false, &Read::default()), WAIT).unwrap();
+    assert_eq!(read.not_read, Vec::<String>::new());
+    assert_eq!(read.sessions.len(), link::ENDED_THERE);
+    assert_eq!(missing(&read, &ended[10..]), Vec::<String>::new());
+
+    // A released daemon gives the newest of every agent, and the group says it may not be all.
+    let read = link::read_ended(&connect(&user, None, true, &Read::default()), WAIT).unwrap();
+    assert_eq!(read.not_read, [TOO_OLD]);
+    assert_eq!(missing(&read, &ended[10..]), Vec::<String>::new());
+}
+
+#[test]
+fn the_command_line_says_what_a_released_daemon_cannot_give() {
+    let user = User::with_fake_agent();
+    let first = with_a_session(&user);
+    let ids = add(&user, &first, "s", 400, 0, long);
+    // A daemon of before the pages in the place of this one's socket.
+    let socket = user.path("runtime/flottille/daemon.sock");
+    let behind = user.path("runtime/flottille/behind.sock");
+    std::fs::rename(&socket, &behind).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let daemon = behind.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (Ok(client), Ok(daemon)) = (client, UnixStream::connect(&daemon)) else {
+                return;
+            };
+            std::thread::spawn(move || carry(client, daemon, None, true, &Read::default()));
+        }
+    });
+
+    let listed = user.run(&["agent", "list"]);
+    std::fs::rename(&behind, &socket).unwrap();
+
+    let said = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.status.success());
+    // The newest, as before.
+    assert!(said.contains(&format!("agent {}", ids[399])));
+    assert!(!said.contains(&format!("agent {}", ids[0])));
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stderr).trim(),
+        format!("flottille: {TOO_OLD}")
+    );
+}
+
+#[test]
+fn a_long_history_is_listed_whole_by_the_command_line() {
+    let user = User::with_fake_agent();
+    let first = with_a_session(&user);
+    // More than a page reads of the store at once.
+    let ids = add(&user, &first, "s", 1_100, 1, |n| format!("Notes {n}"));
+
+    let listed = user.run(&["agent", "list", "--project", "atlas", "--json"]);
+
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let once: HashSet<&str> = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed["agents"].as_array().unwrap().len(),
+        2 * ids.len() + 1
+    );
+    assert_eq!(once.len(), 2 * ids.len() + 1);
 }

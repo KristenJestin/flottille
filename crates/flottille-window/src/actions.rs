@@ -2976,7 +2976,12 @@ fn hold_tunnel(
         let run = match (&ask.run, ask.port) {
             (Some(run), _) => run.clone(),
             (None, Some(port)) => {
-                let listed = tunnel.ask_within("run.list", json!({}), bounds.quick)??;
+                let (listed, refused) = crate::link::whole_by("run.list", json!({}), |params| {
+                    tunnel.ask_within("run.list", params, bounds.quick)
+                })?;
+                if let Some(why) = refused {
+                    return Err(why);
+                }
                 run_for_port(&listed, port, &ask.machine)?
             }
             (None, None) => return Err("nothing to reach".to_owned()),
@@ -5602,15 +5607,14 @@ fn details(
             )
         })
         .collect();
-    let listed = ask(
-        connect,
-        conn,
-        "workspace.list",
-        json!({"project": project}),
-        bound,
-    )
-    .ok()?
-    .ok()?;
+    let (listed, refused) =
+        crate::link::whole_by("workspace.list", json!({"project": project}), |params| {
+            ask(connect, conn, "workspace.list", params, bound)
+        })
+        .ok()?;
+    if refused.is_some() {
+        return None;
+    }
     let mut changes = HashMap::new();
     let mut pulls = HashMap::new();
     let mut statuses = HashMap::new();

@@ -139,9 +139,7 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         ))
     })?;
     if let Some(cursor) = &asked.cursor {
-        let before: u64 = cursor
-            .parse()
-            .map_err(|_| Failure::new("invalid-params", format!("no page after {cursor}")))?;
+        let before: u64 = cursor.parse().map_err(|_| crate::fits::no_page(cursor))?;
         rows.retain(|row| row.id < before);
     }
     // The bots' names, masked once for all their messages.

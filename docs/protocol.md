@@ -128,8 +128,10 @@ daemon alone. The same request with that `cursor` answers what follows, until an
 ends or goes on between two pages: none is given twice, none is missed. The window, the phone and the
 command line read these lists whole this way (`flottille_protocol::pages`), on any machine. A daemon
 of before gives no `cursor` with its `more` (and refuses the argument as an unknown field): its first
-answer is what is shown, and the client says in plain words what is missing and that it is to be
-updated.
+answer is what is shown, and the client says in plain words that some are missing and that it is to be
+updated. A `cursor` no answer gave is refused (`invalid-params`). A list one page of which is refused
+is said, and never takes the place of the whole one a client knew: the window keeps that one, the
+phone adds what it was given to it.
 
 ## Methods
 

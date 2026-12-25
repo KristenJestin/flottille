@@ -6,6 +6,8 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use crate::projects::Failure;
+
 /// The bytes one answer holds at most, the items and what is around them counted whole.
 pub const PAGE_BYTES: usize = 1_000_000;
 const _: () = assert!(PAGE_BYTES < flottille_link::FRAME_LIMIT);
@@ -106,6 +108,45 @@ fn first<T>(items: &[T], show: impl Fn(&T) -> Value) -> (Vec<Value>, bool) {
 /// The place of what was made at `at` (ms), in the order it was made.
 pub fn made_at(at: u64, id: &str) -> String {
     format!("{at:020} {id}")
+}
+
+/// What was made at the place `cursor`, as [`made_at`] writes it; `None` for the start (empty).
+/// Refused in words when it is no such place.
+pub fn made(cursor: &str) -> Result<Option<(u64, &str)>, Failure> {
+    if cursor.is_empty() {
+        return Ok(None);
+    }
+    cursor
+        .split_once(' ')
+        .filter(|(at, _)| at.len() == 20 && at.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|(at, id)| Some((at.parse().ok()?, id)))
+        .map(Some)
+        .ok_or_else(|| no_page(cursor))
+}
+
+/// Refused in words unless `cursor` is a place of [`made_at`].
+pub fn made_place(cursor: Option<&str>) -> Result<(), Failure> {
+    cursor.map_or(Ok(()), |cursor| made(cursor).map(drop))
+}
+
+/// Refused in words unless `cursor` is a place of [`named`].
+pub fn named_place(cursor: Option<&str>) -> Result<(), Failure> {
+    match cursor {
+        Some(cursor) if !cursor.is_empty() && !cursor.contains('\n') => Err(no_page(cursor)),
+        _ => Ok(()),
+    }
+}
+
+/// The place of what is listed by the name of what holds it, then by its own.
+pub fn named(of: &str, name: &str) -> String {
+    format!("{of}\n{name}")
+}
+
+pub fn no_page(cursor: &str) -> Failure {
+    Failure::new(
+        "invalid-params",
+        format!("there is no page after `{cursor}`: give the `cursor` of the answer before"),
+    )
 }
 
 /// The answer that holds a page of the list `name`.

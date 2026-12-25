@@ -137,6 +137,7 @@ type Found = (Run, String, Vec<String>);
 /// agents by their parent, the daemon's and a project's runs by the runs alone, and what the runs
 /// listed need of their agents in one read.
 fn list(daemon: &Daemon, asked: List) -> Answer {
+    crate::fits::made_place(asked.cursor.as_deref())?;
     // The tasks the user ran in a project, as the project page lists them.
     let users = |project: &str, ended: bool| -> Result<Vec<Found>, Failure> {
         let mut commands = Vec::new();

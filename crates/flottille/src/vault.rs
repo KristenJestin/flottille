@@ -555,6 +555,8 @@ pub async fn call(
             from_file(&daemon, &project, &path, name, replace).await
         }
         "vault.asks" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::made_place(cursor.as_deref())?;
             let open = daemon.read(asks)?.open;
             let mut listed = Vec::new();
             for ask in &open {
@@ -562,7 +564,7 @@ pub async fn call(
             }
             let page = crate::fits::page(
                 listed,
-                params["cursor"].as_str(),
+                cursor.as_deref(),
                 |ask| crate::fits::made_at(ask["ask"].as_u64().unwrap_or(0), ""),
                 Value::clone,
             );
