@@ -12262,16 +12262,26 @@ impl Shell {
         use gpui_design_system::{Toast, toast};
         let refused = answer.as_ref().err().cloned();
         match then {
-            crate::bots::Then::Created(sent) => {
-                self.new_bot
-                    .update(cx, |dialog, cx| dialog.answered(refused.clone(), cx));
+            crate::bots::Then::Created {
+                sent,
+                machine,
+                opening,
+            } => {
+                let open = self.new_bot.update(cx, |dialog, cx| {
+                    dialog.answered(opening, refused.clone(), cx)
+                });
+                if let Some(why) = refused.filter(|_| !open) {
+                    toast(Toast::failure("The bot was not created").detail(why), cx);
+                }
                 if let Ok(made) = &answer
                     && let Some(id) = made["bot"]["id"].as_str()
                 {
-                    self.bot_to_open = Some(id.to_owned());
+                    // Its page does not open under a New bot being filled in.
+                    if !self.new_bot.read(cx).is_open() {
+                        self.bot_to_open = Some(id.to_owned());
+                    }
                     let name = made["bot"]["name"].as_str().unwrap_or("The bot");
                     toast(Toast::success(format!("{name} created.")), cx);
-                    let machine = self.new_bot.read(cx).machine().map(str::to_owned);
                     crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
                     self.sync_bots(window, cx);
                 }
