@@ -65,7 +65,7 @@ pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
 }
 
 /// The bot Ada, the default one, once it told the user where things stand: its id.
-fn told(user: &User) -> String {
+pub(crate) fn told(user: &User) -> String {
     let made = user
         .call(
             "bot.create",
@@ -92,12 +92,20 @@ pub(crate) fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_on(Arc::new(user.connector()), user, cx)
+}
+
+/// The window of `user` on `connect`, its connections to their daemon.
+pub(crate) fn window_on<'a>(
+    connect: flottille_window::link::Connect,
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = gpui_design_system::omarchy::Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(1600.)));
     (shell, cx)
@@ -171,7 +179,7 @@ pub(crate) fn click(
 }
 
 /// The bot's page, open at start as the default one, its conversation read.
-fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
+pub(crate) fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())

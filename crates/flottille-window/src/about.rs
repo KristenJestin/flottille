@@ -32,6 +32,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 use crate::shared_mark::SharedMark;
 
 /// The id of the dialog About you is typed in.
@@ -113,19 +114,24 @@ impl Shown {
     }
 }
 
+/// What a save or a reset is of, as it is asked: the page may show another place by its answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Writing {
+    /// Of the values of all machines.
+    all: bool,
+    reset: bool,
+}
+
 pub struct AboutEditor {
     shell: crate::commands::ShellOf,
     /// The window's host, which draws the dialog.
     modals: Entity<Modals>,
-    /// The dialog is open.
-    editing: bool,
+    form: Opened,
     /// Made when first drawn, since a text field needs a window.
     fields: Option<Fields>,
     shown: Option<Shown>,
-    /// A save or a reset waits for the daemon.
-    waiting: bool,
-    /// What waits is a reset.
-    resetting: bool,
+    /// The save or the reset that waits for the daemon.
+    waiting: Option<For<Writing>>,
     /// The section is drawn on All machines: it edits the values every machine uses.
     on_all: bool,
     /// The machine has a hub and another machine to share with: Settings offers All machines.
@@ -151,11 +157,10 @@ impl AboutEditor {
         Self {
             shell,
             modals,
-            editing: false,
+            form: Opened::default(),
             fields: None,
             shown: None,
-            waiting: false,
-            resetting: false,
+            waiting: None,
             on_all: false,
             hub: false,
             of: None,
@@ -239,14 +244,19 @@ impl AboutEditor {
 
     /// Drops the machine's own `key`: the field follows all machines again.
     pub fn use_all(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.waiting || !self.is_own(key) {
+        if self.waiting.is_some() || !self.is_own(key) {
             return;
         }
-        self.waiting = true;
+        let asked = For::no_form(Writing {
+            all: false,
+            reset: false,
+        });
+        self.waiting = Some(asked.clone());
         perform_later(
             &self.shell,
             Command::AboutWrite {
                 fields: Some(vec![(key.to_owned(), String::new())]),
+                asked,
             },
             cx,
         );
@@ -266,22 +276,22 @@ impl AboutEditor {
         // The first field takes the focus, as every form's dialog gives it.
         let focus = fields.name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.editing = true;
+        self.form.open(());
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();
     }
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.editing {
-            self.editing = false;
+        if self.form.is_open() {
+            self.form.close();
             cx.notify();
         }
     }
 
     /// Whether the dialog is open.
     pub fn is_open(&self) -> bool {
-        self.editing
+        self.form.is_open()
     }
 
     /// The name's field takes the focus when the dialog is on top.
@@ -401,51 +411,47 @@ impl AboutEditor {
     }
 
     /// The daemon's answer to a read, a save or a reset. Typing in progress is kept when a read
-    /// comes back, and replaced by what was saved.
+    /// comes back, or the answer of a save asked from a dialog closed since.
     pub fn answered(
         &mut self,
         said: Result<Shown, String>,
-        written: bool,
+        written: Option<For<Writing>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.waiting = false;
-        let resetting = std::mem::take(&mut self.resetting);
-        if written {
+        if let Some(asked) = written {
+            self.waiting.take_if(|waiting| *waiting == asked);
+            // A save that went through closes the dialog; a refusal keeps it, and what is typed.
+            self.form.answered(&asked, said.is_ok());
+            let Writing { all, reset } = asked.what;
             toast(
                 match &said {
-                    Ok(_) if resetting && self.on_all => {
-                        Toast::success("About you reset for all machines")
-                            .detail("A machine that changed a field keeps its own.")
-                    }
-                    Ok(_) if resetting => Toast::success("About you reset")
+                    Ok(_) if reset && all => Toast::success("About you reset for all machines")
+                        .detail("A machine that changed a field keeps its own."),
+                    Ok(_) if reset => Toast::success("About you reset")
                         .detail("Agents started from now on are told nothing of you."),
-                    Ok(shown) if self.on_all && shown.hub.as_deref() == Some("later") => {
-                        Toast::success("About you saved on this machine").detail(
-                            "The hub is out of reach: the other machines get it once it answers.",
-                        )
-                    }
-                    Ok(shown) if self.on_all && shown.hub.as_deref() == Some("old-hub") => {
+                    Ok(shown) if all && shown.hub.as_deref() == Some("later") => Toast::success(
+                        "About you saved on this machine",
+                    )
+                    .detail("The hub is out of reach: the other machines get it once it answers."),
+                    Ok(shown) if all && shown.hub.as_deref() == Some("old-hub") => {
                         Toast::failure("About you saved on this machine only").detail(
                             "The hub is of a version that keeps no settings for all machines: \
                              update it.",
                         )
                     }
-                    Ok(_) if self.on_all => Toast::success("About you saved for all machines")
+                    Ok(_) if all => Toast::success("About you saved for all machines")
                         .detail("Agents started from now on read it, on every machine."),
                     Ok(_) => Toast::success("About you saved")
                         .detail("Agents started from now on read it."),
+                    Err(why) if reset => Toast::failure("About you not reset").detail(why.clone()),
                     Err(why) => Toast::failure("About you not saved").detail(why.clone()),
                 },
                 cx,
             );
         }
-        // A save that went through closes the dialog; a refusal keeps it, and what is typed.
-        if written && said.is_ok() && !resetting {
-            self.editing = false;
-        }
         if let Ok(shown) = said {
-            let keep = !written && self.editing && self.is_edited(cx);
+            let keep = self.form.is_open() && self.is_edited(cx);
             if !keep && let Some(fields) = self.fields.clone() {
                 let (name, pronouns, notes) = self.values_of(&shown);
                 Self::put(&fields, [&name, &pronouns, &notes], window, cx);
@@ -458,14 +464,19 @@ impl AboutEditor {
     /// Saves the fields changed: for all machines on All machines, else as the machine's own.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let fields = self.changed(cx);
-        if self.waiting || fields.is_empty() {
+        if self.waiting.is_some() || fields.is_empty() {
             return;
         }
-        self.waiting = true;
+        let asked = self.form.ask(Writing {
+            all: self.on_all,
+            reset: false,
+        });
+        self.waiting = Some(asked.clone());
         let command = match self.on_all {
-            true => Command::AboutShare { fields },
+            true => Command::AboutShare { fields, asked },
             false => Command::AboutWrite {
                 fields: Some(fields),
+                asked,
             },
         };
         perform_later(&self.shell, command, cx);
@@ -473,19 +484,26 @@ impl AboutEditor {
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        if self.waiting || !self.is_set() {
+        if self.waiting.is_some() || !self.is_set() {
             return;
         }
-        self.waiting = true;
-        self.resetting = true;
+        let asked = For::no_form(Writing {
+            all: self.on_all,
+            reset: true,
+        });
+        self.waiting = Some(asked.clone());
         let command = match self.on_all {
             true => Command::AboutShare {
                 fields: KEYS
                     .iter()
                     .map(|key| (key.to_string(), String::new()))
                     .collect(),
+                asked,
             },
-            false => Command::AboutWrite { fields: None },
+            false => Command::AboutWrite {
+                fields: None,
+                asked,
+            },
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
@@ -527,7 +545,7 @@ impl AboutEditor {
             true => "About you, for all machines",
             false => "About you",
         };
-        let open = s.editing;
+        let open = s.form.is_open();
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(MODAL, title, open, this, cx)
             .on_close(move |_, cx| {
@@ -583,7 +601,7 @@ impl AboutEditor {
             )
             .action(
                 Button::primary("about-save", "Save")
-                    .disabled(s.waiting || !s.is_edited(cx))
+                    .disabled(s.waiting.is_some() || !s.is_edited(cx))
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
@@ -671,12 +689,12 @@ impl Render for AboutEditor {
             .gap(space::SM)
             .child(
                 Button::quiet("about-reset", "Reset")
-                    .disabled(!self.is_set() || self.waiting)
+                    .disabled(!self.is_set() || self.waiting.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
             .child(
                 Button::secondary("about-edit", "Edit")
-                    .disabled(self.shown.is_none())
+                    .disabled(self.shown.is_none() || self.waiting.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             );
         Section::new("about", "About you")

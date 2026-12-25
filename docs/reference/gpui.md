@@ -399,7 +399,10 @@ the wrong code first).
     and `answered(&asked, done)` closes that opening alone and says whether it was still open. If
     not, what is being typed stays, and a refusal is a toast. What was asked travels in the `For`,
     never a secret. A thing saved and not read again since is an `Unread`: Edit on it waits for
-    what it is now, never filled with what it was, which its Save would write back. **[test]** a
+    what it is now, never filled with what it was, which its Save would write back. The row says so
+    meanwhile (`said_opening`, a tag "Opening…"; the Edit of a card, that word), and going to
+    another page or Escape forgets it (`forget_edit`). A form that shows one value has its Edit
+    disabled while its save waits. **[test]** a
     scan refusing any line that closes a form by hand outside `close` and `.on_close(..)`, with
     those that may, listed; one `a_late_<answer>_does_not_close_<form>_opened_since` per form.
 

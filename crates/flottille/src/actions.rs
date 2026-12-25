@@ -1998,7 +1998,7 @@ async fn performed(
     pinned: &[String],
 ) -> Result<String, Outcome> {
     if lists_machines(tool, &args) {
-        return machines_text(daemon).await;
+        return machines_text(daemon, grant).await;
     }
     if says_done(tool, &args) {
         let call: ProjectCall = arguments(tool, args)?;
@@ -3404,8 +3404,9 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
-/// and agent providers, never its key nor how it is reached.
-async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
+/// and agent providers, never its key nor how it is reached; and of the caller's projects, those
+/// it has and those a launch brings there.
+async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {
         return Ok(
             "This machine is linked to no other (remote is off): machine takes no name.".into(),
@@ -3417,11 +3418,106 @@ async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
     let mut text = "The user's machines. agent_launch and bot_create take as machine the name of \
                     another one that is a runner and online."
         .to_owned();
+    let (names, runners) = {
+        let (daemon, caller) = (daemon.clone(), grant.agent.clone());
+        let own = grant.place.project.clone();
+        crate::timings::spawn_blocking(move || {
+            (
+                crate::bots::launches_in(&daemon, &caller, &own),
+                crate::link::projects_elsewhere(&daemon),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let here: Vec<Project> = names
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .collect();
     text.push_str(&machine_line(&read["this"], true));
+    if !here.is_empty() {
+        let has: Vec<&str> = here.iter().map(|project| project.name.as_str()).collect();
+        text.push_str(&format!("; has {}", has.join(", ")));
+    }
+    // What each project a launch would bring needs there, read once.
+    let mut needs: BTreeMap<&str, String> = BTreeMap::new();
+    let mut brings = false;
     for machine in read["machines"].as_array().into_iter().flatten() {
         text.push_str(&machine_line(machine, false));
+        let Some(runner) = runners.iter().find(|r| machine["name"] == r.name.as_str()) else {
+            continue;
+        };
+        let has: Vec<String> = runner
+            .projects
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, remotes)| match remotes.is_empty() {
+                true => format!("{name} (no remote there)"),
+                false => name.clone(),
+            })
+            .collect();
+        if !has.is_empty() {
+            text.push_str(&format!("; has {}", has.join(", ")));
+        }
+        let mut brought = Vec::new();
+        for project in &here {
+            if runner
+                .projects
+                .iter()
+                .any(|(name, _)| *name == project.name)
+            {
+                continue;
+            }
+            if !needs.contains_key(project.name.as_str()) {
+                needs.insert(&project.name, needed_there(project).await);
+            }
+            brought.push(format!("{}{}", project.name, needs[project.name.as_str()]));
+        }
+        if !brought.is_empty() {
+            brings = true;
+            text.push_str(&format!("; a launch brings {}", brought.join(", ")));
+        }
+    }
+    if brings {
+        text.push_str(
+            "\nagent_launch with machine takes a project it brings there at once, code and \
+             settings: nothing is to be added by hand.",
+        );
+        if needs.values().any(|needed| !needed.is_empty()) {
+            text.push_str(
+                " A file one needs comes from the vault: the launch waits for the user, whose \
+                 card shares it.",
+            );
+        }
+        text.push(' ');
+        text.push_str(&crate::bots::brought("<machine>"));
     }
     Ok(text)
+}
+
+/// The files the setup of `project` copies, which a launch that brings it to another machine lays
+/// there from the vault, as its line says them; nothing when it copies none. Its folder may be on
+/// a disk that does not answer, which holds the listing 2 seconds at most.
+async fn needed_there(project: &Project) -> String {
+    if project.setup.iter().all(|step| step.copy.is_none()) {
+        return String::new();
+    }
+    let paths: Vec<String> = project
+        .repositories
+        .iter()
+        .map(|repository| repository.path.clone())
+        .collect();
+    let project = project.clone();
+    let reading =
+        crate::timings::spawn_blocking(move || crate::travelled::copied(&project, &paths));
+    match tokio::time::timeout(std::time::Duration::from_secs(2), reading).await {
+        Ok(Ok(files)) if files.is_empty() => String::new(),
+        Ok(Ok(files)) => format!(
+            " (needs {} from the vault)",
+            crate::travelled::listed(&files)
+        ),
+        _ => " (the files its setup copies could not be read)".to_owned(),
+    }
 }
 
 /// A machine of `remote.machines` as an agent reads it.

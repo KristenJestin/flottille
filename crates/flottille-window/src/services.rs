@@ -31,7 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
@@ -816,7 +816,7 @@ impl ServicesPage {
             }
             Err(why) => self.problem = Some(why.into()),
         }
-        if known && let Some([name, _]) = self.unread.read(read) {
+        if known && let Some([name, _]) = self.unread.read(read, cx) {
             self.edit(Some(&name), window, cx);
         }
         cx.notify();
@@ -825,8 +825,8 @@ impl ServicesPage {
     /// Opens the form on a new service, or on one. One whose save is not read again yet opens once
     /// it is: filled with what it was, it would be saved back so.
     pub fn edit(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.unread.forget();
-        if name.is_some_and(|name| self.unread.waits(name)) {
+        self.unread.forget(cx);
+        if name.is_some_and(|name| self.unread.waits(name, cx)) {
             self.read(cx);
             return;
         }
@@ -1347,6 +1347,7 @@ impl ServicesPage {
             row = row.tag("asks");
         }
         let edit = info.name.clone();
+        let row = said_opening(row, self.unread.is_awaited(&info.name, cx));
         row.on_click(cx.listener(move |this, _, window, cx| this.edit(Some(&edit), window, cx)))
     }
 

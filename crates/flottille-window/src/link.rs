@@ -1512,7 +1512,9 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
     });
     snapshot.set_notifications(&notifications);
     // A daemon of before has no bot: none is said missing.
+    let (begun, missing) = (Instant::now(), unread.len());
     let bots = part(conn, &briefs.known, &mut unread, "bot.list", json!({}))?;
+    snapshot.bots_read_at = (unread.len() == missing).then_some(begun);
     if !bots.is_null() {
         snapshot.set_bots(&bots);
         seen.bots_read(from, &mut snapshot.bots);

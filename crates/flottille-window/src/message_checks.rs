@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::opening::{For, Opened};
 use crate::project_settings::value_row;
 
 /// What the section says they are for.
@@ -24,6 +25,11 @@ pub const SENTENCE: &str = "Command lines run on a message before an agent commi
                             file that holds it. One that fails refuses it, and the agent is told \
                             why. They are yours: the repository's own hooks never run.";
 
+/// What says that a save of `project`'s was refused, in a toast: no form is there to say it.
+pub fn refused(project: &str) -> String {
+    format!("The message checks of {project} were not saved")
+}
+
 pub struct MessageChecks {
     shell: crate::commands::ShellOf,
     project: String,
@@ -31,12 +37,12 @@ pub struct MessageChecks {
     field: Option<Entity<TextareaState>>,
     /// The checks as the daemon last said them; none until it answered.
     saved: Option<Vec<String>>,
-    /// A save waits for the daemon.
-    waiting: bool,
+    /// The save that waits for the daemon.
+    waiting: Option<For>,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
-    /// Its dialog is open.
-    editing: bool,
+    /// Its dialog.
+    form: Opened,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,9 +53,9 @@ impl MessageChecks {
             project,
             field: None,
             saved: None,
-            waiting: false,
+            waiting: None,
             problem: None,
-            editing: false,
+            form: Opened::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -97,15 +103,15 @@ impl MessageChecks {
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.problem = None;
-        self.editing = true;
+        self.form.open(());
         cx.notify();
     }
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
     /// again.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.editing {
-            self.editing = false;
+        if self.form.is_open() {
+            self.form.close();
             self.problem = None;
             cx.notify();
         }
@@ -113,26 +119,28 @@ impl MessageChecks {
 
     /// Whether its dialog is open.
     pub fn is_open(&self) -> bool {
-        self.editing
+        self.form.is_open()
     }
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
     pub fn savable(&self, cx: &gpui_kit::App) -> bool {
-        !self.waiting
-            && match (&self.saved, self.lines(cx)) {
-                (Some(saved), Some(lines)) => *saved != lines,
-                _ => false,
-            }
+        self.waiting.is_none() && self.is_edited(cx)
+    }
+
+    /// Whether the field differs from what the daemon last said.
+    fn is_edited(&self, cx: &gpui_kit::App) -> bool {
+        match (&self.saved, self.lines(cx)) {
+            (Some(saved), Some(lines)) => *saved != lines,
+            _ => false,
+        }
     }
 
     /// What the settings say the file declares, read or saved: the field follows it unless
     /// something is being typed.
     pub fn read(&mut self, checks: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = match (&self.saved, self.lines(cx)) {
-            (Some(saved), Some(lines)) => *saved != lines,
-            _ => false,
-        };
-        if !typing && let Some(field) = self.field.clone() {
+        if !self.is_edited(cx)
+            && let Some(field) = self.field.clone()
+        {
             let text = checks.join("\n");
             field.update(cx, |field, cx| field.set_value(&text, window, cx));
         }
@@ -147,25 +155,29 @@ impl MessageChecks {
         if !self.savable(cx) {
             return;
         }
-        self.waiting = true;
+        let asked = self.form.ask(());
+        self.waiting = Some(asked.clone());
         self.problem = None;
         let command = Command::SaveMessageChecks {
             project: self.project.clone(),
             checks,
+            asked,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
     /// The daemon's answer to a save: the checks it wrote, or why it wrote nothing, said under
-    /// the field.
+    /// the field it was asked from. What is typed in a dialog opened since stays.
     pub fn answered(
         &mut self,
+        asked: &For,
         saved: Result<Vec<String>, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.waiting = false;
+        self.waiting.take_if(|waiting| waiting == asked);
+        let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(checks) => {
                 let detail = match checks.len() {
@@ -174,15 +186,15 @@ impl MessageChecks {
                     count => format!("The {count} run on your agents' next messages, in order."),
                 };
                 toast(Toast::success("Message checks saved").detail(detail), cx);
-                // Saved: its dialog closes.
-                self.editing = false;
-                if let Some(field) = self.field.clone() {
+                let typing = self.form.is_open() && self.is_edited(cx);
+                if !typing && let Some(field) = self.field.clone() {
                     let text = checks.join("\n");
                     field.update(cx, |field, cx| field.set_value(&text, window, cx));
                 }
                 self.saved = Some(checks);
             }
-            Err(why) => self.problem = Some(why.into()),
+            Err(why) if its => self.problem = Some(why.into()),
+            Err(why) => toast(Toast::failure(refused(&self.project)).detail(why), cx),
         }
         cx.notify();
     }
@@ -216,7 +228,7 @@ impl MessageChecks {
     /// refusal is said under its field, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let s = this.read(cx);
-        let (project, open) = (s.project.clone(), s.editing);
+        let (project, open) = (s.project.clone(), s.form.is_open());
         let id = |part: &str| ElementId::Name(format!("message-checks-{part}-{project}").into());
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(
@@ -269,7 +281,7 @@ impl Render for MessageChecks {
         let project = self.project.clone();
         let id = |part: &str| ElementId::Name(format!("message-checks-{part}-{project}").into());
         let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.saved.is_none() || self.waiting)
+            .disabled(self.saved.is_none() || self.waiting.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let saved = self.saved.clone().unwrap_or_default().join("\n");
         Section::new(

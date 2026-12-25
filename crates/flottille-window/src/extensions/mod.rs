@@ -602,6 +602,10 @@ impl Registry {
                         if let Some(at) = self.list.iter().position(|l| l.name == listed.name) {
                             self.list[at] = listed;
                         }
+                        // A list asked before this answer may say what was before: another is
+                        // asked, and none asked before it is taken.
+                        self.read(cx);
+                        self.listed_at = self.asked;
                         if let Some(label) = setting {
                             toast(
                                 Toast::success(format!("{title}: {label} saved"))

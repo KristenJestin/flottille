@@ -1941,7 +1941,13 @@ The file is written where it stands, its comments kept.
   reads, and says a line for each machine, this one first: its name, its role, `online`, `offline`
   or `needs an update`, and the agent providers signed in there, by name (`- server: runner, online,
   runs claude, codex`; `- attic: runner, offline, what it runs is said once it is back`; `- laptop:
-  controller, online, runs no agent for the others`). Never a key, an address or an account. It is
+  controller, online, runs no agent for the others`). Then, of the caller's projects (a bot's scope,
+  a session's own project), those the machine has, one without a remote said so, and for another
+  runner those a launch would bring there from this machine, each with the files its setup copies,
+  which the vault lays (`- server: runner, online, runs claude; has site; a launch brings app (needs
+  .env from the vault)`). When there is one, it ends with what a project brought gives (no remote
+  there, its commits come back here) and how the user adds one there by hand
+  (`docs/remote.md`, "What travels"). Never a key, an address or an account. It is
   of no project: a bot, which has none, calls it too. With remote off, it says that this machine is
   linked to no other.
 - **Every write is to judge** (a card in Ask, the judge in Auto) unless it is base below, as any call is (answered at

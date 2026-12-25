@@ -35,7 +35,7 @@ use super::forms::{EntryForm, MoveForm};
 use super::{Entry, Kind, Owner, counted, entries_of, field_label, kinds_of};
 use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
-use crate::opening::For;
+use crate::opening::{For, OPENING, said_opening};
 use crate::shell::Selection;
 
 /// What the daemon's answers to the tab's requests lead to.
@@ -527,7 +527,7 @@ impl MemoryTab {
                     }
                     if known
                         && let Some([id, _]) =
-                            self.form.update(cx, |form, _| form.unread.read(asked))
+                            self.form.update(cx, |form, cx| form.unread.read(asked, cx))
                     {
                         self.edit(&id, window, cx);
                     }
@@ -763,7 +763,7 @@ impl MemoryTab {
     /// An entry whose save is not read again yet opens once it is: filled with what it was, it
     /// would be saved back so.
     fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.update(cx, |form, _| form.unread.waits(id)) {
+        if self.form.update(cx, |form, cx| form.unread.waits(id, cx)) {
             self.read(cx);
             return;
         }
@@ -1380,9 +1380,12 @@ impl MemoryTab {
             )
             .children((!entry.recorded()).then(|| {
                 let (this, id) = (this.clone(), id.clone());
-                Button::secondary(part("edit"), "Edit").on_click(move |_, window, cx| {
-                    this.update(cx, |tab, cx| tab.edit(&id, window, cx)).ok();
-                })
+                let waits = self.form.read(cx).unread.is_awaited(&id, cx);
+                Button::secondary(part("edit"), if waits { OPENING } else { "Edit" })
+                    .disabled(waits)
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |tab, cx| tab.edit(&id, window, cx)).ok();
+                    })
             }))
             .child(menu);
         let _ = window;
@@ -1416,6 +1419,8 @@ impl MemoryTab {
         for tag in tags {
             row = row.tag(tag);
         }
+        let waits = self.form.read(cx).unread.is_awaited(&entry.id, cx);
+        row = said_opening(row, waits);
         let detail = self.detail(entry, window, cx);
         // The kit's card: the row, then the entry whole as a block that unfolds with its line.
         // Named for the tests and the guard of the texts that leave their card.

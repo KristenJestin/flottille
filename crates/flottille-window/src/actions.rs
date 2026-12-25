@@ -9,8 +9,8 @@
 //! refused, the details not changed) and its connection is dropped.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_core::protocol::attached::older;
@@ -231,11 +231,13 @@ pub enum Command {
     /// (`about.set`, `about.reset`).
     AboutWrite {
         fields: Option<Vec<(String, String)>>,
+        asked: For<crate::about::Writing>,
     },
     /// Saves the fields given as the values of all machines (`about.share`), signed with this
     /// device's key.
     AboutShare {
         fields: Vec<(String, String)>,
+        asked: For<crate::about::Writing>,
     },
     /// The values of all machines this machine follows (`settings.shared`), and the connections
     /// they may share (`connection.list`).
@@ -473,10 +475,14 @@ pub enum Command {
         project: String,
         key: &'static str,
         value: String,
+        asked: For<crate::conventions::Kind>,
     },
     /// Writes the user's title rule for every project (`provider.set_new_session_title_rule`),
     /// empty for none.
-    SaveTitleRule(String),
+    SaveTitleRule {
+        value: String,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Reads each repository's commit checks and what its hooks propose (`project.commit_checks`).
     ReadCommitChecks(String),
     /// Writes one repository's commit checks (`project.set_commit_checks`).
@@ -485,11 +491,13 @@ pub enum Command {
         repository: String,
         pre_commit: Vec<String>,
         commit_msg: Vec<String>,
+        asked: For,
     },
     /// Writes the project's message checks (`project.set_message_checks`).
     SaveMessageChecks {
         project: String,
         checks: Vec<String>,
+        asked: For,
     },
     /// Detects the project's repositories again, against its file.
     CheckProject(String),
@@ -714,6 +722,7 @@ pub enum Command {
         params: Value,
         /// A change to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
     },
     /// What the project's `.claude` folder holds of skills or commands (`skill.detect`,
     /// `command.detect`).
@@ -770,6 +779,7 @@ pub enum Command {
         project: Option<String>,
         place: Option<String>,
         path: Option<String>,
+        asked: For<crate::workspaces_folder::Place>,
     },
     /// What rings, and when (`notifications.settings`).
     NotificationSettingsRead,
@@ -783,6 +793,7 @@ pub enum Command {
     /// Keeps it (`travelled_folder.set`): the user's folder, or none for the data folder.
     TravelledFolderSet {
         folder: Option<String>,
+        asked: For,
     },
     /// A message to a session's root agent: the only agent the window writes to.
     Reply {
@@ -1374,21 +1385,26 @@ pub enum Outcome {
         project: String,
         key: &'static str,
         saved: Result<String, String>,
+        asked: For<crate::conventions::Kind>,
     },
     /// The title rule new sessions follow once the user's was saved, empty for none, and
     /// whether it is all machines' (this machine's emptied under it), or why nothing was saved.
-    TitleRule(Result<(String, bool), String>),
+    TitleRule {
+        saved: Result<(String, bool), String>,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Each repository's commit checks and proposals, read or after the save of `saved`'s
     /// repository, or why nothing was read or written.
     CommitChecks {
         project: String,
         read: Result<Value, String>,
-        saved: Option<String>,
+        saved: Option<(String, For)>,
     },
     /// The project's message checks as saved, or why nothing was.
     MessageChecks {
         project: String,
         saved: Result<Vec<String>, String>,
+        asked: For,
     },
     /// The project's repositories, read, added to or removed from, or why not.
     Repositories {
@@ -1566,10 +1582,10 @@ pub enum Outcome {
         written: Option<bool>,
         shown: Result<crate::all_settings::Shown, String>,
     },
-    /// What the user says of themselves as the daemon says it, after a read (`written` false) or a
-    /// save or a reset.
+    /// What the user says of themselves as the daemon says it, after a read, or a save or a
+    /// reset (`written`, what it was asked for).
     About {
-        written: bool,
+        written: Option<For<crate::about::Writing>>,
         shown: Result<crate::about::Shown, String>,
     },
     /// The developer mode as the daemon says it, after a read (`written` false) or a switch.
@@ -1680,10 +1696,11 @@ pub enum Outcome {
         project: String,
         shown: Result<Shown, String>,
     },
-    /// Where workspaces go as the daemon says it, after a read (`written` false) or a choice.
+    /// Where workspaces go as the daemon says it, after a read, or a choice (`written`, what it
+    /// was asked for).
     WorkspacesFolder {
         project: Option<String>,
-        written: bool,
+        written: Option<For<crate::workspaces_folder::Place>>,
         shown: Result<crate::workspaces_folder::Shown, String>,
     },
     /// What rings and when, as the daemon says it, after a read (`written` false) or a choice.
@@ -1691,10 +1708,10 @@ pub enum Outcome {
         written: bool,
         shown: Result<crate::notification_settings::Shown, String>,
     },
-    /// Where this machine makes the projects of other machines' launches, after a read
-    /// (`written` false) or a choice.
+    /// Where this machine makes the projects of other machines' launches, after a read, or a
+    /// choice (`written`, what it was asked for).
     TravelledFolder {
-        written: bool,
+        written: Option<For>,
         shown: Result<crate::travelled_folder::Shown, String>,
     },
     /// What `.claude` holds of a kind, each file with its state, or why it cannot be read.
@@ -1795,9 +1812,10 @@ pub enum Outcome {
     ServiceOutput {
         output: Option<Box<CommandOutput>>,
     },
-    /// The setup and the teardown.
+    /// The setup and the teardown, with the read's number (`providers::next_read`).
     Setup {
         project: String,
+        read: u64,
         #[allow(clippy::type_complexity)]
         listed: Result<
             (
@@ -1812,6 +1830,7 @@ pub enum Outcome {
         project: String,
         /// The change was to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
         refused: Option<String>,
     },
     /// An image read back from the daemon, `None` when it could not be.
@@ -2050,6 +2069,43 @@ pub struct Actions {
     /// How this window signs what only the user's device may ask, when it was given its own
     /// (`Shell::sign_with`); the process's (`link::sign_with`) otherwise.
     sign: Option<Sign>,
+    /// How many choices the daemon answered: a read of the settings one was kept during is made
+    /// again (#2517).
+    choices: Arc<Mutex<u64>>,
+}
+
+/// A read of what the user chooses in the window: one begun before a choice was kept may answer
+/// after it, with what was before.
+fn reads_choices(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CompactionRead
+            | Command::DeveloperRead
+            | Command::HiddenRead { .. }
+            | Command::NotificationSettingsRead
+            | Command::SessionsRead
+            | Command::ToolResultsRead
+    )
+}
+
+/// A choice what [`reads_choices`] reads says.
+fn is_a_choice(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CompactionSet { .. }
+            | Command::DeveloperSet { .. }
+            | Command::FiltersSet { .. }
+            | Command::HideBot { .. }
+            | Command::HideProject { .. }
+            | Command::NotificationSettingsSet { .. }
+            | Command::OutlineSet { .. }
+            | Command::RemindSet { .. }
+            | Command::ResumeSet { .. }
+            | Command::SessionsSet { .. }
+            | Command::TimingsSet { .. }
+            | Command::ToolResultsSet { .. }
+            | Command::UnchangedSet { .. }
+    )
 }
 
 impl Actions {
@@ -2120,6 +2176,7 @@ impl Actions {
             updates,
             bounds,
             sign: None,
+            choices: Arc::default(),
         }
     }
 
@@ -2302,11 +2359,29 @@ impl Actions {
             }
             _ => self.connect.clone(),
         };
+        let choices = self.choices.clone();
         std::thread::Builder::new()
             .name("flottille-action".into())
             .spawn(move || {
-                let outcome = perform(&connect, sign, command, bounds);
-                let _ = updates.unbounded_send(Update::Done(outcome));
+                let choice = is_a_choice(&command);
+                let mut command = command;
+                loop {
+                    let again = reads_choices(&command).then(|| command.clone());
+                    let before = *choices.lock().unwrap();
+                    let outcome = perform(&connect, sign.clone(), command, bounds);
+                    // Held while the answer is given: a choice answered first is seen here, and
+                    // one answered later comes after this read.
+                    let mut answered = choices.lock().unwrap();
+                    if let Some(again) = again
+                        && *answered != before
+                    {
+                        command = again;
+                        continue;
+                    }
+                    *answered += u64::from(choice);
+                    let _ = updates.unbounded_send(Update::Done(outcome));
+                    return;
+                }
             })
             .expect("a thread for a window's action");
     }
@@ -3568,12 +3643,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::AboutRead => Outcome::About {
-            written: false,
+            written: None,
             shown: answer(ask_alone(connect, "about.show", json!({}), bounds.quick))
                 .map(|shown| crate::about::Shown::of(&shown)),
         },
-        Command::AboutWrite { fields } => {
-            let asked = match fields {
+        Command::AboutWrite { fields, asked } => {
+            let said = match fields {
                 Some(fields) => ask_alone(
                     connect,
                     "about.set",
@@ -3588,11 +3663,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 None => ask_alone(connect, "about.reset", json!({}), bounds.quick),
             };
             Outcome::About {
-                written: true,
-                shown: answer(asked).map(|shown| crate::about::Shown::of(&shown)),
+                written: Some(asked),
+                shown: answer(said).map(|shown| crate::about::Shown::of(&shown)),
             }
         }
-        Command::AboutShare { fields } => {
+        Command::AboutShare { fields, asked } => {
             let params = Value::Object(
                 fields
                     .into_iter()
@@ -3600,7 +3675,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     .collect(),
             );
             Outcome::About {
-                written: true,
+                written: Some(asked),
                 shown: signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
                     .map(|shown| crate::about::Shown::of(&shown)),
             }
@@ -3929,7 +4004,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
             value,
+            asked,
         } => Outcome::Convention {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_conventions",
@@ -3940,8 +4017,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
         },
-        Command::SaveTitleRule(value) => Outcome::TitleRule(
-            answer(ask_alone(
+        Command::SaveTitleRule { value, asked } => Outcome::TitleRule {
+            asked,
+            saved: answer(ask_alone(
                 connect,
                 "provider.set_new_session_title_rule",
                 json!({"title_rule": value}),
@@ -3956,7 +4034,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     saved["from"] == "all",
                 )
             }),
-        ),
+        },
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {
             read: answer(ask_alone(
                 connect,
@@ -3972,6 +4050,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             repository,
             pre_commit,
             commit_msg,
+            asked,
         } => Outcome::CommitChecks {
             read: answer(ask_alone(
                 connect,
@@ -3985,9 +4064,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             )),
             project,
-            saved: Some(repository),
+            saved: Some((repository, asked)),
         },
-        Command::SaveMessageChecks { project, checks } => Outcome::MessageChecks {
+        Command::SaveMessageChecks {
+            project,
+            checks,
+            asked,
+        } => Outcome::MessageChecks {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_message_checks",
@@ -4396,7 +4480,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: false,
+                written: None,
                 project,
             }
         }
@@ -4424,6 +4508,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             place,
             path,
+            asked,
         } => {
             let params = match &project {
                 Some(project) => json!({"project": project, "own": path}),
@@ -4434,7 +4519,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: true,
+                written: Some(asked),
                 project,
             }
         }
@@ -4444,10 +4529,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: false,
+                written: None,
             }
         }
-        Command::TravelledFolderSet { folder } => {
+        Command::TravelledFolderSet { folder, asked } => {
             let shown = ask_alone(
                 connect,
                 "travelled_folder.set",
@@ -4458,7 +4543,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: true,
+                written: Some(asked),
             }
         }
         Command::RulesWrite { project, text } => {
@@ -4842,6 +4927,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::Setup { project } => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(
                 connect,
                 "setup.list",
@@ -4849,6 +4935,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::Setup {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     let steps = listed["steps"]
                         .as_array()
@@ -4872,6 +4959,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             method,
             params,
             teardown,
+            asked,
         } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
@@ -4880,6 +4968,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             Outcome::SetupWritten {
                 project,
                 teardown,
+                asked,
                 refused,
             }
         }
@@ -5999,6 +6088,58 @@ mod tests {
                 stand_in: None,
             })
         );
+    }
+
+    /// A daemon on socket pairs that keeps one setting, whether command output is filtered: it
+    /// reads it at once, and gives the first answer to a read only once `answer` says so.
+    fn filtering(answer: std::sync::mpsc::Receiver<()>, read: Sender<()>) -> Connect {
+        let filters = Arc::new(std::sync::Mutex::new(false));
+        let first = Arc::new(std::sync::Mutex::new(Some((answer, read))));
+        Arc::new(move || {
+            let (window, daemon) = UnixStream::pair()?;
+            let (filters, first) = (filters.clone(), first.clone());
+            std::thread::spawn(move || {
+                let mut writer = daemon.try_clone().unwrap();
+                for line in BufReader::new(daemon).lines() {
+                    let Ok(line) = line else { return };
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    if let Some(set) = request["params"]["filters"].as_bool() {
+                        *filters.lock().unwrap() = set;
+                    }
+                    let result = json!({"unchanged": true, "outline": true,
+                        "filters": *filters.lock().unwrap()});
+                    if request["method"] == "tool_results.show"
+                        && let Some((answer, read)) = first.lock().unwrap().take()
+                    {
+                        read.send(()).unwrap();
+                        answer.recv().unwrap();
+                    }
+                    writeln!(writer, "{}", json!({"id": request["id"], "result": result})).unwrap();
+                }
+            });
+            Ok(window)
+        })
+    }
+
+    #[test]
+    fn a_setting_read_before_a_choice_was_kept_is_read_again() {
+        let (answer, late) = channel();
+        let (read, began) = channel();
+        let (sender, mut updates) = unbounded();
+        let actions = Actions::spawn(filtering(late, read), sender);
+        let filters = |outcome: Option<Outcome>| match outcome {
+            Some(Outcome::ToolResults { written, shown }) => (written, shown.unwrap().3),
+            other => panic!("{other:?}"),
+        };
+        actions.send(Command::ToolResultsRead);
+        began.recv().unwrap();
+        actions.send(Command::FiltersSet { filters: true });
+        let kept = filters(next(&mut updates, Duration::from_secs(5)));
+        assert_eq!(kept, (true, true));
+
+        answer.send(()).unwrap();
+        let shown = filters(next(&mut updates, Duration::from_secs(5)));
+        assert_eq!(shown, (false, true), "the choice was undone");
     }
 
     #[test]
