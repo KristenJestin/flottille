@@ -1879,12 +1879,17 @@ impl Shell {
                     .machines()
                     .and_then(|read| read.members.iter().find(|m| m.name == machine))
                     .map(crate::machines::Member::look_words);
+                let missing = read.not_read.first().cloned();
                 self.ended_there
                     .insert(machine.clone(), read.ended_of(&machine, look));
-                self.unlisted.remove(&machine);
+                match missing {
+                    Some(why) => self
+                        .unlisted
+                        .insert(machine.clone(), format!("{machine}: {why}")),
+                    None => self.unlisted.remove(&machine),
+                };
             }
             Err(why) => {
-                self.ended_there.remove(&machine);
                 let off = self
                     .machines
                     .read(cx)
@@ -1892,6 +1897,10 @@ impl Shell {
                     .and_then(|read| read.machine(&machine))
                     .filter(|found| !found.online())
                     .map(|found| found.state_words());
+                // Off, it shows none; refused a page, it keeps those known.
+                if off.is_some() {
+                    self.ended_there.remove(&machine);
+                }
                 let said = match off {
                     Some(state) => off_words(&machine, &state),
                     None => format!("{machine}'s ended sessions are not listed: {why}"),

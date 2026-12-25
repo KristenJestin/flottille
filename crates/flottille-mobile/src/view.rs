@@ -727,6 +727,8 @@ pub(crate) struct View {
     notices: Vec<NoticeView>,
     dismissed: Vec<DismissedView>,
     said: Vec<String>,
+    /// What [`View::say_once`] said.
+    told: std::collections::HashSet<String>,
 }
 
 /// The session whose page is on screen.
@@ -1069,6 +1071,14 @@ impl View {
         }
     }
 
+    /// [`View::say`], a sentence said already left unsaid: what a machine cannot do is said once, not
+    /// at each link to it.
+    pub(crate) fn say_once(&mut self, sentence: String) {
+        if self.told.insert(sentence.clone()) {
+            self.say(sentence);
+        }
+    }
+
     /// The name of the bot `id` of `machine`, when the phone holds it.
     pub(crate) fn bot_name(&self, machine: &str, id: &str) -> Option<String> {
         self.bots
@@ -1158,8 +1168,11 @@ impl View {
             .flatten()
             .filter_map(|request| request["number"].as_u64())
             .collect();
-        self.requests
-            .retain(|(of, number), _| of != machine || held.contains(number));
+        // A part of the list says nothing of the others.
+        if requests["partial"] != true {
+            self.requests
+                .retain(|(of, number), _| of != machine || held.contains(number));
+        }
         let linked = now_millis();
         for request in requests["requests"].as_array().into_iter().flatten() {
             let at = request["created_at"].as_u64().unwrap_or(linked);
@@ -1199,9 +1212,12 @@ impl View {
     pub(crate) fn bots(&mut self, machine: &str, listed: &Value) {
         let bots = listed["bots"].as_array().cloned().unwrap_or_default();
         let own: Vec<&Value> = bots.iter().filter(|bot| bot["machine"].is_null()).collect();
-        self.bots.retain(|(of, id), _| {
-            of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
-        });
+        // A part of the list says nothing of the others.
+        if listed["partial"] != true {
+            self.bots.retain(|(of, id), _| {
+                of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
+            });
+        }
         for bot in &bots {
             let Some(id) = bot["id"].as_str() else {
                 continue;

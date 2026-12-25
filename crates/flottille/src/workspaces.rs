@@ -91,17 +91,19 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "workspace.create" => create(daemon, serde_json::from_value(params)?).await,
         "workspace.list" => {
-            let WorkspaceList { project } = match params {
+            let WorkspaceList { project, cursor } = match params {
                 Value::Null => WorkspaceList::default(),
                 params => serde_json::from_value(params)?,
             };
+            crate::fits::named_place(cursor.as_deref())?;
             let workspaces = daemon.read(|store| store.workspaces(project.as_deref()))?;
-            let mut workspaces: Vec<Value> = workspaces
-                .into_iter()
-                .map(|workspace| with_its_wait(&daemon, workspace).to_json())
-                .collect();
-            let more = crate::fits::fit(&mut workspaces, 0, crate::fits::Keep::First);
-            Ok(json!({"workspaces": workspaces, "more": more}))
+            let page = crate::fits::page(
+                workspaces,
+                cursor.as_deref(),
+                |workspace| crate::fits::named(&workspace.project, &workspace.name),
+                |workspace| with_its_wait(&daemon, workspace.clone()).to_json(),
+            );
+            Ok(crate::fits::answer("workspaces", page))
         }
         "workspace.show" => show(&daemon, serde_json::from_value(params)?).await,
         "workspace.step_output" => step_output(&daemon, serde_json::from_value(params)?),

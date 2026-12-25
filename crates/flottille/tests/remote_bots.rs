@@ -508,7 +508,10 @@ fn a_face_look_is_the_same_on_another_machine() {
         ],
     ));
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    let face = |head: &str, colour: &str| json!({"face": {"head": head, "colour": colour}});
+    let face = |head: &str, colour: &str| {
+        json!({"face": {"head": head, "colour": colour, "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
+    };
     assert_eq!(listed(&server, &id).unwrap()["look"], face("egg", "orange"));
     eventually("the pc lists the server's bot with its face", || {
         listed(&pc, &id).is_some_and(|bot| bot["look"] == face("egg", "orange"))
@@ -783,11 +786,13 @@ fn a_bot_of_another_machine_has_its_appearance_in_the_list() {
     let looks = [
         (
             json!({"face": {"head": "dome", "colour": "teal", "mouth": true}}),
-            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true}),
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"face": {"head": "cloud", "colour": "#1a1a2e"}}),
-            json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false}),
+            json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"icon": {"name": "terminal", "colour": "blue"}}),
@@ -830,7 +835,8 @@ fn a_bot_of_a_machine_that_is_off_has_its_appearance() {
     let off = listed(&pc, &id).unwrap();
     assert_eq!(
         off["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false}),
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         "{off}"
     );
     assert_eq!(off["expression"], "offline", "{off}");
@@ -1008,4 +1014,65 @@ fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_on
         .contains("Here again.")
     });
     assert_eq!(server.user.received_requests("session/new").len(), 1);
+}
+
+/// The look of a face that wears something of each family.
+fn worn_look() -> Value {
+    json!({"face": {"head": "squircle", "colour": "#12ab34", "mouth": true, "eyes": "glossy",
+        "top": "scientist", "mark": "moustache", "temper": "dreamy"}})
+}
+
+#[test]
+fn a_look_keeps_its_eyes_its_hat_its_mark_and_its_temper() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&server.user);
+    let id = made_with(&server, "Ada", worn_look());
+    eventually("the pc lists it with all it wears", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == worn_look())
+    });
+    assert_eq!(
+        listed(&pc, &id).unwrap()["appearance"],
+        listed(&server, &id).unwrap()["appearance"]
+    );
+    assert_eq!(
+        drawn(&pc, &[&id, "--expression", "busy"]),
+        drawn(&server, &[&id, "--expression", "busy"])
+    );
+
+    // One of them changed from the pc, on its machine: the pc follows.
+    let set = pc.on("server", &["bot", "set", "Ada", "--top", "none"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let mut bare = worn_look();
+    bare["face"]["top"] = "none".into();
+    eventually("the hat taken off on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == bare)
+    });
+
+    // Its machine off, it is drawn as it was.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    assert_eq!(listed(&pc, &id).unwrap()["look"], bare);
+}
+
+#[test]
+fn a_machine_of_before_draws_the_head_and_the_colour_it_knows() {
+    // The pc refuses what the faces wear as a machine that does not know it does, and its list of
+    // bots has the bound of a look every released machine has.
+    let before = agent_user().with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "looks");
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), agent_user());
+    add_app(&server.user);
+    let id = made_with(&server, "Ada", worn_look());
+    let known = json!({"face": {"head": "squircle", "colour": "#12ab34", "mouth": true}});
+    eventually("the pc lists it by what it knows", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == known)
+    });
+    // And goes on: its list was never refused.
+    let bea = made_with(&server, "Bea", json!({"colour": "#4f8cf7"}));
+    eventually("the pc lists the next one", || listed(&pc, &bea).is_some());
 }

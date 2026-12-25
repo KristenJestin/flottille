@@ -127,6 +127,40 @@ fn a_bots_message_is_titled_by_the_bot_and_says_the_plain_start_of_its_text() {
     assert!(png.starts_with(b"\x89PNG"), "{image}");
 }
 
+#[test]
+fn a_notification_s_picture_wears_what_the_bot_wears() {
+    use flottille_window::face::{Eyes, Mark, Still, Style, Temper, Top};
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    let look = json!({"face": {"head": "dome", "colour": "teal", "eyes": "iris", "top": "wizard",
+        "mark": "freckles", "temper": "shy"}});
+    desk.user
+        .call("bot.set", json!({"bot": desk.bot, "look": look}))
+        .unwrap();
+
+    tell(&desk.user, &desk.bot, "status");
+
+    let told = desk.server.wait_for(1);
+    let image = told[0].hints["image-path"].clone().expect("a picture");
+    let png = std::fs::read(image.strip_prefix("file://").unwrap()).unwrap();
+    let style = Style {
+        eyes: Eyes::Iris,
+        top: Top::Wizard,
+        mark: Mark::Freckles,
+        temper: Some(Temper::Shy),
+    };
+    // In whichever expression it was told.
+    let wears = |style: Style| {
+        flottille_core::bot::FACE_EXPRESSIONS.iter().any(|shows| {
+            let still = Still::named_dressed("dome", "teal", shows, 96, false, style).unwrap();
+            still.png().unwrap() == png
+        })
+    };
+    assert!(wears(style), "drawn with all it wears");
+    assert!(!wears(Style::default()));
+}
+
 /// A server that says it draws plain text only, and one that says it reads markup.
 const SERVERS: [&[&str]; 2] = [&["actions", "body"], &["actions", "body", "body-markup"]];
 
