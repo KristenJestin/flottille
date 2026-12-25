@@ -1,11 +1,11 @@
 //! [`Still`]: a face's resting frame for another program (`flottille bot face`, #2060), an SVG or a
 //! PNG. It is the frame the window draws with reduced motion, built by the same [`Life`] and
-//! painted as [`super::paint`] paints it (the head, the eyes, the glints, the mouth,
-//! filled even-odd as GPUI fills a path): no second drawing of the face.
+//! painted as [`super::paint`] paints it (its layers, back to front, filled even-odd as GPUI fills
+//! a path): no second drawing of the face.
 
 use std::fmt::Write as _;
 
-use flottille_face::{EYE_INK, Expression, FaceSize, Head, Life, P, VIEW, free_shade, seed_of};
+use flottille_face::{Expression, FaceSize, Head, Life, P, Style, VIEW, free_shade, seed_of};
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
 /// ([`VIEW`]), with their colours.
@@ -13,16 +13,20 @@ pub struct Still {
     /// The side it is drawn at, in pixels.
     pub side: u32,
     pub head: Vec<P>,
-    /// What is cut out of the head: the eyes and the mouth of a face that lets what is behind it
-    /// show (`Drawing::ground`).
-    cut: Vec<Vec<P>>,
     pub eyes: [Vec<P>; 2],
-    /// Each glint, and the share of its white shown.
-    pub glints: Vec<(Vec<P>, f64)>,
     /// Empty without a mouth.
     pub mouth: Vec<P>,
-    mouth_ink: [u8; 3],
-    mouth_alpha: f64,
+    /// Everything it fills, back to front.
+    layers: Vec<Filled>,
+    /// Its opacity, and whether it is the whole face's, once its layers are laid, or each one's.
+    alpha: f64,
+    whole: bool,
+}
+
+/// A layer of a face: what it is, its outlines, filled even-odd, its colour and its opacity.
+struct Filled {
+    id: String,
+    outlines: Vec<Vec<P>>,
     rgb: [u8; 3],
     alpha: f64,
 }
@@ -34,33 +38,61 @@ impl Still {
     /// The face of `head` in `rgb` showing `expression`, `side` px, with a mouth or not: tuned
     /// for its size as the window's avatar of that size is.
     pub fn new(head: Head, rgb: [u8; 3], expression: Expression, side: u32, mouth: bool) -> Self {
-        Self::of_rgb(head, rgb.map(f64::from), expression, side, mouth)
+        Self::dressed(head, rgb, expression, side, mouth, Style::default())
     }
 
-    fn of_rgb(head: Head, rgb: [f64; 3], expression: Expression, side: u32, mouth: bool) -> Self {
+    /// The same, with the eyes, the things worn and the temper of `style`.
+    pub fn dressed(
+        head: Head,
+        rgb: [u8; 3],
+        expression: Expression,
+        side: u32,
+        mouth: bool,
+        style: Style,
+    ) -> Self {
+        Self::of_rgb(head, rgb.map(f64::from), expression, side, mouth, style)
+    }
+
+    fn of_rgb(
+        head: Head,
+        rgb: [f64; 3],
+        expression: Expression,
+        side: u32,
+        mouth: bool,
+        style: Style,
+    ) -> Self {
         let size = FaceSize::of_side(side as f32);
         let mut life = Life::new(seed_of("still"), expression, head, rgb, size);
         life.set_mouth(mouth, 0.0, true);
+        life.set_style(style, 0.0, true);
         let sketch = life.sketch(0.0, true);
         let d = life.build(&sketch);
         let placed = |points: &[P]| points.iter().map(|&p| d.place(p)).collect::<Vec<_>>();
-        let (mouth_ink, mouth_alpha) = d.mouth_ink();
+        // Several layers may be of one part: `eye-0`, `eye-1`; the head and the mouth are one.
+        let mut counts = std::collections::HashMap::new();
+        let layers = d.layers().into_iter().map(|layer| {
+            let nth = counts.entry(layer.part).or_insert(0);
+            let id = match layer.part {
+                "head" | "mouth" => layer.part.to_owned(),
+                part => format!("{part}-{nth}"),
+            };
+            *nth += 1;
+            Filled {
+                id,
+                outlines: layer.outlines.iter().map(|o| placed(o)).collect(),
+                // The head's as it is drawn: greyed while it is off.
+                rgb: layer.rgb.map(|v| v.round() as u8),
+                alpha: layer.alpha,
+            }
+        });
         Self {
             side,
+            layers: layers.collect(),
             head: placed(&d.head),
-            cut: d.ground()[1..].iter().map(|cut| placed(cut)).collect(),
             eyes: [placed(&d.eyes[0]), placed(&d.eyes[1])],
-            glints: d
-                .glints
-                .iter()
-                .map(|(points, share, _)| (placed(points), *share))
-                .collect(),
             mouth: placed(&d.mouth),
-            mouth_ink: mouth_ink.map(|v| v.round() as u8),
-            mouth_alpha,
-            // The head's as it is drawn: greyed while it is off.
-            rgb: d.rgb.map(|v| v.round() as u8),
             alpha: d.alpha,
+            whole: d.dims_whole(),
         }
     }
 
@@ -109,7 +141,14 @@ impl Still {
         let [_, r, g, b] = hex.to_be_bytes();
         let rgb = [r, g, b].map(f64::from);
         let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
-        Ok(Self::of_rgb(head, rgb, expression, side, mouth))
+        Ok(Self::of_rgb(
+            head,
+            rgb,
+            expression,
+            side,
+            mouth,
+            Style::default(),
+        ))
     }
 
     /// The face as an SVG, `side` px square.
@@ -121,31 +160,15 @@ impl Still {
             side = self.side
         );
         if self.alpha > 0.0 {
-            let ink = EYE_INK.map(|v| v as u8);
-            let white = [255; 3];
-            let mut head = vec![&self.head];
-            head.extend(&self.cut);
-            path(&mut out, "head", &head, self.rgb, self.alpha);
-            for (i, eye) in self.eyes.iter().enumerate() {
-                path(&mut out, &format!("eye-{i}"), &[eye], ink, self.alpha);
+            let each = if self.whole { 1.0 } else { self.alpha };
+            if self.whole {
+                writeln!(out, "<g opacity=\"{:.4}\">", self.alpha).unwrap();
             }
-            for (i, (glint, share)) in self.glints.iter().enumerate() {
-                path(
-                    &mut out,
-                    &format!("glint-{i}"),
-                    &[glint],
-                    white,
-                    share * self.alpha,
-                );
+            for layer in &self.layers {
+                path(&mut out, layer, layer.alpha * each);
             }
-            if !self.mouth.is_empty() {
-                path(
-                    &mut out,
-                    "mouth",
-                    &[&self.mouth],
-                    self.mouth_ink,
-                    self.mouth_alpha * self.alpha,
-                );
+            if self.whole {
+                out.push_str("</g>\n");
             }
         }
         out.push_str("</svg>\n");
@@ -167,7 +190,10 @@ impl Still {
 }
 
 /// A filled outline: `<path id d fill fill-opacity/>`, its points to a ten-thousandth of a unit.
-fn path(out: &mut String, id: &str, outlines: &[&Vec<P>], rgb: [u8; 3], opacity: f64) {
+fn path(out: &mut String, layer: &Filled, opacity: f64) {
+    let Filled {
+        id, outlines, rgb, ..
+    } = layer;
     if outlines[0].len() < 3 {
         return;
     }
@@ -194,6 +220,7 @@ fn path(out: &mut String, id: &str, outlines: &[&Vec<P>], rgb: [u8; 3], opacity:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flottille_face::{Mark, Top};
 
     /// The numbers of the path `id`, as pairs.
     fn points_of(svg: &str, id: &str) -> Vec<P> {
@@ -259,12 +286,56 @@ mod tests {
         }
     }
 
+    /// The colour the picture of `face` has at the point `p` of its square.
+    fn colour_at(face: &Still, p: P) -> [u8; 4] {
+        let picture = image::load_from_memory(&face.png().unwrap())
+            .unwrap()
+            .to_rgba8();
+        let [left, top, view] = VIEW;
+        let unit = f64::from(face.side) / view;
+        picture
+            .get_pixel(((p[0] - left) * unit) as u32, ((p[1] - top) * unit) as u32)
+            .0
+    }
+
+    #[test]
+    fn a_still_wears_what_the_model_gives_and_is_dimmed_as_a_whole() {
+        let style = Style {
+            top: Top::Cook,
+            mark: Mark::Muzzle,
+            ..Style::default()
+        };
+        let still = |expression| {
+            Still::dressed(Head::Squircle, [57, 197, 187], expression, 128, true, style)
+        };
+        let awake = still(Expression::Awake);
+        let svg = awake.svg();
+        for id in [
+            "back-0", "back-1", "head", "over-0", "over-2", "eye-1", "mouth",
+        ] {
+            assert!(svg.contains(&format!("id=\"{id}\"")), "{id}: {svg}");
+        }
+        assert!(!svg.contains("<g "));
+        // The toque over the head, and the head under it.
+        let toque = [16.0, 2.0];
+        let [r, g, b, a] = colour_at(&awake, toque);
+        assert!(r > 215 && g > 220 && b > 230 && a == 255);
+        // Off, each point is as dim, wherever its layers cover one another.
+        let off = still(Expression::Offline);
+        assert_eq!(off.svg().matches("<g opacity=\"0.5000\">").count(), 1);
+        for p in [[16.0, 4.0], [16.0, 8.0], [5.5, 19.0], [16.0, 22.0]] {
+            let [.., a] = colour_at(&off, p);
+            assert!((126..=129).contains(&a), "{p:?}: {a}");
+        }
+    }
+
     #[test]
     fn an_offline_still_is_grey_and_dim_with_its_features_cut_out_of_it() {
         let off = Still::named("dome", "teal", "offline", 40, true).unwrap();
-        let [r, g, b] = off.rgb.map(i32::from);
-        assert!((r - g).abs() < 30 && (g - b).abs() < 30, "{:?}", off.rgb);
-        assert_eq!(off.cut.len(), 3, "the eyes and the mouth");
+        let head = &off.layers[0];
+        let [r, g, b] = head.rgb.map(i32::from);
+        assert!((r - g).abs() < 30 && (g - b).abs() < 30, "{:?}", head.rgb);
+        assert_eq!(head.outlines.len(), 4, "the eyes and the mouth cut out");
         let svg = off.svg();
         let head = svg
             .lines()
@@ -273,7 +344,7 @@ mod tests {
         assert_eq!(head.matches('M').count(), 4, "{head}");
         assert!(head.contains("fill-opacity=\"0.5000\""), "{head}");
         let awake = Still::named("dome", "teal", "awake", 40, true).unwrap();
-        assert!(awake.cut.is_empty());
+        assert_eq!(awake.layers[0].outlines.len(), 1);
     }
 
     #[test]
@@ -290,12 +361,12 @@ mod tests {
     fn a_free_colour_is_drawn_in_the_rules_shade() {
         let free = Still::named("egg", "#1a1a2e", "awake", 40, false).unwrap();
         assert_eq!(
-            free.rgb,
+            free.layers[0].rgb,
             free_shade([26.0, 26.0, 46.0]).map(|v| v.round() as u8)
         );
         assert!(Still::named("egg", "#1a1a2", "awake", 40, false).is_err());
         let teal = Still::named("egg", "teal", "awake", 40, false).unwrap();
-        assert_eq!(teal.rgb, [57, 197, 187], "a name keeps its shade");
+        assert_eq!(teal.layers[0].rgb, [57, 197, 187], "a name keeps its shade");
     }
 
     #[test]
