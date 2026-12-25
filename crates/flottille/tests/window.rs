@@ -6083,7 +6083,9 @@ fn live(
             token,
             flottille_window::session_link::SessionUpdate::Live(event),
             cx,
-        )
+        );
+        // At the next tick, which nothing turns here.
+        p.take_pieces(cx);
     });
 }
 
