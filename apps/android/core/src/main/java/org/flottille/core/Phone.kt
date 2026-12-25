@@ -187,7 +187,14 @@ data class BotSettings(
     val helpersModel: String = "",
     val helpersEffort: String = "",
     val machine: String = "",
+    /** Its face, when its look is one. */
+    val face: FaceLook? = null,
+    /** Its machine takes a part of a face, and keeps the rest; one of before takes its head, its colour and its mouth together. */
+    val takesParts: Boolean = true,
 )
+
+/** A face given to a bot in the place of the one it [had]: what changed alone is sent, when its machine takes [parts]. */
+data class FaceChange(val had: FaceLook, val look: FaceLook, val parts: Boolean = true)
 
 /** What a change of a bot (`bot.set`) says: only what is not null. [allProjects] true covers every project. */
 data class BotChanges(
@@ -201,6 +208,7 @@ data class BotChanges(
     val apart: Boolean? = null,
     val showWork: Boolean? = null,
     val default: Boolean? = null,
+    val face: FaceChange? = null,
 )
 
 /** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
@@ -547,8 +555,11 @@ interface Phone {
     /** The bot's settings (`bot.show`), as the window's Settings reads them. */
     suspend fun botSettings(machine: String, bot: String): BotSettings
 
-    /** Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work". */
-    suspend fun setBot(machine: String, bot: String, changes: BotChanges)
+    /**
+     * Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work".
+     * False when its machine, of before what a face wears, kept a part only of the face given.
+     */
+    suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean
 
     /** The bot's notebook, read only (`bot.notebook`). */
     suspend fun botNotebook(machine: String, bot: String): String

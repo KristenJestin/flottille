@@ -48,8 +48,8 @@ private var SemanticsPropertyReceiver.faceExpression by FaceExpressionKey
 val FaceLookKey = SemanticsPropertyKey<FaceLook>("FaceLook")
 private var SemanticsPropertyReceiver.faceLook by FaceLookKey
 
-/** Told of each tick a face asks its life for: the tests count them, and what they draw. None in the app. */
-internal val LocalFaceTicks = staticCompositionLocalOf<((FaceTick) -> Unit)?> { null }
+/** Told of each tick a face asks its life for, with its id: the tests count them, and what they draw. None in the app. */
+internal val LocalFaceTicks = staticCompositionLocalOf<((id: String, FaceTick) -> Unit)?> { null }
 
 /** Whether what is composed here is in sight, and not a page behind another. */
 val LocalInSight = compositionLocalOf { true }
@@ -123,14 +123,13 @@ private class Painted {
  * canvas alone: a frame of the face draws its layer again and nothing around it is composed or laid out
  * again. A tick on which nothing moved draws nothing.
  */
-private class FaceHolder(val lived: Lived, private val side: Float) {
+private class FaceHolder(val lived: Lived, private val side: Float, var ticks: ((FaceTick) -> Unit)?) {
     val life = lived.life
     val painted = Painted()
 
     /** When it was last drawn, in the time of the screen's frames. */
     var drawn: Long = 0
     var still = false
-    var ticks: ((FaceTick) -> Unit)? = null
     var version by mutableIntStateOf(0)
         private set
     private var drawings = 0
@@ -194,6 +193,20 @@ fun facePicture(look: FaceLook, expression: String, side: Int): ImageBitmap {
     return picture
 }
 
+/**
+ * A face at rest, for a choice among many: drawn once for its [look], it asks for nothing. Its name is for
+ * what holds it to say.
+ */
+@Composable
+fun StillFace(look: FaceLook, side: Dp, modifier: Modifier = Modifier) {
+    val painted = remember(look, side) {
+        Painted().also { painted ->
+            FaceLife("still", "awake", look).tick(side.value, 0.0, still = true, has = 0).drawing?.let(painted::set)
+        }
+    }
+    Canvas(modifier.sized(side)) { drawIntoCanvas { painted.on(it, size.minDimension) } }
+}
+
 /** The size a picture is tuned for, in dp: the largest. */
 private const val PICTURE = 128f
 
@@ -226,10 +239,12 @@ fun Face(
     since: Long? = null,
     reaction: BotReaction? = null,
 ) {
+    val ticks = LocalFaceTicks.current
+    val told = ticks?.let { { tick: FaceTick -> it(id, tick) } }
     // A first look is simply there.
     val holder = remember(id, side) {
         val lived = lives.getOrPut(id) { Lived(FaceLife(id, expression, look)).apply { reacted = reaction?.nth } }
-        FaceHolder(lived, side.value)
+        FaceHolder(lived, side.value, told)
     }
     DisposableEffect(holder) {
         val lived = holder.lived
@@ -241,7 +256,7 @@ fun Face(
             if (lived.faces == 0) lives.remove(id, lived)
         }
     }
-    holder.ticks = LocalFaceTicks.current
+    holder.ticks = told
     var placed by remember { mutableStateOf(true) }
     val seen = placed && LocalInSight.current
     LaunchedEffect(holder, expression, look, since, reaction, seen) {
