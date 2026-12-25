@@ -68,6 +68,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::bot_handoff::sweep(daemon);
     crate::unanswered::check(daemon);
     crate::models::check(daemon);
+    crate::codex_catalogue::end_overdue(&daemon.paths);
     forget_runs(daemon);
     let agents = daemon.read(Store::live_agents).unwrap_or_default();
     let now = now_ms();

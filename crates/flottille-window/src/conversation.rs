@@ -6733,6 +6733,8 @@ mod tests {
             needs_stopped: Vec::new(),
             stopped_by: None,
             by_user: false,
+            block: None,
+            begun: 1,
         }
     }
 

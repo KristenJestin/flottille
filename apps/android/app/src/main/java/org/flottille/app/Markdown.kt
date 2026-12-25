@@ -93,7 +93,7 @@ private val parser: Parser = Parser.builder()
     .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create()))
     .build()
 
-private val Body = Type.Body.copy(lineHeight = 22.sp)
+internal val Body = Type.Body.copy(lineHeight = 22.sp)
 private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp)
 
 /**
@@ -120,6 +120,20 @@ fun Markdown(
 ) {
     val palette = LocalPalette.current
     val document = remember(source) { parser.parse(source) }
+    Selectable(modifier, onCopied, onQuote, offered) {
+        MarkdownBlocks(document, palette.text, Actions(onCopied, onLink, files, onFile), 0)
+    }
+}
+
+/** A message's text, whatever draws it: a real selection, whose menu [Markdown] says. */
+@Composable
+internal fun Selectable(
+    modifier: Modifier = Modifier,
+    onCopied: () -> Unit = {},
+    onQuote: ((String) -> Unit)? = null,
+    offered: MenuEntry? = null,
+    content: @Composable () -> Unit,
+) {
     val view = LocalView.current
     val presenter = LocalMenuPresenter.current
     val system = LocalClipboardManager.current
@@ -136,9 +150,7 @@ fun Markdown(
             Column(
                 Modifier.animateContentSize(Motion.spec(Motion.ENTER)),
                 verticalArrangement = Arrangement.spacedBy(Space.Sm),
-            ) {
-                MarkdownBlocks(document, palette.text, Actions(onCopied, onLink, files, onFile), 0)
-            }
+            ) { content() }
         }
     }
 }
