@@ -6,7 +6,8 @@
 use std::fmt::Write as _;
 
 use flottille_face::{
-    Expression, FaceSize, Head, Life, Look, P, Sailor, Style, VIEW, free_shade, seed_of,
+    Drawing, Expression, FaceSize, Head, Life, Look, P, Rgb, Sailor, Style, VIEW, free_shade,
+    seed_of,
 };
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
@@ -57,7 +58,7 @@ impl Still {
 
     fn of_rgb(
         head: Head,
-        rgb: [f64; 3],
+        rgb: Rgb,
         expression: Expression,
         side: u32,
         mouth: bool,
@@ -68,7 +69,11 @@ impl Still {
         life.set_mouth(mouth, 0.0, true);
         life.set_style(style, 0.0, true);
         let sketch = life.sketch(0.0, true);
-        let d = life.build(&sketch);
+        Self::of_drawing(&life.build(&sketch), side)
+    }
+
+    /// The face as `d` has it at one time, `side` px.
+    pub(super) fn of_drawing(d: &Drawing, side: u32) -> Self {
         let placed = |points: &[P]| points.iter().map(|&p| d.place(p)).collect::<Vec<_>>();
         // Several layers may be of one part: `eye-0`, `eye-1`; the head and the mouth are one.
         let mut counts = std::collections::HashMap::new();
@@ -120,30 +125,9 @@ impl Still {
         mouth: bool,
         style: Style,
     ) -> Result<Self, String> {
-        let list = |names: &[&str]| names.join(", ");
-        let head = Head::ALL
-            .into_iter()
-            .find(|h| h.name() == head)
-            .ok_or_else(|| format!("no head {head}: {}", list(&Head::ALL.map(Head::name))))?;
+        let (head, rgb) = head_in(head, colour)?;
         let expression = expression_of(expression)?;
-        let free = flottille_core::bot::is_hex(colour)
-            .then(|| u32::from_str_radix(&colour[1..], 16).ok())
-            .flatten();
-        let hex = crate::machines::COLOURS
-            .iter()
-            .find(|(key, _, _)| *key == colour)
-            .map(|(_, _, hex)| *hex)
-            .or(free)
-            .ok_or_else(|| {
-                format!(
-                    "no colour {colour}: {} or #rrggbb",
-                    list(&crate::machines::COLOURS.map(|(key, _, _)| key))
-                )
-            })?;
         drawn_at(side)?;
-        let [_, r, g, b] = hex.to_be_bytes();
-        let rgb = [r, g, b].map(f64::from);
-        let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
         Ok(Self::of_rgb(head, rgb, expression, side, mouth, style))
     }
 
@@ -194,20 +178,53 @@ impl Still {
 
     /// The face as a PNG, `side` px square, transparent around it: its SVG, drawn.
     pub fn png(&self) -> Result<Vec<u8>, String> {
+        self.pixels()?
+            .encode_png()
+            .map_err(|error| format!("the face's PNG: {error}"))
+    }
+
+    /// Its pixels, `side` a side.
+    pub(super) fn pixels(&self) -> Result<resvg::tiny_skia::Pixmap, String> {
         use resvg::{tiny_skia, usvg};
         let tree = usvg::Tree::from_str(&self.svg(), &usvg::Options::default())
             .map_err(|error| format!("the face's SVG: {error}"))?;
         let mut pixmap = tiny_skia::Pixmap::new(self.side, self.side)
             .ok_or_else(|| format!("no picture of {} px", self.side))?;
         resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
-        pixmap
-            .encode_png()
-            .map_err(|error| format!("the face's PNG: {error}"))
+        Ok(pixmap)
     }
 }
 
+/// The head and the colour of a look, by the names it keeps: what is not one of them is refused,
+/// with the names it takes.
+pub(super) fn head_in(head: &str, colour: &str) -> Result<(Head, Rgb), String> {
+    let list = |names: &[&str]| names.join(", ");
+    let head = Head::ALL
+        .into_iter()
+        .find(|h| h.name() == head)
+        .ok_or_else(|| format!("no head {head}: {}", list(&Head::ALL.map(Head::name))))?;
+    let free = flottille_core::bot::is_hex(colour)
+        .then(|| u32::from_str_radix(&colour[1..], 16).ok())
+        .flatten();
+    let hex = crate::machines::COLOURS
+        .iter()
+        .find(|(key, _, _)| *key == colour)
+        .map(|(_, _, hex)| *hex)
+        .or(free)
+        .ok_or_else(|| {
+            format!(
+                "no colour {colour}: {} or #rrggbb",
+                list(&crate::machines::COLOURS.map(|(key, _, _)| key))
+            )
+        })?;
+    let [_, r, g, b] = hex.to_be_bytes();
+    let rgb = [r, g, b].map(f64::from);
+    let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
+    Ok((head, rgb))
+}
+
 /// The expression of this name, refused with those there are.
-fn expression_of(name: &str) -> Result<Expression, String> {
+pub(super) fn expression_of(name: &str) -> Result<Expression, String> {
     Expression::named(name).ok_or_else(|| {
         let all = Expression::ALL.map(Expression::name);
         format!("no expression {name}: {}", all.join(", "))
@@ -215,7 +232,7 @@ fn expression_of(name: &str) -> Result<Expression, String> {
 }
 
 /// Refuses a side no face is drawn at.
-fn drawn_at(side: u32) -> Result<(), String> {
+pub(super) fn drawn_at(side: u32) -> Result<(), String> {
     match SIDES.contains(&side) {
         true => Ok(()),
         false => Err(format!(
