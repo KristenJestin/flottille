@@ -1997,7 +1997,10 @@ was removed on 2026-11-21).
   host in lower case), sorted, each once, `[]` when one of its repositories has no remote: two
   projects are the same one when their `remotes` are equal and not empty. A machine whose list
   came before projects were listed says `null` for them. A session is `{"id", "title", "project", "state",
-  "exchanged_at", "created_at", "pilot"}`, `state` `running`, `needs you`, `waiting` or `idle`,
+  "exchanged_at", "created_at", "pilot"}`, `title` the one it was given, its launch's included, by
+  which the agents of another machine name it; `shown_title` beside it, only when it is another,
+  the one its machine shows it with (as its ghost says, for a session of another machine), which
+  the window shows; `state` `running`, `needs you`, `waiting` or `idle`,
   `pilot` the session of the agent that leads it on that machine, or `null`; `routine` whether it
   is a routine's run the user did not write to, as its machine said it (`routines`; `false` from
   a machine of before); a `routines` entry is `{"name", "running", "results"}`, a project of that
@@ -2748,7 +2751,10 @@ launched it (`null` for a root), `depth` its depth in the tree, `epoch` the numb
 (each replacement adds one), `title` and `brief` a child's task, or for a root the title its
 agent or the user named its session with (`docs/tools.md`, "The session's title"), `titled_by`
 who did (`agent` or `user`; `null` for a child and a session not named yet, which keeps the first
-line of its first message), `launched_by` the id of the agent
+line of its first message), `shown_title` (in `agent.show`, `agent.list` and the tree, #2502) the
+title every client shows a session with, decided by the daemon alone (`docs/tools.md`, "The
+session's title"): `""` while nothing says its work, each client then naming it in its own words;
+left out for a child, whose title is its `title`, and by a daemon of before, `launched_by` the id of the agent
 that started a root for the user (`null` for a root the user started, and for a child), whose
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent

@@ -1709,7 +1709,8 @@ Agent bd7ed8152969 is in ask mode now.
 
 ### `flottille agent list`
 
-The agents, in short, of every project or of `--project <name>`: id, role, place, provider and
+The agents, in short, of every project or of `--project <name>`: title (a session's as the window
+shows it, `docs/tools.md`, "The session's title"), id, role, place, provider and
 model, and state. Every
 agent, ended ones and children included, oldest first: a plain listing of the daemon's
 `agent.list`. (The pilot door's `agents_list` and `agent_status` page through the root agents,

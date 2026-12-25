@@ -548,3 +548,45 @@ fn the_cli_renames_a_session() {
     );
     assert_eq!(title_of(&user, &id), (json!("The site"), json!("user")));
 }
+
+/// #2502: the title every client shows follows the first message that says the work, however late
+/// it comes, then the user's; the turn that gives it says it, for a client that follows the events.
+#[test]
+fn a_session_started_with_a_greeting_is_titled_by_the_message_that_says_its_work() {
+    let user = user();
+    project(&user);
+    let (id, _) = root(&user, "Hello");
+    let said = |user: &User| shown(user, &id)["agent"]["shown_title"].clone();
+    let prompts = |user: &User| -> Vec<Value> {
+        shown(user, &id)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["name"] == "agent.prompted")
+            .map(|event| event["data"]["shown_title"].clone())
+            .collect()
+    };
+    assert_eq!(said(&user), "");
+    assert_eq!(prompts(&user), [Value::Null]);
+
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "Fix the export of the invoices\nIt fails."}),
+    )
+    .unwrap();
+    eventually("the second turn starts", || prompts(&user).len() == 2);
+    assert_eq!(said(&user), "Fix the export of the invoices");
+    assert_eq!(prompts(&user)[1], "Fix the export of the invoices");
+
+    // Kept or worked out again, it is the same once the daemon starts again.
+    eventually("the turn's end", || {
+        shown(&user, &id)["agent"]["state"] == "idle"
+    });
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+    assert_eq!(said(&user), "Fix the export of the invoices");
+
+    user.call("agent.rename", json!({"agent": id, "title": "Invoices"}))
+        .unwrap();
+    assert_eq!(said(&user), "Invoices");
+}

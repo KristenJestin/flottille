@@ -3997,6 +3997,8 @@ pub(crate) struct Known {
     quota: HashMap<String, flottille_core::store::QuotaWait>,
     /// The models each provider of the agents listed last.
     models: HashMap<String, Vec<Value>>,
+    /// The title each that is a session is shown with (`titles::shown`).
+    titles: HashMap<String, String>,
     /// For a tree: the requests of each that wait, its last usage, the extensions' facts.
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
@@ -4035,6 +4037,7 @@ impl Known {
         }
         Ok(Known {
             models,
+            titles: crate::titles::shown(daemon, agents)?,
             agents: agents
                 .iter()
                 .map(|agent| (agent.id.clone(), agent.clone()))
@@ -4196,6 +4199,11 @@ pub(crate) fn summary_known(
             Some(_) => 0,
         },
     });
+    // The title every client shows its session with, `""` while nothing says its work: a session's
+    // alone, a child's is its `title`.
+    if let Some(title) = known.titles.get(&agent.id) {
+        said["shown_title"] = title.as_str().into();
+    }
     // A bot that tidies its memory, which its composer says, and whether what the user writes
     // waits for it (`docs/bots.md`, "Its compaction"): only then, every other row goes without.
     if let Some(holds) = crate::compaction::bot::tidying(daemon, &agent.id)

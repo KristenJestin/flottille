@@ -2899,6 +2899,15 @@ in its first turn, in the user's language, with a few words that say the work (`
 Flottille site`). There is no model call of Flottille's for it: the title is the agent's, in the
 turn it runs anyway, and costs no quota.
 
+- **Decided in one place.** The daemon decides the title a session is shown with and gives it with
+  its row (`shown_title` of `agent.list`, `docs/protocol.md`): the window, the phone and the
+  command line show that one, on every machine, and work out none (#2502). It is, in this order:
+  the title its agent or the user gave it; its launch's, when an agent of another machine or an
+  extension launched it; the first line that says the work of its first message, then of the
+  first later message of the user that has one. The daemon looks through those later messages once
+  while it runs, for a session started with a greeting alone. A session an agent of this machine
+  launched is thus shown with its brief's first line; agents still name it by its launch's title.
+
 - **The title rule.** The user may say how titles are made, in their words, on one line of at
   most 500 characters ("Start with the ticket's key, then what is done, in French"): once for
   every project (Settings › Agents, "Session titles"; `new_session_title_rule` of
