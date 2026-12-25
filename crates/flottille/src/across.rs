@@ -235,7 +235,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn key_of(machine: &str) -> Option<PublicKey> {
+pub(crate) fn key_of(machine: &str) -> Option<PublicKey> {
     serde_json::from_value(json!(machine)).ok()
 }
 

@@ -2652,7 +2652,7 @@ async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<
     match call.action.as_str() {
         "remove" => removal_says(daemon, grant, &call).await.map(Card::from),
         "rename_branch" => rename_says(daemon, grant, &call).await.map(Card::from),
-        "create" => creation_card(daemon, grant, &project, &call).await,
+        "create" => creation_card(daemon, &project, &call).await,
         "prepare" => prepare_card(daemon, grant, &call).await,
         _ => workspace_says(daemon, grant, &project, &call).map(Card::from),
     }
@@ -2661,14 +2661,12 @@ async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<
 /// The card of `workspace` `create`: the workspace, with the ticket it is linked to.
 async fn creation_card(
     daemon: &Daemon,
-    grant: &Grant,
     project: &Project,
     call: &WorkspaceCall,
 ) -> Result<Card, Outcome> {
     let name = named(&call.name, "workspace", "create", "login")?;
     let mut card = create_says(
         daemon,
-        &grant.place,
         project,
         &Creation {
             name,
@@ -2848,7 +2846,6 @@ struct Creation<'a> {
 /// first.
 async fn create_says(
     daemon: &Daemon,
-    place: &Place,
     project: &Project,
     creation: &Creation<'_>,
 ) -> Result<Card, Outcome> {
@@ -2946,32 +2943,9 @@ async fn create_says(
                     true => SETUP_CHECKED,
                     false => SETUP_UNCHECKED,
                 };
-                if let StepKind::Task(task) = step.kind() {
-                    if let Some(task) = project.tasks.get(task) {
-                        let args = flottille_core::params::arguments(
-                            &name,
-                            &task.params,
-                            Some(&step.params),
-                        )
-                        .unwrap_or_default();
-                        let line = flottille_core::params::shown(&task.line, &args);
-                        let line = crate::runs::visible(&line);
-                        let at = match (&step.repository, step.for_each_repository) {
-                            (None, false) => format!(
-                                " in {}",
-                                task.repository.as_deref().unwrap_or("the workspace folder")
-                            ),
-                            _ => String::new(),
-                        };
-                        started.push((says.len(), format!(". It runs `{line}`{at}")));
-                        let what = json!([task.line, args, task.repository, project.variables]);
-                        pins.extend(crate::services::pin(daemon, &services, &what, &task.needs));
-                    }
-                    let run = json!({"task": task, "params": step.params});
-                    for starts in crate::services::starts_said(daemon, place, "run", &run) {
-                        started.push((says.len(), format!(". {starts}")));
-                    }
-                }
+                let (runs, pin) = task_step(daemon, &services, project, step);
+                started.push((says.len(), runs));
+                pins.extend(pin);
                 says.push(format!("{checked}“{name}”: {}", step_said(step)));
             }
         }
@@ -2982,6 +2956,69 @@ async fn create_says(
     }
     card.pin = (!pins.is_empty()).then(|| json!(pins).to_string());
     Ok(card)
+}
+
+/// What a step of the setup of `project` that runs a task runs, which it only names: the task's line
+/// and the services it starts first, after the words of the step, and their pin. Nothing for any
+/// other step, whose words say it all.
+fn task_step(
+    daemon: &Daemon,
+    services: &BTreeMap<String, flottille_core::service::Service>,
+    project: &Project,
+    step: &SetupStep,
+) -> (String, Vec<String>) {
+    let StepKind::Task(name) = step.kind() else {
+        return Default::default();
+    };
+    let Some(task) = project.tasks.get(name) else {
+        return Default::default();
+    };
+    let args = flottille_core::params::arguments(name, &task.params, Some(&step.params))
+        .unwrap_or_default();
+    let line = crate::runs::visible(&flottille_core::params::shown(&task.line, &args));
+    let at = match (&step.repository, step.for_each_repository) {
+        (None, false) => format!(
+            " in {}",
+            task.repository.as_deref().unwrap_or("the workspace folder")
+        ),
+        _ => String::new(),
+    };
+    let mut said = format!(". It runs `{line}`{at}");
+    for starts in crate::services::needs_said(daemon, &task.needs) {
+        said.push_str(&format!(". {starts}"));
+    }
+    let what = json!([task.line, args, task.repository, project.variables]);
+    let pin = crate::services::pin(daemon, services, &what, &task.needs);
+    (said, pin)
+}
+
+/// The `steps` of the setup of `project` that a launch from another machine plays, one line each as
+/// a creation here says them, and what the user's answer, or the judge's, holds them to
+/// (`services::same`).
+pub fn plays_held(
+    daemon: &Daemon,
+    project: &Project,
+    steps: &[Played],
+) -> (Vec<String>, Vec<String>) {
+    let services = crate::services::load(daemon).unwrap_or_default();
+    let mut says = Vec::new();
+    let mut pins = Vec::new();
+    for played in steps {
+        let (runs, pin) = task_step(daemon, &services, project, &played.step);
+        let said = step_said(&played.step);
+        says.push(format!("{}. {said}{runs}", played.number));
+        pins.extend(crate::services::pin(
+            daemon,
+            &services,
+            &json!(played.step),
+            &[],
+        ));
+        pins.extend(pin);
+    }
+    if !says.is_empty() {
+        says.insert(0, "Its setup then runs, without the gate:".to_owned());
+    }
+    (says, pins)
 }
 
 /// What a child is told of `agent_launch` with `root`.
@@ -3047,7 +3084,6 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             let mut card = create_says(
                 daemon,
-                &grant.place,
                 &project,
                 &Creation {
                     name,
@@ -3145,7 +3181,6 @@ async fn launch_elsewhere_says(
             // The services its setup starts are told as that project's own place reaches them.
             card = create_says(
                 daemon,
-                &crate::place::Place::main(&project, project.folder.clone()),
                 &project,
                 &Creation {
                     name,
