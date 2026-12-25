@@ -395,10 +395,6 @@ impl Card {
         }
     }
 
-    pub fn masked(self, place: &Place) -> Card {
-        self.masked_with(&crate::mcp::Masks::of(place))
-    }
-
     pub fn masked_with(self, masks: &crate::mcp::Masks) -> Card {
         let masked = |said: Vec<String>| -> Vec<String> {
             said.iter().map(|said| masks.text(said)).collect()
