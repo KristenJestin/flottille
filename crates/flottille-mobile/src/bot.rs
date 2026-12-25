@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::MobileError;
+use crate::face::FaceLook;
 use crate::mobile::Core;
 
 /// The entries of a bot's own memory a read lists, as the window's first page does.
@@ -19,6 +20,11 @@ const CEILING: u64 = 120_000;
 pub struct BotSettings {
     pub name: String,
     pub role: String,
+    /// Its face, when its look is one.
+    pub face: Option<FaceLook>,
+    /// Its machine takes a part of a face and keeps the rest; one of before what a face wears takes
+    /// the head, the colour and the mouth together.
+    pub takes_parts: bool,
     /// `ask`, `auto` or `full`.
     pub mode: String,
     /// It covers every project, as they are registered; else [`BotSettings::scope`].
@@ -42,6 +48,51 @@ pub struct BotSettings {
     pub machine: String,
 }
 
+/// A face given to a bot in the place of the one it had.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FaceChange {
+    pub had: FaceLook,
+    pub look: FaceLook,
+    /// What changed alone is sent ([`BotSettings::takes_parts`]).
+    pub parts: bool,
+}
+
+impl FaceChange {
+    /// The `face` of the look `bot.set` takes: what changed, so that a head or a colour changed
+    /// elsewhere meanwhile stays. A machine of before is told the head, the colour and the mouth each
+    /// time.
+    fn sent(&self) -> Map<String, Value> {
+        fn names(look: &FaceLook) -> impl Iterator<Item = (&'static str, &str)> {
+            let known = [
+                ("head", look.head.as_str()),
+                ("colour", look.colour.as_str()),
+            ];
+            known.into_iter().chain(look.worn())
+        }
+        let mut face = Map::new();
+        for ((key, name), (_, had)) in names(&self.look).zip(names(&self.had)) {
+            let whole = !self.parts && ["head", "colour"].contains(&key);
+            if whole || (name != had && !name.is_empty()) {
+                face.insert(key.into(), name.into());
+            }
+        }
+        if !self.parts || self.look.mouth != self.had.mouth {
+            face.insert("mouth".into(), self.look.mouth.into());
+        } else if face.contains_key("head") && face.contains_key("colour") {
+            // Left out beside a head and a colour, it would be none.
+            face.insert("mouth".into(), Value::Null);
+        }
+        face
+    }
+}
+
+/// Whether `kept`, the face its machine answered with, has all that was `sent` of what a face wears:
+/// a machine of before says nothing of what it drops.
+fn whole(sent: &Value, kept: &Value) -> bool {
+    let mut worn = ["eyes", "top", "mark", "temper"].iter();
+    worn.all(|key| sent[key].is_null() || sent[key] == kept[key])
+}
+
 /// What a `bot.set` changes: only what is said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct BotChanges {
@@ -49,6 +100,8 @@ pub struct BotChanges {
     pub name: Option<String>,
     #[uniffi(default = None)]
     pub role: Option<String>,
+    #[uniffi(default = None)]
+    pub face: Option<FaceChange>,
     #[uniffi(default = None)]
     pub mode: Option<String>,
     /// `true` covers every project; [`BotChanges::scope`] is then not read.
@@ -91,6 +144,8 @@ pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
     BotSettings {
         name: text(&bot["name"]),
         role: text(&bot["role"]),
+        face: FaceLook::said(&bot["look"]["face"]),
+        takes_parts: bot.get("worn").is_some(),
         mode: text(&bot["mode"]),
         all_projects: !bot["scope"].is_array(),
         scope: bot["scope"]
@@ -134,6 +189,8 @@ pub(crate) fn set_params(bot: &str, changes: BotChanges) -> Value {
     );
     put("mode", changes.mode.map(Value::from));
     put("role", changes.role.map(Value::from));
+    let face = changes.face.map(|face| json!({"face": face.sent()}));
+    put("look", face);
     put("stale_days", changes.stale_days.map(Value::from));
     put("ceiling", changes.ceiling.map(Value::from));
     put("apart", changes.apart.map(Value::from));
@@ -173,16 +230,18 @@ impl Core {
     }
 
     /// Changes what `changes` says of the bot `bot` (`bot.set`): its settings, its default, its
-    /// "Show its work". Refused in its machine's words.
+    /// "Show its work". Refused in its machine's words. `false` when its machine, of before what a
+    /// face wears, kept a part only of the face given.
     pub async fn set_bot(
         &self,
         machine: String,
         bot: String,
         changes: BotChanges,
-    ) -> Result<(), MobileError> {
-        self.call(machine, "bot.set", set_params(&bot, changes))
-            .await
-            .map(drop)
+    ) -> Result<bool, MobileError> {
+        let params = set_params(&bot, changes);
+        let sent = params["look"]["face"].clone();
+        let kept = self.call(machine, "bot.set", params).await?;
+        Ok(whole(&sent, &kept["bot"]["look"]["face"]))
     }
 
     /// The bot's notebook, read only (`bot.notebook`).
@@ -236,5 +295,66 @@ impl Core {
         self.inner
             .on(async move { inner.call(&machine, method, params).await })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worn() -> Value {
+        json!({"head": "dome", "colour": "teal", "mouth": true, "eyes": "iris",
+            "top": "cook", "mark": "none", "temper": "shy"})
+    }
+
+    /// What `bot.set` is told when the face `bot.show` says becomes `chosen` of it.
+    fn sent(bot: Value, chosen: impl Fn(&mut FaceLook)) -> Value {
+        let read = settings("server", &json!({"bot": bot}));
+        let had = read.face.expect("a face");
+        let mut look = had.clone();
+        chosen(&mut look);
+        let changes = BotChanges {
+            face: Some(FaceChange {
+                had,
+                look,
+                parts: read.takes_parts,
+            }),
+            ..BotChanges::default()
+        };
+        let mut params = set_params("b1", changes);
+        assert_eq!(params["bot"], "b1");
+        params["look"]["face"].take()
+    }
+
+    #[test]
+    fn a_face_chosen_on_the_phone_says_what_changed_alone() {
+        let bot = json!({"name": "Ada", "look": {"face": worn()}, "worn": {}});
+        let hat = sent(bot.clone(), |look| look.top = "wizard".into());
+        assert_eq!(hat, json!({"top": "wizard"}));
+        let mouth = sent(bot.clone(), |look| look.mouth = false);
+        assert_eq!(mouth, json!({"mouth": false}));
+        // The mouth left out beside both would be none: it is said unchanged.
+        let both = sent(bot, |look| {
+            look.head = "egg".into();
+            look.colour = "#12ab34".into();
+        });
+        assert_eq!(
+            both,
+            json!({"head": "egg", "colour": "#12ab34", "mouth": null})
+        );
+    }
+
+    #[test]
+    fn a_machine_of_before_keeps_a_part_of_the_face_and_the_phone_knows() {
+        let plain = json!({"head": "dome", "colour": "teal", "mouth": true});
+        let bot = json!({"name": "Ada", "look": {"face": plain}});
+        let hat = sent(bot, |look| look.top = "wizard".into());
+        assert_eq!(
+            hat,
+            json!({"head": "dome", "colour": "teal", "mouth": true, "top": "wizard"})
+        );
+        assert!(!whole(&hat, &plain), "it dropped the hat");
+        assert!(whole(&json!({"top": "cook"}), &worn()));
+        assert!(whole(&Value::Null, &Value::Null), "no face was given");
     }
 }

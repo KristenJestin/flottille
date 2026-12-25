@@ -1112,6 +1112,18 @@ the look is a face, is the validated prototype's:
   its habits. Nothing of it is built once the dialog is closed.
 - It is kept with Create or Save, as the rest of the form.
 
+**On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
+with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
+row opens the page of its grid, under the large face. The families, their order and words, the hat
+suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), so the same as in
+the window, and what is saved is what changed alone, with the same words for a machine of before. A
+free colour is kept but not picked there; the kinds of look are chosen in the window.
+
+What is being changed in the sheet, its padlocks and the page that is open are kept through a
+rotation, a change of theme and the end of the process, not the faces "Surprise me" already gave.
+While it is saved it is not edited, and an answer that comes late closes only the opening it was
+asked from. Back goes from the page to the sheet, then out of the sheet.
+
 ## Machines are one
 
 A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
@@ -1200,13 +1212,18 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **No line of its work stands between its messages** (#2325), with Show its work off: they follow
   each other as in any chat, whatever woke it.
-- **Time separates its messages**, as people do: where at least 30 minutes passed since the message
-  before (its or the user's), or the day changed, a small quiet time stands between the two,
-  centred, alone: `09:12` today, `Yesterday 18:40`, `Monday 14:05` within the week,
-  `12 December 14:05` before, in the machine's own hour format (its locale's, `9:12 AM`). Two
-  messages close in time have the usual gap alone. The times stay with Show its work on.
-- **Its work is one gesture away**: a message it told has, beside its time and Copy (under the
-  pointer, or once the Tab key reaches it), **See its work**, which unfolds above it all it did
+- **Each message it told has its time above it** (#2526), small, quiet, at the left, always shown:
+  `16:12` today, `Yesterday 18:40`, `Monday 14:05` within the week, `12 December 14:05` before, in
+  the machine's own hour format (its locale's, `4:12 PM`). It is nearer to its message than to what
+  is above. The whole date is its tooltip, and the line under the message does not say it again. As
+  the days pass, an open page says them (`Yesterday` becomes `Monday`), its messages not drawn
+  again.
+- **A message of the user's has a centred time before it** where at least 30 minutes passed since the
+  message before (the bot's or the user's), or the day changed, in the same words; its own time is in
+  the line under it. The times stay with Show its work on, and what the bot wrote without telling it
+  has none above it.
+- **Its work is one gesture away**: a message it told has, beside Copy (under the pointer, or once
+  the Tab key reaches it), **See its work**, which unfolds above it all it did
   since the message before (its or the user's), what woke it read as with Show its work on, and
   **Hide its work**, which folds it again. A message that nothing but its own `tell` led to offers
   none. Work that led to no message is seen with Show its work only.

@@ -1,5 +1,6 @@
 package org.flottille.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -31,15 +32,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +63,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
@@ -73,6 +79,7 @@ import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Type
+import org.flottille.core.FaceChange
 import org.flottille.core.Bot
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
@@ -120,7 +127,8 @@ private enum class Shown { Settings, Notebook, Memory }
  * A bot's ⋯ and what it opens (`docs/bots.md`, "Its settings"): its settings, its notebook (read
  * only), its own memory, Show its work, Mark as default and Remove bot…, each
  * through the window's method on the bot's machine. [open] says the menu is out; [onRemoved] once
- * the bot is gone.
+ * the bot is gone; [onPage] whether a page of its settings is over the whole screen. What is open, and
+ * what was changed in it, is kept through a rotation and the end of the process.
  */
 @Composable
 internal fun BotMenus(
@@ -131,10 +139,13 @@ internal fun BotMenus(
     onClose: () -> Unit,
     onToast: (String) -> Unit,
     onRemoved: () -> Unit,
+    onPage: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var shown by remember(bot.bot) { mutableStateOf<Shown?>(null) }
+    var shown by rememberSaveable(bot.bot) { mutableStateOf<Shown?>(null) }
+    // Each opening has its number: an answer that comes late closes only the one it was asked from.
+    var opening by rememberSaveable(bot.bot) { mutableIntStateOf(0) }
     var removing by remember(bot.bot) { mutableStateOf(false) }
     // The switch moves at once; the machine keeps the choice, or it moves back with why.
     var work by remember(bot.bot) { mutableStateOf(bot.showWork) }
@@ -159,6 +170,7 @@ internal fun BotMenus(
         work = work,
         onClose = onClose,
         onEntry = { entry ->
+            opening += 1
             when (entry) {
                 "settings" -> shown = Shown.Settings
                 "notebook" -> shown = Shown.Notebook
@@ -173,7 +185,7 @@ internal fun BotMenus(
             set(BotChanges(showWork = it), "Its work could not be shown", null)
         },
     )
-    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, onClose = { shown = null }, onToast = onToast)
+    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, opening, onClose = { if (it == opening) shown = null }, onToast = onToast, onPage = onPage)
     NotebookSheet(phone, bot, visible = shown == Shown.Notebook, onClose = { shown = null }, onToast = onToast)
     MemorySheet(phone, bot, visible = shown == Shown.Memory, onClose = { shown = null }, onToast = onToast)
     Confirm(
@@ -207,6 +219,7 @@ internal fun BotMenus(
 @Composable
 private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntry: (String) -> Unit, onWork: (Boolean) -> Unit) {
     val palette = LocalPalette.current
+    if (visible) BackHandler(onBack = onClose)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
         Box(Modifier.fillMaxSize()) {
             Box(
@@ -296,140 +309,219 @@ private fun Section(title: String, sentence: String, modifier: Modifier = Modifi
 
 /** Choices laid in rows of [perRow], each as wide as the others. */
 @Composable
-private fun <T> ChoiceRows(items: List<T>, perRow: Int, said: (T) -> String, chosen: (T) -> Boolean, onChoose: (T) -> Unit, modifier: Modifier = Modifier) {
+private fun <T> ChoiceRows(items: List<T>, perRow: Int, said: (T) -> String, chosen: (T) -> Boolean, onChoose: (T) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
         items.chunked(perRow).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                row.forEach { Choice(said(it), chosen(it), { onChoose(it) }, Modifier.weight(1f)) }
+                row.forEach { Choice(said(it), chosen(it), { onChoose(it) }, Modifier.weight(1f), enabled) }
                 repeat(perRow - row.size) { Box(Modifier.weight(1f)) }
             }
         }
     }
 }
 
+/** What a bot's settings are being changed to, from what they [was]: nothing of it is kept before Save. */
+private class BotForm(val was: BotSettings) {
+    var name by mutableStateOf(was.name)
+    var role by mutableStateOf(was.role)
+    var mode by mutableStateOf(was.mode)
+    var all by mutableStateOf(was.allProjects)
+    var scope by mutableStateOf(was.scope)
+    var days by mutableIntStateOf(was.staleDays)
+    var ceiling by mutableLongStateOf(was.ceiling)
+    var apart by mutableStateOf(was.apart)
+
+    /** The face being chosen, when its look is one. */
+    var face by mutableStateOf(was.face?.let { FaceDraft(it) })
+        private set
+
+    /** What was written or chosen here and is on the phone nowhere else. */
+    val unkept: Boolean get() = name != was.name || role != was.role || face?.look != was.face
+
+    fun project(project: String) {
+        scope = when {
+            all -> listOf(project)
+            project in scope -> scope - project
+            else -> scope + project
+        }
+        all = false
+    }
+
+    fun changes() = BotChanges(
+        name = name.trim().takeIf { it != was.name },
+        role = role.takeIf { it != was.role },
+        mode = mode.takeIf { it != was.mode },
+        allProjects = true.takeIf { all && !was.allProjects },
+        // The scope as a set: the order of its projects changes nothing.
+        scope = scope.takeIf { !all && (was.allProjects || it.toSet() != was.scope.toSet()) },
+        staleDays = days.takeIf { it != was.staleDays },
+        ceiling = ceiling.takeIf { it != was.ceiling },
+        apart = apart.takeIf { it != was.apart },
+        face = was.face?.let { had -> face?.look?.takeIf { it != had }?.let { FaceChange(had, it, was.takesParts) } },
+    )
+
+    companion object {
+        /** Everything of it, through a rotation, a change of theme or the end of the process. */
+        val Saver = listSaver<BotForm?, Any>(
+            save = { form ->
+                if (form == null) {
+                    emptyList()
+                } else {
+                    val was = form.was
+                    listOf(
+                        arrayListOf<Any>(
+                            was.name, was.role, was.mode, was.allProjects, ArrayList(was.scope), was.staleDays, was.ceiling, was.apart,
+                            was.botModel, was.botEffort, was.sessionsModel, was.sessionsEffort, was.helpersModel, was.helpersEffort,
+                            was.machine, was.face?.kept() ?: arrayListOf<Any>(), was.takesParts,
+                        ),
+                        form.name, form.role, form.mode, form.all, ArrayList(form.scope), form.days, form.ceiling, form.apart,
+                        form.face?.let { arrayListOf<Any>(it.look.kept(), ArrayList(it.locked)) } ?: arrayListOf<Any>(),
+                    )
+                }
+            },
+            restore = { kept ->
+                if (kept.isEmpty()) null else BotForm(keptSettings(kept[0] as List<*>)).apply {
+                    name = kept[1] as String
+                    role = kept[2] as String
+                    mode = kept[3] as String
+                    all = kept[4] as Boolean
+                    scope = words(kept[5])
+                    days = kept[6] as Int
+                    ceiling = kept[7] as Long
+                    apart = kept[8] as Boolean
+                    val chosen = kept[9] as List<*>
+                    face = if (chosen.isEmpty()) null else FaceDraft(keptLook(chosen[0] as List<*>), words(chosen[1]).toSet())
+                }
+            },
+        )
+
+        private fun words(kept: Any?): List<String> = (kept as List<*>).map { it as String }
+
+        private fun keptSettings(was: List<*>) = BotSettings(
+            was[0] as String, was[1] as String, was[2] as String, was[3] as Boolean, words(was[4]), was[5] as Int, was[6] as Long, was[7] as Boolean,
+            was[8] as String, was[9] as String, was[10] as String, was[11] as String, was[12] as String, was[13] as String,
+            was[14] as String, (was[15] as List<*>).takeIf { it.isNotEmpty() }?.let(::keptLook), was[16] as Boolean,
+        )
+    }
+}
+
 /**
  * A bot's settings (`bot.show`, then `bot.set` with what changed), as the window's: its name, its
- * role, its scope, its mode, its tasks' days and its compaction are changed here; its look, its
- * models and its machine are read.
+ * role, its face, its scope, its mode, its tasks' days and its compaction are changed here; another
+ * look, its models and its machine are read.
  */
 @Composable
-private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: Boolean, onClose: () -> Unit, onToast: (String) -> Unit) {
+private fun BotSettingsSheet(
+    phone: Phone,
+    view: PhoneView,
+    bot: Bot,
+    visible: Boolean,
+    opening: Int,
+    onClose: (opening: Int) -> Unit,
+    onToast: (String) -> Unit,
+    onPage: (Boolean) -> Unit,
+) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    var read by remember(bot.bot) { mutableStateOf<BotSettings?>(null) }
-    var name by remember(bot.bot) { mutableStateOf("") }
-    var role by remember(bot.bot) { mutableStateOf("") }
-    var mode by remember(bot.bot) { mutableStateOf("ask") }
-    var all by remember(bot.bot) { mutableStateOf(true) }
-    val chosen = remember(bot.bot) { mutableStateListOf<String>() }
-    var days by remember(bot.bot) { mutableStateOf(3) }
-    var ceiling by remember(bot.bot) { mutableStateOf(120_000L) }
-    var apart by remember(bot.bot) { mutableStateOf(false) }
-    var error by remember(bot.bot) { mutableStateOf<String?>(null) }
-    var saving by remember(bot.bot) { mutableStateOf(false) }
+    val now by rememberUpdatedState(opening)
+    val open by rememberUpdatedState(visible)
+    // Each opening reads it anew, and is not read again once it is there: what was changed stays.
+    var form by rememberSaveable(bot.bot, opening, stateSaver = BotForm.Saver) { mutableStateOf<BotForm?>(null) }
+    var error by rememberSaveable(bot.bot, opening) { mutableStateOf<String?>(null) }
+    var saving by remember(bot.bot, opening) { mutableStateOf(false) }
+    // The family whose page is open over the sheet.
+    var family by rememberSaveable(bot.bot, opening) { mutableStateOf<String?>(null) }
+    val close = {
+        family = null
+        onClose(opening)
+    }
 
     // Read each time it opens: what changed elsewhere is what it shows.
-    LaunchedEffect(visible) {
-        if (!visible) return@LaunchedEffect
-        read = null
-        error = null
+    LaunchedEffect(visible, opening) {
+        if (!visible || form != null) return@LaunchedEffect
         try {
-            val settings = phone.botSettings(bot.machine, bot.bot)
-            name = settings.name
-            role = settings.role
-            mode = settings.mode
-            all = settings.allProjects
-            chosen.clear()
-            chosen.addAll(settings.scope)
-            days = settings.staleDays
-            ceiling = settings.ceiling
-            apart = settings.apart
-            read = settings
+            form = BotForm(phone.botSettings(bot.machine, bot.bot))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (refused: PhoneException) {
             onToast("The bot's settings could not be read: ${refused.why}")
-            onClose()
+            close()
         }
     }
 
     fun save() {
-        val was = read ?: return
-        if (!all && chosen.isEmpty()) {
+        val asked = form ?: return
+        if (!asked.all && asked.scope.isEmpty()) {
             error = PICK_A_PROJECT
             return
         }
-        val changes = BotChanges(
-            name = name.trim().takeIf { it != was.name },
-            role = role.takeIf { it != was.role },
-            mode = mode.takeIf { it != was.mode },
-            allProjects = true.takeIf { all && !was.allProjects },
-            // The scope as a set: the order of its projects changes nothing.
-            scope = chosen.toList().takeIf { !all && (was.allProjects || it.toSet() != was.scope.toSet()) },
-            staleDays = days.takeIf { it != was.staleDays },
-            ceiling = ceiling.takeIf { it != was.ceiling },
-            apart = apart.takeIf { it != was.apart },
-        )
+        val changes = asked.changes()
         if (changes == BotChanges()) {
-            onClose()
+            close()
             return
         }
         saving = true
         scope.launch {
             try {
-                phone.setBot(bot.machine, bot.bot, changes)
-                onToast("Bot saved")
-                onClose()
+                val whole = phone.setBot(bot.machine, bot.bot, changes)
+                // A machine of before what a face wears keeps its head, its colour and its mouth.
+                onToast(if (whole) "Bot saved" else "${asked.name.trim()} has a part of its face only. Update Flottille on ${bot.machine} to keep the rest of it.")
+                close()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (refused: PhoneException) {
-                error = refused.why
+                // Its form may be gone, or another opened since: it is said all the same.
+                if (now == opening && open) error = refused.why else onToast("The bot was not changed: ${refused.why}")
             } finally {
                 saving = false
             }
         }
     }
 
-    val open by rememberUpdatedState(visible)
-    Holding(Until.Written) { open && read?.let { name != it.name || role != it.role } == true }
-    Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = onClose) {
-        Crossfade(read, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { settings ->
-            if (settings == null) {
+    Holding(Until.Written) { open && form?.unkept == true }
+    LaunchedEffect(visible && family != null) { onPage(visible && family != null) }
+    val draws = "bot-face-draft-${bot.machine}-${bot.bot}"
+    Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = close) {
+        Crossfade(form, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { asked ->
+            if (asked == null) {
                 Label("Reading its settings…", Modifier.padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md), color = palette.mute)
                 return@Crossfade
             }
+            val settings = asked.was
+            // While it is saved, it is not edited.
+            val enabled = !saving
             Scrolled {
                 Label("Changes apply from its next message.", style = Type.Label, color = palette.mute)
                 Section("Name and look", "How it shows in the sidebar.") {
-                    Field("Name", name, { name = it }, tag = "bot-settings-name")
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-                        BotAvatar(phone, bot, size = 28.dp)
-                        Label("Its look changes in the window.", style = Type.Small, color = palette.faint)
+                    Field("Name", asked.name, { asked.name = it }, tag = "bot-settings-name", enabled = enabled)
+                    val draft = asked.face
+                    if (draft == null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                            BotAvatar(phone, bot, size = 28.dp)
+                            Label("Its look changes in the window.", style = Type.Small, color = palette.faint)
+                        }
+                    } else {
+                        // Unlike the user's other bots, whichever machine they are on.
+                        val others = view.bots.filterNot { it.machine == bot.machine && it.bot == bot.bot }.mapNotNull { it.face }
+                        // Under the page of a family, it is out of sight.
+                        CompositionLocalProvider(LocalInSight provides (LocalInSight.current && !covered(family != null))) {
+                            FaceForm(draft, draws, enabled, onSurprise = { draft.surprise(others, asked.role) }, onOpen = { family = it })
+                        }
                     }
                 }
                 Section("Role", "In your own words.") {
-                    Field("Role", role, { role = it }, tag = "bot-settings-role", singleLine = false, maxLines = 8)
+                    Field("Role", asked.role, { asked.role = it }, tag = "bot-settings-role", singleLine = false, maxLines = 8, enabled = enabled)
                     Label(GATE_STAYS_YOURS, style = Type.Small, color = palette.faint)
                 }
                 // Every project the user's machines list: machines are one.
-                val projects = (view.listed.map { it.name } + chosen).distinct().sorted()
+                val projects = (view.listed.map { it.name } + asked.scope).distinct().sorted()
                 Section("Scope", "The projects it may act in.", Modifier.testTag("bot-settings-scope")) {
-                    Choice("All projects", all, { all = true }, Modifier.fillMaxWidth())
-                    ChoiceRows(projects, 2, { it }, { !all && it in chosen }, { project ->
-                        if (all) {
-                            all = false
-                            chosen.clear()
-                            chosen += project
-                        } else if (project in chosen) {
-                            chosen -= project
-                        } else {
-                            chosen += project
-                        }
-                    })
+                    Choice("All projects", asked.all, { asked.all = true }, Modifier.fillMaxWidth(), enabled)
+                    ChoiceRows(projects, 2, { it }, { !asked.all && it in asked.scope }, asked::project, enabled = enabled)
                 }
                 Section("Mode", "Applied to the bot and to the sessions it launches.", Modifier.testTag("bot-settings-mode")) {
-                    ChoiceRows(MODES, 3, { it.second }, { it.first == mode }, { mode = it.first })
-                    Crossfade(MODES.firstOrNull { it.first == mode }?.third.orEmpty(), animationSpec = Motion.spec(Motion.HOVER), label = "mode said") {
+                    ChoiceRows(MODES, 3, { it.second }, { it.first == asked.mode }, { asked.mode = it.first }, enabled = enabled)
+                    Crossfade(MODES.firstOrNull { it.first == asked.mode }?.third.orEmpty(), animationSpec = Motion.spec(Motion.HOVER), label = "mode said") {
                         Label(it, style = Type.Small, color = palette.mute)
                     }
                 }
@@ -447,25 +539,26 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
                 }
                 Section("Tasks", "A task that does not move wakes it.", Modifier.testTag("bot-settings-stale-days")) {
                     Label("A task counts as not moving after", style = Type.Label, color = palette.mute)
-                    ChoiceRows(offered(STALE_DAYS, days), 4, ::daysSaid, { it == days }, { days = it })
+                    ChoiceRows(offered(STALE_DAYS, asked.days), 4, ::daysSaid, { it == asked.days }, { asked.days = it }, enabled = enabled)
                 }
                 Section("Compaction", "Past this size, at rest, it files what lasts and starts afresh.", Modifier.testTag("bot-settings-ceiling")) {
                     Label("Compacts past", style = Type.Label, color = palette.mute)
-                    ChoiceRows(offered(CEILINGS, ceiling), 2, ::tokensSaid, { it == ceiling }, { ceiling = it })
+                    ChoiceRows(offered(CEILINGS, asked.ceiling), 2, ::tokensSaid, { it == asked.ceiling }, { asked.ceiling = it }, enabled = enabled)
                 }
                 Section("Other bots", "Apart, it writes to none of them and takes no message of theirs.", Modifier.testTag("bot-settings-others")) {
-                    ChoiceRows(listOf(false, true), 2, { if (it) "Set apart" else "Talks with them" }, { it == apart }, { apart = it })
+                    ChoiceRows(listOf(false, true), 2, { if (it) "Set apart" else "Talks with them" }, { it == asked.apart }, { asked.apart = it }, enabled = enabled)
                 }
                 Section("Machine", "Where it runs, its conversation and its memory with it.") {
                     Label(settings.machine.ifEmpty { bot.machine }, Modifier.testTag("bot-settings-machine"))
                 }
                 Message(error, tag = "bot-settings-error")
                 Row(Modifier.fillMaxWidth().padding(top = Space.Sm), horizontalArrangement = Arrangement.End) {
-                    FButton("Save", ::save, Modifier.testTag("bot-settings-save"), kind = ButtonKind.Primary, enabled = !saving)
+                    FButton("Save", ::save, Modifier.testTag("bot-settings-save"), kind = ButtonKind.Primary, enabled = enabled)
                 }
             }
         }
     }
+    form?.let { asked -> asked.face?.let { FacePage(it, draws, family.takeIf { visible }, asked.role, onBack = { family = null }) } }
 }
 
 /** The bot's notebook (`bot.notebook`), read only: what it keeps for itself. */

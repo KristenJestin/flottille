@@ -25,8 +25,7 @@ through [`flottille mcp`](#the-pilot-door).
 - **Exit code**: 0 when the command did what it was asked, 1 when it did not. The reason is one
   sentence on the standard error, `flottille: <sentence>`: the sentence of the daemon's refusal
   when it refused. Nothing was done then. 2 when the command line itself is not understood, 3 with
-  `--no-start` when no daemon runs, 4 from `flottille bot face --sheet` for an expression that has no
-  sheet.
+  `--no-start` when no daemon runs.
 - **`--no-start`**, on every command that talks to the daemon: start none. When none runs, or the one
   that runs is finishing before it goes, the command says so on the standard error (`flottille: no
   daemon is running, and --no-start starts none`) and ends with exit code 3. A daemon that starts, or
@@ -1876,16 +1875,15 @@ unless given; a picture is 512 px at most). `columns` pictures a row, `frames` i
 counting from 0 at the top left, along the row then down. Each of `scenes` is a short thing the face
 does: `play` is what to show, in order, and for how many milliseconds, from picture 0, the face at
 rest, back to it. The first is the one to play as the expression comes; then, for as long as `loops`
-is true, one of the others by chance, `weight` its share of the chances, after a pause of `pause[0]`
-to `pause[1]` milliseconds on picture 0, its times multiplied by a number drawn from `tempo[0]` to
-`tempo[1]`. `loops` false (`done`) plays the first once. `name` is for a person. The whole player is
-in `docs/reference/face.md`, "Alive, with no port".
+is true, one of the others by chance, `weight` its share of the chances (0: it is only the first),
+after a pause of `pause[0]` to `pause[1]` milliseconds on picture 0, its times multiplied by a
+number drawn from `tempo[0]` to `tempo[1]`. `loops` false (`done`) plays the first once. `name` is
+for a person. The whole player is in `docs/reference/face.md`, "Alive, with no port".
 
-`unread`, `asking`, `busy`, `awake`, `done` and `error` have a sheet, and `expression` is the one
-drawn. Any other is refused by its name with **exit code 4**, its
-own: there is nothing wrong, show the still. Every real failure ends with 1, as anywhere. On one
-machine, one version of Flottille writes the same bytes for the same look, expression, size and
-scale (`docs/reference/face.md`, "Alive, with no port").
+Every expression has its sheet, and `expression` is the one drawn. `offline` is quite still, as in
+the window: one picture, which its one scene shows, once, so that a program plays it as any other.
+On one machine, one version of Flottille writes the same bytes for the same look, expression, size
+and scale (`docs/reference/face.md`, "Alive, with no port").
 
 **An existing file is replaced**, whole: the sheet is written beside it (`.sheet.….new`) and renamed
 over it, so that a program reading it has the old one or the new one, never a part, and a disk that

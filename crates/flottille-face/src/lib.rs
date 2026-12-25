@@ -8,6 +8,7 @@
 //! outlines of a [`Drawing`]. No clock, no colour of a theme and no toolkit is known here.
 
 mod acts;
+mod family;
 mod geometry;
 mod life;
 mod look;
@@ -22,10 +23,11 @@ mod worn_tests;
 
 use std::time::Duration;
 
+pub use family::{COLOUR_LABELS, Family, NOTHING_LEFT, kept_said};
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
 pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
-pub use told::{Scene, TEMPO, TOLD, Told, stays, told};
+pub use told::{Scene, TEMPO, Told, stays, told};
 pub use worn::Fill;
 
 /// How long a new head or a new colour eases in: the kit's `COVER`, the cross-fade of the window's
