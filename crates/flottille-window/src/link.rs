@@ -1897,6 +1897,8 @@ pub(crate) struct Conn {
     pub(crate) bound: Option<Duration>,
     /// Where each request is said, at the log's `debug`.
     pub(crate) log: crate::window_log::Log,
+    /// Where the first refusal of each kind is said, as its dial said (`window_log::dialling`).
+    refusals: crate::window_log::Log,
     /// What its lines of the log are about (`page <agent>: `), empty for the window's own link.
     pub(crate) about: String,
     /// When it was last answered (or its request failed).
@@ -1912,6 +1914,7 @@ impl Conn {
             timings: crate::timings::dialled(),
             bound: None,
             log: crate::window_log::Log::default(),
+            refusals: crate::window_log::dialled(),
             about: String::new(),
             answered_at: None,
         })
@@ -2014,6 +2017,9 @@ impl Conn {
                 Err(error) => format!("not answered: {error}"),
             };
             self.log.debug(format!("{}{method}: {said}", self.about));
+        }
+        if let Ok(Err(error)) = &answer {
+            self.refusals.refused(&self.about, method, &error.code);
         }
         self.say_passed();
         self.answered_at = Some(Instant::now());

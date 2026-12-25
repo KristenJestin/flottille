@@ -1727,7 +1727,8 @@ pictures decoded and written off the runtime's threads.
   session's composer) or `project` (`target` is the project's name, the first message of a new
   session). `not-found` when the agent or the project does not exist, when the session was
   forgotten (it ended and cannot be resumed, or its kept week is over) or its project is gone:
-  such a composer has no draft, and the window says nothing of it. `invalid-params` for another
+  such a composer has no draft, and the window says nothing of it. A bot's composer is a `session`'s,
+  `target` the bot's id; `bot.remove` forgets its draft. `invalid-params` for another
   `kind`. `machine` names the machine the session or the project is of, when it is not this
   one's (a window that shows another machine's pages): such a draft is kept by this daemon, under
   that machine's name, and never sent to it; this daemon knows nothing of the session or the
