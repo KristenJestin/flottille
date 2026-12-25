@@ -138,6 +138,8 @@ fn a_launch_to_a_project_that_never_answers_holds_no_other_request_there() {
     let (_hub, pc, server) = pc_and_server(server, Some(""));
     pc.wait_for_offer("server", 12);
     let (_, mcp) = pc.root("auto");
+    // Its code never came there: the folder is empty.
+    std::fs::create_dir_all(server.folder()).unwrap();
     let hangs = goes_away(&server.user, "work/app");
     let launch = json!({"kind": "led", "machine": "server", "title": "Finish the export",
         "brief": "Finish the export of the report."});
