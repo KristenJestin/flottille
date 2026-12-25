@@ -63,7 +63,14 @@ pub(crate) const REPORT_CHARS: usize = 10_000;
 /// A reported child still in its turn this long after is stopped.
 const REPORT_GRACE_MS: u64 = 2 * 60 * 1000;
 
-pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Value) -> Outcome {
+/// `pinned`, what the call's card held it to (`actions::Card::pin`).
+pub async fn call(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> Outcome {
     let caller = match daemon.read(|store| store.agent(&grant.agent)) {
         Ok(Some(caller)) => caller,
         Ok(None) => return Outcome::Failed(format!("there is no agent {}", grant.agent)),
@@ -74,8 +81,8 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
         return outcome;
     }
     let done = match tool {
-        "agent_launch" => launch(daemon, &caller, args).await,
-        "agent_send" => send(daemon, &caller, args),
+        "agent_launch" => launch(daemon, &caller, args, pinned).await,
+        "agent_send" => send(daemon, &caller, args).await,
         "agent_status" => status(daemon, &caller, args),
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
@@ -493,7 +500,7 @@ impl Launch {
     }
 }
 
-async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
+async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[String]) -> Done {
     let asked = Launch::of(args)?;
     let session = asked.session();
     // Checked again here, as the request was: only a root starts a root. A child an agent of
@@ -638,12 +645,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                     .map_err(|f| refused(format!("refused: {}", f.message)))?,
                 None => BTreeMap::new(),
             };
-            let created = workspaces::call(
+            let created = workspaces::create_as_read(
                 daemon.clone(),
-                "workspace.create",
                 json!({"project": project.name, "name": name,
                     "repositories": repositories, "branch": branch,
                     "bases": bases, "steps": steps}),
+                pinned,
             )
             .await
             .map_err(|f| {
@@ -656,9 +663,28 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
+    // A workspace made for it is one it can be launched in again.
+    let stays = |why: String| match workspace.as_deref().filter(|_| preparing) {
+        Some(made) => refused(format!(
+            "refused: {why}. The workspace {made} was made and stays: launch in it with \
+             workspace, or remove it"
+        )),
+        None => refused(format!("refused: {why}")),
+    };
+    let ready = agents::ready(daemon, &project.name, workspace.as_deref(), preparing)
+        .await
+        .map_err(|f| stays(f.message))?;
+    // Decided and written from here with no wait: the caller's mode is the one it has now, and a
+    // bot, of this machine or another, still has the project in its scope.
+    if by_bot && !crate::bots::covers(daemon, &caller.id, &project.name) {
+        return Err(stays(format!(
+            "the project {} left your scope meanwhile",
+            project.name
+        )));
+    }
     let child = agents::create(
         daemon,
-        &project,
+        ready,
         New {
             id: None,
             workspace: workspace.clone(),
@@ -684,7 +710,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             account: None,
         },
     )
-    .map_err(|f| refused(format!("refused: {}", f.message)))?;
+    .map_err(|f| stays(f.message))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
     // Before its first message, so that whatever it says goes to its bot's machine.
@@ -989,6 +1015,7 @@ pub fn launch_for_extension(
             }),
             account: None,
         },
+        Vec::new(),
     )?;
     before(&child).map_err(Failure::refused)?;
     agents::write_new(daemon, &child)?;
@@ -1190,16 +1217,20 @@ struct Send {
     effort: Option<String>,
 }
 
-fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
+async fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: Send = arguments("agent_send", args)?;
-    let child = child_of(daemon, caller, &asked.agent_id)?;
-    if child.state.is_final() {
-        return Err(refused(format!(
-            "refused: {} has {}: launch a new child whose brief names what it left",
-            named(&child),
-            child.state.as_str()
-        )));
-    }
+    let to = || -> Result<Agent, Outcome> {
+        let child = child_of(daemon, caller, &asked.agent_id)?;
+        if child.state.is_final() {
+            return Err(refused(format!(
+                "refused: {} has {}: launch a new child whose brief names what it left",
+                named(&child),
+                child.state.as_str()
+            )));
+        }
+        Ok(child)
+    };
+    let child = to()?;
     if asked.message.trim().is_empty() {
         return Err(refused("refused: the message is empty"));
     }
@@ -1210,7 +1241,10 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         child.workspace.as_deref(),
         &asked.message,
     )
+    .await
     .map_err(|failure| refused(format!("refused: {}", failure.message)))?;
+    // It may have ended while the command's file was read.
+    let child = to()?;
     // Checked before anything is sent: a refused change sends no message.
     let changed = asked.model.is_some() || asked.effort.is_some();
     let mut dropped = String::new();
@@ -4787,6 +4821,7 @@ pub(crate) mod tests {
                 &daemon,
                 &child,
                 json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+                &[],
             )
             .await;
             assert!(

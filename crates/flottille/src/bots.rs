@@ -134,6 +134,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             Ok(made)
         }
         "bot.list" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::named_place(cursor.as_deref())?;
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;
             let elsewhere = {
@@ -148,8 +150,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                 bot["hidden"] = hidden.iter().any(|id| bot["id"] == id.as_str()).into();
             }
             // This machine's first, as many as fit in one answer (`fits`).
-            let more = crate::fits::fit(&mut bots, 0, crate::fits::Keep::First);
-            Ok(json!({"bots": bots, "more": more}))
+            let page = crate::fits::page(
+                bots,
+                cursor.as_deref(),
+                |bot| {
+                    let text = |key: &str| bot[key].as_str().unwrap_or_default();
+                    crate::fits::named(text("machine"), text("id"))
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("bots", page))
         }
         "bot.show" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -825,6 +835,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched: None,
             account: None,
         },
+        Vec::new(),
     )?;
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);
@@ -2047,7 +2058,7 @@ enum NotebookAction {
 /// `notebook`: the bot reads its notebook, replaces it, or corrects it where it changed. A write
 /// goes to the store only: the bot's context keeps the copy it was given when its process started,
 /// so that its cache holds.
-pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+pub async fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let asked: NotebookCall = match crate::mcp::arguments(NOTEBOOK, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -2068,7 +2079,9 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         (NotebookAction::Read, ..) => Outcome::Invalid(
             "refused: read takes nothing; edit corrects the notebook, write replaces it".into(),
         ),
-        (NotebookAction::Write, Some(text), None) => keep_notebook(daemon, grant, |_| Ok(text)),
+        (NotebookAction::Write, Some(text), None) => {
+            keep_notebook(daemon, grant, |_| Ok(text)).await
+        }
         (NotebookAction::Write, ..) => Outcome::Invalid(
             "refused: write takes text alone, the whole text the notebook holds from now on".into(),
         ),
@@ -2080,6 +2093,7 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                 crate::files::edited(kept, &edits, "your notebook")
                     .map_err(|refused| format!("{refused}: read gives it as it is now"))
             })
+            .await
         }
         (NotebookAction::Edit, ..) => Outcome::Invalid(
             "refused: edit takes edits alone, each the old text and the new one".into(),
@@ -2089,13 +2103,17 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
 
 /// Keeps what `change` makes of the notebook as it is now, unless it refuses or the text is over
 /// the cap. Read and written at once: of two edits made together, none is lost.
-fn keep_notebook(
+async fn keep_notebook(
     daemon: &Daemon,
     grant: &Grant,
     change: impl FnOnce(String) -> Result<String, String>,
 ) -> Outcome {
     // Read before the store is held: they come from files.
-    let (env, secrets) = (std::env::vars_os().collect(), grant.place.secret_values());
+    let secrets = match grant.place.secrets().await {
+        Ok(secrets) => secrets,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let env = std::env::vars_os().collect();
     let kept = daemon.write(|store| {
         let now = store.bot_notebook(&grant.agent)?.unwrap_or_default();
         let text = match change(now) {

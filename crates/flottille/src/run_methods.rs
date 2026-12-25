@@ -44,6 +44,9 @@ struct List {
     /// With `project`: only the tasks the user ran there, none of the agents' runs.
     #[serde(default)]
     user: bool,
+    /// Without `ended`: the page after this place.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +60,14 @@ struct Output {
 #[serde(deny_unknown_fields)]
 struct Name {
     run: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restart {
+    run: String,
+    /// The `read` of the refusal that said what the task runs now: the user read it.
+    read: Option<String>,
 }
 
 /// A block of the conversation of `agent` the user runs.
@@ -89,7 +100,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
-        "run.check" => check(&daemon, &serde_json::from_value(params)?),
+        "run.check" => check(&daemon, &serde_json::from_value(params)?).await,
         "run.start" => {
             let asked: Start = serde_json::from_value(params)?;
             let block = (
@@ -113,8 +124,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             stop(&daemon, &run).await
         }
         "run.restart" => {
-            let Name { run } = serde_json::from_value(params)?;
-            restart(&daemon, &run).await
+            let Restart { run, read } = serde_json::from_value(params)?;
+            restart(&daemon, &run, read.as_deref()).await
         }
         "run.dismiss" => {
             let Name { run } = serde_json::from_value(params)?;
@@ -134,6 +145,7 @@ type Found = (Run, String, Vec<String>);
 /// agents by their parent, the daemon's and a project's runs by the runs alone, and what the runs
 /// listed need of their agents in one read.
 fn list(daemon: &Daemon, asked: List) -> Answer {
+    crate::fits::made_place(asked.cursor.as_deref())?;
     // The tasks the user ran in a project, as the project page lists them.
     let users = |project: &str, ended: bool| -> Result<Vec<Found>, Failure> {
         let mut commands = Vec::new();
@@ -167,7 +179,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
         let Some(project) = &asked.project else {
             return Err(Failure::refused("user goes with project"));
         };
-        return Ok(answer(shown(daemon, users(project, asked.ended)?)?));
+        return Ok(answer(&asked, shown(daemon, users(project, asked.ended)?)?));
     }
     let mut commands: Vec<Found> = Vec::new();
     match (&asked.tree, &asked.project) {
@@ -225,7 +237,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
             }
         }
     }
-    Ok(answer(shown(daemon, commands)?))
+    Ok(answer(&asked, shown(daemon, commands)?))
 }
 
 /// The root of `agent`'s tree and the ids of its agents, ended ones too, in one query; `None`
@@ -259,8 +271,23 @@ fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, 
 
 /// The runs found as a list gives them: what they need of their agents and of the store, read at
 /// once.
-/// The runs listed, as many as fit in one answer (`fits`).
-fn answer(mut commands: Vec<Value>) -> Value {
+/// The runs listed, as many as fit in one answer (`fits`): the running ones by pages, by their
+/// start.
+fn answer(asked: &List, mut commands: Vec<Value>) -> Value {
+    if !asked.ended {
+        let page = crate::fits::page(
+            commands,
+            asked.cursor.as_deref(),
+            |run| {
+                crate::fits::made_at(
+                    run["started_at"].as_u64().unwrap_or(0),
+                    run["run"].as_str().unwrap_or_default(),
+                )
+            },
+            Value::clone,
+        );
+        return crate::fits::answer("commands", page);
+    }
     let more = crate::fits::fit(&mut commands, 0, crate::fits::Keep::First);
     json!({"commands": commands, "more": more})
 }
@@ -359,10 +386,10 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 
 /// What a block of a message would run, where, and why it would not: read by the very code that
 /// starts it.
-fn check(daemon: &Daemon, asked: &Line) -> Answer {
+async fn check(daemon: &Daemon, asked: &Line) -> Answer {
     let agent = asked.agent.as_str();
-    let read = runs::read_user_line(daemon, agent, &asked.line, asked.language.as_deref())
-        .map_err(Failure::refused)?;
+    let read = runs::read_user_line(daemon, agent, &asked.line, asked.language.as_deref()).await;
+    let read = read.map_err(Failure::refused)?;
     // A shell is no command of the block's: its text is said instead.
     let read_commands: &[runs::UserCommand] = match read.shell {
         Some(_) => &[],
@@ -406,20 +433,30 @@ fn check(daemon: &Daemon, asked: &Line) -> Answer {
 /// Stops the run, all its process group, and answers once it ended. The agent that started it, if
 /// one did, is told it was the user.
 async fn stop(daemon: &Arc<Daemon>, id: &str) -> Answer {
-    let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
-    if view.run.state == RunState::Running {
-        runs::stop_by_user(daemon, id).await;
-    }
+    runs::view(daemon, id).ok_or_else(|| not_found(id))?;
+    // One that ended may be starting again, which this stops too.
+    runs::stop_by_user(daemon, id).await;
     let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
     Ok(json!({"run": run_json(daemon, &view.run)}))
 }
 
-/// Stops the run if it runs and starts its line again in its place; answers with the new run.
-async fn restart(daemon: &Arc<Daemon>, id: &str) -> Answer {
+/// Stops the run if it runs and starts its line again in its place; answers with the new run. A
+/// task that changed since the run was allowed is said first, and runs once `read` quotes it.
+async fn restart(daemon: &Arc<Daemon>, id: &str, read: Option<&str>) -> Answer {
     let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
-    let (run, notice) = runs::restart_by_user(daemon, &view.run)
+    let (run, notice) = runs::restart_by_user(daemon, &view.run, read)
         .await
-        .map_err(Failure::refused)?;
+        .map_err(|not| match not {
+            runs::NotRestarted::Changed { what, says, read } => Failure::new(
+                "changed",
+                format!(
+                    "{what} changed since run {id} was allowed, so it was not restarted. {}",
+                    says.join(". ")
+                ),
+            )
+            .with_data(json!({"says": says, "read": read})),
+            runs::NotRestarted::Refused(why) => Failure::refused(why),
+        })?;
     Ok(json!({"run": run_json(daemon, &run), "notice": notice}))
 }
 

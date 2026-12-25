@@ -840,8 +840,12 @@ async fn judged(
             })
             .map(|member| member.name.clone())
     };
+    // The services its setup starts first are this machine's: said, and held to as they are now.
+    let after = classed.after.as_ref().unwrap_or(&project);
+    let (starts, services) = crate::workspaces::setup_starts(daemon, after);
     let said = |found: &crate::travelled::Found| {
         let mut says = words(kind, &asked, sender);
+        says.splice(1..1, starts.iter().cloned());
         says.splice(
             1..1,
             crate::travelled::words(found, &asked, (sender, &machine), name_of, &classed),
@@ -934,6 +938,8 @@ async fn judged(
             "folder": folder,
             "needs": needs,
             "missing": missing,
+            // Nobody reads what Full passes.
+            "services": (mode != GateMode::Full).then_some(services),
         }),
         at: now_ms(),
     };
@@ -1293,7 +1299,14 @@ async fn with_agent(
     let asked: LaunchAsk = serde_json::from_value(launch.asked["asked"].clone())
         .map_err(|error| format!("the launch cannot be read: {error}"))?;
     let workspace = placed["workspace"].as_str().unwrap_or_default().to_owned();
-    let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
+    // Read first: all that follows is decided and written with no wait between.
+    let ready = agents::ready(daemon, &launch.project, Some(&workspace), true)
+        .await
+        .map_err(|failure| failure.message)?;
+    if open(daemon, &launch.machine, &launch.launch).is_none() {
+        return Err(format!("launch {} was forgotten meanwhile", launch.launch));
+    }
+    let project = ready.project.clone();
     let child = launch.kind == "child";
     // A bot's child is one of its agents, here as on its machine (`docs/bots.md`, "Its agents").
     let bot_child = child && asked.bot.is_some();
@@ -1322,7 +1335,7 @@ async fn with_agent(
     };
     let agent = agents::create(
         daemon,
-        &project,
+        ready,
         New {
             id: None,
             workspace: Some(workspace.clone()),
@@ -1553,6 +1566,16 @@ pub(crate) fn decided(daemon: &Arc<Daemon>, mut launch: Launch, request: &Reques
     finish(daemon, launch, request, agent, answer, false);
 }
 
+/// The services the setup of `launch` starts, as they were read when it was asked
+/// (`services::held`); as they are for one nobody read. A launch asked before they were kept said
+/// none.
+pub(crate) fn services_read(launch: &Launch) -> Option<Vec<String>> {
+    match launch.asked.get("services") {
+        Some(services) => serde_json::from_value(services.clone()).unwrap_or_default(),
+        None => Some(Vec::new()),
+    }
+}
+
 /// The files the setup of `launch` copies that its project here lacked when it was judged.
 fn needs_of(launch: &Launch) -> Vec<crate::travelled::Need> {
     serde_json::from_value(launch.asked["needs"].clone()).unwrap_or_default()
@@ -1656,7 +1679,8 @@ fn finish(
     // Its workspace was made while it was held, before these settings were laid: its setup is
     // the project's as it is now.
     if let Some(id) = launch.workspace_id
-        && let Err(why) = crate::workspaces::resnapshot(daemon, id)
+        && let Err(why) =
+            crate::workspaces::resnapshot(daemon, id, services_read(&launch).as_deref())
     {
         eprintln!(
             "flottille daemon: launch {}: its setup is not taken again: {why}",
