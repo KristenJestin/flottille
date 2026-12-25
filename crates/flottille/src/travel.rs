@@ -1124,7 +1124,7 @@ async fn placed(
     launch: Option<crate::launches::Launch>,
 ) -> Result<Value, String> {
     let machine = hex(from.as_bytes());
-    let _placing = PLACING.lock().await;
+    let placing = PLACING.lock().await;
     let travels = stored(daemon.read(|store| store.travels("in", Some(&machine), &place.launch)))?;
     let made = place_travels(daemon, &machine, name, &place, &travels, launch.as_ref()).await;
     // The snapshot of a launch's workspace is what tells its work from what was laid
@@ -1143,6 +1143,8 @@ async fn placed(
             );
         }
     }
+    // Its place is recorded: its agent reads its folder, which holds no other placement.
+    drop(placing);
     match launch {
         // Its agent, started or waiting for the user's answer, once its place is made.
         Some(launch) => crate::launches::placed(daemon, launch, made?).await,

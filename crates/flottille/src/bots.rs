@@ -411,25 +411,14 @@ fn failed(daemon: &Daemon, agent: &Agent) -> bool {
     }
 }
 
-/// Whether the bot's last turn ended on its usage limit, and the limit still holds: until the reset
-/// its provider's windows give, else the one the turn said; until it works again when neither says
-/// one.
+/// Whether the bot waits for a usage limit to be over (`quota::waits`, the one reading of it); on a
+/// provider whose limits are not read, whether its last turn ended on one, until it works again.
 fn limited(daemon: &Daemon, agent: &Agent) -> bool {
-    if agent.state != AgentState::Idle {
-        return false;
-    }
-    let said = match crate::quota::reads(&agent.provider) {
-        // Its wait for the reset, which ends with it.
-        true => match daemon.read(|store| store.quota_wait(&agent.id)) {
-            Ok(Some(wait)) => wait.reset_at,
-            _ => return false,
-        },
-        false if cut_last(daemon, &agent.id, "agent.provider_limit") => None,
-        false => return false,
-    };
-    crate::providers::spent_until(daemon, &agent.provider, agent.account.as_deref())
-        .or(said)
-        .is_none_or(|reset| now_ms() < reset)
+    agent.state == AgentState::Idle
+        && match crate::quota::reads(&agent.provider) {
+            true => crate::quota::waits(daemon, &agent.id),
+            false => cut_last(daemon, &agent.id, "agent.provider_limit"),
+        }
 }
 
 fn last_event(daemon: &Daemon, id: &str, name: &str) -> Option<flottille_core::protocol::Event> {
@@ -783,6 +772,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched: None,
             account: None,
         },
+        Vec::new(),
     )?;
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);
@@ -1998,7 +1988,7 @@ enum NotebookAction {
 /// `notebook`: the bot reads its notebook, replaces it, or corrects it where it changed. A write
 /// goes to the store only: the bot's context keeps the copy it was given when its process started,
 /// so that its cache holds.
-pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+pub async fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let asked: NotebookCall = match crate::mcp::arguments(NOTEBOOK, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -2019,7 +2009,9 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         (NotebookAction::Read, ..) => Outcome::Invalid(
             "refused: read takes nothing; edit corrects the notebook, write replaces it".into(),
         ),
-        (NotebookAction::Write, Some(text), None) => keep_notebook(daemon, grant, |_| Ok(text)),
+        (NotebookAction::Write, Some(text), None) => {
+            keep_notebook(daemon, grant, |_| Ok(text)).await
+        }
         (NotebookAction::Write, ..) => Outcome::Invalid(
             "refused: write takes text alone, the whole text the notebook holds from now on".into(),
         ),
@@ -2031,6 +2023,7 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                 crate::files::edited(kept, &edits, "your notebook")
                     .map_err(|refused| format!("{refused}: read gives it as it is now"))
             })
+            .await
         }
         (NotebookAction::Edit, ..) => Outcome::Invalid(
             "refused: edit takes edits alone, each the old text and the new one".into(),
@@ -2040,13 +2033,17 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
 
 /// Keeps what `change` makes of the notebook as it is now, unless it refuses or the text is over
 /// the cap. Read and written at once: of two edits made together, none is lost.
-fn keep_notebook(
+async fn keep_notebook(
     daemon: &Daemon,
     grant: &Grant,
     change: impl FnOnce(String) -> Result<String, String>,
 ) -> Outcome {
     // Read before the store is held: they come from files.
-    let (env, secrets) = (std::env::vars_os().collect(), grant.place.secret_values());
+    let secrets = match grant.place.secrets().await {
+        Ok(secrets) => secrets,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let env = std::env::vars_os().collect();
     let kept = daemon.write(|store| {
         let now = store.bot_notebook(&grant.agent)?.unwrap_or_default();
         let text = match change(now) {

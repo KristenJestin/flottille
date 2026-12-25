@@ -637,3 +637,26 @@ fn the_usage_windows_shown_are_the_active_account_s() {
     activate(&user, "Work 1");
     assert_eq!(limits(&user), Value::Null);
 }
+
+#[test]
+fn the_limit_of_one_account_holds_no_session_of_another() {
+    let user = User::with_fake_claude();
+    user.claude_script(json!({"turns": [
+        {"when": "first-account", "do": [{"limit": "five_hour"}]},
+        {"when": "second-account", "do": [{"say": "Done"}]},
+    ]}));
+    project(&user);
+    let folder = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &folder);
+    let shown = |id: &str| user.call("agent.show", json!({"agent": id})).unwrap()["agent"].clone();
+    let limited = session(&user, "first-account");
+    eventually("its limit", || shown(&limited)["quota"].is_object());
+
+    activate(&user, "Work 1");
+    let other = session(&user, "second-account");
+    eventually("its turn", || shown(&other)["state"] == "idle");
+
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(shown(&other)["quota"].is_null());
+    assert!(shown(&limited)["quota"].is_object(), "nor lifts it");
+}

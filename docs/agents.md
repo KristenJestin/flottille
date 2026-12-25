@@ -471,7 +471,10 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   write to it until then: what it sends waits. A login refused when the session is loaded or
   resumed is said the same way, as a sign-in, whether or not the process exits after refusing
   it, and what it was given goes back to the queue, to be sent in one prompt once the user
-  writes. What makes the session unusable still fails it: the process cannot start, its session
+  writes. A folder that does not answer when the process is to start (a disk or a network that is
+  gone) ends nothing either: what woke the agent is given back, the agent is idle with that line, its
+  parent (`child-idle`) or the agent that leads it is told once, and it starts at the next message, or by itself once the folder
+  answers. What makes the session unusable still fails it: the process cannot start, its session
   cannot be opened for any other reason, the connection breaks.
 - **The agent's own permission prompts** (`session/request_permission`) are answered at once:
   a tool of the agent's own list, named by the provider's own field (Claude:
@@ -1083,7 +1086,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   are a `session_info_update` with `_meta.flottille.limits`, said again at the end of a turn when an
   `account/rateLimits/updated` changed them. A Codex that refuses the read (`-32600`, `-32601`), or
   gives no window, says an empty list; a read that fails otherwise says nothing, and what was known
-  stays. A session of one question (the judge, the compactor, the memory writer:
+  stays. While something waits for that account's limit, the daemon reads them again every 15 minutes
+  from a `codex app-server` started for that alone (`design.md` §5.9). A session of one question (the judge, the compactor, the memory writer:
   `_meta.flottille.one_question`) reads none. The daemon keeps them for the provider, not for the
   session, in memory (`limits` of `provider.list`), until the user signs that provider in or out
   from Flottille: the provider's row in Settings, `flottille provider list` and the phone's New

@@ -212,7 +212,7 @@ fn children_status(
         .saturating_mul(1 << statuses.min(16))
         .min(STATUS_CEILING_MS);
     let since = last.first().map_or(agent.created_at, |d| d.created_at);
-    if now.saturating_sub(since) < interval {
+    if now.saturating_sub(since) < interval || crate::quota::limited(daemon, agent) {
         return;
     }
     let mut body = format!(

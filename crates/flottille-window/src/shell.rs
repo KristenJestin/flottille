@@ -10904,6 +10904,10 @@ fn label_of(item: &BellItem) -> String {
             None => "Incident resolved".to_owned(),
         },
         "limit" => "GitHub's limit is over".to_owned(),
+        "usage_limit" => match item.label.split_once(" is reached") {
+            Some((limit, _)) => format!("{limit} is over"),
+            None => "The usage limit is over".to_owned(),
+        },
         _ => item.label.clone(),
     }
 }
@@ -10915,7 +10919,9 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" | "usage_limit" => {
+            Icon::Warning
+        }
         _ => Icon::Text,
     }
 }

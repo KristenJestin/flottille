@@ -89,7 +89,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
-        "run.check" => check(&daemon, &serde_json::from_value(params)?),
+        "run.check" => check(&daemon, &serde_json::from_value(params)?).await,
         "run.start" => {
             let asked: Start = serde_json::from_value(params)?;
             let block = (
@@ -359,10 +359,10 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 
 /// What a block of a message would run, where, and why it would not: read by the very code that
 /// starts it.
-fn check(daemon: &Daemon, asked: &Line) -> Answer {
+async fn check(daemon: &Daemon, asked: &Line) -> Answer {
     let agent = asked.agent.as_str();
-    let read = runs::read_user_line(daemon, agent, &asked.line, asked.language.as_deref())
-        .map_err(Failure::refused)?;
+    let read = runs::read_user_line(daemon, agent, &asked.line, asked.language.as_deref()).await;
+    let read = read.map_err(Failure::refused)?;
     // A shell is no command of the block's: its text is said instead.
     let read_commands: &[runs::UserCommand] = match read.shell {
         Some(_) => &[],
@@ -406,10 +406,9 @@ fn check(daemon: &Daemon, asked: &Line) -> Answer {
 /// Stops the run, all its process group, and answers once it ended. The agent that started it, if
 /// one did, is told it was the user.
 async fn stop(daemon: &Arc<Daemon>, id: &str) -> Answer {
-    let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
-    if view.run.state == RunState::Running {
-        runs::stop_by_user(daemon, id).await;
-    }
+    runs::view(daemon, id).ok_or_else(|| not_found(id))?;
+    // One that ended may be starting again, which this stops too.
+    runs::stop_by_user(daemon, id).await;
     let view = runs::view(daemon, id).ok_or_else(|| not_found(id))?;
     Ok(json!({"run": run_json(daemon, &view.run)}))
 }

@@ -772,31 +772,28 @@ fn session(
         .read(|store| store.routine_last_result(&routine.id, run.id))
         .map_err(|error| error.to_string())?;
     let message = told(routine, last.as_ref(), trigger);
-    let mut agent = agents::made(
-        daemon,
-        &project,
-        agents::New {
-            id: None,
-            workspace: None,
-            preparing: false,
-            role,
-            parent: None,
-            title: Some(routine.name.clone()),
-            brief: message.clone(),
-            provider: routine.provider.clone(),
-            model: routine.model.clone(),
-            effort: routine.effort.clone(),
-            gate_mode: Some(match run.mode.as_str() {
-                routine::ASK => GateMode::Ask,
-                _ => GateMode::Auto,
-            }),
-            launched_by: None,
-            led: false,
-            launched: None,
-            account: None,
-        },
-    )
-    .map_err(|f| f.message)?;
+    let new = agents::New {
+        id: None,
+        workspace: None,
+        preparing: false,
+        role,
+        parent: None,
+        title: Some(routine.name.clone()),
+        brief: message.clone(),
+        provider: routine.provider.clone(),
+        model: routine.model.clone(),
+        effort: routine.effort.clone(),
+        gate_mode: Some(match run.mode.as_str() {
+            routine::ASK => GateMode::Ask,
+            _ => GateMode::Auto,
+        }),
+        launched_by: None,
+        led: false,
+        launched: None,
+        account: None,
+    };
+    let files = agents::files_here(daemon, &project, &new).map_err(|f| f.message)?;
+    let mut agent = agents::made(daemon, &project, new, files).map_err(|f| f.message)?;
     // The routine's own until the user writes to it: no row of the user's sessions.
     agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
@@ -932,11 +929,11 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
     }
 }
 
-/// When the quota of the routine's provider resets, plus a margin, while a session of that
-/// provider waits for it: the provider's name with it.
+/// When the usage limit its run would hit resets, plus a margin, while it is reached: the
+/// provider's name with it.
 fn quota_reset(daemon: &Daemon, routine: &Routine, now: u64) -> Option<(u64, &'static str)> {
     let project = crate::projects::load_project(daemon, &routine.project).ok()?;
-    let (provider, _) = providers::choose(
+    let (provider, choices) = providers::choose(
         daemon,
         &project,
         providers::Asked {
@@ -946,17 +943,11 @@ fn quota_reset(daemon: &Daemon, routine: &Routine, now: u64) -> Option<(u64, &'s
         },
     )
     .ok()?;
-    let waits = daemon.read(Store::quota_waits).ok()?;
-    waits
-        .iter()
-        .filter_map(|wait| {
-            let until = wait.reset_at?.saturating_add(crate::quota::MARGIN_MS);
-            let agent = daemon.read(|store| store.agent(&wait.agent)).ok()??;
-            (until > now && agent.provider == provider.name && !agent.state.is_final())
-                .then_some(until)
-        })
-        .max()
-        .map(|until| (until, provider.name))
+    let active = crate::accounts::active(&daemon.paths).ok();
+    let account = crate::accounts::counted(provider.name, active.as_deref());
+    let reset = crate::quota::reset_of(daemon, provider.name, &account, choices.model.as_ref())?;
+    let until = reset.saturating_add(crate::quota::MARGIN_MS);
+    (until > now).then_some((until, provider.name))
 }
 
 /// The runs under way whose session ended or failed without giving its result failed.
