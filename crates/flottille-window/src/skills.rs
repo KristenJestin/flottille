@@ -402,13 +402,13 @@ impl SkillsSection {
             .map(Path::to_owned)
             .unwrap_or_default();
         self.form.open(());
-        self.close_reading(cx);
+        self.forget_reading(cx);
         self.form_error = None;
         cx.notify();
     }
 
     /// Another form is opened: the skill being read to be edited no longer opens over it.
-    fn close_reading(&mut self, cx: &mut Context<Self>) {
+    fn forget_reading(&mut self, cx: &mut Context<Self>) {
         self.reading.close();
         self.unread.forget(cx);
     }

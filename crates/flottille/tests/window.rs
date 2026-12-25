@@ -15413,8 +15413,11 @@ fn a_late_save_does_not_close_the_private_words_opened_since(cx: &mut TestAppCon
         if refused {
             toast_said(&shell, "The private words of atlas were not saved", cx);
         } else {
+            // The page made again may have read the words already: only time says the answer came.
+            let since = Instant::now();
             until(&shell, cx, "the words are said", |cx| {
-                text_of("project-memory-private-value", cx).as_deref() == Some("Acme")
+                since.elapsed() > Duration::from_millis(500)
+                    && text_of("project-memory-private-value", cx).as_deref() == Some("Acme")
             });
         }
         settle(cx);

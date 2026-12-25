@@ -10310,7 +10310,16 @@ impl Render for Shell {
                 this.modals
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
-            .capture_key_down(cx.listener(|this, _, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // An Edit that waits is forgotten before Settings, which holds it, closes; a
+                // dialog open over them closes all the same.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && crate::opening::forget_edit(cx)
+                    && !crate::dialogs::any_open(cx)
+                {
+                    cx.stop_propagation();
+                }
                 this.tell_presence(window.is_window_active(), true);
                 let page = this.place();
                 this.modals
@@ -10355,20 +10364,12 @@ impl Render for Shell {
                     page.update(cx, |page, cx| page.quote_selection(window, cx));
                     return;
                 }
-                // An Edit that waits is forgotten, whatever else Escape closes.
-                let forgotten = event.keystroke.key == "escape"
-                    && event.keystroke.modifiers == Modifiers::default()
-                    && crate::opening::forget_edit(cx);
                 // A key no field of an open dialog took: Escape closes the one on top, whichever
                 // dialog it is and wherever the focus went when the one above it closed.
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
                     && dismiss_top_overlay(window, cx)
                 {
-                    cx.stop_propagation();
-                    return;
-                }
-                if forgotten {
                     cx.stop_propagation();
                     return;
                 }

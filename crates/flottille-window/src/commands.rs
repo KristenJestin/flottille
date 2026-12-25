@@ -497,13 +497,13 @@ impl CommandsSection {
     /// "New command": what a command is, the templates, and a blank one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         self.form.open(Form::Choosing);
-        self.close_reading(cx);
+        self.forget_reading(cx);
         self.form_error = None;
         cx.notify();
     }
 
     /// Another form is opened: the command being read to be edited no longer opens over it.
-    fn close_reading(&mut self, cx: &mut Context<Self>) {
+    fn forget_reading(&mut self, cx: &mut Context<Self>) {
         self.reading.close();
         self.unread.forget(cx);
     }
@@ -532,7 +532,7 @@ impl CommandsSection {
         });
         self.form
             .open(Form::Editing(info.map(|info| info.name.clone())));
-        self.close_reading(cx);
+        self.forget_reading(cx);
         self.form_error = None;
         let focus = if info.is_some() { description } else { name }
             .read(cx)
