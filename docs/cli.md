@@ -1864,17 +1864,25 @@ says what to play:
 
 ```
 $ flottille bot face Ada --expression asking --size 76 --sheet ada-asking.png --json
-{"columns": 7, "expression": "asking", "frames": 48, "height": 76, "loops": true,
- "play": [{"image": 0, "ms": 2200}, {"image": 1, "ms": 33}, …], "width": 76}
+{"columns": 9, "expression": "asking", "frames": 67, "height": 76, "loops": true,
+ "pause": [1800, 5200], "scenes": [
+  {"name": "asks", "play": [{"image": 0, "ms": 37}, {"image": 1, "ms": 37}, …], "weight": 3},
+  {"name": "looks aside", "play": [{"image": 0, "ms": 37}, …], "weight": 2}, …],
+ "tempo": [0.9, 1.15], "width": 76}
 ```
 
 `width` and `height` are a picture's, in pixels of the PNG: `--size` times `--scale` (1 to 4, 1
 unless given; a picture is 512 px at most). `columns` pictures a row, `frames` in all, `image`
-counting from 0 at the top left, along the row then down. `play` is what to show, in order, and for
-how many milliseconds: a picture may come back, and a long one is a pause, in which there is nothing
-to draw. It begins and ends on picture 0, the face at rest. `loops` says whether to start again at
-its end, or to stay there (`done`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a
-sheet, and `expression` is the one drawn. Any other is refused by its name with **exit code 4**, its
+counting from 0 at the top left, along the row then down. Each of `scenes` is a short thing the face
+does: `play` is what to show, in order, and for how many milliseconds, from picture 0, the face at
+rest, back to it. The first is the one to play as the expression comes; then, for as long as `loops`
+is true, one of the others by chance, `weight` its share of the chances, after a pause of `pause[0]`
+to `pause[1]` milliseconds on picture 0, its times multiplied by a number drawn from `tempo[0]` to
+`tempo[1]`. `loops` false (`done`) plays the first once. `name` is for a person. The whole player is
+in `docs/reference/face.md`, "Alive, with no port".
+
+`unread`, `asking`, `busy`, `awake`, `done` and `error` have a sheet, and `expression` is the one
+drawn. Any other is refused by its name with **exit code 4**, its
 own: there is nothing wrong, show the still. Every real failure ends with 1, as anywhere. On one
 machine, one version of Flottille writes the same bytes for the same look, expression, size and
 scale (`docs/reference/face.md`, "Alive, with no port").
