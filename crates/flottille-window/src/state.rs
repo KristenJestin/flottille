@@ -239,7 +239,8 @@ impl Shown {
         let (who, pace) = match self.state {
             AgentState::Running => ("spinner", clock::EVERY_SECOND),
             AgentState::NeedsYou if pulses => ("pulse", clock::EVERY_OTHER),
-            _ => return,
+            // The spinner it was may have asked.
+            _ => return clock::forget(cx.entity_id(), window, cx),
         };
         if !cx.reduce_motion() {
             let (by, view) = (cx.weak_entity(), cx.entity_id());

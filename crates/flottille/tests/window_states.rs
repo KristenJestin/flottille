@@ -190,12 +190,15 @@ struct Scrolled(Entity<StateIcon>);
 impl Render for Scrolled {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let lines = (0..60).map(|n| div().h(px(30.)).child(format!("line {n}")));
-        div()
-            .id("page")
-            .size_full()
-            .overflow_y_scroll()
-            .child(self.0.clone())
-            .children(lines)
+        // On one opaque colour, as a page is.
+        div().size_full().bg(gpui_kit::black()).child(
+            div()
+                .id("page")
+                .size_full()
+                .overflow_y_scroll()
+                .child(self.0.clone())
+                .children(lines),
+        )
     }
 }
 
@@ -216,6 +219,8 @@ fn pictures_of_a_scroll(state: AgentState, cx: &mut TestAppContext) -> u64 {
             delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
             ..Default::default()
         });
+        cx.run_until_parked();
+        pending_frames(cx);
         cx.run_until_parked();
     }
     cx.update(|window, _| window.layout_stats().layer_frames_composited)
