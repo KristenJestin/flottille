@@ -396,10 +396,15 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         )
     }
 
-    /** What the core says stands over a message, by when the one before it and it were said. */
+    /** What the core says stands over a message of the user's, by when the one before it and it were said. */
     val times = mutableMapOf<Pair<Long, Long>, String>()
 
     override fun timeBetween(before: Long, at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String? = times[before to at]
+
+    /** What the core says over a message a bot told, by when it was said. */
+    val said = mutableMapOf<Long, String>()
+
+    override fun timeSaid(at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = said[at] ?: "at $at"
 
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 
