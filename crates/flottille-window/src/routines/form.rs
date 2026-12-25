@@ -236,7 +236,7 @@ impl RoutineForm {
         self.mode = 0;
         self.rings = 0;
         self.form.open(());
-        self.unread.forget();
+        self.unread.forget(cx);
         cx.notify();
     }
 

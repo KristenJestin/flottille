@@ -8,7 +8,7 @@ use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -31,6 +31,7 @@ use gpui_kit::{
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
 use crate::arrange::{Arrangement, Change, Listed};
+use crate::chosen::{Chosen, LISTED_WITHIN};
 use crate::composer::{Choice, Composer, PlaceChoice};
 use crate::end_led::LedEnd;
 use crate::extensions::Registry;
@@ -341,6 +342,11 @@ pub struct Shell {
     /// How many hides and shows of a bot wait for their answer: the daemon's list an answer
     /// carries is taken once none does, or an older answer would undo a newer hide.
     bot_hides_pending: usize,
+    /// The same for the projects.
+    project_hides_pending: usize,
+    /// "Show its work" of each bot as the user just chose it, by the bot's id, until a read says
+    /// it: an older read never undoes it (#2517).
+    work_chosen: HashMap<String, Chosen>,
     /// How many times the user showed or hid a project or a bot: a read of `hidden` asked before
     /// the last one may answer after it, with the list as it was.
     hidden_serial: u64,
@@ -681,6 +687,55 @@ fn of_a_page(outcome: &Outcome) -> bool {
                 ..
             }
     )
+}
+
+/// A save of a project's settings that was refused: the project, what says so when its page is
+/// gone, and why.
+fn refused_save(outcome: &Outcome) -> Option<(&str, String, String)> {
+    let (project, said, why) = match outcome {
+        Outcome::ProjectSettings {
+            project,
+            read: Err(why),
+            saved: Some(asked),
+        } => (project, asked.what.refused(project), why),
+        Outcome::Convention {
+            project,
+            saved: Err(why),
+            asked,
+            ..
+        } => (project, asked.what.refused(project), why),
+        Outcome::CommitChecks {
+            project,
+            read: Err(why),
+            saved: Some((repository, _)),
+        } => (
+            project,
+            crate::commit_checks::refused(project, repository),
+            why,
+        ),
+        Outcome::MessageChecks {
+            project,
+            saved: Err(why),
+            ..
+        } => (project, crate::message_checks::refused(project), why),
+        Outcome::WorkspacesFolder {
+            project: Some(project),
+            written: Some(_),
+            shown: Err(why),
+        } => (
+            project,
+            crate::workspaces_folder::refused(Some(project.as_str())),
+            why,
+        ),
+        Outcome::SetupWritten {
+            project,
+            asked,
+            refused: Some(why),
+            ..
+        } => (project, asked.what.refused().to_owned(), why),
+        _ => return None,
+    };
+    Some((project, said, why.clone()))
 }
 
 /// How long after a bot's picture or role could not be read it is asked again.
@@ -1328,6 +1383,8 @@ impl Shell {
             hidden: Vec::new(),
             hidden_bots: Vec::new(),
             bot_hides_pending: 0,
+            project_hides_pending: 0,
+            work_chosen: HashMap::new(),
             hidden_serial: 0,
             grouped: false,
             ended: None,
@@ -1635,7 +1692,13 @@ impl Shell {
     /// `read`, this machine's, with the sessions this machine's agents started on others under
     /// their pilots and those of every other machine (`docs/remote.md`, "One list of every
     /// machine"): the list is this machine's, whichever machine a page shows.
-    fn with_elsewhere(&self, read: Snapshot, cx: &App) -> Snapshot {
+    fn with_elsewhere(&self, mut read: Snapshot, cx: &App) -> Snapshot {
+        // What the user just chose stays over what a read says until one begun since says it.
+        for bot in &mut read.bots {
+            if let Some(chosen) = self.work_chosen.get(&bot.id) {
+                bot.show_work = chosen.shown();
+            }
+        }
         let Some(machines) = self.machines.read(cx).machines() else {
             return read;
         };
@@ -4344,6 +4407,7 @@ impl Shell {
         self.rearrange(window, cx);
         self.hidden_changed(window, cx);
         // This machine's own daemon keeps it, whichever machine's page is in front.
+        self.project_hides_pending += 1;
         self.perform_here(Command::HideProject {
             name: name.to_owned(),
             hide,
@@ -4895,7 +4959,11 @@ impl Shell {
     fn take(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             // What a page of a machine no longer in front asked: its page is gone.
-            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {}
+            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {
+                if let Some((_, said, why)) = refused_save(&outcome) {
+                    toast(Toast::failure(said).detail(why), cx);
+                }
+            }
             // Another machine's alone, said of it ([`Shell::apply_of`]).
             Update::Machine { .. }
             | Update::Bell(_)
@@ -4940,6 +5008,7 @@ impl Shell {
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
                 self.read = Some(snapshot.clone());
+                self.settle_work_chosen();
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
                 self.sync_bots(window, cx);
@@ -5181,6 +5250,13 @@ impl Shell {
 
     /// What came of something asked of the daemon.
     fn done(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        // Its page gave way to another project's.
+        if let Some((project, said, why)) = refused_save(&outcome)
+            && self.settings_of_project(project, cx).is_none()
+        {
+            toast(Toast::failure(said).detail(why), cx);
+            return;
+        }
         match outcome {
             Outcome::Details(details) => {
                 // Read by the project page in front (taken aside, they were dropped): its
@@ -5469,6 +5545,7 @@ impl Shell {
             }
             Outcome::ProjectHidden { name, hide, result } => match result {
                 Ok(hidden) => {
+                    self.project_hides_pending = self.project_hides_pending.saturating_sub(1);
                     gpui_design_system::toast(
                         match hide {
                             true => gpui_design_system::Toast::success("Hidden on this machine")
@@ -5478,14 +5555,16 @@ impl Shell {
                         },
                         cx,
                     );
-                    // The daemon's list is the truth (another window may have hidden another).
-                    if self.hidden != hidden {
+                    // The daemon's list is the truth (another window may have hidden another),
+                    // once no hide or show of this window waits for its answer.
+                    if self.project_hides_pending == 0 && self.hidden != hidden {
                         self.hidden = hidden;
                         self.rearrange(window, cx);
                         self.hidden_changed(window, cx);
                     }
                 }
                 Err(why) => {
+                    self.project_hides_pending = self.project_hides_pending.saturating_sub(1);
                     // What the window showed at once is taken back.
                     match hide {
                         true => self.hidden.retain(|hidden| *hidden != name),
@@ -5509,8 +5588,11 @@ impl Shell {
                 hidden,
                 bots,
             } => {
-                let projects = hidden.filter(|hidden| *hidden != self.hidden);
-                let bots = bots.filter(|bots| *bots != self.hidden_bots);
+                // While a hide or a show waits for its answer, that answer gives the list.
+                let projects = hidden
+                    .filter(|hidden| self.project_hides_pending == 0 && *hidden != self.hidden);
+                let bots =
+                    bots.filter(|bots| self.bot_hides_pending == 0 && *bots != self.hidden_bots);
                 if serial == self.hidden_serial && (projects.is_some() || bots.is_some()) {
                     if let Some(hidden) = projects {
                         self.hidden = hidden;
@@ -5775,15 +5857,19 @@ impl Shell {
                 let section = self.settings.read(cx).accounts().clone();
                 section.update(cx, |section, cx| section.written(asked, refused, cx));
             }
-            Outcome::TitleRule(saved) => {
+            Outcome::TitleRule { saved, asked } => {
                 if saved.is_ok() {
                     self.actions.send(Command::ReadProviders);
                 }
                 let section = self.settings.read(cx).title_rule().clone();
-                section.update(cx, |section, cx| section.answered_global(saved, window, cx));
+                section.update(cx, |section, cx| {
+                    section.answered_global(&asked, saved, window, cx)
+                });
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {
+                    // A read asked before this answer may say the mode of before: it is not taken.
+                    self.providers_read = crate::providers::next_read();
                     self.actions.send(Command::ReadProviders);
                 }
                 self.settings
@@ -5814,15 +5900,13 @@ impl Shell {
                     && page.read(cx).name() == project
                 {
                     page.update(cx, |page, cx| page.answered(read, saved, window, cx));
-                } else if let (Some(asked), Err(why)) = (saved, read) {
-                    let said = asked.what.refused(&project);
-                    toast(Toast::failure(said).detail(why), cx);
                 }
             }
             Outcome::Convention {
                 project,
                 key,
                 saved,
+                asked,
             } => {
                 let section = self
                     .project_settings
@@ -5830,7 +5914,9 @@ impl Shell {
                     .filter(|page| page.read(cx).name() == project)
                     .map(|page| page.read(cx).convention(key).clone());
                 if let Some(section) = section {
-                    section.update(cx, |section, cx| section.answered(saved, window, cx));
+                    section.update(cx, |section, cx| {
+                        section.answered(&asked, saved, window, cx)
+                    });
                 }
             }
             Outcome::CommitChecks {
@@ -5847,14 +5933,20 @@ impl Shell {
                     section.update(cx, |section, cx| section.answered(read, saved, window, cx));
                 }
             }
-            Outcome::MessageChecks { project, saved } => {
+            Outcome::MessageChecks {
+                project,
+                saved,
+                asked,
+            } => {
                 let section = self
                     .project_settings
                     .clone()
                     .filter(|page| page.read(cx).name() == project)
                     .map(|page| page.read(cx).message_checks().clone());
                 if let Some(section) = section {
-                    section.update(cx, |section, cx| section.answered(saved, window, cx));
+                    section.update(cx, |section, cx| {
+                        section.answered(&asked, saved, window, cx)
+                    });
                 }
             }
             Outcome::Repositories {
@@ -6728,7 +6820,11 @@ impl Shell {
                 self.services
                     .update(cx, |page, cx| page.output(output.map(|o| *o), cx));
             }
-            Outcome::Setup { project, listed } => {
+            Outcome::Setup {
+                project,
+                read,
+                listed,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).setup().clone();
                     let teardown = page.read(cx).teardown().clone();
@@ -6736,15 +6832,16 @@ impl Shell {
                         Ok((steps, teardown)) => (Ok(steps), Ok(teardown)),
                         Err(why) => (Err(why.clone()), Err(why)),
                     };
-                    section.update(cx, |section, cx| section.listed(steps, cx));
+                    section.update(cx, |section, cx| section.listed(read, steps, window, cx));
                     teardown.update(cx, |section, cx| {
-                        section.listed_teardown(steps_of_teardown, cx)
+                        section.listed_teardown(read, steps_of_teardown, window, cx)
                     });
                 }
             }
             Outcome::SetupWritten {
                 project,
                 teardown,
+                asked,
                 refused,
             } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
@@ -6752,7 +6849,7 @@ impl Shell {
                         true => page.read(cx).teardown().clone(),
                         false => page.read(cx).setup().clone(),
                     };
-                    section.update(cx, |section, cx| section.written(refused, cx));
+                    section.update(cx, |section, cx| section.written(asked, refused, cx));
                 }
             }
             Outcome::WorkspaceCreated {
@@ -6842,6 +6939,10 @@ impl Shell {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let memory = page.read(cx).memory().clone();
                     memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
+                } else if let (crate::memory::project::Then::Set(asked), Err(why)) = (then, answer)
+                {
+                    let said = asked.what.refused(&project);
+                    toast(Toast::failure(said).detail(why), cx);
                 }
             }
             crate::memory::Then::Bot(bot, then) => {
@@ -9352,6 +9453,7 @@ impl Shell {
         if !self.selected.as_ref().is_some_and(is_modal) {
             return;
         }
+        crate::opening::forget_edit(cx);
         let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
         self.bring(machine, window, cx);
         // A copy read for the modal (another machine's project's settings) ends with it, as when
@@ -9571,6 +9673,9 @@ impl Shell {
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
         let moved = self.selected_on.as_ref().map(|(front, _)| front) != Some(&self.front);
+        if moved || self.selected.as_ref() != Some(&selection) {
+            crate::opening::forget_edit(cx);
+        }
         if selection == Selection::Settings && (self.selected != Some(Selection::Settings) || moved)
         {
             // A page opened afresh starts on its first tab; a link then chooses its own. Another
@@ -10240,7 +10345,16 @@ impl Render for Shell {
                 this.modals
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
-            .capture_key_down(cx.listener(|this, _, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // An Edit that waits is forgotten before Settings, which holds it, closes; a
+                // dialog open over them closes all the same.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && crate::opening::forget_edit(cx)
+                    && !crate::dialogs::any_open(cx)
+                {
+                    cx.stop_propagation();
+                }
                 this.tell_presence(window.is_window_active(), true);
                 let page = this.place();
                 this.modals
@@ -12278,13 +12392,79 @@ impl Shell {
         };
         let shown = !bot.show_work;
         self.show_bot_work(id, shown, cx);
+        let ask = match self.work_chosen.get_mut(id) {
+            Some(chosen) => chosen.choose(shown),
+            None => {
+                self.work_chosen.insert(id.to_owned(), Chosen::new(shown));
+                true
+            }
+        };
+        if ask {
+            self.ask_bot_work(id, shown, cx);
+        }
+    }
+
+    fn ask_bot_work(&mut self, id: &str, shown: bool, cx: &mut Context<Self>) {
+        let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "show_work": shown}),
             crate::bots::Then::ShowWork(id.to_owned()),
-            bot.machine.clone(),
+            machine,
             cx,
         );
+    }
+
+    /// The daemon answered a choice of "Show its work": one made meanwhile is asked now, and one
+    /// refused goes back.
+    fn bot_work_answered(
+        &mut self,
+        id: String,
+        kept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chosen) = self.work_chosen.get_mut(&id) else {
+            return;
+        };
+        let at = Instant::now();
+        let ask = chosen.answered(kept, at);
+        let shown = chosen.shown();
+        if ask {
+            self.ask_bot_work(&id, shown, cx);
+            return;
+        }
+        if !kept {
+            self.show_bot_work(&id, shown, cx);
+        }
+        // Another client may have changed it since: what was last read is shown by then.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LISTED_WITHIN).await;
+            this.update_in(cx, |shell, window, cx| {
+                if let Some(chosen) = shell.work_chosen.get_mut(&id) {
+                    chosen.listed(at);
+                    shell.settle_work_chosen();
+                    if !shell.work_chosen.contains_key(&id) {
+                        shell.show_merged(window, cx);
+                        shell.sync_bots(window, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lets go of the choices of "Show its work" the last read settles, and of a bot that is gone.
+    fn settle_work_chosen(&mut self) {
+        let Some(read) = &self.read else { return };
+        let Some(begun) = read.bots_read_at else {
+            return;
+        };
+        self.work_chosen.retain(|id, chosen| {
+            read.bot(id)
+                .is_some_and(|bot| !chosen.settled(begun, bot.show_work))
+        });
     }
 
     /// The bot's page and its menu say whether its work is shown.
@@ -12353,9 +12533,8 @@ impl Shell {
             }
             // Refused: its page and its menu go back to what the bot keeps.
             crate::bots::Then::ShowWork(id) => {
+                self.bot_work_answered(id, refused.is_none(), window, cx);
                 if let Some(why) = refused {
-                    let kept = self.snapshot.bot(&id).is_some_and(|bot| !bot.show_work);
-                    self.show_bot_work(&id, kept, cx);
                     toast(
                         Toast::failure("Its work could not be shown").detail(why),
                         cx,

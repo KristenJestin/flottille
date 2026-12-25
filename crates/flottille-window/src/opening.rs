@@ -8,6 +8,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui_design_system::ListRow;
+use gpui_kit::{App, Global};
+
 /// One opening of one form. The numbers are the whole window's, never a form's own count: a page
 /// made again would count from the start, and take the answers of the one before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +80,11 @@ impl<F> Opened<F> {
         self.now.as_ref().map(|(_, on)| on)
     }
 
+    /// What it is open on, changed as the user types and chooses.
+    pub fn on_mut(&mut self) -> Option<&mut F> {
+        self.now.as_mut().map(|(_, on)| on)
+    }
+
     /// Whether this opening asked something that is not answered yet.
     pub fn is_waiting(&self) -> bool {
         self.waiting
@@ -106,6 +114,73 @@ impl<F> Opened<F> {
     }
 }
 
+/// What a row, or its Edit, says while what it opens on is not known yet.
+pub const OPENING: &str = "Opening…";
+
+/// The row, saying whether its Edit waits: the tag unfolds, then folds away as it opens.
+pub fn said_opening(row: ListRow, waits: bool) -> ListRow {
+    match waits {
+        true => row.tag(OPENING),
+        false => row,
+    }
+}
+
+/// The window's Edit that waits, whichever page holds what it is on: one at a time.
+struct Waiting(Option<Opening>);
+
+impl Global for Waiting {}
+
+/// The user went to another page, pressed Escape or asked for something else: the Edit that waits
+/// no longer opens. Whether one did.
+pub fn forget_edit(cx: &mut App) -> bool {
+    let waited = cx
+        .try_global::<Waiting>()
+        .is_some_and(|waiting| waiting.0.is_some());
+    if waited {
+        cx.set_global(Waiting(None));
+        // Its row is drawn by a page this one does not know.
+        cx.refresh_windows();
+    }
+    waited
+}
+
+/// What an Edit that waits is on, until it opens or [`forget_edit`].
+#[derive(Debug)]
+pub struct Next<T = String>(Option<(Opening, T)>);
+
+impl<T> Default for Next<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Next<T> {
+    /// Edit is asked on `on`, and waits: any other no longer does.
+    pub fn wait(&mut self, on: T, cx: &mut App) {
+        let opening = Opening::new();
+        self.0 = Some((opening, on));
+        cx.set_global(Waiting(Some(opening)));
+        cx.refresh_windows();
+    }
+
+    /// What it waits on.
+    pub fn on(&self, cx: &App) -> Option<&T> {
+        let (opening, on) = self.0.as_ref()?;
+        let waiting = cx.try_global::<Waiting>()?;
+        (waiting.0 == Some(*opening)).then_some(on)
+    }
+
+    /// It waits no more: it opens, or another form does.
+    pub fn take(&mut self, cx: &mut App) -> Option<T> {
+        if self.on(cx).is_some() {
+            forget_edit(cx);
+            return self.0.take().map(|(_, on)| on);
+        }
+        self.0 = None;
+        None
+    }
+}
+
 /// What a form saved and that is not read again since. The list still says the values of before the
 /// save: a form opened on them would show them, and save them back. So Edit on one waits, and opens
 /// once a read asked after the answer says what it is now.
@@ -113,7 +188,7 @@ impl<F> Opened<F> {
 pub struct Unread {
     saved: Vec<Saved>,
     /// Edit was asked on it meanwhile.
-    next: Option<String>,
+    next: Next,
 }
 
 #[derive(Debug)]
@@ -148,10 +223,23 @@ impl Unread {
     }
 
     /// Edit is asked on `on`: whether it waits. It is then what [`Self::read`] gives back.
-    pub fn waits(&mut self, on: &str) -> bool {
+    pub fn waits(&mut self, on: &str, cx: &mut App) -> bool {
         let waits = self.holds(on);
-        self.next = waits.then(|| on.to_owned());
+        match waits {
+            true => self.next.wait(on.to_owned(), cx),
+            false => self.forget(cx),
+        }
         waits
+    }
+
+    /// Edit is asked on `on`, which is read whole first: it waits for that read.
+    pub fn reads_first(&mut self, on: &str, cx: &mut App) {
+        self.next.wait(on.to_owned(), cx);
+    }
+
+    /// Whether Edit on `on` waits, which its row says ([`said_opening`]).
+    pub fn is_awaited(&self, on: &str, cx: &App) -> bool {
+        self.next.on(cx).is_some_and(|next| next == on)
     }
 
     fn holds(&self, on: &str) -> bool {
@@ -162,15 +250,15 @@ impl Unread {
 
     /// The read numbered `read` came. What Edit was asked on, if it waits for nothing more: the
     /// name it has, or had if the save was refused.
-    pub fn read(&mut self, read: u64) -> Option<[String; 2]> {
+    pub fn read(&mut self, read: u64, cx: &mut App) -> Option<[String; 2]> {
         let (known, saved): (Vec<_>, _) = std::mem::take(&mut self.saved)
             .into_iter()
             .partition(|saved| saved.answered.is_some_and(|answered| answered < read));
         self.saved = saved;
-        if self.next.as_ref().is_some_and(|next| self.holds(next)) {
+        if self.next.on(cx).is_some_and(|next| self.holds(next)) {
             return None;
         }
-        let was = self.next.take()?;
+        let was = self.next.take(cx)?;
         let now = known
             .into_iter()
             .rfind(|saved| saved.was == was)
@@ -179,8 +267,8 @@ impl Unread {
     }
 
     /// Another form is opened: what Edit was asked on no longer opens over it.
-    pub fn forget(&mut self) {
-        self.next = None;
+    pub fn forget(&mut self, cx: &mut App) {
+        self.next.take(cx);
     }
 }
 
@@ -228,33 +316,5 @@ mod tests {
         again.open(());
         assert!(!again.answered(&late, true));
         assert!(again.is_open());
-    }
-
-    #[test]
-    fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer() {
-        let mut unread = Unread::default();
-        assert!(!unread.waits("tracker"));
-        unread.saving("tracker", "tickets");
-        assert!(unread.waits("tracker") && !unread.waits("wiki"));
-        assert!(unread.waits("tracker"));
-        assert_eq!(unread.read(1), None, "not answered yet");
-        unread.answered("tracker", 2);
-        assert_eq!(unread.read(2), None, "asked before the answer");
-        assert_eq!(
-            unread.read(3),
-            Some(["tickets".to_owned(), "tracker".to_owned()])
-        );
-        assert!(!unread.waits("tracker"));
-        assert_eq!(unread.read(4), None);
-    }
-
-    #[test]
-    fn edit_waiting_does_not_open_over_another_form() {
-        let mut unread = Unread::default();
-        unread.saving("tracker", "tracker");
-        assert!(unread.waits("tracker"));
-        unread.forget();
-        unread.answered("tracker", 1);
-        assert_eq!(unread.read(2), None);
     }
 }

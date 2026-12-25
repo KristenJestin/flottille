@@ -30,6 +30,7 @@ use crate::actions::Command;
 use crate::commands::{
     boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::repository_label;
 
 /// A step of `setup.list`, without the number the daemon adds; `None` for one this window cannot
@@ -345,6 +346,27 @@ fn id_of(teardown: bool, text: &str) -> ElementId {
     }
 }
 
+/// What a change to the steps is, for the toast its answer says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Writing {
+    /// `Step 2 saved`, and what that does.
+    title: String,
+    detail: Option<String>,
+    /// `Setup step 2 was not saved`.
+    refused: String,
+}
+
+impl Writing {
+    /// What says it was refused, in a toast: no form is there to say it.
+    pub fn refused(&self) -> &str {
+        &self.refused
+    }
+}
+
+/// The steps as [`Unread`] names them: an entry added, moved or removed changes the number of the
+/// others, so Edit on any waits while one change is not read again.
+const STEPS: &str = "steps";
+
 pub struct SetupSection {
     shell: crate::commands::ShellOf,
     project: String,
@@ -360,11 +382,15 @@ pub struct SetupSection {
     repositories: Vec<String>,
     /// What the daemon said when the list could not be read, or a change was refused.
     problem: Option<SharedString>,
-    form: Option<Form>,
+    form: Opened<Form>,
     fields: Option<Fields>,
-    saving: bool,
-    /// What the write on its way says once done.
-    writing: Option<Toast>,
+    /// The change that waits for the daemon.
+    writing: Option<For<Writing>>,
+    /// The changes not read again since, on which Edit waits.
+    unread: Unread,
+    /// The step whose Edit waits: its number, the step as it was drawn there, and how many there
+    /// were.
+    next: Option<(usize, SetupStep, usize)>,
     form_error: Option<SharedString>,
     confirming: Option<usize>,
     /// What the confirmation names, kept while it fades away.
@@ -384,10 +410,11 @@ impl SetupSection {
             menus: HashMap::new(),
             repositories: Vec::new(),
             problem: None,
-            form: None,
+            form: Opened::default(),
             fields: None,
-            saving: false,
             writing: None,
+            unread: Unread::default(),
+            next: None,
             form_error: None,
             confirming: None,
             asked: 0,
@@ -422,18 +449,18 @@ impl SetupSection {
 
     /// The form's box and failure, for a teardown step.
     pub fn form_teardown(&self) -> Option<(bool, bool)> {
-        self.form.as_ref().map(|form| (form.checked, form.block))
+        self.form.on().map(|form| (form.checked, form.block))
     }
 
     pub fn set_checked(&mut self, checked: bool, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+        if let Some(form) = self.form.on_mut() {
             form.checked = checked;
         }
         cx.notify();
     }
 
     pub fn set_block(&mut self, block: bool, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+        if let Some(form) = self.form.on_mut() {
             form.block = block;
         }
         cx.notify();
@@ -442,7 +469,9 @@ impl SetupSection {
     /// The daemon's teardown.
     pub fn listed_teardown(
         &mut self,
+        read: u64,
         listed: Result<Vec<TeardownStep>, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let listed = listed.map(|steps| {
@@ -456,7 +485,7 @@ impl SetupSection {
                 .collect();
             steps.iter().map(TeardownStep::as_setup).collect()
         });
-        self.listed(listed, cx);
+        self.listed(read, listed, window, cx);
     }
 
     /// The steps as last listed; `None` until the daemon has said.
@@ -473,7 +502,7 @@ impl SetupSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.form.is_some()
+        self.form.is_open()
     }
 
     pub fn value_field(&self) -> Option<&Entity<InputState>> {
@@ -482,11 +511,11 @@ impl SetupSection {
 
     /// The time limit the form chooses, in seconds.
     pub fn limit(&self) -> Option<u64> {
-        self.form.as_ref().and_then(|form| form.limit)
+        self.form.on().and_then(|form| form.limit)
     }
 
     pub fn choose_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+        if let Some(form) = self.form.on_mut() {
             form.limit = limit;
         }
         cx.notify();
@@ -498,9 +527,7 @@ impl SetupSection {
 
     /// What the form says the step does, and where.
     pub fn form_kind(&self) -> Option<(Kind, Where)> {
-        self.form
-            .as_ref()
-            .map(|form| (form.kind, form.place.clone()))
+        self.form.on().map(|form| (form.kind, form.place.clone()))
     }
 
     pub fn set_repositories(&mut self, repositories: Vec<String>, cx: &mut Context<Self>) {
@@ -517,7 +544,14 @@ impl SetupSection {
     }
 
     /// The daemon's list.
-    pub fn listed(&mut self, listed: Result<Vec<SetupStep>, String>, cx: &mut Context<Self>) {
+    pub fn listed(
+        &mut self,
+        read: u64,
+        listed: Result<Vec<SetupStep>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = listed.is_ok();
         match listed {
             Ok(list) => {
                 if self.listed.as_ref() != Some(&list) {
@@ -526,7 +560,30 @@ impl SetupSection {
             }
             Err(why) => self.problem = Some(why.into()),
         }
+        if known && self.unread.read(read, cx).is_some() {
+            self.open_next(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Opens the step whose Edit waited where it is now: at its number, or at the one it moved to.
+    /// The step just edited is found as it was no more, and kept its number; one removed since
+    /// opens nothing.
+    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((number, was, count)), Some(steps)) = (self.next.take(), &self.listed) else {
+            return;
+        };
+        let at = match steps.get(number - 1) == Some(&was) {
+            true => Some(number),
+            false => steps
+                .iter()
+                .position(|step| *step == was)
+                .map(|index| index + 1)
+                .or((steps.len() == count).then_some(number)),
+        };
+        if at.is_some() {
+            self.open(at, window, cx);
+        }
     }
 
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Fields {
@@ -546,8 +603,22 @@ impl SetupSection {
         self.fields.as_ref().expect("made above")
     }
 
-    /// "New step", or "Edit" on the step of that number: the form, filled with it.
+    /// "New step", or "Edit" on the step of that number: the form, filled with it. Edit waits
+    /// while a change is not read again yet: filled with what the step was, or with the one that
+    /// had its number, it would be saved back so.
     pub fn open(&mut self, number: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.unread.forget(cx);
+        self.next = None;
+        if let Some(number) = number
+            && self.unread.waits(STEPS, cx)
+        {
+            let steps = self.listed.as_deref().unwrap_or_default();
+            self.next = steps
+                .get(number - 1)
+                .map(|step| (number, step.clone(), steps.len()));
+            self.read(cx);
+            return;
+        }
         let step = number
             .and_then(|n| self.listed.as_ref()?.get(n - 1).cloned())
             .unwrap_or_else(|| match self.teardown {
@@ -592,7 +663,7 @@ impl SetupSection {
             f.set_placeholder(example, window, cx);
             f.set_value(label, window, cx);
         });
-        self.form = Some(Form {
+        self.form.open(Form {
             number,
             kind,
             place: Where::of(&step),
@@ -603,7 +674,6 @@ impl SetupSection {
                 .is_some_and(|e| e.on_failure == OnFailure::Block),
         });
         self.form_error = None;
-        self.saving = false;
         let focus = match self.teardown {
             true => label_field.read(cx).focus_handle(cx),
             false => value_field.read(cx).focus_handle(cx),
@@ -613,13 +683,13 @@ impl SetupSection {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.form = None;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
 
     pub fn choose_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+        if let Some(form) = self.form.on_mut() {
             form.kind = kind;
         }
         if let Some(fields) = &self.fields {
@@ -632,7 +702,7 @@ impl SetupSection {
     }
 
     pub fn choose_place(&mut self, place: Where, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+        if let Some(form) = self.form.on_mut() {
             form.place = place;
         }
         cx.notify();
@@ -642,11 +712,11 @@ impl SetupSection {
         &mut self,
         method: &'static str,
         mut params: Value,
-        said: Toast,
+        asked: For<Writing>,
         cx: &mut Context<Self>,
     ) {
-        self.saving = true;
-        self.writing = Some(said);
+        self.writing = Some(asked.clone());
+        self.unread.saving(STEPS, STEPS);
         self.form_error = None;
         self.problem = None;
         params["project"] = self.project.clone().into();
@@ -658,6 +728,7 @@ impl SetupSection {
             method,
             params,
             teardown: self.teardown,
+            asked,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
@@ -665,7 +736,7 @@ impl SetupSection {
 
     /// Saves the form: a new last step, or the step being edited.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(form), Some(fields)) = (self.form.clone(), &self.fields) else {
+        let (Some(form), Some(fields)) = (self.form.on().cloned(), &self.fields) else {
             return;
         };
         let value = fields.value.read(cx).value().to_string();
@@ -714,34 +785,49 @@ impl SetupSection {
             }
         };
         match form.number {
-            Some(number) => self.write(
-                "setup.edit",
-                json!({"number": number, "step": step}),
-                Toast::success(format!("Step {number} saved")).detail(words),
-                cx,
-            ),
-            None => {
-                let number = self.listed.as_ref().map_or(0, Vec::len) + 1;
+            Some(number) => {
+                let writing = self.writing_of(number, "saved", Some(words));
+                let asked = self.form.ask(writing);
                 self.write(
-                    "setup.add",
-                    json!({"step": step}),
-                    Toast::success(format!("Step {number} added")).detail(added),
+                    "setup.edit",
+                    json!({"number": number, "step": step}),
+                    asked,
                     cx,
                 )
             }
+            None => {
+                let number = self.listed.as_ref().map_or(0, Vec::len) + 1;
+                let writing = self.writing_of(number, "added", Some(added));
+                let asked = self.form.ask(writing);
+                self.write("setup.add", json!({"step": step}), asked, cx)
+            }
+        }
+    }
+
+    /// What the change `done` (`saved`) to the step of that number says.
+    fn writing_of(&self, number: usize, done: &str, detail: Option<String>) -> Writing {
+        let part = match self.teardown {
+            true => "Teardown",
+            false => "Setup",
+        };
+        Writing {
+            title: format!("Step {number} {done}"),
+            detail,
+            refused: format!("{part} step {number} was not {done}"),
         }
     }
 
     /// Moves the step of that number to another, when there is one.
     pub fn move_step(&mut self, number: usize, to: usize, cx: &mut Context<Self>) {
         let count = self.listed.as_ref().map_or(0, Vec::len);
-        if to == 0 || to > count || to == number || self.saving {
+        if to == 0 || to > count || to == number || self.writing.is_some() {
             return;
         }
+        let writing = self.writing_of(number, &format!("moved to {to}"), None);
         self.write(
             "setup.move",
             json!({"number": number, "to": to}),
-            Toast::success(format!("Step {number} moved to {to}")),
+            For::no_form(writing),
             cx,
         );
     }
@@ -755,32 +841,44 @@ impl SetupSection {
             return;
         }
         self.confirming = None;
-        let said = Toast::success(format!("Step {number} removed")).detail(match self.teardown {
+        let detail = match self.teardown {
             true => "Workspaces made from now on do not run it when they are removed.",
             false => "New workspaces skip it from now on.",
-        });
-        self.write("setup.remove", json!({"number": number}), said, cx);
+        };
+        let writing = self.writing_of(number, "removed", Some(detail.to_owned()));
+        self.write(
+            "setup.remove",
+            json!({"number": number}),
+            For::no_form(writing),
+            cx,
+        );
     }
 
     /// The daemon's answer to a change: a toast says it, and the list is read again; a refusal
-    /// of the dialog's stays in it.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.saving = false;
-        let said = self.writing.take();
+    /// of the dialog it was asked from stays in it, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.writing.take_if(|writing| *writing == asked);
+        self.unread.answered(STEPS, crate::providers::next_read());
+        self.read(cx);
+        let its = self.form.answered(&asked, refused.is_none());
         match refused {
             None => {
-                self.form = None;
-                self.form_error = None;
-                toast(said.unwrap_or_else(|| Toast::success("Setup saved")), cx);
-                self.read(cx);
+                let Writing { title, detail, .. } = asked.what;
+                let said = Toast::success(title);
+                toast(
+                    match detail {
+                        Some(detail) => said.detail(detail),
+                        None => said,
+                    },
+                    cx,
+                );
             }
-            Some(why) if self.form.is_none() => {
-                let title = match self.teardown {
-                    true => "The teardown was not changed",
-                    false => "The setup was not changed",
-                };
-                toast(Toast::failure(title).detail(why), cx)
-            }
+            Some(why) if !its => toast(Toast::failure(asked.what.refused).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }
         cx.notify();
@@ -898,7 +996,9 @@ impl SetupSection {
                     .child(SharedString::from(number.to_string())),
             );
         let this = cx.entity().downgrade();
-        ListRow::new(self.id(&format!("setup-step-{number}")), words)
+        let waits = self.unread.is_awaited(STEPS, cx)
+            && self.next.as_ref().is_some_and(|(next, ..)| *next == number);
+        let row = ListRow::new(self.id(&format!("setup-step-{number}")), words)
             .leading_wide(lead)
             .line(SharedString::from(line))
             .more(menu)
@@ -909,7 +1009,8 @@ impl SetupSection {
                         .ok();
                 })
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open(Some(number), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(Some(number), window, cx)));
+        said_opening(row, waits)
     }
 
     /// The confirmation of a removal.
@@ -957,11 +1058,11 @@ impl SetupSection {
             true => "teardown",
             false => "setup",
         };
-        let title = match self.form.as_ref().and_then(|f| f.number) {
+        let title = match self.form.on().and_then(|f| f.number) {
             Some(number) => format!("{} step {number}", capitalised(part)),
             None => format!("New {part} step"),
         };
-        let modal = crate::dialogs::modal(n("setup-modal"), title, self.form.is_some(), cx)
+        let modal = crate::dialogs::modal(n("setup-modal"), title, self.form.is_open(), cx)
             .sentence(match teardown {
                 true => {
                     "Run when a workspace is removed, before anything of it is touched, after the \
@@ -972,7 +1073,7 @@ impl SetupSection {
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
-        let (Some(form), Some(fields)) = (self.form.clone(), self.fields.as_ref()) else {
+        let (Some(form), Some(fields)) = (self.form.on().cloned(), self.fields.as_ref()) else {
             return modal;
         };
         // A teardown runs a line or a task: what copies or links undoes nothing.
@@ -1204,7 +1305,7 @@ impl SetupSection {
                 n("save-setup"),
                 if form.number.is_some() { "Save" } else { "Add" },
             )
-            .disabled(self.saving)
+            .disabled(self.form.is_waiting())
             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
     }

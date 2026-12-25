@@ -539,11 +539,18 @@ fn replace(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     new.persist(file).map(drop).map_err(|failed| failed.error)
 }
 
-/// What a sheet is played by: the size of a picture, where each is in the grid, and which to show,
-/// for how long.
+/// What a sheet is played by: the size of a picture, where each is in the grid, the scenes, each
+/// with which to show and for how long, and how to vary them.
 fn played(sheet: &flottille_window::face::Sheet) -> Value {
-    let play = sheet.play.iter();
-    let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+    let scenes = sheet.scenes.iter().map(|scene| {
+        let play = scene.play.iter();
+        let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+        json!({
+            "name": scene.name,
+            "weight": scene.weight,
+            "play": play.collect::<Vec<_>>(),
+        })
+    });
     json!({
         "expression": sheet.expression,
         "width": sheet.cell,
@@ -551,7 +558,9 @@ fn played(sheet: &flottille_window::face::Sheet) -> Value {
         "columns": sheet.columns,
         "frames": sheet.frames(),
         "loops": sheet.loops,
-        "play": play.collect::<Vec<_>>(),
+        "pause": sheet.pause,
+        "tempo": flottille_face::TEMPO,
+        "scenes": scenes.collect::<Vec<_>>(),
     })
 }
 

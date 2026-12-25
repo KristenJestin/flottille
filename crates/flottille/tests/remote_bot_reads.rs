@@ -272,6 +272,50 @@ fn a_project_of_two_other_machines_is_read_only_when_they_are_the_same() {
 }
 
 #[test]
+fn a_read_refused_for_a_project_not_there_says_a_launch_brings_it() {
+    let (_hub, pc, _server) = pc_and_server(server_user(allowing()), None);
+    let (_, mcp) = bot(&pc, "full", json!(["app"]));
+
+    for (tool, args) in [
+        (
+            "fs_read",
+            json!({"project": "app", "machine": "server", "path": "a.txt"}),
+        ),
+        (
+            "run",
+            json!({"project": "app", "machine": "server", "line": "git status"}),
+        ),
+    ] {
+        let answer = mcp.call(tool, args);
+        let text = refused(&answer);
+        for said in [
+            "server has no project app",
+            "agent_launch with machine server takes it there",
+            "nothing is to be added by hand",
+            "machine (pc)",
+            // What it gives, and what the user does for sessions that push from there.
+            "has no remote there",
+            "refs/flottille/machines/server/<launch>/<branch>",
+            "Add a project (+ beside Projects)",
+            "flottille --machine server project add <folder>",
+        ] {
+            assert!(text.contains(said), "{tool} lost: {said}\n{text}");
+        }
+    }
+
+    // A machine that is none of the user's takes no launch.
+    let nowhere = mcp.call(
+        "fs_read",
+        json!({"project": "app", "machine": "tablet", "path": "a.txt"}),
+    );
+    assert!(
+        !refused(&nowhere).contains("agent_launch"),
+        "{}",
+        nowhere.text
+    );
+}
+
+#[test]
 fn machine_with_project_keeps_what_workspace_says_of_it() {
     let (_hub, pc, _server) = machines();
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));

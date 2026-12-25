@@ -26,6 +26,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 
 /// The id of the dialog Settings' folder of one's own is typed in; a project's is
 /// `workspaces-dialog-<project>`.
@@ -102,6 +103,15 @@ impl Shown {
     }
 }
 
+/// What says that a choice was refused, in a toast: no form is there to say it. `project` is the
+/// one it is of, none for the default.
+pub fn refused(project: Option<&str>) -> String {
+    match project {
+        Some(project) => format!("The workspaces folder of {project} was not kept"),
+        None => "The workspaces folder was not kept".to_owned(),
+    }
+}
+
 pub struct WorkspacesFolder {
     shell: crate::commands::ShellOf,
     /// The project it sets the folder of; the default for every project when none.
@@ -112,18 +122,14 @@ pub struct WorkspacesFolder {
     /// The kind chosen, until the daemon answers: "a folder of my own" is chosen before its path
     /// is typed.
     chosen: Option<Place>,
-    /// A write waits for the daemon.
-    waiting: bool,
-    /// The kind being written, until the daemon answers: a refusal of a path is said under its
-    /// field, any other is a toast.
-    writing: Option<Place>,
+    /// The write that waits for the daemon, with the kind being written.
+    writing: Option<For<Place>>,
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
     /// The window's host, when it draws the dialog (Settings); a project's settings draw their
     /// own.
     modals: Option<Entity<Modals>>,
-    /// The dialog is open.
-    editing: bool,
+    form: Opened,
     /// What all machines have to do with its section, given by the Settings page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
@@ -137,11 +143,10 @@ impl WorkspacesFolder {
             field: None,
             shown: None,
             chosen: None,
-            waiting: false,
             writing: None,
             problem: None,
             modals: None,
-            editing: false,
+            form: Opened::default(),
             scope: Default::default(),
             _subscriptions: Vec::new(),
         }
@@ -169,7 +174,7 @@ impl WorkspacesFolder {
         // Its field takes the focus, as every form's dialog gives it.
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.editing = true;
+        self.form.open(());
         if let Some(modals) = self.modals.clone() {
             modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         }
@@ -179,10 +184,10 @@ impl WorkspacesFolder {
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped, and the
     /// choice goes back to what is kept.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.editing {
+        if !self.form.is_open() {
             return;
         }
-        self.editing = false;
+        self.form.close();
         self.problem = None;
         if self.writing.is_none() {
             self.chosen = None;
@@ -192,7 +197,7 @@ impl WorkspacesFolder {
 
     /// Whether the dialog is open.
     pub fn is_open(&self) -> bool {
-        self.editing
+        self.form.is_open()
     }
 
     /// The field takes the focus when the dialog is on top.
@@ -245,12 +250,12 @@ impl WorkspacesFolder {
         perform_later(&self.shell, Command::WorkspacesFolderRead { project }, cx);
     }
 
-    fn write(&mut self, place: Place, path: Option<String>, cx: &mut Context<Self>) {
-        if self.waiting {
+    fn write(&mut self, asked: For<Place>, path: Option<String>, cx: &mut Context<Self>) {
+        if self.writing.is_some() {
             return;
         }
-        self.waiting = true;
-        self.writing = Some(place);
+        let place = asked.what;
+        self.writing = Some(asked.clone());
         self.problem = None;
         let command = match &self.project {
             // A project follows the default, or has its own folder.
@@ -258,11 +263,13 @@ impl WorkspacesFolder {
                 project: Some(project.clone()),
                 place: None,
                 path: (place == Place::Own).then_some(path).flatten(),
+                asked,
             },
             None => Command::WorkspacesFolderSet {
                 project: None,
                 place: Some(place.word().to_owned()),
                 path,
+                asked,
             },
         };
         perform_later(&self.shell, command, cx);
@@ -272,7 +279,7 @@ impl WorkspacesFolder {
     /// A click on a kind: "a folder of my own" shows its field first (its dialog, in Settings);
     /// the others are kept at once.
     pub fn choose(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.waiting || self.shown.is_none() || self.place() == place {
+        if self.writing.is_some() || self.shown.is_none() || self.place() == place {
             return;
         }
         self.problem = None;
@@ -282,18 +289,20 @@ impl WorkspacesFolder {
             cx.notify();
         } else {
             self.chosen = Some(place);
-            self.write(place, None, cx);
+            self.write(For::no_form(place), None, cx);
         }
     }
 
     /// Whether Save has something to write: a path typed that is not the one kept.
     pub fn savable(&self, cx: &gpui_kit::App) -> bool {
-        let kept = self.shown.as_ref().and_then(|shown| shown.path.clone());
-        self.place() == Place::Own
-            && !self.waiting
-            && self
-                .typed(cx)
-                .is_some_and(|typed| !typed.trim().is_empty() && Some(&typed) != kept.as_ref())
+        self.place() == Place::Own && self.writing.is_none() && self.is_edited(cx)
+    }
+
+    /// Whether the field holds a path that is not the one kept.
+    fn is_edited(&self, cx: &gpui_kit::App) -> bool {
+        let kept = self.shown.as_ref().and_then(|shown| shown.path.as_ref());
+        self.typed(cx)
+            .is_some_and(|typed| !typed.trim().is_empty() && Some(&typed) != kept)
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -301,61 +310,63 @@ impl WorkspacesFolder {
             return;
         }
         let path = self.typed(cx);
-        self.write(Place::Own, path, cx);
+        let asked = self.form.ask(Place::Own);
+        self.write(asked, path, cx);
     }
 
     /// The daemon's answer to a read or a write: what it keeps now, or why not. A path refused is
-    /// said under the field, any other refusal and a save are toasts; the choice goes back to what
-    /// is kept.
+    /// said under the field it was typed in, any other refusal and a save are toasts; the choice
+    /// goes back to what is kept. What is typed in a dialog opened since stays.
     pub fn answered(
         &mut self,
         said: Result<Shown, String>,
-        written: bool,
+        written: Option<For<Place>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let writing = if written {
-            self.waiting = false;
-            self.writing.take()
-        } else {
-            None
-        };
+        let mut its = false;
+        if let Some(asked) = &written {
+            self.writing.take_if(|writing| writing == asked);
+            its = self.form.answered(asked, said.is_ok());
+        }
+        let open = self.form.is_open();
         match said {
             Ok(shown) => {
-                if written {
-                    // A save that went through closes the dialog.
-                    self.editing = false;
+                if written.is_some() {
                     toast(
                         Toast::success("Workspaces folder saved")
                             .detail("It applies to the workspaces made from now on."),
                         cx,
                     );
                 }
-                self.problem = None;
-                // A kind chosen but not yet saved ("my own", its path to type) is kept on a read.
-                if written || self.chosen != Some(Place::Own) || shown.place == Place::Own {
+                // What a dialog open says stays until its text changes.
+                if !open {
+                    self.problem = None;
+                }
+                // A kind chosen but not yet saved ("my own", its path to type) is kept.
+                if (written.is_some() && !open)
+                    || self.chosen != Some(Place::Own)
+                    || shown.place == Place::Own
+                {
                     self.chosen = None;
                 }
-                if let Some(field) = self.field.clone()
-                    && (written || field.read(cx).value().is_empty())
+                if !(open && self.is_edited(cx))
+                    && let Some(field) = self.field.clone()
                     && let Some(path) = shown.path.clone()
                 {
                     field.update(cx, |field, cx| field.set_value(&path, window, cx));
                 }
                 self.shown = Some(shown);
             }
-            Err(why) if written => {
-                // A path is typed in a field and is said under it; the other kinds have no field.
-                if writing == Some(Place::Own) {
+            Err(why) if written.is_some() => {
+                if its {
                     self.problem = Some(why.into());
                 } else {
-                    toast(
-                        Toast::failure("The workspaces folder was not kept").detail(why),
-                        cx,
-                    );
+                    let said = refused(self.project.as_deref());
+                    toast(Toast::failure(said).detail(why), cx);
                 }
                 // The kind goes back, unless a folder of one's own is being typed.
-                if self.chosen != Some(Place::Own) {
+                if !open {
                     self.chosen = None;
                 }
             }
@@ -397,7 +408,7 @@ impl WorkspacesFolder {
     /// under its field, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let s = this.read(cx);
-        let open = s.editing;
+        let open = s.form.is_open();
         let modal: SharedString = match &s.project {
             Some(project) => format!("{MODAL}-{project}").into(),
             None => MODAL.into(),
@@ -526,7 +537,7 @@ impl Render for WorkspacesFolder {
         let (own_id, own_change_id) = (named("own"), named("own-change"));
         let own_line = presence_of(id("own-block"), kept_own, {
             let change = Button::secondary(id("change"), "Change")
-                .disabled(self.waiting)
+                .disabled(self.writing.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
             move |folder| {
                 div()

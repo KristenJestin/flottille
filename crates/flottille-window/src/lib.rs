@@ -16,6 +16,7 @@ pub mod bots;
 pub mod browsers;
 pub mod chart;
 pub mod check;
+mod chosen;
 pub mod claude;
 mod clock;
 pub mod commands;

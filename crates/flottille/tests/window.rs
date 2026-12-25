@@ -19,6 +19,7 @@ use flottille_window::composer::{Choice, Composer, PlaceChoice};
 use flottille_window::conversation::Block;
 use flottille_window::link::{self, Connect};
 use flottille_window::model::{Place, Preparation};
+use flottille_window::opening::{Unread, forget_edit};
 use flottille_window::project::{NewWorkspace, PlaceBlock, ProjectPage};
 use flottille_window::project_settings::{
     Dialog, ForgeKind, ProjectSettingsPage, Reveal, SECTIONS, TrackerKind,
@@ -15191,4 +15192,668 @@ fn a_task_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppCo
     });
     let shown = line.read_with(cx, |f, _| f.value().to_string());
     assert_eq!(shown, "cargo test --all");
+}
+
+/// Whether the element `id` is drawn.
+fn drawn(id: &str, cx: &mut VisualTestContext) -> bool {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_convention_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_project_settings(&shell, "atlas", cx);
+    let format = page.read_with(cx, |page, _| page.convention("branch_format").clone());
+    // One saved, then one refused: no regular expression.
+    for (typed, said) in [
+        ("^feat/.+$", "Branch format saved"),
+        ("(", "The branch format of atlas was not saved"),
+    ] {
+        // The window reads an answer only as it is polled.
+        format.update_in(cx, |s, window, cx| {
+            s.edit(window, cx);
+            s.type_text(typed, window, cx);
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.edit(window, cx);
+            s.type_text("^since$", window, cx);
+        });
+        toast_said(&shell, said, cx);
+        let held = format.read_with(cx, |s, cx| {
+            (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
+        });
+        assert_eq!(held, (true, Some("^since$".to_owned()), None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_the_message_checks_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_project_settings(&shell, "atlas", cx);
+    let checks = page.read_with(cx, |page, _| page.message_checks().clone());
+    // One saved, then one refused: it names no message.
+    for (typed, said) in [
+        ("lint-a {message}", "Message checks saved"),
+        ("lint-a", "The message checks of atlas were not saved"),
+    ] {
+        // The window reads an answer only as it is polled.
+        checks.update_in(cx, |s, window, cx| {
+            let type_in = |s: &flottille_window::message_checks::MessageChecks,
+                           text: &str,
+                           window: &mut gpui_kit::Window,
+                           cx: &mut gpui_kit::App| {
+                let field = s.field().unwrap().clone();
+                field.update(cx, |field, cx| field.set_value(text, window, cx));
+            };
+            s.edit(window, cx);
+            type_in(s, typed, window, cx);
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.edit(window, cx);
+            type_in(s, "since {message}", window, cx);
+        });
+        toast_said(&shell, said, cx);
+        let held = checks.read_with(cx, |s, cx| {
+            (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
+        });
+        let since = Some("since {message}".to_owned());
+        assert_eq!(held, (true, since, None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_the_commit_checks_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "commands", cx);
+    let checks = settings_of(&shell, cx)
+        .unwrap()
+        .read_with(cx, |page, _| page.commit_checks().clone());
+    until(&shell, cx, "the checks are read", |cx| {
+        checks.read_with(cx, |s, _| s.repositories().is_some())
+    });
+    // One saved, then one refused: shell syntax.
+    for (typed, said) in [
+        ("lint-a --staged", "Commit checks of atlas saved"),
+        ("lint-a | tee log", "Commit checks of atlas were not saved"),
+    ] {
+        // The window reads an answer only as it is polled.
+        checks.update_in(cx, |s, window, cx| {
+            s.edit(".", window, cx);
+            let field = s.field(".", "pre-commit").unwrap();
+            field.update(cx, |field, cx| field.set_value(typed, window, cx));
+            s.save(".", cx);
+            assert_eq!(s.editing(), Some("."), "the answer waits");
+            s.close(cx);
+            s.edit(".", window, cx);
+            field.update(cx, |field, cx| field.set_value("since", window, cx));
+        });
+        toast_said(&shell, said, cx);
+        let held = checks.read_with(cx, |s, cx| {
+            let repository = &s.repositories().unwrap()[0];
+            (
+                s.editing().map(str::to_owned),
+                repository.typed(0, cx),
+                repository.problem().map(str::to_owned),
+            )
+        });
+        let since = (Some(".".to_owned()), Some("since".to_owned()), None);
+        assert_eq!(held, since, "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_setup_step_opened_since(cx: &mut TestAppContext) {
+    use flottille_window::setup::Kind;
+
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "setup", cx);
+    let page = settings_of(&shell, cx).unwrap();
+    for teardown in [false, true] {
+        let section = page.read_with(cx, |page, _| match teardown {
+            true => page.teardown().clone(),
+            false => page.setup().clone(),
+        });
+        until(&shell, cx, "the steps are read", |cx| {
+            section.read_with(cx, |s, _| s.steps().is_some())
+        });
+        let refused = match teardown {
+            true => "Teardown step 2 was not added",
+            false => "Setup step 2 was not added",
+        };
+        // One added, then one refused: shell syntax.
+        for (line, said) in [("npm ci", "Step 1 added"), ("npm ci | tee log", refused)] {
+            // The window reads an answer only as it is polled.
+            section.update_in(cx, |s, window, cx| {
+                s.open(None, window, cx);
+                s.choose_kind(Kind::Run, window, cx);
+                let (value, label) = (
+                    s.value_field().unwrap().clone(),
+                    s.label_field().unwrap().clone(),
+                );
+                value.update(cx, |field, cx| field.set_value(line, window, cx));
+                label.update(cx, |field, cx| field.set_value("Install", window, cx));
+                s.save(cx);
+                assert!(s.is_open(), "the answer waits: {:?}", s.form_error());
+                s.close(cx);
+                s.open(None, window, cx);
+                value.update(cx, |field, cx| field.set_value("since", window, cx));
+            });
+            toast_said(&shell, said, cx);
+            until(&shell, cx, "the step added is listed", |cx| {
+                section.read_with(cx, |s, _| s.steps().is_some_and(|steps| steps.len() == 1))
+            });
+            let held = section.read_with(cx, |s, cx| {
+                let typed = s.value_field().unwrap().read(cx).value().to_string();
+                (s.is_open(), typed, s.form_error().map(str::to_owned))
+            });
+            assert_eq!(held, (true, "since".to_owned(), None), "{said}");
+        }
+        section.update(cx, |s, cx| s.close(cx));
+        settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_the_private_words_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    project(&user, "beacon");
+    user.call("memory.set", json!({"on": true})).unwrap();
+    let (connect, held) = holding_answers(&user, &["memory.set"]);
+    let (shell, cx) = window(&user, connect, 1280., cx);
+    let edit = |cx: &mut VisualTestContext| {
+        for project in ["beacon", "atlas"] {
+            // Another project's settings, then these again: the form is made again.
+            shell.update_in(cx, |s, window, cx| {
+                s.open(Selection::ProjectSettings(project.into()), window, cx)
+            });
+            until(&shell, cx, "the settings are read", |cx| {
+                settings_of(&shell, cx).is_some_and(|page| {
+                    page.read_with(cx, |page, _| page.name() == project && page.is_loaded())
+                })
+            });
+        }
+        cx.simulate_resize(size(px(1280.), px(3200.)));
+        settle(cx);
+        choose_tab("instructions", cx);
+        until(&shell, cx, "the words are read", |cx| {
+            text_of("project-memory-private-value", cx).is_some()
+        });
+        settle(cx);
+        cx.update(|window, cx| window.click("project-memory-private-edit", cx));
+        settle(cx);
+        cx.update(|window, cx| window.click("project-memory-private-words-box", cx));
+        cx.simulate_keystrokes("ctrl-a");
+    };
+    let long = "w".repeat(101);
+    // One saved, then one refused: a word too long.
+    for (typed, refused) in [("Acme", false), (long.as_str(), true)] {
+        held.lock().unwrap().insert("memory.set");
+        edit(cx);
+        cx.simulate_input(typed);
+        cx.update(|window, cx| window.click("project-memory-private-save", cx));
+        settle(cx);
+        assert!(drawn("project-memory-private-form", cx), "the answer waits");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        edit(cx);
+        cx.simulate_input("Orbit");
+        held.lock().unwrap().clear();
+        if refused {
+            toast_said(&shell, "The private words of atlas were not saved", cx);
+        } else {
+            // The page made again may have read the words already: only time says the answer came.
+            let since = Instant::now();
+            until(&shell, cx, "the words are said", |cx| {
+                since.elapsed() > Duration::from_millis(500)
+                    && text_of("project-memory-private-value", cx).as_deref() == Some("Acme")
+            });
+        }
+        settle(cx);
+        assert!(drawn("project-memory-private-form", cx), "{typed}: closed");
+        assert!(!drawn("project-memory-private-field-error", cx), "{typed}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_the_workspaces_folder_opened_since(cx: &mut TestAppContext) {
+    use flottille_window::workspaces_folder::Place;
+
+    let user = user();
+    let atlas = project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the default is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    let inside = atlas.join("others").to_str().unwrap().to_owned();
+    // One saved, then one refused: inside a project.
+    for (typed, said) in [
+        ("~/Worktrees/<project>", "Workspaces folder saved"),
+        (&inside, "The workspaces folder was not kept"),
+    ] {
+        // The window reads an answer only as it is polled.
+        section.update_in(cx, |s, window, cx| {
+            match s.place() {
+                Place::Own => s.edit(window, cx),
+                _ => s.choose(Place::Own, window, cx),
+            }
+            let field = s.field().unwrap().clone();
+            field.update(cx, |field, cx| field.set_value(typed, window, cx));
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.edit(window, cx);
+            field.update(cx, |field, cx| field.set_value("~/since", window, cx));
+        });
+        toast_said(&shell, said, cx);
+        let held = section.read_with(cx, |s, cx| {
+            (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
+        });
+        assert_eq!(held, (true, Some("~/since".to_owned()), None), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_the_travelled_folder_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let atlas = project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    let section = settings.read_with(cx, |page, _| page.travelled_folder().clone());
+    until(&shell, cx, "the folder is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    let inside = atlas.join("others").to_str().unwrap().to_owned();
+    // One saved, then one refused: inside a project.
+    for (typed, refused) in [("~/from-others", false), (inside.as_str(), true)] {
+        // The window reads an answer only as it is polled.
+        section.update_in(cx, |s, window, cx| {
+            s.edit(window, cx);
+            let field = s.field().unwrap().clone();
+            field.update(cx, |field, cx| field.set_value(typed, window, cx));
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.edit(window, cx);
+            field.update(cx, |field, cx| field.set_value("~/since", window, cx));
+        });
+        match refused {
+            true => toast_said(
+                &shell,
+                "The folder of the projects from other machines was not kept",
+                cx,
+            ),
+            false => until(&shell, cx, "the folder is kept", |cx| {
+                section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_some()))
+            }),
+        }
+        let held = section.read_with(cx, |s, cx| {
+            (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
+        });
+        assert_eq!(held, (true, Some("~/since".to_owned()), None), "{typed}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_about_you_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    let about = settings.read_with(cx, |page, _| page.about().clone());
+    until(&shell, cx, "About you is read", |cx| {
+        about.read_with(cx, |s, _| s.shown().is_some())
+    });
+    let long = "w".repeat(9_000);
+    // One saved, then one refused: too long.
+    for (typed, said) in [
+        ("I like short answers.", "About you saved"),
+        (&long, "About you not saved"),
+    ] {
+        // The window reads an answer only as it is polled.
+        about.update_in(cx, |s, window, cx| {
+            s.edit(window, cx);
+            let notes = s.notes_field().unwrap().clone();
+            notes.update(cx, |field, cx| field.set_value(typed, window, cx));
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.edit(window, cx);
+            notes.update(cx, |field, cx| field.set_value("since", window, cx));
+        });
+        toast_said(&shell, said, cx);
+        let held = about.read_with(cx, |s, cx| {
+            (s.is_open(), s.typed(cx).map(|(_, _, notes)| notes))
+        });
+        assert_eq!(held, (true, Some("since".to_owned())), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_setup_step_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    for step in [json!({"run": "npm ci"}), json!({"run": "npm test"})] {
+        user.call("setup.add", json!({"project": "atlas", "step": step}))
+            .unwrap();
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "setup", cx);
+    let section = setup_section(&shell, cx);
+    until(&shell, cx, "the steps are listed", |cx| {
+        steps_listed(&shell, cx).len() == 2
+    });
+    settle(cx);
+    let line = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| {
+            s.value_field().unwrap().read(cx).value().to_string()
+        })
+    };
+    // The window reads an answer only as it is polled.
+    section.update_in(cx, |s, window, cx| {
+        s.open(Some(1), window, cx);
+        let value = s.value_field().unwrap().clone();
+        value.update(cx, |f, cx| f.set_value("npm ci --offline", window, cx));
+        s.save(cx);
+        s.close(cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("setup-step-1", cx));
+    until(&shell, cx, "the step is opened again", |cx| {
+        toasts(&shell, cx).contains(&"Step 1 saved".to_owned())
+            && section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(line(cx), "npm ci --offline");
+    // One moved meanwhile is opened where it went, not the step that took its number.
+    section.update_in(cx, |s, window, cx| {
+        s.close(cx);
+        s.move_step(1, 2, cx);
+        s.open(Some(1), window, cx);
+    });
+    until(&shell, cx, "the step moved is opened", |cx| {
+        toasts(&shell, cx).contains(&"Step 1 moved to 2".to_owned())
+            && section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(line(cx), "npm ci --offline");
+    settle(cx);
+    assert_eq!(
+        text_of("setup-modal-title", cx).as_deref(),
+        Some("Setup step 2")
+    );
+}
+
+#[gpui_kit::test]
+fn a_refusal_whose_project_settings_are_gone_names_what_was_not_saved(cx: &mut TestAppContext) {
+    use flottille_window::workspaces_folder::Place;
+
+    let user = user();
+    let atlas = project(&user, "atlas");
+    project(&user, "beacon");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    type Fail = Box<dyn Fn(&mut ProjectSettingsPage, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+    let inside = atlas.join("others").to_str().unwrap().to_owned();
+    let refused: Vec<(&str, Fail)> = vec![
+        (
+            "The branch format of atlas was not saved",
+            Box::new(|page, window, cx| {
+                page.convention("branch_format").update(cx, |s, cx| {
+                    s.edit(window, cx);
+                    s.type_text("(", window, cx);
+                    s.save(cx);
+                });
+            }),
+        ),
+        (
+            "The message checks of atlas were not saved",
+            Box::new(|page, window, cx| {
+                page.message_checks().update(cx, |s, cx| {
+                    s.edit(window, cx);
+                    let field = s.field().unwrap().clone();
+                    field.update(cx, |field, cx| field.set_value("lint-a", window, cx));
+                    s.save(cx);
+                });
+            }),
+        ),
+        (
+            "Commit checks of atlas were not saved",
+            Box::new(|page, window, cx| {
+                page.commit_checks().update(cx, |s, cx| {
+                    s.edit(".", window, cx);
+                    let field = s.field(".", "pre-commit").unwrap();
+                    field.update(cx, |field, cx| field.set_value("a | b", window, cx));
+                    s.save(".", cx);
+                });
+            }),
+        ),
+        (
+            "The workspaces folder of atlas was not kept",
+            Box::new(move |page, window, cx| {
+                page.workspaces_folder().update(cx, |s, cx| {
+                    s.choose(Place::Own, window, cx);
+                    let field = s.field().unwrap().clone();
+                    field.update(cx, |field, cx| field.set_value(&inside, window, cx));
+                    s.save(cx);
+                });
+            }),
+        ),
+    ];
+    for (said, fail) in refused {
+        let page = open_project_settings(&shell, "atlas", cx);
+        choose_tab("instructions", cx);
+        until(&shell, cx, "what is edited is read", |cx| {
+            page.read_with(cx, |page, cx| {
+                page.commit_checks().read(cx).repositories().is_some()
+                    && page.workspaces_folder().read(cx).shown().is_some()
+            })
+        });
+        // The window reads an answer only as it is polled: another project's settings open before.
+        page.update_in(cx, |page, window, cx| fail(page, window, cx));
+        shell.update_in(cx, |s, window, cx| {
+            s.open(Selection::ProjectSettings("beacon".into()), window, cx)
+        });
+        toast_said(&shell, said, cx);
+        shell.update_in(cx, |s, window, cx| s.close_modal(window, cx));
+        settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_changes(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "task.add",
+        json!({"project": "atlas", "name": "test", "line": "cargo test"}),
+    )
+    .unwrap();
+    let (connect, held) = holding_answers(&user, &["task.edit"]);
+    let (shell, cx) = window(&user, connect, 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    let section = tasks_section(&shell, cx);
+    until(&shell, cx, "the task is listed", |cx| {
+        !tasks_listed(&shell, cx).is_empty()
+    });
+    settle(cx);
+    let tab = settings_of(&shell, cx)
+        .unwrap()
+        .read_with(cx, |page, _| page.tab());
+    assert_ne!(tab, 0);
+    let open = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click("task-test", cx));
+        until(&shell, cx, "the task opens", |cx| {
+            section.read_with(cx, |s, _| s.is_open())
+        });
+        settle(cx);
+    };
+    const TAG: &str = "task-test-tag-0";
+    let shown = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| {
+            (
+                s.is_open(),
+                s.line_field().unwrap().read(cx).value().to_string(),
+            )
+        })
+    };
+    // Left for another tab and come back, then Escape: neither opens it.
+    for (line, leave) in [("cargo test --all", true), ("cargo test --lib", false)] {
+        held.lock().unwrap().insert("task.edit");
+        open(cx);
+        let field = section.read_with(cx, |s, _| s.line_field().unwrap().clone());
+        field.update_in(cx, |f, window, cx| f.set_value(line, window, cx));
+        section.update(cx, |s, cx| {
+            s.save(cx);
+            s.close(cx);
+        });
+        settle(cx);
+        assert!(!drawn(TAG, cx), "nothing waits yet");
+        cx.update(|window, cx| window.click("task-test", cx));
+        // It unfolds rather than appear at once.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        run_for(Duration::from_millis(32), cx);
+        let unfolding = cx
+            .update(|window, _| f32::from(window.find("task-test-tag-0-slot").bounds().size.width));
+        settle(cx);
+        assert_eq!(text_of(TAG, cx).as_deref(), Some("Opening…"));
+        let whole = cx.update(|window, _| f32::from(window.find(TAG).bounds().size.width));
+        assert!(unfolding < whole, "{unfolding} then {whole}");
+        assert!(!shown(cx).0, "it waits");
+        if leave {
+            for tab in [0, tab] {
+                settings_of(&shell, cx)
+                    .unwrap()
+                    .update(cx, |page, cx| page.choose(tab, cx));
+                settle(cx);
+            }
+        } else {
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(
+                drawn("project-settings-tabs-instructions", cx),
+                "Escape forgets it, and nothing more"
+            );
+        }
+        assert!(!drawn(TAG, cx), "it no longer waits");
+        held.lock().unwrap().clear();
+        until(&shell, cx, "the task saved is listed", |cx| {
+            tasks_listed(&shell, cx)[0].line == line
+        });
+        settle(cx);
+        assert!(!shown(cx).0, "it does not open over what is shown now");
+    }
+    // Asked again, it opens on what was saved.
+    open(cx);
+    assert_eq!(shown(cx), (true, "cargo test --lib".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_command_being_read_to_be_edited_says_it_waits(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    user.call(
+        "command.add",
+        json!({"project": "atlas", "template": "close"}),
+    )
+    .unwrap();
+    let (connect, held) = holding_answers(&user, &["command.show"]);
+    let (shell, cx) = window(&user, connect, 1280., cx);
+    sections_of(&shell, "atlas", "commands", cx);
+    let section = commands_section(&shell, cx);
+    until(&shell, cx, "the command is listed", |cx| {
+        drawn("command-close", cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("command-close", cx));
+    settle(cx);
+    assert_eq!(
+        text_of("command-close-tag-0", cx).as_deref(),
+        Some("Opening…")
+    );
+    // Forgotten, its reading opens nothing.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!drawn("command-close-tag-0", cx));
+    held.lock().unwrap().clear();
+    let since = Instant::now();
+    until(&shell, cx, "the reading came", |_| {
+        since.elapsed() > Duration::from_millis(500)
+    });
+    assert!(!section.read_with(cx, |s, _| s.is_open()));
+    // Asked again, it opens, and says no more that it waits.
+    cx.update(|window, cx| window.click("command-close", cx));
+    until(&shell, cx, "the command opens", |cx| {
+        section.read_with(cx, |s, _| s.is_open())
+    });
+    settle(cx);
+    assert!(!drawn("command-close-tag-0", cx));
+}
+
+#[gpui_kit::test]
+fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut unread = Unread::default();
+        assert!(!unread.waits("tracker", cx));
+        unread.saving("tracker", "tickets");
+        assert!(unread.waits("tracker", cx) && !unread.waits("wiki", cx));
+        assert!(unread.waits("tracker", cx));
+        assert_eq!(unread.read(1, cx), None, "not answered yet");
+        unread.answered("tracker", 2);
+        assert_eq!(unread.read(2, cx), None, "asked before the answer");
+        assert_eq!(
+            unread.read(3, cx),
+            Some(["tickets".to_owned(), "tracker".to_owned()])
+        );
+        assert!(!unread.waits("tracker", cx));
+        assert_eq!(unread.read(4, cx), None);
+    });
+}
+
+#[gpui_kit::test]
+fn edit_waiting_does_not_open_over_another_form(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut unread = Unread::default();
+        unread.saving("tracker", "tracker");
+        assert!(unread.waits("tracker", cx));
+        unread.forget(cx);
+        unread.answered("tracker", 1);
+        assert_eq!(unread.read(2, cx), None);
+    });
+}
+
+#[gpui_kit::test]
+fn an_edit_that_waits_is_said_until_it_opens_or_is_forgotten(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (mut tasks, mut entries) = (Unread::default(), Unread::default());
+        tasks.saving("test", "test");
+        entries.saving("wiki", "wiki");
+        assert!(tasks.waits("test", cx));
+        assert!(tasks.is_awaited("test", cx) && !tasks.is_awaited("lint", cx));
+        // Another Edit takes its place, of whichever page.
+        assert!(entries.waits("wiki", cx));
+        assert!(!tasks.is_awaited("test", cx));
+        tasks.answered("test", 1);
+        assert_eq!(tasks.read(2, cx), None);
+        assert!(entries.is_awaited("wiki", cx), "left as it was");
+        // The user went to another page.
+        assert!(forget_edit(cx));
+        assert!(!forget_edit(cx));
+        assert!(!entries.is_awaited("wiki", cx));
+        entries.answered("wiki", 2);
+        assert_eq!(entries.read(3, cx), None);
+    });
 }

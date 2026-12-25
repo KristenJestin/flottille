@@ -54,7 +54,7 @@ use crate::actions::{Command, Details, RepositoryStatus};
 use crate::composer::Composer;
 use crate::items::{Kind, ProjectItems};
 use crate::model::{Place, Preparation};
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, forget_edit};
 use crate::progress::ProgressPage;
 use crate::project_settings::Reveal;
 use crate::repositories::ProjectRepositories;
@@ -464,6 +464,7 @@ impl ProjectPage {
             return;
         }
         self.tab = tab;
+        forget_edit(cx);
         // An item asked from elsewhere opens in its list alone: another tab leaves it.
         self.items.update(cx, |items, _| items.forget_wanted());
         self.progress = match tab {

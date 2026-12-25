@@ -244,8 +244,8 @@ fn differences(shown: &Snapshot, whole: &Snapshot) -> Vec<String> {
             bots,
             routines
         ],
-        // How many events the link saw, which a read alone sees none of.
-        [project_changes]
+        // How many events the link saw, which a read alone sees none of, and when it read.
+        [project_changes, bots_read_at]
     )
 }
 
@@ -388,6 +388,29 @@ fn a_list_that_was_refused_is_read_again_at_each_refresh_until_it_is_given() {
     assert_eq!(sorted(window.asks_after(&["agent.updated"])), with_runs);
     assert!(window.shown().not_read.is_empty());
     assert_eq!(sorted(window.asks_after(&["agent.updated"])), updated);
+}
+
+/// #2517: a choice of the user is held until the bots were read after it. Those shown again with
+/// another list are as old as when they were read.
+#[test]
+fn the_bots_shown_again_say_when_they_were_read() {
+    let user = User::with_fake_agent();
+    with_a_session(&user);
+    let mut window = Followed::of(&user);
+    let read = window.shown().bots_read_at.expect("they were read");
+
+    assert_eq!(window.asks_after(&["run.started"]), ["run.list"]);
+    assert_eq!(window.shown().bots_read_at, Some(read));
+    window.asks_after(&["bot.updated"]);
+    let again = window.shown().bots_read_at.expect("read again");
+    assert!(again > read);
+
+    *window.tap.refused.lock().unwrap() = Some("bot.list");
+    window.asks_after(&["bot.updated"]);
+    assert_eq!(window.shown().bots_read_at, None, "not what they are now");
+    *window.tap.refused.lock().unwrap() = None;
+    window.asks_after(&["run.started"]);
+    assert!(window.shown().bots_read_at > Some(again));
 }
 
 #[test]

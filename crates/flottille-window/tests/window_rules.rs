@@ -1275,58 +1275,12 @@ fn a_form_closed_by_hand_is_found() {
     assert!(closed_by_hand(named).is_empty());
 }
 
-/// Not an `Opened` yet: its late answer closes the form opened since.
-const NOT_YET: &str = "its answer does not say its opening yet";
 /// The user clicks what closes it, and asks what it was open for.
 const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 51] = [
-    ("about.rs", "answered", "self.editing = false;", NOT_YET),
-    (
-        "commit_checks.rs",
-        "answered",
-        "self.editing = None;",
-        NOT_YET,
-    ),
-    (
-        "conventions.rs",
-        "settled",
-        "self.editing = false;",
-        NOT_YET,
-    ),
-    (
-        "extensions/specs.rs",
-        "answered",
-        "self.editing = None;",
-        NOT_YET,
-    ),
-    (
-        "memory/project.rs",
-        "answered",
-        "self.editing = false;",
-        NOT_YET,
-    ),
-    (
-        "message_checks.rs",
-        "answered",
-        "self.editing = false;",
-        NOT_YET,
-    ),
-    ("setup.rs", "written", "self.form = None;", NOT_YET),
-    (
-        "travelled_folder.rs",
-        "answered",
-        "self.editing = false;",
-        NOT_YET,
-    ),
-    (
-        "workspaces_folder.rs",
-        "answered",
-        "self.editing = false;",
-        NOT_YET,
-    ),
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
     (
         "extensions/connection_request.rs",
         "answered",

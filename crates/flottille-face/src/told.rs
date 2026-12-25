@@ -1,7 +1,7 @@
-//! A face told for another program (`flottille bot face --sheet`): what it does and when, written
-//! once for each expression, out of the acts it lives by. A program that shows it plays pictures and
-//! computes nothing, so a pause is a picture that stays: a score is calm, it begins and ends on the
-//! resting frame, and what is played twice is the same pictures.
+//! A face told for another program (`flottille bot face --sheet`): what it does, written once for
+//! each expression, out of the acts it lives by. It is a few short scenes, each from the resting
+//! frame back to it, so that any may follow any other, and how a program draws them by chance: it
+//! plays pictures and computes nothing of a face. What is played twice is the same pictures.
 
 use super::acts::Act;
 use super::life::{Drawing, Life, Rgb, Sketch, seed_of};
@@ -23,7 +23,7 @@ pub(crate) enum Move {
 
 /// Moves played from rest, back to rest.
 struct Cue {
-    /// When, in seconds since the score began.
+    /// When, in seconds since the scene began.
     at: f64,
     /// Each with how many seconds after `at` it begins, in order.
     moves: &'static [(f64, Move)],
@@ -47,18 +47,38 @@ const fn slow(at: f64, moves: &'static [(f64, Move)]) -> Cue {
     }
 }
 
-struct Score {
-    /// In seconds.
-    length: f64,
-    /// Whether it starts again, or is played once.
-    loops: bool,
+/// A short thing it does, from rest back to rest.
+struct Acted {
+    /// What a person reads of it.
+    name: &'static str,
+    /// How many chances it has to be the next one.
+    weight: u32,
     cues: &'static [Cue],
 }
 
-/// A frame of a face that moves stays this long, in milliseconds: about 30 a second.
-const EACH_MS: u32 = 33;
+const fn acted(name: &'static str, weight: u32, cues: &'static [Cue]) -> Acted {
+    Acted { name, weight, cues }
+}
+
+struct Score {
+    /// The bounds of the pause between two scenes, in milliseconds.
+    pause: [u32; 2],
+    /// Whether it goes on, or plays its first scene once and stays at rest.
+    loops: bool,
+    /// The first is what the expression comes with.
+    scenes: &'static [Acted],
+}
+
+/// A frame of a face that moves stays this long, in milliseconds: at the fastest of [`TEMPO`],
+/// 30 a second.
+const EACH_MS: u32 = 37;
+
+/// The bounds of what the times of a scene are multiplied by, drawn each time it is played.
+pub const TEMPO: [f64; 2] = [0.9, 1.15];
 
 const BLINK: &[(f64, Move)] = &[(0.0, Move::Blink)];
+const BLINKS: &[Cue] = &[cue(0.0, BLINK)];
+const BLINKS_TWICE: &[Cue] = &[cue(0.0, BLINK), cue(0.4, BLINK)];
 
 /// The expressions that have a score.
 pub const TOLD: [Expression; 6] = [
@@ -70,82 +90,154 @@ pub const TOLD: [Expression; 6] = [
     Expression::Error,
 ];
 
-/// Taps, looks away and back to you, taps again, sighs.
+const TAPS: &[(f64, Move)] = &[(0.0, Move::Act(Act::TapTap, 0, 1.0))];
+const LOOKS_AWAY: &[(f64, Move)] = &[(0.0, Move::Act(Act::YouAwayYou, 0, 1.0))];
+
 const UNREAD: Score = Score {
-    length: 25.0,
+    pause: [1800, 6500],
     loops: true,
-    cues: &[
-        cue(1.6, BLINK),
-        cue(3.4, &[(0.0, Move::Act(Act::TapTap, 0, 1.0))]),
-        cue(7.0, &[(0.0, Move::Act(Act::YouAwayYou, 0, 1.0))]),
-        cue(11.4, BLINK),
-        cue(14.0, &[(0.0, Move::Act(Act::TapTap, 0, 1.0))]),
-        cue(17.0, BLINK),
-        slow(19.4, &[(0.0, Move::Act(Act::BigSigh, 0, 1.0))]),
+    scenes: &[
+        acted("taps", 3, &[cue(0.0, TAPS)]),
+        acted(
+            "rocks and taps",
+            2,
+            &[cue(0.0, &[(0.0, Move::Act(Act::TapTap, 2, 1.0))])],
+        ),
+        acted("looks away", 2, &[cue(0.0, LOOKS_AWAY)]),
+        acted(
+            "looks away, then taps",
+            1,
+            &[cue(0.0, LOOKS_AWAY), cue(2.6, TAPS)],
+        ),
+        acted(
+            "sighs",
+            1,
+            &[slow(0.0, &[(0.0, Move::Act(Act::BigSigh, 0, 1.0))])],
+        ),
+        acted("blinks", 3, BLINKS),
+        acted("blinks twice", 1, BLINKS_TWICE),
     ],
 };
 
-/// Glances aside while it waits, then comes back to you with a blink and asks again: it sits up,
-/// its mouth pops.
+/// Sits up, its mouth pops.
+const ASKS: &[(f64, Move)] = &[(0.0, Move::Beat)];
+const LOOKS_ASIDE: &[(f64, Move)] = &[
+    (0.0, Move::Look([0.42, -0.24])),
+    (1.6, Move::Look([0.0, 0.0])),
+    (1.6, Move::Blink),
+];
+
 const ASKING: Score = Score {
-    length: 7.2,
+    pause: [1800, 5200],
     loops: true,
-    cues: &[cue(
-        2.2,
+    scenes: &[
+        acted("asks", 3, &[cue(0.0, ASKS)]),
+        acted("looks aside", 2, &[cue(0.0, LOOKS_ASIDE)]),
+        acted(
+            "looks aside, then asks",
+            1,
+            &[cue(0.0, LOOKS_ASIDE), cue(2.9, ASKS)],
+        ),
+        acted("blinks", 2, BLINKS),
+        acted("blinks twice", 1, BLINKS_TWICE),
+    ],
+};
+
+const SAYS_A_WORD: &[(f64, Move)] = &[(0.0, Move::Act(Act::Exclaim, 0, 1.0))];
+const LOOKS_UP: &[(f64, Move)] = &[(0.0, Move::Act(Act::Hm2, 0, 1.0))];
+
+const BUSY: Score = Score {
+    pause: [2200, 7000],
+    loops: true,
+    scenes: &[
+        acted("says a word", 3, &[cue(0.0, SAYS_A_WORD)]),
+        acted(
+            "says two",
+            2,
+            &[cue(0.0, SAYS_A_WORD), cue(1.9, SAYS_A_WORD)],
+        ),
+        acted("looks up", 2, &[cue(0.0, LOOKS_UP)]),
+        acted(
+            "looks up, then says a word",
+            1,
+            &[cue(0.0, LOOKS_UP), cue(2.3, SAYS_A_WORD)],
+        ),
+        acted(
+            "says no to itself",
+            1,
+            &[cue(0.0, &[(0.0, Move::Act(Act::Nono, 0, 1.0))])],
+        ),
+        acted("blinks", 2, BLINKS),
+        acted("blinks twice", 1, BLINKS_TWICE),
+    ],
+};
+
+const ASIDE: &[(f64, Move)] = &[(0.0, Move::Act(Act::Aside, 0, 1.0))];
+
+const AWAKE: Score = Score {
+    pause: [2500, 8000],
+    loops: true,
+    scenes: &[
+        acted("blinks", 4, BLINKS),
+        acted("blinks twice", 1, BLINKS_TWICE),
+        acted("looks aside", 3, &[cue(0.0, ASIDE)]),
+        acted(
+            "looks aside, then blinks",
+            1,
+            &[cue(0.0, ASIDE), cue(2.8, BLINK)],
+        ),
+        acted(
+            "breathes",
+            3,
+            &[slow(0.0, &[(0.0, Move::Act(Act::Breath, 0, 1.0))])],
+        ),
+        acted(
+            "hums",
+            2,
+            &[cue(0.0, &[(0.0, Move::Act(Act::Hum, 2, 1.0))])],
+        ),
+    ],
+};
+
+const DONE: Score = Score {
+    pause: [0, 0],
+    loops: false,
+    scenes: &[acted(
+        "hops, then nods",
+        1,
         &[
-            (0.0, Move::Look([0.42, -0.24])),
-            (1.6, Move::Look([0.0, 0.0])),
-            (1.6, Move::Blink),
-            (1.6, Move::Beat),
+            cue(0.0, &[(0.0, Move::Beat)]),
+            cue(2.4, &[(0.0, Move::Act(Act::Nod, 0, 1.0))]),
         ],
     )],
 };
 
-/// Says a line to itself, blinks, looks up for the next word.
-const BUSY: Score = Score {
-    length: 14.0,
-    loops: true,
-    cues: &[
-        cue(0.8, &[(0.0, Move::Act(Act::List, 0, 1.0))]),
-        cue(5.6, BLINK),
-        cue(8.6, &[(0.0, Move::Act(Act::Hm2, 0, 1.0))]),
-    ],
-};
-
-/// A look aside, a breath, a slow blink.
-const AWAKE: Score = Score {
-    length: 24.0,
-    loops: true,
-    cues: &[
-        cue(2.0, BLINK),
-        cue(5.0, &[(0.0, Move::Act(Act::Aside, 0, 1.0))]),
-        cue(9.6, BLINK),
-        slow(12.6, &[(0.0, Move::Act(Act::Breath, 0, 1.0))]),
-        cue(17.4, &[(0.0, Move::Act(Act::SlowBlink, 0, 1.0))]),
-        cue(21.4, BLINK),
-    ],
-};
-
-/// Hops, then nods, once.
-const DONE: Score = Score {
-    length: 7.2,
-    loops: false,
-    cues: &[
-        cue(0.3, &[(0.0, Move::Beat)]),
-        cue(3.0, &[(0.0, Move::Act(Act::Nod, 0, 1.0))]),
-    ],
-};
-
-/// Sighs, looks down, trembles a little.
 const ERROR: Score = Score {
-    length: 17.0,
+    pause: [2500, 8000],
     loops: true,
-    cues: &[
-        slow(1.4, &[(0.0, Move::Act(Act::Sigh, 0, 1.0))]),
-        cue(5.0, BLINK),
-        cue(7.0, &[(0.0, Move::Act(Act::LookDown, 0, 1.0))]),
-        cue(11.4, BLINK),
-        cue(13.6, &[(0.0, Move::Act(Act::Tremble, 0, 1.0))]),
+    scenes: &[
+        acted(
+            "sighs",
+            2,
+            &[slow(0.0, &[(0.0, Move::Act(Act::Sigh, 0, 1.0))])],
+        ),
+        acted(
+            "sighs, turned aside",
+            1,
+            &[slow(0.0, &[(0.0, Move::Act(Act::Sigh, 1, 1.0))])],
+        ),
+        acted(
+            "looks down",
+            2,
+            &[cue(0.0, &[(0.0, Move::Act(Act::LookDown, 0, 1.0))])],
+        ),
+        acted(
+            "trembles",
+            2,
+            &[cue(0.0, &[(0.0, Move::Act(Act::Tremble, 0, 1.0))])],
+        ),
+        acted("blinks", 3, BLINKS),
+        acted("blinks twice", 1, BLINKS_TWICE),
     ],
 };
 
@@ -161,13 +253,25 @@ fn score(expression: Expression) -> Option<Score> {
     }
 }
 
-/// A face told: its frames, none twice, the first the resting one, and what to play.
+/// A face told: its frames, none twice, the first the resting one, and how to play them.
 pub struct Told {
     pub frames: Vec<Drawing>,
-    /// Which frame, and how many milliseconds it stays. It begins and ends on the resting one.
-    pub play: Vec<(usize, u32)>,
-    /// Whether it starts again at its end, or is played once.
+    /// The bounds of the pause between two scenes, in milliseconds.
+    pub pause: [u32; 2],
+    /// Whether it goes on, or plays its first scene once and stays at rest.
     pub loops: bool,
+    /// The first is what the expression comes with.
+    pub scenes: Vec<Scene>,
+}
+
+/// One of the things a face does, from the resting frame back to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    pub name: &'static str,
+    /// How many chances it has to be the next one.
+    pub weight: u32,
+    /// Which frame, and how many milliseconds it stays.
+    pub play: Vec<(usize, u32)>,
 }
 
 /// Adds to `play` that `image` stays `ms` more.
@@ -189,7 +293,7 @@ pub fn told(
     size: FaceSize,
 ) -> Option<Told> {
     let score = score(expression)?;
-    let (life, frames, play) = sketched(&score, head, rgb, mouth, style, expression, size);
+    let (life, frames, scenes) = sketched(&score, head, rgb, mouth, style, expression, size);
     // A picture cuts at its edges: a face hops as high, sinks as low and sways as far as its
     // picture lets it.
     let room = room(&life.build(&frames[0]));
@@ -218,8 +322,9 @@ pub fn told(
     };
     Some(Told {
         frames: drawn,
-        play,
+        pause: score.pause,
         loops: score.loops,
+        scenes,
     })
 }
 
@@ -238,7 +343,7 @@ fn sketched(
     style: Style,
     expression: Expression,
     size: FaceSize,
-) -> (Life, Vec<Sketch>, Vec<(usize, u32)>) {
+) -> (Life, Vec<Sketch>, Vec<Scene>) {
     let mut life = Life::new(seed_of("told"), expression, head, rgb, size);
     life.set_mouth(mouth, 0.0, true);
     life.set_style(style, 0.0, true);
@@ -248,67 +353,77 @@ fn sketched(
     let quiet = life.sketch(0.0, false);
 
     let mut frames = vec![rest];
-    let mut play = Vec::new();
-    let mut now = 0;
-    for cue in score.cues {
-        let at = (cue.at * 1000.0) as u32;
-        // One that is late (what is on the head trails the one before) waits for its end.
-        stays(&mut play, 0, at.saturating_sub(now));
-        now = now.max(at);
-        // Each from its own start, so that what is played twice is the same frames.
-        let each = if cue.slow { 2 * EACH_MS } else { EACH_MS };
-        for sketch in played(&life, &quiet, cue, each) {
-            let known = match sketch == quiet {
-                true => Some(0),
-                false => frames.iter().position(|frame| *frame == sketch),
-            };
-            let image = known.unwrap_or_else(|| {
-                frames.push(sketch);
-                frames.len() - 1
-            });
-            stays(&mut play, image, each);
-            now += each;
+    let scenes = score.scenes.iter().map(|acted| {
+        let mut play = Vec::new();
+        let mut now = 0;
+        for cue in acted.cues {
+            // One that is late (what is on the head trails the one before) waits for its end. Each
+            // begins with the resting frame.
+            let at = ((cue.at * 1000.0) as u32).max(now + EACH_MS);
+            stays(&mut play, 0, at - now);
+            now = at;
+            // Each from its own start, so that what is played twice is the same frames.
+            for (sketch, ms) in played(&life, &quiet, cue, EACH_MS) {
+                let known = match sketch == quiet {
+                    true => Some(0),
+                    false => frames.iter().position(|frame| *frame == sketch),
+                };
+                let image = known.unwrap_or_else(|| {
+                    frames.push(sketch);
+                    frames.len() - 1
+                });
+                stays(&mut play, image, ms);
+                now += ms;
+            }
         }
-    }
-    stays(
-        &mut play,
-        0,
-        ((score.length * 1000.0) as u32).saturating_sub(now),
-    );
-    (life, frames, play)
+        // It ends on it too: what is shown last is what stays through the pause.
+        stays(&mut play, 0, EACH_MS);
+        Scene {
+            name: acted.name,
+            weight: acted.weight,
+            play,
+        }
+    });
+    let scenes = scenes.collect();
+    (life, frames, scenes)
 }
 
-/// What `cue` draws of a face at rest in `life`, every `ms` milliseconds, until it is at rest
-/// again.
-fn played(life: &Life, quiet: &Sketch, cue: &Cue, ms: u32) -> Vec<Sketch> {
+/// What `cue` draws of a face at rest in `life` until it is at rest again, and for how long each
+/// stays: `each` milliseconds, twice that for a slow one and, once its moves are over, for what is
+/// on the head to settle.
+fn played(life: &Life, quiet: &Sketch, cue: &Cue, each: u32) -> Vec<(Sketch, u32)> {
     let mut life = life.clone();
     let mut moves = cue.moves.iter().peekable();
     let (mut out, mut ends) = (Vec::new(), 0.0_f64);
-    for k in 0.. {
-        let t = f64::from(k * ms) / 1000.0;
+    let mut now = 0;
+    loop {
+        let t = f64::from(now) / 1000.0;
         while let Some((_, given)) = moves.next_if(|(after, _)| t >= *after) {
             ends = ends.max(t + life.give(*given, t));
         }
         let sketch = life.sketch(t, false);
-        if moves.peek().is_none() && t >= ends && sketch == *quiet {
-            break;
+        let over = moves.peek().is_none() && t >= ends;
+        if over && sketch == *quiet {
+            return out;
         }
+        let ms = if cue.slow || over { 2 * each } else { each };
         // The first is still the resting one: it is not waited for.
-        if k > 0 {
-            out.push(sketch);
+        if now > 0 {
+            out.push((sketch, ms));
         }
+        now += if now > 0 { ms } else { each };
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::look::{Eyes, Mark, Sailor, Temper, Top};
+    use super::super::model::Rng;
     use super::*;
 
     const TEAL: Rgb = [57.0, 197.0, 187.0];
 
-    type Sketched = (Vec<Sketch>, Vec<(usize, u32)>);
+    type Sketched = (Vec<Sketch>, Vec<Scene>);
 
     const SIZES: [FaceSize; 6] = [
         FaceSize::Mini,
@@ -331,8 +446,8 @@ mod tests {
         mouth: bool,
     ) -> Sketched {
         let score = score(expression).unwrap();
-        let (_, frames, play) = sketched(&score, head, TEAL, mouth, style, expression, size);
-        (frames, play)
+        let (_, frames, scenes) = sketched(&score, head, TEAL, mouth, style, expression, size);
+        (frames, scenes)
     }
 
     /// Looks that differ in what changes a sheet's times: what is on the head trails it, a temper
@@ -354,18 +469,37 @@ mod tests {
         looks
     }
 
-    /// Its length, and how much of it is still (a frame that stays a quarter of a second), in
-    /// milliseconds.
-    fn times(play: &[(usize, u32)]) -> (u32, u32) {
-        let each = play.iter().map(|(_, ms)| *ms);
-        (each.clone().sum(), each.filter(|ms| *ms >= 250).sum())
+    /// What a program shows of `scenes` for ten minutes, by chance, as `docs/reference/face.md`
+    /// says to: which frame, and how many milliseconds it stays.
+    fn shown(scenes: &[Scene], pause: [u32; 2], r: &mut Rng) -> Vec<(usize, f64)> {
+        let (mut out, mut now, mut next) = (Vec::new(), 0.0, 0);
+        while now < 600_000.0 {
+            let tempo = r.within(TEMPO);
+            let play = &scenes[next].play;
+            out.extend(
+                play.iter()
+                    .map(|&(image, ms)| (image, f64::from(ms) * tempo)),
+            );
+            out.last_mut().unwrap().1 += r.within(pause.map(f64::from));
+            now = out.iter().map(|(_, ms)| ms).sum();
+            let last = next;
+            let others = || (0..scenes.len()).filter(|i| *i != last);
+            let mut pick = r.next() * others().map(|i| f64::from(scenes[i].weight)).sum::<f64>();
+            next = others()
+                .find(|&i| {
+                    pick -= f64::from(scenes[i].weight);
+                    pick < 0.0
+                })
+                .unwrap_or(0);
+        }
+        out
     }
 
     #[test]
-    fn a_sheet_s_score_begins_and_ends_on_the_resting_frame() {
+    fn a_scene_begins_and_ends_on_the_resting_picture() {
         for expression in TOLD {
             for (head, style) in looks().into_iter().step_by(5) {
-                let (frames, play) = at(expression, head, style);
+                let (frames, scenes) = at(expression, head, style);
                 let mut life = Life::new(7, expression, head, TEAL, FaceSize::Large);
                 life.set_mouth(true, 0.0, true);
                 life.set_style(style, 0.0, true);
@@ -373,29 +507,43 @@ mod tests {
                     frames[0] == life.sketch(0.0, true),
                     "{expression:?} {style:?}"
                 );
-                let (first, last) = (play[0], play[play.len() - 1]);
-                assert_eq!((first.0, last.0), (0, 0), "{expression:?} {style:?}");
-                assert!(first.1 >= 250 && last.1 >= 250, "{expression:?} {style:?}");
+                for Scene { name, play, .. } in &scenes {
+                    let ends = [play[0].0, play[play.len() - 1].0];
+                    assert_eq!(ends, [0, 0], "{expression:?} {name} {style:?}");
+                    let length: u32 = play.iter().map(|(_, ms)| ms).sum();
+                    assert!(length <= 5_000, "{expression:?} {name}: {length} ms");
+                }
             }
         }
     }
 
     #[test]
-    fn a_face_of_a_sheet_is_still_two_thirds_of_the_time() {
+    fn a_long_play_is_still_two_thirds_of_the_time() {
+        // At the fastest it is played, 30 pictures a second.
+        assert!(f64::from(EACH_MS) * TEMPO[0] >= 33.0);
         for expression in TOLD {
             let (mut most, mut least) = (0, 1.0_f64);
+            let Score { pause, loops, .. } = score(expression).unwrap();
             for (i, size) in SIZES.into_iter().enumerate() {
                 for mouth in [true, false] {
                     // Every look at the largest size, some at each of the others.
                     let all = size == FaceSize::Large && mouth;
                     let looks = looks().into_iter().skip(if all { 0 } else { i });
                     for (head, style) in looks.step_by(if all { 1 } else { 5 }) {
-                        let (frames, play) = sized(expression, head, style, size, mouth);
-                        let (all, still) = times(&play);
-                        let share = f64::from(still) / f64::from(all);
-                        (most, least) = (most.max(frames.len()), least.min(share));
-                        let each = play.iter().all(|(_, ms)| *ms >= EACH_MS);
-                        assert!(each, "30 frames a second: {expression:?} {style:?}");
+                        let (frames, scenes) = sized(expression, head, style, size, mouth);
+                        most = most.max(frames.len());
+                        let mut each = scenes.iter().flat_map(|scene| &scene.play);
+                        assert!(each.all(|(_, ms)| *ms >= EACH_MS), "{expression:?}");
+                        if !loops {
+                            continue;
+                        }
+                        let shown = shown(&scenes, pause, &mut Rng::new(seed_of("a long play")));
+                        // Still: a picture that stays a quarter of a second.
+                        let time = |least: f64| -> f64 {
+                            let stays = shown.iter().map(|(_, ms)| *ms);
+                            stays.filter(|ms| *ms >= least).sum()
+                        };
+                        least = least.min(time(250.0) / time(0.0));
                     }
                 }
             }
@@ -405,11 +553,25 @@ mod tests {
         }
     }
 
-    /// Between two pictures a face goes only as far as its moves take it. Each score is played
-    /// again a picture every 2 ms: what moves goes then a small part of its way at a time, however
+    #[test]
+    fn done_is_played_once() {
+        for expression in TOLD {
+            let score = score(expression).unwrap();
+            assert_eq!(
+                score.loops,
+                expression != Expression::Done,
+                "{expression:?}"
+            );
+            // Of one scene there would be no other to follow it.
+            assert_eq!(score.loops, score.scenes.len() > 2, "{expression:?}");
+        }
+    }
+
+    /// Each scene leaves the resting picture and comes back to it as its moves take it, so that any
+    /// other may follow. It is played here a picture every 2 ms: what moves goes then a small part of its way at a time, however
     /// fast it is, and what jumps still goes all of it.
     #[test]
-    fn a_score_never_jumps() {
+    fn any_scene_follows_any_other_without_a_jump() {
         const EACH: u32 = 2;
         // The shares of its whole way the fastest may go at once: a pose (a hat falls behind it in
         // steps of a spring), a lid, a mouth.
@@ -426,9 +588,18 @@ mod tests {
                 life.quieten();
                 life.sketch(0.0, true);
                 let quiet = life.sketch(0.0, false);
-                for cue in score(expression).unwrap().cues {
+                let scenes = score(expression).unwrap().scenes;
+                for cue in scenes.iter().flat_map(|scene| scene.cues) {
                     let mut path = vec![quiet];
-                    path.extend(played(&life, &quiet, cue, EACH));
+                    let cue = Cue {
+                        slow: false,
+                        ..*cue
+                    };
+                    path.extend(
+                        played(&life, &quiet, &cue, EACH)
+                            .iter()
+                            .map(|(sketch, _)| *sketch),
+                    );
                     path.push(quiet);
                     let path: Vec<_> = path.iter().map(Sketch::numbers).collect();
                     for group in 0..4 {
@@ -442,9 +613,9 @@ mod tests {
                             worst[group] = worst[group].max(step / way);
                             assert!(
                                 step <= FAST[group] * way,
-                                "{expression:?} at {}, {style:?}: number {i} of group {group} goes \
+                                "{expression:?} {:?}, {style:?}: number {i} of group {group} goes \
                                  {step} of {way} at once",
-                                cue.at
+                                cue.moves
                             );
                         }
                     }
@@ -455,43 +626,30 @@ mod tests {
     }
 
     #[test]
-    fn each_score_is_as_long_as_it_says_whatever_is_worn() {
-        assert!((20.0..=30.0).contains(&UNREAD.length));
-        assert!((4.0..=8.0).contains(&ASKING.length));
+    fn what_is_played_twice_is_the_same_frames() {
         for expression in TOLD {
-            let says = (score(expression).unwrap().length * 1000.0) as u32;
-            for (head, style) in looks().into_iter().step_by(5) {
-                let (all, _) = times(&at(expression, head, style).1);
-                assert_eq!(all, says, "{expression:?} {style:?}");
-            }
-        }
-    }
-
-    /// Where a program that plays `error` as a reaction stops (`docs/reference/face.md`).
-    #[test]
-    fn an_error_is_back_at_rest_after_its_first_sigh() {
-        for (head, style) in looks().into_iter().step_by(5) {
-            let (_, play) = at(Expression::Error, head, style);
-            let back = play.iter().skip(1).position(|(image, _)| *image == 0);
-            let ms: u32 = play[..=back.unwrap()].iter().map(|(_, ms)| ms).sum();
-            assert!((2_800..=4_000).contains(&ms), "{style:?}: {ms}");
-        }
-    }
-
-    #[test]
-    fn what_a_score_plays_twice_is_the_same_frames() {
-        for expression in TOLD {
-            let (frames, play) = at(expression, Head::Cloud, Style::default());
+            let (frames, scenes) = at(expression, Head::Cloud, Style::default());
+            let mut names = Vec::new();
             for (i, frame) in frames.iter().enumerate() {
                 assert!(!frames[..i].contains(frame), "{expression:?}: frame {i}");
-                assert!(play.iter().any(|(image, _)| *image == i));
+                let mut plays = scenes.iter().flat_map(|scene| &scene.play);
+                assert!(
+                    plays.any(|(image, _)| *image == i),
+                    "{expression:?}: frame {i}"
+                );
             }
-            assert!(play.windows(2).all(|two| two[0].0 != two[1].0));
+            for Scene { name, weight, play } in &scenes {
+                assert!(play.windows(2).all(|two| two[0].0 != two[1].0), "{name}");
+                assert!(*weight > 0 && !names.contains(name), "{name}");
+                names.push(*name);
+            }
         }
-        // Its three blinks are one.
-        let (_, play) = at(Expression::Unread, Head::Cloud, Style::default());
-        let blink = play[1].0;
-        assert_eq!(play.iter().filter(|(i, _)| *i == blink).count(), 3);
+        // Two blinks are the one of the other scene, twice.
+        let (_, scenes) = at(Expression::Unread, Head::Cloud, Style::default());
+        let play = |name| &scenes.iter().find(|scene| scene.name == name).unwrap().play;
+        let shut = play("blinks")[1].0;
+        let twice = play("blinks twice").iter();
+        assert_eq!(twice.filter(|(image, _)| *image == shut).count(), 2);
     }
 
     #[test]
@@ -536,9 +694,6 @@ mod tests {
             let (style, size) = (Style::default(), FaceSize::Small);
             let told = told(Head::Egg, TEAL, false, style, expression, size);
             assert_eq!(told.is_some(), TOLD.contains(&expression), "{expression:?}");
-            let loops = told.is_some_and(|told| told.loops);
-            let once = expression == Expression::Done;
-            assert_eq!(loops, TOLD.contains(&expression) && !once, "{expression:?}");
         }
     }
 }

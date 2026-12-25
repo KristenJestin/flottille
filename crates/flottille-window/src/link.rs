@@ -1327,6 +1327,8 @@ struct Known {
     needs: Option<HashSet<String>>,
     /// The last event seen as the bots were read.
     bots_from: u64,
+    /// When that read of the bots began; `None` when it failed.
+    bots_read_at: Option<Instant>,
     /// Why the desktop shows no notification, when it does not.
     desktop_why: Option<String>,
     /// Those that were not read whole: read again each time, until they are.
@@ -1500,12 +1502,14 @@ fn read(
     let subscriptions = part(conn, refresh::SUBSCRIPTIONS, "subscription.list", json!({}))?;
     let latest = json!({"limit": 1000});
     let notifications = part(conn, refresh::NOTIFICATIONS, "notifications.list", latest)?;
+    let begun = Instant::now();
     // A daemon of before has no bot, and none is said missing; nor has it routines.
     let bots = part(conn, refresh::BOTS, "bot.list", json!({}))?;
     let routines = part(conn, refresh::ROUTINES, "routine.list", json!({}))?;
-    let bots_from = match due.have(refresh::BOTS) {
-        true => from,
-        false => known.bots_from,
+    // Those kept are as old as their own read, whenever they are shown (#2517).
+    let (bots_from, bots_read_at) = match due.have(refresh::BOTS) {
+        true => (from, (!missing.have(refresh::BOTS)).then_some(begun)),
+        false => (known.bots_from, known.bots_read_at),
     };
     // A daemon that does not know the method says nothing of it: the machine shown may be older.
     let desktop_why = match due.have(refresh::NOTIFICATIONS) {
@@ -1545,6 +1549,7 @@ fn read(
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    snapshot.bots_read_at = bots_read_at;
     if !bots.is_null() {
         snapshot.set_bots(&bots);
         seen.bots_read(bots_from, &mut snapshot.bots);
@@ -1572,6 +1577,7 @@ fn read(
         ]),
         needs: Some(needs_user),
         bots_from,
+        bots_read_at,
         desktop_why,
         unread: missing,
         whole_at: whole_at.or_else(|| Some(Instant::now())),

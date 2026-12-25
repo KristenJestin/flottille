@@ -48,6 +48,9 @@ pub struct Snapshot {
     /// The bots of every machine, as `bot.list` gives them (`docs/bots.md`): the sidebar's Bots
     /// section.
     pub bots: Vec<Bot>,
+    /// When the read of `bots` began: what the daemon answered before then is in it. `None` when
+    /// they are not what it says now.
+    pub bots_read_at: Option<std::time::Instant>,
     /// What each project's routines hold for the user (#1893), by machine: `None` for the one
     /// this was read from. The sidebar says nothing of it (#2111).
     pub routines: Vec<Routines>,
@@ -2087,6 +2090,7 @@ impl Snapshot {
             homes: Vec::new(),
             this_machine: None,
             bots: Vec::new(),
+            bots_read_at: None,
             routines: Vec::new(),
         };
         snapshot.carry_launched();
