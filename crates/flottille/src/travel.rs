@@ -1033,6 +1033,8 @@ async fn offered(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    // Waited for before the lock every launch needs.
+    git::held::answers(&root).await?;
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
@@ -1149,6 +1151,11 @@ async fn placed(
     launch: Option<crate::launches::Launch>,
 ) -> Result<Value, String> {
     let machine = hex(from.as_bytes());
+    // A workspaces' folder that does not answer is waited for before the lock every launch needs, and
+    // refused at once under it.
+    if let Ok(project) = projects::load_project(daemon, &place.project) {
+        let _ = git::held::answers(&project.workspaces_root).await;
+    }
     let placing = PLACING.lock().await;
     let travels = stored(daemon.read(|store| store.travels("in", Some(&machine), &place.launch)))?;
     let made = place_travels(daemon, &machine, name, &place, &travels, launch.as_ref()).await;

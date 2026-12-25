@@ -58,6 +58,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -105,6 +106,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -120,6 +122,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
@@ -236,18 +239,28 @@ private fun toLines(entries: List<Entry>): List<Block> {
     return out
 }
 
+/** The messages of a bot's page: the user's, and those it told. */
+private fun messagesOf(lines: List<Block>): List<Block.Message> =
+    lines.filterIsInstance<Block.Message>().filter { !it.work && (it.entry.kind == "user" || it.entry.kind == "agent") }
+
 /**
- * The time that stands over each message of a bot's page, by its line's key: [between] says it from
- * when the message before (its or the user's) and it were said, null when they are close.
+ * The time that stands over each message of the user's on a bot's page, by its line's key: [between]
+ * says it from when the message before (the bot's or the user's) and it were said, null when they
+ * are close.
  */
 private fun timesOver(lines: List<Block>, between: (Long, Long) -> String?): Map<String, String> =
-    lines.filterIsInstance<Block.Message>()
-        .filter { !it.work && (it.entry.kind == "user" || it.entry.kind == "agent") }
-        .zipWithNext { before, message -> between(before.entry.at, message.entry.at)?.let { message.key to it } }
+    messagesOf(lines)
+        .zipWithNext { before, message ->
+            if (message.entry.kind != "user") null else between(before.entry.at, message.entry.at)?.let { message.key to it }
+        }
         .filterNotNull()
         .toMap()
 
-/** A row of the conversation's list: a line of it, the time over one, a request asked in it, or the record of one answered. */
+/** The time of each message a bot told, which its line holds over it, by the line's key. */
+private fun timesTold(lines: List<Block>, said: (Long) -> String): Map<String, String> =
+    messagesOf(lines).filter { it.entry.kind == "agent" && it.entry.at > 0 }.associate { it.key to said(it.entry.at) }
+
+/** A row of the conversation's list: a line of it, the time over a message of the user's, a request asked in it, or the record of one answered. */
 private sealed interface Item {
     val key: String
 
@@ -532,6 +545,9 @@ fun SessionPage(
         )
     }
 
+    // A page of the bot's settings is over this one, whole.
+    var underSettings by remember(key) { mutableStateOf(false) }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(palette.bg).testTag("page")) {
             val project = view.projects.firstOrNull { p -> p.sessions.any { it.machine == key.machine && it.agent == key.agent } }?.name
@@ -548,6 +564,7 @@ fun SessionPage(
                     Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
                 },
                 listening = sending.isNotEmpty(),
+                inSight = !covered(browsing != null || underSettings),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
                 title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
@@ -702,6 +719,7 @@ fun SessionPage(
                 open = botMenuOpen,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
+                onPage = { underSettings = it },
                 // Its page gives way, as the window's does.
                 onRemoved = onBack,
             )
@@ -826,6 +844,7 @@ private fun Header(
     bot: org.flottille.core.Bot?,
     botMachine: Triple<org.flottille.core.Member?, Badge, String>?,
     listening: Boolean,
+    inSight: Boolean,
     page: Conversation?,
     title: String,
     key: SessionKey,
@@ -849,7 +868,11 @@ private fun Header(
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
         // A frame of its face draws the face again and nothing else of the page.
-        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
+        if (bot != null) {
+            CompositionLocalProvider(LocalInSight provides (LocalInSight.current && inSight)) {
+                BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
+            }
+        }
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
@@ -1007,11 +1030,14 @@ private fun ConversationList(
     val offers = remember(page.entries) { page.entries.map { it.ledTo }.filter { it != 0L }.toSet() }
     fun drawn(line: Block) = showWork || !line.work || line.ledTo in opened
     val lines = every.filter(::drawn)
-    // Time separates a bot's messages, on this phone's clock.
+    // Each message a bot told has its time, on this phone's clock; one of the user's where time passed.
     val twelve = !android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val times = remember(page.entries, page.bot, today, zone, twelve) {
         if (page.bot) timesOver(every) { before, at -> phone.timeBetween(before, at, now, zone, twelve) } else emptyMap()
+    }
+    val stamps = remember(page.entries, page.bot, today, zone, twelve) {
+        if (page.bot) timesTold(every) { at -> phone.timeSaid(at, now, zone, twelve) } else emptyMap()
     }
     // It opens on its end: the last line, or the last request after it.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = lines.size + times.size + requests.size)
@@ -1242,8 +1268,9 @@ private fun ConversationList(
                 val light by animateFloatAsState(if (row.key == lit) 1f else 0f, Motion.spec(Motion.PANEL), label = "lit")
                 val shine = palette.acc
                 val lights = Modifier.drawBehind { if (light > 0f) drawRoundRect(shine.copy(alpha = 0.14f * light), cornerRadius = CornerRadius(8.dp.toPx())) }
+                val over = (row as? Item.Line)?.let { stamps[it.block.key] }
                 // The tag is on what unfolds: the row's own size is what grows.
-                Unfold(animated, move.then(lights).then(if (row.key == lit) Modifier.semantics { selected = true } else Modifier).testTag(if (row is Item.Line) "line:${row.block.key}" else "line:${row.key}")) {
+                Unfold(animated, move.then(if (over == null) lights else Modifier).then(if (row.key == lit) Modifier.semantics { selected = true } else Modifier).testTag(if (row is Item.Line) "line:${row.block.key}" else "line:${row.key}")) {
                     when (row) {
                         is Item.Line -> {
                             val line = row.block
@@ -1259,7 +1286,14 @@ private fun ConversationList(
                                         val offered = if (showWork || told !in offers) null else {
                                             MenuEntry(if (told in opened) HIDE_ITS_WORK else SEE_ITS_WORK) { toggleWork(told) }
                                         }
-                                        MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
+                                        val message: @Composable () -> Unit = {
+                                            MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
+                                        }
+                                        if (over == null) message() else Column {
+                                            TimeTold(over, line.id)
+                                            // Shown from a quote, the message is lit, not its time.
+                                            Box(lights) { message() }
+                                        }
                                     }
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
@@ -1301,7 +1335,16 @@ private fun ConversationList(
     }
 }
 
-/** The time that stands between two messages of a bot's page: small, quiet, centred, alone. */
+/** The time over the message [id] a bot told: small, quiet, at the left, nearer to it than to what is above. */
+@Composable
+private fun TimeTold(said: String, id: String) {
+    // Today's becomes yesterday's.
+    Crossfade(said, Modifier.padding(top = Space.Lg, bottom = Space.Xs), Motion.spec(Motion.HOVER), "time told") {
+        Label(it, Modifier.testTag("told-at:$id"), style = Type.Small.copy(fontFamily = FontFamily.Monospace), color = LocalPalette.current.faint)
+    }
+}
+
+/** The time that stands before a message of the user's on a bot's page: small, quiet, centred, alone. */
 @Composable
 private fun TimeLine(said: String) {
     val palette = LocalPalette.current

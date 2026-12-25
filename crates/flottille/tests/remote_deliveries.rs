@@ -9,7 +9,8 @@ use crate::common;
 use crate::remote_asks::{led_on_server, offline};
 use crate::remote_launch::{
     Machine, a_while, allowing, done, eventually, folder_of, id_in, launched, pair, pc_and_server,
-    prompted, refused, restarted, sent_with, server_user, titled,
+    pc_and_server_with, prompted, refused, restarted, runner_user, sent_with, server_user, sign_in,
+    titled,
 };
 
 use common::mcp::{Mcp, server_of};
@@ -1440,4 +1441,53 @@ fn a_brief_from_another_machine_is_masked_with_the_receiver_s_place() {
         "{:#?}",
         server.prompts()
     );
+}
+
+#[test]
+fn words_from_another_machine_come_once_the_folder_of_their_agent_answers() {
+    let pc = runner_user();
+    let folder = pc.path("work/app");
+    let pc = pc
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000")
+        .with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    sign_in(&pc);
+    let (_hub, pc, server) = pc_and_server_with("runner", pc, server_user(allowing()), Some(""));
+    let (child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let parent = pc
+        .agents()
+        .into_iter()
+        .find(|agent| agent["parent"].is_null())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let secret = "hunter2-hunter2";
+    std::fs::write(folder.join(".env"), format!("WHERE={secret}\n")).unwrap();
+    let hangs = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+    let deliver = MachineMessage::Deliver(Box::new(Deliver {
+        id: "late-words".into(),
+        launch,
+        agent: parent,
+        kind: "session-turn-ended".into(),
+        body: format!("The export is signed with {secret}."),
+        urgency: "between-turns".into(),
+        ended: false,
+    }));
+
+    let answers = sent_with(&server.stand_in(), &pc, vec![deliver]);
+
+    assert!(answers[0].is_ok(), "{answers:?}");
+    prompted(&pc, "cannot be shown yet");
+    // It is told where they are read should its daemon stop.
+    prompted(&pc, &child);
+    assert_eq!(prompts_with(&pc, "The export is signed"), 0);
+    assert_eq!(stored_or_prompted(&pc, secret), 0, "kept in clear");
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    prompted(&pc, "The export is signed with [masked].");
+    assert_eq!(stored_or_prompted(&pc, secret), 0, "shown in clear");
 }

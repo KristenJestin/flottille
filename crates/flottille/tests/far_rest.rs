@@ -164,7 +164,15 @@ fn the_sign_ins_are_listed_though_the_folder_of_their_programs_never_answers() {
 
     let listed = held(&user, || user.call("signin.list", json!({}))).unwrap();
 
-    assert!(!listed["programs"].as_array().unwrap().is_empty());
+    let rows = listed["programs"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        // Never said not installed: it could not be looked for.
+        assert_eq!(row["found"], true, "{row}");
+        assert_eq!(row["can_sign_in"], false, "{row}");
+        let problem = row["problem"].as_str().unwrap();
+        assert!(problem.starts_with("no answer in"), "{row}");
+    }
     answers_again(&hangs);
 }
 

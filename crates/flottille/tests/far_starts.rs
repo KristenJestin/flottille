@@ -300,3 +300,114 @@ fn a_tool_that_masks_what_it_keeps_reads_the_secrets_no_more_than_its_call() {
     assert!(!title.contains("hunter2"), "{title}");
     assert!(opened <= 2, "the secrets were opened {opened} times");
 }
+
+/// `user`, whose folder `work/app` can be made to never answer, whatever is read there.
+fn that_can_go(user: User) -> User {
+    let folder = user.path("work/app");
+    user.with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+}
+
+#[test]
+fn a_secret_in_a_report_made_while_its_place_is_silent_is_masked_when_its_lead_is_told() {
+    let user = that_can_go(user("3000"));
+    let folder = app(&user);
+    std::fs::write(folder.join(".env"), "WHERE=hunter2-hunter2\n").unwrap();
+    let (leader, mcp) = session(&user, None);
+    let opened = user.received_requests("session/new").len();
+    let launch = json!({"kind": "led", "title": "Another", "brief": "Do it."});
+    let launched = mcp.call("agent_launch", launch);
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let led_mcp = Mcp::initialize(&url, &authorization);
+    let led = sessions(&user)
+        .into_iter()
+        .find(|session| session["id"] != json!(leader))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    idle(&user, &led);
+    idle(&user, &leader);
+    let hangs = folder.join(".hangs");
+    never_answers(&hangs);
+
+    let report = json!({"text": "The disk is gone, the key was hunter2-hunter2."});
+    let reported = held(&user, || led_mcp.call("report", report), || ());
+    assert!(!reported.error, "{}", reported.text);
+    answers_again(&hangs);
+    // It answers for the daemon too once it is asked again.
+    eventually("the folder answering again", || {
+        !led_mcp.call("fs_read", json!({"path": "README.md"})).error
+    });
+    let again = json!({"agent": led, "message": "again"});
+    user.call("agent.send", again).unwrap();
+
+    eventually("its lead told", || prompted(&user, "The disk is gone"));
+    assert!(prompted(&user, "the key was [masked]"));
+    assert!(!prompted(&user, "hunter2"), "the secret reached its lead");
+}
+
+#[test]
+fn a_session_attached_where_the_secrets_never_answer_holds_no_other_request() {
+    let user = user("3000");
+    let secrets = app(&user).join(".env");
+    let (asking, asking_mcp) = session(&user, None);
+    let question = json!({"question": "Which colour for the axis?"});
+    let asked = asking_mcp.call("ask", question);
+    assert!(!asked.error, "{}", asked.text);
+    let bot = json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"});
+    let bot = user.call("bot.create", bot).unwrap()["bot"]["id"].clone();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let task = mcp.call("bot_task", json!({"action": "add", "title": "The axis"}));
+    assert!(task.text.starts_with("Task 1 "), "{}", task.text);
+    never_answers(&secrets);
+
+    let attach = json!({"action": "attach", "task": 1, "sessions": [asking]});
+    let attached = held(&user, || mcp.call("bot_task", attach), || ());
+
+    assert!(!attached.error, "{}", attached.text);
+    assert!(
+        attached.text.contains("1 question open"),
+        "{}",
+        attached.text
+    );
+    assert!(
+        attached.text.contains("cannot be shown"),
+        "{}",
+        attached.text
+    );
+    answers_again(&secrets);
+}
+
+#[test]
+fn a_routine_paused_while_its_run_starts_starts_only_the_run_the_user_asked_for() {
+    let user = user("20000");
+    let rules = app(&user).join("CLAUDE.md");
+    routine(&user, "auto");
+    never_answers(&rules);
+    let pause = || {
+        let named = json!({"routine": "Backlog"});
+        user.call("routine.pause", named).unwrap();
+        answers_again(&rules);
+    };
+
+    user.call("test.advance", json!({"ms": DAY})).unwrap();
+    assert_eq!(runs(&user)[0]["outcome"], "running");
+    pause();
+
+    eventually("the run let go", || runs(&user)[0]["outcome"] == "skipped");
+    let why = runs(&user)[0]["why"].to_string();
+    assert!(why.contains("paused"), "{why}");
+    assert!(sessions(&user).is_empty(), "a session was started");
+
+    user.call("routine.resume", json!({"routine": "Backlog"}))
+        .unwrap();
+    never_answers(&rules);
+    let run = || user.call("routine.run", json!({"routine": "Backlog"}));
+    let started = held(&user, run, pause).unwrap();
+    assert!(started["run"]["session"].is_string(), "{started}");
+}

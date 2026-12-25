@@ -1594,6 +1594,14 @@ pub async fn checked_in(
                 }
             }
         };
+        // It may be in one that does not answer, whose checks would not run.
+        if place.is_none()
+            && !astray
+            && let Some(silent) = led.silent()
+        {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let place = place.or_else(|| {
             let only = projects_in(daemon, &scope);
             let [only] = only.as_slice() else {
@@ -1627,6 +1635,10 @@ pub async fn checked_in(
         let led =
             crate::git::held::Led::of(place.repositories.iter().map(|(_, folder)| folder.clone()))
                 .await;
+        if let Some(silent) = led.silent() {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let checked = CheckedIn::of(place, &at, &led);
         if !found.iter().any(|known| {
             (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)

@@ -107,7 +107,7 @@ read aside; so are, for a launch from another machine, the project it is recogni
 one lacks, and where the repositories of every project are (`projects::led`: one that does not
 answer is taken as it is written, and holds no launch into another), before its card and once more
 before its answer is done (`launches::looked_at`). The vault reads the file it makes an entry of,
-and `signin.*` looks for the programs (10 s), the same way. `items.*` read the user's repositories by
+and `signin.*` looks for the programs, the same way. `items.*` read the user's repositories by
 git alone, and `tunnel.*` `/proc`: neither had a folder to take aside. A `copy`, `link` or
 `root_entries` step has the time of a walk (30 min) once both folders were seen to answer; past it the
 step fails, and is done again with the workspace prepared again.

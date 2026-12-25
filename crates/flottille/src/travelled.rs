@@ -418,13 +418,20 @@ pub(crate) async fn recognise(
     let mut candidates = projects::all(daemon);
     // The launch's own name first: when two projects hold the same repositories, it is that one.
     candidates.sort_by_key(|project| project.name != asked.project);
-    for project in &candidates {
-        // Another project whose disk is gone is none of this launch's; its own is waited for.
-        let is = match is_the_launch_s(project, asked, true).await {
-            Err(_) if project.name != asked.project => false,
-            is => is?,
-        };
-        if is {
+    if let Some(named) = candidates.first().filter(|p| p.name == asked.project)
+        && is_the_launch_s(named, asked, true).await?
+    {
+        whole(asked, Some(named), here).await?;
+        return Ok(Found::Here(Box::new(named.clone())));
+    }
+    // The others together first, so that several disks that are gone are waited for at once.
+    let others = candidates.iter().filter(|p| p.name != asked.project);
+    let silent = silent(others.clone(), asked).await;
+    for project in others {
+        if silent.iter().any(|(name, _)| *name == project.name) {
+            continue;
+        }
+        if is_the_launch_s(project, asked, true).await? {
             whole(asked, Some(project), here).await?;
             return Ok(Found::Here(Box::new(project.clone())));
         }
@@ -434,6 +441,14 @@ pub(crate) async fn recognise(
     {
         whole(asked, Some(named), here).await?;
         return Ok(Found::Here(Box::new(named.clone())));
+    }
+    // One of them may be the launch's: no second copy of it is made.
+    if let Some((name, folder)) = silent.first() {
+        return Err(format!(
+            "the project {name} of {here} may be the one of this launch, and its folder {} does not \
+             answer: launch it again once it does",
+            folder.display()
+        ));
     }
     whole(asked, None, here).await?;
     if !valid_name(&asked.project) {
@@ -460,6 +475,27 @@ pub(crate) async fn recognise(
         "no name is free on {here} for the project {}",
         asked.project
     ))
+}
+
+/// Those of `projects` that have all the repositories of the launch by their paths, and whose folder
+/// does not answer: asked together, so that they are waited for once.
+async fn silent<'a>(
+    projects: impl Iterator<Item = &'a Project>,
+    asked: &LaunchAsk,
+) -> Vec<(String, PathBuf)> {
+    let holds = |project: &&Project| {
+        let mut paths = asked.repositories.iter();
+        paths.all(|path| project.repositories.iter().any(|r| &r.path == path))
+    };
+    let looks = projects.filter(holds).map(|project| {
+        let (name, folder) = (project.name.clone(), project.folder.clone());
+        async move {
+            let silent = git::held::answers(&folder).await.is_err();
+            silent.then_some((name, folder))
+        }
+    });
+    let found = futures::future::join_all(looks).await;
+    found.into_iter().flatten().collect()
 }
 
 /// Refused when a repository of the launch is a shallow clone, which gives no root, that `project`
@@ -1158,11 +1194,20 @@ pub(crate) async fn again<'a>(
     asked: &LaunchAsk,
     here: &str,
 ) -> Result<(Found, tokio::sync::MutexGuard<'a, ()>), String> {
+    // Every launch needs that lock: what does not answer is waited for before it, and refused at once
+    // under it.
+    let all = projects::all(daemon);
+    let _ = silent(all.iter(), asked).await;
+    match &found {
+        // Its settings are laid with no wait after this.
+        Found::Here(project) => git::held::answers(&project.folder).await?,
+        Found::Made { folder, .. } => {
+            free(folder).await?;
+        }
+    }
     let making = daemon.making_projects.lock().await;
     let name = match &found {
         Found::Here(project) if projects::exists(daemon, &project.name) => {
-            // Its settings are laid with no wait after this: its folder is seen to answer first.
-            git::held::answers(&project.folder).await?;
             return Ok((found, making));
         }
         Found::Here(project) => &project.name,

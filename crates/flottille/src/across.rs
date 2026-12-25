@@ -1685,18 +1685,15 @@ async fn tell_answer(
         return;
     };
     let body = format!("Your message to agent {} on {name} {said}", call.agent);
-    let body = giving(daemon, &caller.id, || {
-        masked_for(daemon, &caller, &body, false)
-    })
-    .await;
-    deliveries::deliver(
-        daemon,
-        &caller.id,
-        ANSWERED_LATE,
-        Some(format!("{ANSWERED_LATE}-{}", outgoing.id)),
-        &body,
-        approval::URGENT,
-    );
+    let words = Words {
+        kind: ANSWERED_LATE.to_owned(),
+        id: format!("{ANSWERED_LATE}-{}", outgoing.id),
+        body,
+        cut_end: false,
+        urgency: approval::URGENT.to_owned(),
+        source: format!("read the one you wrote to on {name} before you write to it again"),
+    };
+    giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
 }
 
 /// What the machine of key `machine` answered to the kept message `id`, whose caller waits for it
@@ -1756,18 +1753,15 @@ async fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reas
             call.agent
         ),
     };
-    let body = giving(daemon, &caller.id, || {
-        masked_for(daemon, &caller, &body, false)
-    })
-    .await;
-    deliveries::deliver(
-        daemon,
-        &caller.id,
-        ANSWERED_LATE,
-        Some(format!("{ANSWERED_LATE}-{}", outgoing.id)),
-        &body,
-        approval::URGENT,
-    );
+    let words = Words {
+        kind: ANSWERED_LATE.to_owned(),
+        id: format!("{ANSWERED_LATE}-{}", outgoing.id),
+        body,
+        cut_end: false,
+        urgency: approval::URGENT.to_owned(),
+        source: format!("read the one you wrote to on {name} before you write to it again"),
+    };
+    giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
 }
 
 fn forget(daemon: &Daemon, id: &str) {
@@ -2029,7 +2023,7 @@ fn delivered(
         return Ok(json!({}));
     }
     if deliver.launch == STOOD_IN {
-        return delivered_stood_in(daemon, remote.role_of(from), &machine, &deliver);
+        return delivered_stood_in(daemon, remote.role_of(from), (&machine, &name), &deliver);
     }
     let launch = daemon
         .read(|store| store.launches("out", Some(&machine), LaunchFilter::Named(&deliver.launch)))
@@ -2087,7 +2081,16 @@ fn delivered(
         }
         return Ok(json!({}));
     }
-    stored(daemon, &deliver, id)?;
+    let source = match (&launch.agent, launch.kind == "led") {
+        (Some(session), true) => {
+            format!("session_read with session \"{session}\" reads that session")
+        }
+        (Some(child), false) => {
+            format!("agent_status with agent_id \"{child}\" reads that agent")
+        }
+        (None, _) => format!("they are on {name}, with its launch {}", deliver.launch),
+    };
+    stored(daemon, &deliver, id, source)?;
     if decided {
         crate::agents::wake_the_signed_out(daemon, &deliver.agent);
         let state = match deliver.ended {
@@ -2158,8 +2161,13 @@ fn fits(deliver: &Deliver) -> Result<(), Refused> {
 }
 
 /// Stores `deliver` under `id` for its agent of this machine, masked here, and wakes it as a
-/// delivery made here would.
-fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Refused> {
+/// delivery made here would. `source` says where its words are read ([`Words`]).
+fn stored(
+    daemon: &Arc<Daemon>,
+    deliver: &Deliver,
+    id: String,
+    source: String,
+) -> Result<(), Refused> {
     // An agent removed since is no one to deliver to: dropped, not kept in the queue.
     let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
         format!(
@@ -2167,20 +2175,8 @@ fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Ref
             deliver.agent.chars().take(64).collect::<String>()
         )
     })?;
-    let body = delivered_body(daemon, &agent, &deliver.body);
-    // The user's answer there rings no one, as here: it is read with what wakes the lead next.
-    match deliver.kind == crate::subscriptions::REQUEST_ANSWERED {
-        true => deliveries::queue(daemon, &deliver.agent, &deliver.kind, Some(id), &body),
-        false => deliveries::deliver(
-            daemon,
-            &deliver.agent,
-            &deliver.kind,
-            Some(id),
-            &body,
-            &deliver.urgency,
-        ),
-    }
-    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    give(daemon, &agent, words_of(deliver, id, source))
+        .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
     Ok(())
 }
 
@@ -2191,7 +2187,7 @@ fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Ref
 fn delivered_stood_in(
     daemon: &Arc<Daemon>,
     role: Option<flottille_link::Role>,
-    machine: &str,
+    (machine, name): (&str, &str),
     deliver: &Deliver,
 ) -> Result<Value, Refused> {
     // Only a runner runs agents: only its stand-ins run, subscribe or ask the vault.
@@ -2234,7 +2230,13 @@ fn delivered_stood_in(
     }
     // The sender's ids are its own: another machine's may be the same.
     let from: String = machine.chars().take(12).collect();
-    stored(daemon, deliver, format!("{STOOD_IN}-{from}-{}", deliver.id))?;
+    let source = format!("look again at what you started on {name}: run_status reads a run");
+    stored(
+        daemon,
+        deliver,
+        format!("{STOOD_IN}-{from}-{}", deliver.id),
+        source,
+    )?;
     Ok(json!({}))
 }
 
@@ -3047,8 +3049,9 @@ async fn written_to_bot(
             )
         })?;
     if let Some(record) = agent_here(daemon, &to.id)? {
-        let masked = || masked_for(daemon, &record, &said.text, false);
-        said.text = giving(daemon, &record.id, masked).await;
+        // Not taken when its place does not answer: the bot that wrote it is told, and keeps it.
+        let known = giving(daemon, &record.id, || known_for(daemon, &record)).await?;
+        said.text = cuts_masked(&said.text, &known, false);
     }
     use crate::bot_talk::NotTaken;
     let writer = crate::bot_talk::Writer {
@@ -5527,8 +5530,7 @@ async fn asked_about(daemon: &Arc<Daemon>, machine: &str) -> bool {
                     continue;
                 }
             };
-            settled += 1;
-            settle(daemon, &name, call, became).await;
+            settled += usize::from(settle(daemon, &name, call, became).await);
         }
         if !left_out || settled == 0 {
             return !left_out;
@@ -5550,30 +5552,30 @@ fn ask_again_later(daemon: &Arc<Daemon>, machine: &str) {
 pub(crate) const ANSWERED_LATE: &str = "call-answered";
 
 /// What became of `call` on `name`, given to its caller: to its call when it still waits, as a
-/// message otherwise, once.
-async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Became) {
+/// message otherwise, once. False when it waits for the caller's place to answer.
+async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Became) -> bool {
     {
         let mut mine = MINE.lock().unwrap();
         match mine.remove(&call.id) {
             Some(Mine::Waiting(waiting)) => {
                 mine.insert(call.id.clone(), Mine::Live);
                 let _ = waiting.send(became);
-                return;
+                return true;
             }
             Some(live) => {
                 mine.insert(call.id.clone(), live);
-                return;
+                return true;
             }
             None => {}
         }
     }
     // Settled meanwhile by another answer to the same question.
     if !matches!(daemon.read(|store| store.asked_call(&call.id)), Ok(true)) {
-        return;
+        return true;
     }
     if never_went(daemon, call) {
         forget_asked(daemon, &call.id);
-        return;
+        return true;
     }
     // A bot removed meanwhile is told nothing.
     let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.agent)) else {
@@ -5581,14 +5583,18 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
             launch_answered(daemon, name, &call.machine, &call.id, answer);
         }
         forget_asked(daemon, &call.id);
-        return;
+        return true;
     };
     let answered = matches!(became, Became::Answered(_));
     let aim = aim_of(call, name);
     let place = place_known(daemon, &caller);
+    let read = crate::mcp::read_of(&place).await;
+    if let (_, Err(why)) = &read {
+        told_later(daemon, name, call, why);
+        return false;
+    }
     let said = said(daemon, &aim, call, became, &place);
-    let (outcome, pictures) =
-        crate::mcp::within_secrets(&place, crate::mcp::with_pictures(said)).await;
+    let (outcome, pictures) = crate::mcp::within_read(read, crate::mcp::with_pictures(said)).await;
     let (Outcome::Done(text)
     | Outcome::Held(text)
     | Outcome::Refused(text)
@@ -5607,6 +5613,43 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     })
     .await;
     hand(daemon, &caller, call, &body, pictures);
+    true
+}
+
+/// The calls whose answer waits for the place of its caller to answer ([`told_later`]).
+static LATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The caller of `call` is told once that its answer cannot be shown yet, for `why`. `name` keeps it,
+/// and is asked again once the caller's place answers, or once it links to a daemon started since:
+/// nothing of it is kept here.
+fn told_later(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, why: &str) {
+    {
+        let mut later = LATER.lock().unwrap();
+        if later.contains(&call.id) {
+            return;
+        }
+        later.push(call.id.clone());
+    }
+    deliveries::deliver(
+        daemon,
+        &call.agent,
+        ANSWERED_LATE,
+        Some(format!("{ANSWERED_LATE}-{}-later", call.id)),
+        &format!(
+            "{name} answered your call of {}, and its answer cannot be shown yet: {why}. It comes \
+             by itself once it answers.",
+            call.tool
+        ),
+        approval::URGENT,
+    );
+    let (daemon, call) = (daemon.clone(), call.clone());
+    tokio::spawn(async move {
+        let known = known_again(&daemon, &call.agent).await;
+        LATER.lock().unwrap().retain(|id| *id != call.id);
+        if known.is_some() {
+            ask_about(&daemon, &call.machine);
+        }
+    });
 }
 
 /// Whether `call` is a launch whose code did not go, which its caller was told
@@ -6010,16 +6053,20 @@ async fn brought(
             Ok(whole) => {
                 let whole = String::from_utf8_lossy(&whole).into_owned();
                 let whole = match agent_here(daemon, caller) {
-                    Ok(Some(agent)) => {
-                        let masked = || masked_for(daemon, &agent, &whole, false);
-                        giving(daemon, caller, masked).await
-                    }
-                    _ => whole,
+                    Ok(Some(agent)) => giving(daemon, caller, || known_for(daemon, &agent))
+                        .await
+                        .map(|known| cuts_masked(&whole, &known, false)),
+                    _ => Ok(whole),
                 };
-                if let Err(error) =
-                    daemon.read(|store| store.keep_result(id, caller, "run_status", &whole))
-                {
-                    eprintln!("flottille daemon: agent {caller}: the result {id}: {error}");
+                match whole {
+                    Ok(whole) => {
+                        if let Err(error) =
+                            daemon.read(|store| store.keep_result(id, caller, "run_status", &whole))
+                        {
+                            eprintln!("flottille daemon: agent {caller}: the result {id}: {error}");
+                        }
+                    }
+                    Err(why) => left_out.push(format!("(its whole text was not kept: {why})")),
                 }
             }
             Err(why) => eprintln!(
@@ -7555,6 +7602,84 @@ async fn giving<T>(daemon: &Daemon, id: &str, then: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Words of another machine for an agent of this one, as they are delivered.
+struct Words {
+    kind: String,
+    id: String,
+    body: String,
+    /// Its end is taken for a cut ([`cuts_masked`]).
+    cut_end: bool,
+    urgency: String,
+    /// Where they are to be read once this daemon no longer holds them.
+    source: String,
+}
+
+impl Words {
+    /// Stored under `id` for `agent` as `body`, and rung as a delivery made here would be.
+    fn put(&self, daemon: &Arc<Daemon>, agent: &str, id: String, body: &str) -> Option<String> {
+        // The user's answer there rings no one, as here: it is read with what wakes the lead next.
+        match self.kind == crate::subscriptions::REQUEST_ANSWERED {
+            true => deliveries::queue(daemon, agent, &self.kind, Some(id), body),
+            false => deliveries::deliver(daemon, agent, &self.kind, Some(id), body, &self.urgency),
+        }
+    }
+}
+
+/// Gives `words` to `agent`, masked of the secrets of its place, read before ([`giving`]). When these
+/// do not answer, the agent is told so at once, so that nothing behind them waits, and the words come
+/// by themselves once they do, as a delivery of their own. Until then they are in memory alone, kept
+/// nowhere: the agent is told where they are read should this daemon stop. `None` when nothing could
+/// be stored.
+fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
+    let why = match known_for(daemon, agent) {
+        Ok(known) => {
+            let body = cuts_masked(&words.body, &known, words.cut_end);
+            return words.put(daemon, &agent.id, words.id.clone(), &body);
+        }
+        Err(why) => why,
+    };
+    let told = words.put(
+        daemon,
+        &agent.id,
+        words.id.clone(),
+        &format!(
+            "Words came for you from another machine, and cannot be shown yet: {why}. They come by \
+             themselves once it answers. Should Flottille stop before, {}.",
+            words.source
+        ),
+    )?;
+    let (daemon, id) = (daemon.clone(), agent.id.clone());
+    tokio::spawn(async move {
+        let Some(known) = known_again(&daemon, &id).await else {
+            return;
+        };
+        let body = format!(
+            "What came for you from another machine and could not be shown:\n\n{}",
+            cuts_masked(&words.body, &known, words.cut_end)
+        );
+        words.put(&daemon, &id, format!("{}-words", words.id), &body);
+    });
+    Some(told)
+}
+
+/// The secrets of the place of the agent `id`, which did not answer, once it does: `None` when the
+/// agent ended meanwhile.
+async fn known_again(daemon: &Daemon, id: &str) -> Option<Secrets> {
+    loop {
+        let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+        if agent.state.is_final() {
+            return None;
+        }
+        let place = place_known(daemon, &agent);
+        crate::git::held::again(&place.root).await;
+        if let Ok(values) = place.secrets().await {
+            return Some(Secrets::new(&std::env::vars_os().collect(), &values));
+        }
+        // A file of its secrets may be what does not answer, its folder there.
+        tokio::time::sleep(crate::git::held::before_again()).await;
+    }
+}
+
 /// Masks what is kept of the brief of `agent`, whose workspace is ready, of the secrets of its
 /// place, which its setup may have written: `agent` as it is then. One code for a launch of this
 /// machine and of another. Read off the runtime's thread: why it cannot be, when the place does
@@ -7579,12 +7704,19 @@ fn agent_here(daemon: &Daemon, id: &str) -> Result<Option<Agent>, Refused> {
         .map_err(|error| Refused::Now(error.to_string()))
 }
 
-/// `body`, a delivery of another machine for `agent` of this one, as it is stored: masked as an
-/// answer of that machine is (`here`), of the secrets of the agent's place too, before anything
-/// stores or shows it. A body of `LONGEST` characters may end where that machine cut it without
-/// saying (`answer_back`): its end is taken for a cut.
-fn delivered_body(daemon: &Daemon, agent: &Agent, body: &str) -> String {
-    masked_for(daemon, agent, body, body.chars().count() == LONGEST)
+/// The words of `deliver`, stored under `id`: masked as an answer of that machine is (`here`), of the
+/// secrets of the agent's place too, before anything stores or shows them. A body of `LONGEST`
+/// characters may end where that machine cut it without saying (`answer_back`): its end is taken for
+/// a cut.
+fn words_of(deliver: &Deliver, id: String, source: String) -> Words {
+    Words {
+        kind: deliver.kind.clone(),
+        id,
+        body: deliver.body.clone(),
+        cut_end: deliver.body.chars().count() == LONGEST,
+        urgency: deliver.urgency.clone(),
+        source,
+    }
 }
 
 /// `text` masked, then cut at `limit` saying so; and wherever the other machine cut it, the
@@ -7885,7 +8017,6 @@ fn delivered_answer(
     let Some(agent) = agent_here(daemon, &deliver.agent)? else {
         return Err(waits_for_no_answer().into());
     };
-    let body = delivered_body(daemon, &agent, &deliver.body);
     // Looked at before what is awaited: a call answered meanwhile has recorded its wait.
     let calling = remote.calling.any(machine, &deliver.agent);
     let awaited = daemon
@@ -7906,15 +8037,26 @@ fn delivered_answer(
             Refused::Never(why)
         });
     }
-    deliveries::deliver_message(
-        daemon,
-        &deliver.agent,
-        "approval",
-        Some(id),
-        &crate::commands::Message::plain(&body),
-        approval::URGENT,
-        pictures,
-    )
+    let words = Words {
+        urgency: approval::URGENT.to_owned(),
+        ..words_of(
+            deliver,
+            id,
+            format!("the user was shown them on {name}, with request #{number}"),
+        )
+    };
+    match known_for(daemon, &agent) {
+        Ok(known) => deliveries::deliver_message(
+            daemon,
+            &deliver.agent,
+            "approval",
+            Some(words.id),
+            &crate::commands::Message::plain(&cuts_masked(&words.body, &known, words.cut_end)),
+            approval::URGENT,
+            pictures,
+        ),
+        Err(_) => give(daemon, &agent, words),
+    }
     .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
     crate::agents::wake_the_signed_out(daemon, &deliver.agent);
     Ok(json!({}))

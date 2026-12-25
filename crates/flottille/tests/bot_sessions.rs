@@ -1983,7 +1983,7 @@ fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_it
     );
     assert!(!description.contains("held for the user"), "{description}");
     assert!(
-        description.contains("project: a project of your scope"),
+        description.contains("project: one of your scope"),
         "{description}"
     );
     assert_eq!(

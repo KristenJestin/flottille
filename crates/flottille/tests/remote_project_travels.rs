@@ -230,6 +230,53 @@ fn the_project_is_recognised_by_its_repositories_whatever_its_name() {
     );
 }
 
+#[test]
+fn a_project_that_never_answers_is_not_made_a_second_time() {
+    let user = server_user(allowing());
+    let ledger = user.path("elsewhere/ledger");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", ledger.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000")
+        .with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    let (_hub, pc, server) = pc_and_server(user, None);
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            pc.folder().to_str().unwrap(),
+            ledger.to_str().unwrap(),
+        ],
+    );
+    register_as(&server, "ledger", &ledger, "");
+    signed_in_there(&pc);
+    let hangs = ledger.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+    let (_root, mcp) = pc.root("auto");
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Ledger work",
+            "brief": "Ledger work, whole."}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("the project ledger"),
+        "{}",
+        answer.text
+    );
+    assert!(answer.text.contains("launch it again"), "{}", answer.text);
+    assert_eq!(names(&server), ["ledger"], "a second copy was made");
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let session = led_there(&pc, &server, "Ledger again");
+    assert_eq!(session["project"], "ledger", "{session:#}");
+}
+
 /// `pc`'s repository as the user has it on `server`, whole, in the project `name` they registered
 /// by hand, its `origin` at `address`.
 fn added_by_hand(pc: &Machine, server: &Machine, name: &str, address: &str) {

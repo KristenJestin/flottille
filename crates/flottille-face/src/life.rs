@@ -660,6 +660,7 @@ impl Sketch {
         let mut out = *self;
         for (key, k) in [
             (Key::Bob, up),
+            (Key::Pitch, up),
             (Key::Sx, up),
             (Key::Sy, up),
             (Key::Hx, aside),
@@ -1316,9 +1317,8 @@ impl Life {
     pub(crate) fn give(&mut self, given: Move, t: f64) -> f64 {
         match given {
             Move::Act(act, way, side) => {
-                let habit = self.habit();
-                let playing = Playing::told(act, way, side, t, [habit.into, habit.out]);
-                let len = playing.score.len;
+                let playing = Playing::told(act, way, side, t, self.habit());
+                let len = playing.score.len / playing.speed;
                 self.playing = Some(playing);
                 len
             }

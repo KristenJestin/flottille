@@ -213,7 +213,7 @@ pub(crate) async fn run(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Fa
         )));
     }
     let run = begun(daemon, &routine, now_ms(), None).map_err(Failure::refused)?;
-    let run = started(daemon, run).await.map_err(Failure::refused)?;
+    let run = started(daemon, run, true).await.map_err(Failure::refused)?;
     Ok(json!({"run": run.to_json()}))
 }
 
@@ -719,7 +719,7 @@ pub(crate) fn start(daemon: &Arc<Daemon>, routine: &Routine, due: u64, trigger: 
     if let Ok(run) = begun(daemon, routine, due, trigger) {
         let daemon = daemon.clone();
         tokio::spawn(async move {
-            let _ = started(&daemon, run).await;
+            let _ = started(&daemon, run, false).await;
         });
     }
 }
@@ -768,10 +768,11 @@ impl Drop for Starting {
     }
 }
 
-/// Starts the session of `run`, or fails the run.
-async fn started(daemon: &Arc<Daemon>, mut run: Run) -> Result<Run, String> {
+/// Starts the session of `run`, or fails the run. One nobody `asked` for, by its hour or an event,
+/// is skipped when its routine was paused meanwhile.
+async fn started(daemon: &Arc<Daemon>, mut run: Run, asked: bool) -> Result<Run, String> {
     let starting = Starting::new(run.id);
-    let answer = match session(daemon, &run).await {
+    let answer = match session(daemon, &run, asked).await {
         Ok((agent, routine)) => {
             run.session = Some(agent.id);
             run.mode = run_mode(daemon, &routine);
@@ -782,7 +783,12 @@ async fn started(daemon: &Arc<Daemon>, mut run: Run) -> Result<Run, String> {
             );
             Ok(run)
         }
-        Err(why) => {
+        Err(NotStarted::Paused) => {
+            let why = "its routine was paused before its session started";
+            end_run(daemon, &run, routine::SKIPPED, None, Some(why));
+            Err(why.to_owned())
+        }
+        Err(NotStarted::Failed(why)) => {
             let why = format!("its session could not start: {why}");
             end_run(daemon, &run, routine::FAILED, None, Some(&why));
             Err(why)
@@ -807,16 +813,32 @@ fn run_mode(daemon: &Daemon, routine: &Routine) -> String {
     }
 }
 
+/// Why the session of a run did not start.
+enum NotStarted {
+    Paused,
+    Failed(String),
+}
+
+impl From<String> for NotStarted {
+    fn from(why: String) -> NotStarted {
+        NotStarted::Failed(why)
+    }
+}
+
 /// The session of `run`, and its routine as it is once the project's folder was read: what
 /// changed meanwhile counts, and one removed, or a run ended, starts nothing.
-async fn session(daemon: &Arc<Daemon>, run: &Run) -> Result<(Agent, Routine), String> {
+async fn session(
+    daemon: &Arc<Daemon>,
+    run: &Run,
+    asked: bool,
+) -> Result<(Agent, Routine), NotStarted> {
     let now = || {
         let routine = find(daemon, &run.routine).map_err(|f| f.message)?;
         let under_way = daemon
             .read(|store| store.routine_runs_under_way(&routine.id))
             .is_ok_and(|runs| runs.iter().any(|under_way| under_way.id == run.id));
         match under_way {
-            true => Ok(routine),
+            true => Ok::<_, String>(routine),
             false => Err("its run ended meanwhile".to_owned()),
         }
     };
@@ -828,9 +850,12 @@ async fn session(daemon: &Arc<Daemon>, run: &Run) -> Result<(Agent, Routine), St
             break ready.map_err(|f| f.message)?;
         }
     };
+    if routine.paused && !asked {
+        return Err(NotStarted::Paused);
+    }
     let routine = &routine;
     let mode = run_mode(daemon, routine);
-    let role = roles::role(roles::LEAD).ok_or("there is no lead role")?;
+    let role = roles::role(roles::LEAD).ok_or_else(|| "there is no lead role".to_owned())?;
     let last = daemon
         .read(|store| store.routine_last_result(&routine.id, run.id))
         .map_err(|error| error.to_string())?;

@@ -1,5 +1,6 @@
 package org.flottille.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -163,15 +164,18 @@ fun Field(
     hidden: Boolean = false,
     singleLine: Boolean = true,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    enabled: Boolean = true,
 ) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
     val ring by animateColorAsState(if (focused) palette.acc else palette.line2, Motion.spec(Motion.HOVER), label = "field ring")
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+    val shown by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "field enabled")
+    Column(modifier.alpha(shown), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         Label(label, style = Type.Label, color = palette.mute)
         BasicTextField(
             value = value,
             onValueChange = onChange,
+            enabled = enabled,
             singleLine = singleLine,
             maxLines = maxLines,
             textStyle = Type.Body.copy(color = palette.text),
@@ -263,7 +267,7 @@ fun Entrance(index: Int = 0, modifier: Modifier = Modifier, content: @Composable
 
 /**
  * The one confirmation dialog: a scrim and a card that fade and scale in over [Motion.MODAL]. It
- * asks once; [onConfirm] is the danger button, [onCancel] the ghost one (and the scrim's tap).
+ * asks once; [onConfirm] is the danger button, [onCancel] the ghost one (and the scrim's tap, and Back).
  */
 @Composable
 fun Confirm(
@@ -277,6 +281,7 @@ fun Confirm(
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val palette = LocalPalette.current
+    if (visible) BackHandler(onBack = onCancel)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.MODAL)), exit = fadeOut(Motion.spec(Motion.MODAL))) {
         Box(
             Modifier
@@ -357,7 +362,8 @@ fun IconButton(
 
 /**
  * A panel that rises from the bottom over a scrim, over [Motion.PANEL], and goes down again: the
- * tree of a session, the choice of its mode. [onClose] is its Close button and the scrim's tap;
+ * tree of a session, the choice of its mode. [onClose] is its Close button and the scrim's tap, and
+ * Android's Back while nothing is open over it, unless [onBack] goes back within the panel;
  * [aside] a word said beside the title (`Read only`).
  * [tag] names the panel for the tests.
  */
@@ -368,9 +374,11 @@ fun Sheet(
     tag: String,
     onClose: () -> Unit,
     aside: String? = null,
+    onBack: () -> Unit = onClose,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalPalette.current
+    if (visible) BackHandler(onBack = onBack)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
         Box(
             Modifier
@@ -424,9 +432,6 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "switch row fill")
-    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
-    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
-    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
     Row(
         modifier
             .fillMaxWidth()
@@ -438,13 +443,23 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label(text, Modifier.weight(1f))
-        Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
-            Box(
-                Modifier
-                    .offset(x = thumb, y = 2.dp)
-                    .size(20.dp)
-                    .background(knob, CircleShape),
-            )
-        }
+        Switched(on)
+    }
+}
+
+/** The switch of a row, at its end: its track and its thumb move over [Motion.PANEL]. The row is the control. */
+@Composable
+fun Switched(on: Boolean) {
+    val palette = LocalPalette.current
+    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
+    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
+    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
+    Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
+        Box(
+            Modifier
+                .offset(x = thumb, y = 2.dp)
+                .size(20.dp)
+                .background(knob, CircleShape),
+        )
     }
 }
