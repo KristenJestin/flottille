@@ -605,6 +605,20 @@ fn stat(pid: u32) -> Option<Stat> {
     })
 }
 
+/// How long the process `pid` that started at `at` has run; `None` once it is gone.
+pub fn age(pid: u32, at: u64) -> Option<Duration> {
+    let process = stat(pid)?;
+    if process.started != at || matches!(process.state, 'Z' | 'X') {
+        return None;
+    }
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let uptime: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+    // SAFETY: sysconf has no memory precondition.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let age = uptime - at as f64 / ticks as f64;
+    Some(Duration::try_from_secs_f64(age).unwrap_or_default())
+}
+
 /// Whether `pid` is `ancestor` or one of its descendants, walking up the parents; a process that
 /// cannot be read (gone already, or out of sight) counts as one.
 pub fn descends_from(pid: u32, ancestor: u32) -> bool {
