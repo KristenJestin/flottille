@@ -117,6 +117,12 @@ fn settle(cx: &mut VisualTestContext) {
 
 fn present(id: &str, cx: &mut VisualTestContext) -> bool {
     let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+/// Whether it is drawn and may be clicked: a tab still unfolding is not.
+fn visible(id: &str, cx: &mut VisualTestContext) -> bool {
+    let id = id.to_owned();
     cx.update(|window, _| window.try_find(id).is_some_and(|found| found.visible()))
 }
 
@@ -212,14 +218,20 @@ impl Form {
     /// Its page of `atlas`, made now, with what is edited drawn.
     fn show(&self, shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         self.go("atlas", shell, cx);
+        // A tab chosen again is read again, and drops the answer it waited for: a tab alone is
+        // chosen once.
+        let mut chosen = false;
         until(shell, cx, "what is edited shows", |cx| {
+            let known = chosen && self.tabs.len() == 1;
             present(&self.edit[0], cx)
-                || self.tabs.iter().any(|tab| {
-                    if present(tab, cx) {
-                        click(tab, cx);
-                    }
-                    present(&self.edit[0], cx)
-                })
+                || !known
+                    && self.tabs.iter().any(|tab| {
+                        if visible(tab, cx) {
+                            click(tab, cx);
+                            chosen = true;
+                        }
+                        present(&self.edit[0], cx)
+                    })
         });
         settle(cx);
     }
@@ -631,6 +643,9 @@ fn the_workspaces_folder_of_a_page_made_again_shows_what_was_saved(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_repository_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContext) {
+    let user = user();
+    // A base branch that does not exist is refused.
+    user.git(&user.path("work/atlas"), &["branch", "develop"]);
     let form = of_settings(
         "project.set_settings",
         "repository-.",
@@ -645,7 +660,7 @@ fn a_repository_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContex
         },
         |page, window, cx| page.save_dialog(window, cx),
     );
-    shows_what_was_saved(&user(), form, true, cx);
+    shows_what_was_saved(&user, form, true, cx);
 }
 
 #[gpui_kit::test]

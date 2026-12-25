@@ -15,6 +15,7 @@ use common::mcp::Mcp;
 use flottille_core::workspace::StepState;
 use flottille_window::Shell;
 use flottille_window::actions::Changes;
+use flottille_window::commands::ShellOf;
 use flottille_window::composer::{Choice, Composer, PlaceChoice};
 use flottille_window::conversation::Block;
 use flottille_window::link::{self, Connect};
@@ -15740,9 +15741,9 @@ fn a_command_being_read_to_be_edited_says_it_waits(cx: &mut TestAppContext) {
     assert!(!drawn("command-close-tag-0", cx));
 }
 
-/// What a page read of `what`, the page made now: of this machine, in no window.
-fn unread_of(what: &str) -> Unread {
-    Unread::of(&gpui_kit::WeakEntity::new_invalid().into(), what)
+/// The pages of this machine, in no window.
+fn no_shell() -> ShellOf {
+    gpui_kit::WeakEntity::new_invalid().into()
 }
 
 /// The answer of `asked` comes.
@@ -15753,7 +15754,7 @@ fn answered(asked: &For) {
 #[gpui_kit::test]
 fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let mut unread = unread_of("vault");
+        let mut unread = Unread::of(&no_shell(), "vault");
         assert!(!unread.waits("tracker", cx));
         let asked = For::no_form(());
         unread.saving("tracker", "tickets", &asked, cx);
@@ -15777,7 +15778,7 @@ fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer(cx: &mut TestAp
 #[gpui_kit::test]
 fn edit_waiting_does_not_open_over_another_form(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let mut unread = unread_of("vault");
+        let mut unread = Unread::of(&no_shell(), "vault");
         let asked = For::no_form(());
         unread.saving("tracker", "tracker", &asked, cx);
         assert!(unread.waits("tracker", cx));
@@ -15790,6 +15791,9 @@ fn edit_waiting_does_not_open_over_another_form(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_page_made_again_knows_what_the_one_before_it_saved(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        // The same window: each made for no shell is another one.
+        let shell = no_shell();
+        let unread_of = |what: &str| Unread::of(&shell, what);
         let asked = For::no_form(());
         unread_of("atlas/tasks").saving("test", "test", &asked, cx);
         let mut again = unread_of("atlas/tasks");
@@ -15809,7 +15813,8 @@ fn a_page_made_again_knows_what_the_one_before_it_saved(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn an_edit_that_waits_is_said_until_it_opens_or_is_forgotten(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let (mut tasks, mut entries) = (unread_of("tasks"), unread_of("memory"));
+        let shell = no_shell();
+        let (mut tasks, mut entries) = (Unread::of(&shell, "tasks"), Unread::of(&shell, "memory"));
         let (task, entry) = (For::no_form(()), For::no_form(()));
         tasks.saving("test", "test", &task, cx);
         entries.saving("wiki", "wiki", &entry, cx);
