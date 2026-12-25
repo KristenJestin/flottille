@@ -10,17 +10,17 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * The phone's face is held to the fixture the window makes (`crates/flottille-window/src/face/phone.txt`,
+ * The phone's face is held to the fixture the model's crate makes (`crates/flottille-face/src/phone.txt`,
  * `phone.rs`): every number of the model, by name, the acts each expression lives by, those a seed gives it
- * over two minutes, and the frames of scenarios through each entry beat and its acts. The window's test holds
- * the window to the same file; CI runs both when either face or the fixture changes.
+ * over two minutes, and the frames of scenarios through each entry beat and its acts. The crate's test holds
+ * the model to the same file; CI runs both when either face or the fixture changes.
  */
 class FaceFixtureTest {
     /** The repository's root, from the module's folder the tests run in. */
     private val root: File = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
-        .first { File(it, "crates/flottille-window/src/face/phone.txt").isFile }
+        .first { File(it, "crates/flottille-face/src/phone.txt").isFile }
 
-    private val fixture = File(root, "crates/flottille-window/src/face/phone.txt").readLines()
+    private val fixture = File(root, "crates/flottille-face/src/phone.txt").readLines()
 
     private val teal = doubleArrayOf(57.0, 197.0, 187.0)
 

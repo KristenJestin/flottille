@@ -5,12 +5,10 @@
 
 use std::fmt::Write as _;
 
-use super::life::{Life, seed_of};
-use super::model::{self, EYE_INK, P};
-use super::{Expression, FaceSize, Head};
+use flottille_face::{EYE_INK, Expression, FaceSize, Head, Life, P, VIEW, free_shade, seed_of};
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
-/// ([`model::VIEW`]), with their colours.
+/// ([`VIEW`]), with their colours.
 pub struct Still {
     /// The side it is drawn at, in pixels.
     pub side: u32,
@@ -110,17 +108,13 @@ impl Still {
         }
         let [_, r, g, b] = hex.to_be_bytes();
         let rgb = [r, g, b].map(f64::from);
-        let rgb = if free.is_some() {
-            model::free_shade(rgb)
-        } else {
-            rgb
-        };
+        let rgb = if free.is_some() { free_shade(rgb) } else { rgb };
         Ok(Self::of_rgb(head, rgb, expression, side, mouth))
     }
 
     /// The face as an SVG, `side` px square.
     pub fn svg(&self) -> String {
-        let [left, top, view] = model::VIEW;
+        let [left, top, view] = VIEW;
         let mut out = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" height=\"{side}\" \
              viewBox=\"{left} {top} {view} {view}\" fill-rule=\"evenodd\">\n",
@@ -297,7 +291,7 @@ mod tests {
         let free = Still::named("egg", "#1a1a2e", "awake", 40, false).unwrap();
         assert_eq!(
             free.rgb,
-            model::free_shade([26.0, 26.0, 46.0]).map(|v| v.round() as u8)
+            free_shade([26.0, 26.0, 46.0]).map(|v| v.round() as u8)
         );
         assert!(Still::named("egg", "#1a1a2", "awake", 40, false).is_err());
         let teal = Still::named("egg", "teal", "awake", 40, false).unwrap();

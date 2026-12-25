@@ -312,7 +312,7 @@ fn scroll_cards_down(shell: &Entity<Shell>, number: u64, cx: &mut VisualTestCont
     // Low in the section, which ends at the window's bottom.
     let over = gpui_kit::point(allow.center().x, px(760.));
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()
@@ -675,7 +675,7 @@ fn the_user_s_own_scroll_after_a_failed_allow_is_left_alone(cx: &mut TestAppCont
 
     // The user scrolls back up to read the files: the section stays where they put it.
     let section = bounds_of(cx, "rail-waiting".to_owned()).unwrap();
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: section.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(200.))),
         ..Default::default()

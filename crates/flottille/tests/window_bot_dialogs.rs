@@ -667,7 +667,7 @@ fn the_settings_body_scrolls_to_its_last_section_above_the_buttons(cx: &mut Test
     let save = bounds(cx, "bot-settings-save").expect("the buttons");
     let body = bounds(cx, "bot-settings-name-look-section-block").unwrap();
     for _ in 0..12 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: body.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()

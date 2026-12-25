@@ -3716,7 +3716,7 @@ fn a_long_conversation_shows_its_last_page_and_earlier_ones_as_the_user_scrolls_
             .center()
     });
     for _ in 0..20 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(2000.))),
             ..Default::default()
@@ -3994,7 +3994,7 @@ fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &st
         } else {
             break;
         };
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: page.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(delta))),
             ..Default::default()
@@ -4038,7 +4038,7 @@ fn choose_settings_tab(key: &str, cx: &mut VisualTestContext) {
         } else {
             break;
         };
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: row.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(delta), px(0.))),
             ..Default::default()

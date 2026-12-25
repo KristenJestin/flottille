@@ -1,7 +1,7 @@
 # The face's fixture
 
-A bot's face (`docs/bots.md`, "Its face") is drawn by the window's code alone
-(`crates/flottille-window/src/face`). Another program shows it in one of three ways, from the
+A bot's face (`docs/bots.md`, "Its face") is one model (`crates/flottille-face`), painted by the
+window (`crates/flottille-window/src/face`). Another program shows it in one of three ways, from the
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
@@ -18,9 +18,9 @@ cheapest:
   checks its port against **the fixture** of the version it talks to; the prototype
   (`docs/research/face.html`, one page with no dependency) is the drawing itself, its acts (`WAYS`,
   `WRITTEN`) the ones to port. The fixture is
-  `crates/flottille-window/src/face/phone.txt`, attached to every release as
-  `face-fixture-<version>.txt` (`docs/releases.md`). The window makes it and is held to it
-  (`face/phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
+  `crates/flottille-face/src/phone.txt`, attached to every release as
+  `face-fixture-<version>.txt` (`docs/releases.md`). The crate makes it and is held to it
+  (`phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
   client does what that test does.
 
 ## The file
@@ -105,7 +105,7 @@ filled, not laid over it.
 ## A free colour
 
 A face's colour is a name of the palette (`c`), drawn in its shade, or any `#rrggbb`, drawn in the
-shade one rule gives it, the same in every theme (`free_shade` in `face/model.rs`): its HSL
+shade one rule gives it, the same in every theme (`free_shade` in `model.rs`): its HSL
 lightness `l` is held in the band `FREE_LIGHTNESS` (an `n` line), `l'` the nearest point of the
 band to `l`. When `l'` is `l`, the shade is the colour itself. Otherwise each channel `v` (0–255)
 becomes `(l' + (v / 255 − l) · k) · 255`, where `k` is `(1 − |2l' − 1|) / (1 − |2l − 1|)`, and 0
@@ -120,11 +120,11 @@ A port reads the fixture of the version it talks to and:
 2. compares each of its numbers with the `n` line of the same key, within `1e-9` of the larger of
    the value and 1, and fails on a constant of its own that has no line;
 3. gives each `l` line its acts, by drawing a face of that expression and seed every 1/20 s;
-4. plays each `s` line as the window does (`play` in `face/phone.rs`): a face of that seed, head,
+4. plays each `s` line as the window does (`play` in `phone.rs`): a face of that seed, head,
    size and expression, drawn `pre` times, changed, then drawn at each time of `fine` and
    `coarse`, and compares each frame with its `d` line, within `1e-7` of the larger of the value
    and 1, every `d` line drawn.
 
-A change of the face is a change of the fixture: the window writes it again
-(`FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-window --lib face::phone`), and each port
+A change of the face is a change of the fixture: the crate writes it again
+(`FLOTTILLE_FACE_FIXTURE=write cargo test -p flottille-face phone::`), and each port
 follows.

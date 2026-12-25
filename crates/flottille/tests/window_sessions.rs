@@ -135,6 +135,10 @@ fn ending_inactive_sessions_is_off_by_default_and_its_days_unfold_when_it_is_on(
         "7 when first turned on"
     );
     settle(cx);
+    // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
+    // none follows it.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
     // The days are chosen in the field.
@@ -161,6 +165,10 @@ fn ending_inactive_sessions_is_off_by_default_and_its_days_unfold_when_it_is_on(
         user.call("sessions.show", json!({})).unwrap()["days"],
         "off"
     );
+    // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
+    // none follows it.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 

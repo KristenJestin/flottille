@@ -37,7 +37,7 @@ mkdir -p "$out"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$work" -cf - "$name" |
   gzip -9 -n >"$out/$archive"
 (cd "$out" && sha256sum "$archive" >"$archive.sha256")
-# What a port of the living face is checked against: the very file the window's `face/phone.rs`
+# What a port of the living face is checked against: the very file `flottille-face`'s `phone.rs`
 # holds the window to.
-install -m 0644 "$root/crates/flottille-window/src/face/phone.txt" "$out/face-fixture-$version.txt"
+install -m 0644 "$root/crates/flottille-face/src/phone.txt" "$out/face-fixture-$version.txt"
 echo "$out/$archive"
