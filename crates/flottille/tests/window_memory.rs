@@ -390,6 +390,103 @@ fn an_entry_is_edited_in_a_dialog(cx: &mut TestAppContext) {
     shows(&shell, cx, &row, "and Mondays");
 }
 
+/// `app`'s Memory tab as it is shown.
+fn memory_of(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Entity<flottille_window::memory::MemoryTab> {
+    shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).project_page().unwrap().read(cx);
+        page.memory().clone()
+    })
+}
+
+/// Clicks `id` with no answer read: the window reads one only as it is polled.
+fn press(cx: &mut VisualTestContext, id: &'static str) {
+    cx.update(|window, cx| window.click(id, cx));
+}
+
+/// Waits for the toast whose title holds `text`.
+fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, text: &str) {
+    until(shell, cx, &format!("the toast {text}"), |cx| {
+        shell.read_with(cx, |s, cx| {
+            let mut toasts = s.toasts().read(cx).toasts();
+            toasts.any(|toast| toast.title().contains(text))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_an_entry_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("memory.set", json!({"project": "app", "private": ["Acme"]}))
+        .unwrap();
+    let id = write(
+        &user,
+        "memo",
+        "Answers are short",
+        json!({"scope": "global"}),
+    );
+    let (shell, cx) = memory_tab(&user, cx);
+    let form = memory_of(&shell, cx).read_with(cx, |tab, _| tab.form().clone());
+    // A new entry kept, then a global entry refused: it names the project.
+    let edited = flottille_window::memory::Entry::of(&entry(&user, &id)).unwrap();
+    for (typed, said) in [
+        ("The staging database is reset", "is in the memory"),
+        ("Acme resets its staging", "The entry was not kept"),
+    ] {
+        form.update_in(cx, |form, window, cx| match said {
+            "is in the memory" => form.open_new(Vec::new(), window, cx),
+            _ => form.open_edit(&edited, window, cx),
+        });
+        let title = form.read_with(cx, |form, _| form.title_field().cloned().unwrap());
+        title.update_in(cx, |field, window, cx| field.set_value(typed, window, cx));
+        settle(cx);
+        press(cx, "memory-form-save");
+        form.update_in(cx, |form, window, cx| {
+            assert!(form.is_open(), "the answer waits");
+            form.open_new(Vec::new(), window, cx);
+        });
+        title.update_in(cx, |field, window, cx| {
+            field.set_value("Typed since", window, cx)
+        });
+        toasted(&shell, cx, said);
+        assert!(form.read_with(cx, |form, _| form.is_open()));
+        let kept = title.read_with(cx, |field, _| field.value().to_string());
+        assert_eq!(kept, "Typed since");
+        assert!(!present(cx, "memory-form-problem"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_late_move_does_not_close_the_move_of_another_entry(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("memory.set", json!({"project": "app", "private": ["Acme"]}))
+        .unwrap();
+    let ids = ["Answers are short", "Acme resets its staging", "Another"]
+        .map(|title| write(&user, "memo", title, json!({})));
+    let [fine, named, other] =
+        ids.map(|id| flottille_window::memory::Entry::of(&entry(&user, &id)).unwrap());
+    let (shell, cx) = memory_tab(&user, cx);
+    let mover = memory_of(&shell, cx).read_with(cx, |tab, _| tab.mover().clone());
+    // One moved, one refused: it names the project.
+    for (asked, said) in [(&fine, "is moved"), (&named, "was not moved")] {
+        // Its first place is the global memory.
+        mover.update(cx, |mover, cx| {
+            mover.open(asked, Vec::new(), Vec::new(), cx)
+        });
+        settle(cx);
+        press(cx, "memory-move-save");
+        mover.update(cx, |mover, cx| {
+            assert!(mover.is_open(), "the answer waits");
+            mover.open(&other, Vec::new(), Vec::new(), cx);
+        });
+        toasted(&shell, cx, said);
+        assert!(mover.read_with(cx, |mover, _| mover.is_open()));
+        assert!(!present(cx, "memory-move-problem"));
+    }
+}
+
 #[gpui_kit::test]
 fn an_entry_moved_to_global_says_why_when_it_names_the_project(cx: &mut TestAppContext) {
     let user = user();
