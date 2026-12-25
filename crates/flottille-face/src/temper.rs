@@ -154,6 +154,49 @@ pub(crate) fn habit(temper: Option<Temper>, expression: Expression) -> Habit {
                 &[(Act::Mumble, 5.0), (Act::SaysNo, 2.0), (Act::Puffs, 1.6)],
             ],
         ),
+        // The three sailors'.
+        Temper::Deckhand => habit(
+            [1.05, 2.4],
+            1.0,
+            1.2,
+            smooth,
+            |k| out_back(k, 1.2),
+            [
+                &[(Act::OnDeck, 5.0), (Act::Horizon, 3.0), (Act::PushCap, 3.0)],
+                &[
+                    (Act::Hurried, 3.0),
+                    (Act::Dictate, 2.0),
+                    (Act::PushCap, 1.4),
+                ],
+            ],
+        ),
+        Temper::SeaDog => habit(
+            [1.3, 3.4],
+            0.9,
+            1.6,
+            smooth,
+            smooth,
+            [
+                &[(Act::Horizon, 5.0), (Act::Chews, 3.0), (Act::OnDeck, 3.0)],
+                &[(Act::Mumble, 5.0), (Act::Chews, 2.0), (Act::SlowNod, 1.6)],
+            ],
+        ),
+        Temper::Dandy => habit(
+            [1.15, 3.0],
+            1.0,
+            1.4,
+            |k| in_out_back(k, 1.0),
+            smooth,
+            [
+                &[
+                    (Act::Winks, 3.0),
+                    (Act::Profile, 3.0),
+                    (Act::OnDeck, 2.4),
+                    (Act::Horizon, 2.0),
+                ],
+                &[(Act::Dictate, 5.0), (Act::Approves, 3.0)],
+            ],
+        ),
     }
 }
 
@@ -239,6 +282,42 @@ pub(crate) fn postures(temper: Option<Temper>) -> [Posture; 2] {
                 (MDx, 0.3),
             ],
             &[(CutL, 0.2), (CutR, 0.08), (MCurve, 0.3), (MWide, -0.1)],
+        ],
+        Some(Temper::Deckhand) => [
+            &[
+                (Roll, -1.5),
+                (Pitch, -0.25),
+                (MTilt, -0.26),
+                (MWide, 0.7),
+                (MCurve, -0.2),
+                (MDx, 0.25),
+                (Bob, -0.2),
+            ],
+            &[(MTilt, -0.14), (Bob, -0.2)],
+        ],
+        Some(Temper::SeaDog) => [
+            &[
+                (Pitch, -0.1),
+                (Roll, -2.0),
+                (Squint, 0.35),
+                (MWide, 0.25),
+                (MCurve, -0.05),
+                (MTilt, 0.1),
+            ],
+            &[(Squint, 0.1)],
+        ],
+        Some(Temper::Dandy) => [
+            &[
+                (Pitch, -0.45),
+                (Bob, -0.4),
+                (Roll, -3.0),
+                (Gx, 0.12),
+                (MTilt, -0.3),
+                (MWide, 0.5),
+                (MCurve, -0.12),
+                (MDx, 0.35),
+            ],
+            &[(Pitch, -0.4), (MTilt, -0.2)],
         ],
     };
     [rest, work].map(|adds| {

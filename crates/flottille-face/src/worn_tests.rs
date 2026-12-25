@@ -2,8 +2,9 @@
 //! drawings, written by `face-worn-fixture.js` beside it in `worn.txt`, are drawn again here and
 //! compared, outline by outline.
 
+use super::geometry::edge_distance;
 use super::life::{Drawing, Life, Rgb, seed_of};
-use super::look::{Eyes, Mark, Style, Temper, Top};
+use super::look::{Eyes, Mark, Sailor, Style, Temper, Top};
 use super::model::P;
 use super::worn::{Fill, bounds};
 use super::{EYE_INK, Expression, FaceSize, Head, PALETTE};
@@ -27,7 +28,10 @@ fn drawn(line: &str) -> Drawing {
             .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
     };
     let named = |key: &str| field(key).unwrap_or_else(|| panic!("no {key}: {line}"));
+    // What only one of the three sailors has is found by them.
+    let own = |key: &str| Sailor::named(named(key)).map(|sailor| sailor.look());
     let head = Head::ALL.into_iter().find(|h| h.name() == named("head"));
+    let head = head.or_else(|| Some(own("head")?.head));
     let mut life = Life::new(
         seed_of(named("seed")),
         Expression::named(named("expression")).unwrap(),
@@ -35,12 +39,13 @@ fn drawn(line: &str) -> Drawing {
         shade(named("colour")),
         FaceSize::of_side(named("size").parse().unwrap()),
     );
-    life.set_mouth(true, 0.0, true);
+    life.set_mouth(field("mouth") != Some("none"), 0.0, true);
+    let of = |key: &str| own(key).map(|look| look.style);
     let style = Style {
         eyes: Eyes::named(named("eyes")).unwrap(),
-        top: Top::named(named("top")).unwrap(),
-        mark: Mark::named(named("mark")).unwrap(),
-        temper: Temper::named(named("temper")),
+        top: Top::named(named("top")).unwrap_or_else(|| of("top").unwrap().top),
+        mark: Mark::named(named("mark")).unwrap_or_else(|| of("mark").unwrap().mark),
+        temper: Temper::named(named("temper")).or_else(|| of("temper")?.temper),
     };
     life.set_style(style, 0.0, true);
     let Some(last) = field("frame") else {
@@ -136,8 +141,12 @@ fn is(line: &str, drawn: &Drawn) -> Result<(), String> {
             outline_is(&words[2..], points)
         }
         ("mouth", Drawn::Mouth(ours)) => near(&[1, 2, 3, 4].map(number), ours, 0.03),
-        // The prototype fits a glint to a curve of three points a piece, the crate of four.
-        ("glint", Drawn::Glint(ours)) => near(&[1, 2, 3, 4].map(number), ours, 0.03),
+        // The prototype fits a glint to a curve of three points a piece, the crate of four: on an eye
+        // its lid cuts low, it is pushed to a place up to a tenth of a unit away.
+        ("glint", Drawn::Glint(ours)) => {
+            near(&[1, 2].map(number), &ours[..2], 0.1)?;
+            near(&[3, 4].map(number), &ours[2..], 0.03)
+        }
         _ => Err("another thing".to_owned()),
     }
 }
@@ -154,24 +163,9 @@ fn faces() -> Vec<(&'static str, Vec<&'static str>)> {
     faces
 }
 
-#[test]
-fn each_choice_is_drawn_as_the_prototype() {
-    let faces = faces();
-    for (family, names) in [
-        ("eyes", Eyes::ALL.iter().map(|v| v.name()).collect()),
-        ("top", Top::ALL.iter().map(|v| v.name()).collect()),
-        ("mark", Mark::ALL.iter().map(|v| v.name()).collect()),
-        (
-            "temper",
-            Temper::ALL.iter().map(|v| v.name()).collect::<Vec<_>>(),
-        ),
-    ] {
-        for name in names {
-            let word = format!(" {family}={name} ");
-            let count = faces.iter().filter(|(line, _)| line.contains(&word));
-            assert!(count.count() >= 2, "{family} {name} is not in the fixture");
-        }
-    }
+/// Holds each of `faces` to its lines.
+fn as_the_prototype(faces: Vec<(&str, Vec<&str>)>) {
+    assert!(!faces.is_empty());
     let mut wrong = Vec::new();
     for (line, due) in faces {
         let drawing = drawn(line);
@@ -194,6 +188,212 @@ fn each_choice_is_drawn_as_the_prototype() {
     }
     let most: Vec<&String> = wrong.iter().take(12).collect();
     assert!(wrong.is_empty(), "{} wrong: {most:#?}", wrong.len());
+}
+
+/// Whether the face of this line is one of the three sailors, or an ordinary one with a piece of
+/// theirs.
+fn sailors(line: &str) -> (bool, bool) {
+    let has = |family: &str, name: &str| line.contains(&format!(" {family}={name} "));
+    let three = Sailor::ALL.iter().any(|sailor| has("head", sailor.name()));
+    let piece = has("eyes", Eyes::FarSighted.name())
+        || Top::ALL
+            .iter()
+            .any(|v| v.is_sailors() && has("top", v.name()))
+        || Mark::ALL
+            .iter()
+            .any(|v| v.is_sailors() && has("mark", v.name()));
+    (three, piece && !three)
+}
+
+#[test]
+fn each_choice_is_drawn_as_the_prototype() {
+    let faces = faces();
+    for (family, names) in [
+        ("eyes", Eyes::ALL.iter().map(|v| v.name()).collect()),
+        ("top", Top::ALL.iter().map(|v| v.name()).collect()),
+        ("mark", Mark::ALL.iter().map(|v| v.name()).collect()),
+        (
+            "temper",
+            Temper::ALL.iter().map(|v| v.name()).collect::<Vec<_>>(),
+        ),
+    ] {
+        for name in names {
+            let word = format!(" {family}={name} ");
+            let count = faces.iter().filter(|(line, _)| line.contains(&word));
+            assert!(count.count() >= 2, "{family} {name} is not in the fixture");
+        }
+    }
+    // Those of before the sailors, alive in every expression too: their moustache alone changed.
+    let before = faces
+        .into_iter()
+        .filter(|(line, _)| sailors(line) == (false, false));
+    as_the_prototype(before.collect());
+}
+
+#[test]
+fn each_piece_of_the_sailor_is_drawn_as_the_prototype() {
+    let pieces = faces().into_iter().filter(|(line, _)| sailors(line).1);
+    as_the_prototype(pieces.collect());
+}
+
+#[test]
+fn the_three_sailors_are_drawn_as_the_prototype_with_their_habits() {
+    let three: Vec<_> = faces()
+        .into_iter()
+        .filter(|(line, _)| sailors(line).0)
+        .collect();
+    for expression in Expression::ALL {
+        let word = format!(" expression={} ", expression.name());
+        let count = three
+            .iter()
+            .filter(|(line, _)| line.contains(&word))
+            .count();
+        assert!(count >= 3, "{expression:?}: {count}");
+    }
+    as_the_prototype(three);
+    // Each plays its habits at rest and at work, and has no other.
+    use super::acts::Act::*;
+    for (sailor, habits) in [
+        (
+            Sailor::Deckhand,
+            [
+                vec![OnDeck, Horizon, PushCap],
+                vec![Hurried, Dictate, PushCap],
+            ],
+        ),
+        (
+            Sailor::SeaDog,
+            [vec![Horizon, Chews, OnDeck], vec![Mumble, Chews, SlowNod]],
+        ),
+        (
+            Sailor::Dandy,
+            [
+                vec![Winks, Profile, OnDeck, Horizon],
+                vec![Dictate, Approves],
+            ],
+        ),
+    ] {
+        for (expression, habits) in [Expression::Awake, Expression::Busy]
+            .into_iter()
+            .zip(habits)
+        {
+            let look = sailor.look();
+            let mut life = Life::new(3, expression, look.head, rgb_of(look.colour), FaceSize::Row);
+            life.set_style(look.style, 0.0, true);
+            let mut played = Vec::new();
+            for frame in 0..4000 {
+                life.sketch(f64::from(frame) / 20.0, false);
+                if let Some((act, _, _)) = life.act()
+                    && !played.contains(&act)
+                {
+                    played.push(act);
+                }
+            }
+            assert!(
+                played.len() == habits.len() && habits.iter().all(|act| played.contains(act)),
+                "{sailor:?}, {expression:?}: {played:?}"
+            );
+        }
+    }
+}
+
+/// The left and the right of an outline.
+fn across(points: &[P]) -> [f64; 2] {
+    let [left, _, right, _] = bounds(points);
+    [left, right]
+}
+
+/// The heights at which an outline crosses the vertical `x`: the highest and the lowest.
+fn crossed(points: &[P], x: f64) -> [f64; 2] {
+    let next = points.iter().cycle().skip(1);
+    let sides = points.iter().zip(next);
+    let at = sides.filter(|(a, b)| (a[0] - x) * (b[0] - x) <= 0.0 && a[0] != b[0]);
+    at.map(|(a, b)| a[1] + (x - a[0]) / (b[0] - a[0]) * (b[1] - a[1]))
+        .fold([f64::MAX, f64::MIN], |[lo, hi], y| [lo.min(y), hi.max(y)])
+}
+
+#[test]
+fn a_moustache_stays_over_the_mouth_in_every_turn_and_expression() {
+    let mut turns = 0;
+    for expression in Expression::ALL {
+        let habits = matches!(expression, Expression::Awake | Expression::Busy);
+        let tempers = Temper::ALL.iter().filter(|_| habits).copied().map(Some);
+        for temper in tempers.chain([None]) {
+            let mut life = Life::new(11, expression, Head::Squircle, TEAL, FaceSize::Row);
+            life.set_mouth(true, 0.0, true);
+            let style = Style {
+                mark: Mark::Moustache,
+                temper,
+                ..Style::default()
+            };
+            life.set_style(style, 0.0, true);
+            for frame in 0..1200 {
+                let t = f64::from(frame) / 20.0;
+                let d = life.draw(t, false);
+                let [left, right] = &d.over[..] else {
+                    panic!("a moustache has two lobes");
+                };
+                let (l, r, m) = (
+                    across(&left.points),
+                    across(&right.points),
+                    across(&d.mouth),
+                );
+                let (middle, mouth) = ((l[1] + r[0]) / 2.0, (m[0] + m[1]) / 2.0);
+                let what = format!("{expression:?}, {temper:?} at {t}");
+                assert!((middle - mouth).abs() < 1.35, "{what}: {middle} {mouth}");
+                // No part of it on the mouth, open or not, tilted or not.
+                let low = crossed(&left.points, middle - 0.3)[1]
+                    + crossed(&right.points, middle + 0.3)[1];
+                let lip = crossed(&d.mouth, mouth - 0.3)[0] + crossed(&d.mouth, mouth + 0.3)[0];
+                assert!((lip - low) / 2.0 > 0.35, "{what}: {low} on {lip}");
+                // The angle the head is turned by, told by how narrow each eye is.
+                let wide = |eye: &[P]| across(eye)[1] - across(eye)[0];
+                let ratio = wide(&d.visible[1]) / wide(&d.visible[0]);
+                let turn = ((1.0 - ratio) / (1.0 + ratio) / 0.55f64.tan()).atan();
+                if turn.abs() > 0.15 {
+                    turns += 1;
+                    let ahead = (middle - mouth) * turn.signum();
+                    assert!(ahead > 0.0, "{what}: behind the mouth, {ahead}");
+                    let (near, far) = match turn > 0.0 {
+                        true => (l[1] - l[0], r[1] - r[0]),
+                        false => (r[1] - r[0], l[1] - l[0]),
+                    };
+                    assert!(far < near, "{what}: its far side is {far}, the near {near}");
+                }
+            }
+        }
+    }
+    assert!(turns > 300, "{turns}");
+}
+
+#[test]
+fn the_far_sighted_open_their_eyes_to_ask() {
+    // How much of a round eye's height each shows.
+    let share = |expression| {
+        let tall = |eyes| {
+            let mut life = Life::new(1, expression, Head::Squircle, TEAL, FaceSize::Large);
+            let style = Style {
+                eyes,
+                ..Style::default()
+            };
+            life.set_style(style, 0.0, true);
+            let [_, top, _, bottom] = bounds(&life.draw(0.0, true).visible[0]);
+            bottom - top
+        };
+        tall(Eyes::FarSighted) / tall(Eyes::Round)
+    };
+    let (rests, asks) = (share(Expression::Awake), share(Expression::Asking));
+    assert!(rests < 0.75, "narrowed at rest: {rests}");
+    assert!(asks > rests + 0.1, "open to ask: {asks}, {rests} at rest");
+    // It eases there, and the lid of the others keeps its own times.
+    let mut life = Life::new(1, Expression::Awake, Head::Squircle, TEAL, FaceSize::Large);
+    let style = Style {
+        eyes: Eyes::FarSighted,
+        ..Style::default()
+    };
+    life.set_style(style, 0.0, true);
+    life.say(Expression::Asking, 0.0, 0.0, false);
+    assert!(life.moving(0.2));
 }
 
 #[test]
@@ -436,6 +636,15 @@ fn the_dearest_face_has_twenty_one_outlines_at_36_px() {
         }
     }
     assert_eq!(most.0, 21, "{most:?}");
+    // The three sailors are under it.
+    let three = Sailor::ALL.map(|sailor| {
+        let look = sailor.look();
+        let mut life = Life::new(1, Expression::Awake, look.head, TEAL, FaceSize::Row);
+        life.set_mouth(true, 0.0, true);
+        life.set_style(look.style, 0.0, true);
+        life.draw(0.0, true).layers().len()
+    });
+    assert_eq!(three, [14, 11, 14]);
 }
 
 #[test]
@@ -454,9 +663,113 @@ fn an_offline_face_that_wears_something_is_dimmed_as_a_whole() {
     assert!((ears[0] - ears[1]).abs() < 30.0, "{ears:?}");
 }
 
+/// Nothing of the drawing is out of the face's box.
+fn is_whole(d: &Drawing, what: impl Fn() -> String) {
+    let [left, top, side] = super::VIEW;
+    for layer in d.layers() {
+        for p in layer.outlines.concat() {
+            let [x, y] = d.place(p);
+            assert!(
+                (left..=left + side).contains(&x) && (top..=top + side).contains(&y),
+                "{}: its {} at {x:.2}, {y:.2}",
+                what(),
+                layer.part
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_worn_leaves_the_box() {
+    // What hangs under the chin, with anything on the head.
+    for mark in [
+        Mark::SeaBeard,
+        Mark::Neckerchief,
+        Mark::Jersey,
+        Mark::Stubble,
+    ] {
+        for &top in Top::ALL {
+            for head in Head::ALL {
+                for expression in Expression::ALL {
+                    // Shy sinks the most, proud and lively rise.
+                    let tempers = [Temper::Shy, Temper::Proud, Temper::Lively].map(Some);
+                    let postures = matches!(expression, Expression::Awake | Expression::Busy);
+                    let tempers = tempers.into_iter().filter(|_| postures);
+                    for temper in tempers.chain([None]) {
+                        for (size, mouth) in [(FaceSize::Tiny, false), (FaceSize::Row, true)] {
+                            let mut life = Life::new(1, expression, head, TEAL, size);
+                            life.set_mouth(mouth, 0.0, true);
+                            let style = Style {
+                                top,
+                                mark,
+                                temper,
+                                ..Style::default()
+                            };
+                            life.set_style(style, 0.0, true);
+                            is_whole(&life.draw(0.0, true), || {
+                                format!(
+                                    "{top:?}, {mark:?} on a {head:?}, {expression:?}, {temper:?}, {size:?}"
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for sailor in Sailor::ALL {
+        for expression in Expression::ALL {
+            for size in [FaceSize::Tiny, FaceSize::Row, FaceSize::Large] {
+                let look = sailor.look();
+                let mut life = Life::new(1, expression, look.head, rgb_of(look.colour), size);
+                life.set_mouth(look.mouth, 0.0, true);
+                life.set_style(look.style, 0.0, true);
+                is_whole(&life.draw(0.0, true), || {
+                    format!("{sailor:?}, {expression:?}, {size:?}")
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cloth_is_cut_at_the_heads_outline_on_every_head_and_in_every_expression() {
+    let own = Sailor::ALL.map(|sailor| sailor.look().head);
+    for mark in [Mark::Jersey, Mark::Neckerchief] {
+        for head in Head::ALL.into_iter().chain(own) {
+            for expression in Expression::ALL {
+                for size in [FaceSize::Small, FaceSize::Row] {
+                    let mut life = Life::new(3, expression, head, TEAL, size);
+                    life.set_mouth(true, 0.0, true);
+                    let style = Style {
+                        mark,
+                        ..Style::default()
+                    };
+                    life.set_style(style, 0.0, true);
+                    for frame in 0..40 {
+                        let d = life.draw(f64::from(frame) / 3.0, false);
+                        // The two ends of a neckerchief hang free, under its knot.
+                        let cloths = match mark {
+                            Mark::Neckerchief => &d.over[..1],
+                            _ => &d.over[..],
+                        };
+                        for p in cloths.iter().flat_map(|cloth| &cloth.points) {
+                            let (inside, _) = edge_distance(&d.head, *p);
+                            assert!(
+                                inside > -0.2,
+                                "{mark:?} on a {head:?}, {expression:?}, {size:?}: {p:?} is \
+                                 {inside:.2} out of it"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn what_is_worn_is_whole_in_the_faces_box_on_every_head_and_in_every_state() {
-    let [left, top, side] = super::VIEW;
     for &worn in Top::ALL {
         for head in Head::ALL {
             for expression in Expression::ALL {
@@ -480,19 +793,10 @@ fn what_is_worn_is_whole_in_the_faces_box_on_every_head_and_in_every_state() {
                             ..Style::default()
                         };
                         life.set_style(style, 0.0, true);
-                        let d = life.draw(0.0, true);
-                        for layer in d.layers() {
-                            for p in layer.outlines.concat() {
-                                let [x, y] = d.place(p);
-                                assert!(
-                                    (left..=left + side).contains(&x)
-                                        && (top..=top + side).contains(&y),
-                                    "{worn:?} on a {head:?}, {expression:?}, {temper:?}, \
-                                     {size:?}: its {} at {x:.2}, {y:.2}",
-                                    layer.part
-                                );
-                            }
-                        }
+                        let what = || {
+                            format!("{worn:?} on a {head:?}, {expression:?}, {temper:?}, {size:?}")
+                        };
+                        is_whole(&life.draw(0.0, true), what);
                     }
                 }
             }

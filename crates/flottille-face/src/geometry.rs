@@ -67,7 +67,8 @@ fn clockwise(points: &[P]) -> Vec<P> {
 
 /// A filled outline stroked `width` wide with round joins: the outline grown by half the width,
 /// each corner an arc. Meant for convex outlines (an eye); at a corner that turns the other way,
-/// the two offset points are joined straight.
+/// the two offset points are joined straight. An eye's sloped lid may leave a hair at its end, there
+/// and back: its tip is round, whichever way the rounding of its numbers says it turns.
 pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
     let points = clockwise(points);
     let n = points.len();
@@ -75,6 +76,10 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
     if n < 3 || r <= 0.0 {
         return points;
     }
+    // Past this turn, a corner is the tip of a hair. An eye quite shut is flat, one hair whole: which
+    // way it runs says nothing, and it is left as it is.
+    const HAIR: f64 = 3.1;
+    let thick = area2(&points) > 0.2;
     let normal = |a: P, b: P| {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let l = dx.hypot(dy);
@@ -89,6 +94,9 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
         if turn > PI {
             turn -= TAU;
         } else if turn <= -PI {
+            turn += TAU;
+        }
+        if thick && turn < -HAIR {
             turn += TAU;
         }
         if turn <= 0.0 {
@@ -201,6 +209,19 @@ mod tests {
                 assert!((off[0].hypot(off[1]) - 1.0).abs() < 1e-9, "{p:?}");
             }
             assert!(inside([-0.9, 2.0], &grown) && !inside([-1.1, 2.0], &grown));
+        }
+    }
+
+    #[test]
+    fn a_hair_at_the_end_of_an_outline_has_a_round_tip() {
+        // There and back along a slope, a little apart one way, then the other.
+        for apart in [1e-9, -1e-9] {
+            let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+            let mut points = square.to_vec();
+            points.extend([[0.0, 2.0 + apart], [-3.0, 1.5], [0.0, 2.0 - apart]]);
+            let grown = grow(&points, 2.0);
+            let left = grown.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+            assert!((left + 4.0).abs() < 0.03, "{left}");
         }
     }
 
