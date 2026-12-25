@@ -130,6 +130,12 @@ fn made(user: &User, name: &str, head: &str, colour: &str, default: bool) -> Str
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
+/// The look of a face of the window with nothing chosen but its head and its colour.
+fn plain(head: &str, colour: &str) -> Value {
+    json!({"face": {"head": head, "colour": colour, "eyes": "round", "top": "none",
+        "mark": "none", "temper": "calm"}})
+}
+
 fn bots(user: &User) -> Vec<Value> {
     user.call("bot.list", json!({})).unwrap()["bots"]
         .as_array()
@@ -205,6 +211,45 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, purple), "{face:?} in purple: {drawn:?}");
     }
+}
+
+/// How many outlines the face `id` drew.
+fn outlines(id: ElementId) -> f32 {
+    let ElementId::Name(name) = id else {
+        unreachable!()
+    };
+    seen(format!("{name}-outlines")).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "dome", "teal", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its face in its row and on its page", |cx| {
+        present(cx, row_face_id(&id)) && present(cx, page_face_id(&id))
+    });
+    settle(&shell, cx);
+    let plain = [row_face_id(&id), page_face_id(&id)].map(outlines);
+
+    let set = user.run(&["bot", "set", "Ada", "--top", "wizard", "--mark", "freckles"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    until(&shell, cx, "its hat in its row and on its page", |_| {
+        outlines(row_face_id(&id)) > plain[0] && outlines(page_face_id(&id)) > plain[1]
+    });
+
+    let look = flottille_window::model::Bot::of(&bots(&user)[0])
+        .unwrap()
+        .look;
+    let flottille_window::model::BotLook::Face { style, .. } = look else {
+        panic!("a face: {look:?}")
+    };
+    assert_eq!(style.top.name(), "wizard");
+    assert_eq!(style.mark.name(), "freckles");
 }
 
 /// The left, the top, the width and the height of `id`.
@@ -379,6 +424,16 @@ fn an_at_rest_bots_face_is_the_awake_expression(cx: &mut TestAppContext) {
     );
 }
 
+/// 16 ms of the window, its link quiet: how many frames it drew.
+fn quiet_step(cx: &mut VisualTestContext) -> u64 {
+    cx.update(|window, _| window.reset_layout_stats());
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.update(|window, _| window.layout_stats().frames)
+}
+
 /// The steps of `blinks` where a blink began.
 fn blink_starts(blinks: &[f32]) -> Vec<usize> {
     (1..blinks.len())
@@ -400,8 +455,10 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     for _ in 0..4 {
         settle(&shell, cx);
     }
+    cx.update(|window, _| window.activate_window());
+    settle(&shell, cx);
     // Twenty seconds of two bots at rest, the window's link quiet: their faces blink, each at
-    // its own times, and ask for frames only while one of them moves.
+    // its own times, and are drawn only while one of them moves.
     let before = renders(&shell, cx);
     let names = ids.clone().map(|id| {
         let ElementId::Name(name) = row_face_id(&id) else {
@@ -413,16 +470,13 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     // twenty seconds (a double blink lasts 40 steps, a glance 49) or show after them.
     const AROUND: usize = 64;
     const JUDGED: std::ops::Range<usize> = AROUND..AROUND + 1250;
-    let (mut asked, mut blinks, mut drawn) = (
+    let (mut frames, mut blinks, mut drawn) = (
         Vec::new(),
         [Vec::new(), Vec::new()],
         [Vec::new(), Vec::new()],
     );
     for _ in 0..JUDGED.end + AROUND {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        asked.push(cx.update(|window, cx| window.simulate_next_frame(cx)));
-        cx.run_until_parked();
+        frames.push(quiet_step(cx));
         for ((blink, built), name) in blinks.iter_mut().zip(drawn.iter_mut()).zip(&names) {
             blink.push(seen(format!("{name}-blink")).unwrap_or(0.0));
             built.push(seen(format!("{name}-builds")).unwrap_or(0.0));
@@ -442,25 +496,17 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
             .filter(|&i| built[i] != built[i - 1])
             .collect::<Vec<usize>>()
     });
-    // A frame is asked for by a move: about none draws the same face again.
-    let total: usize = asked[JUDGED]
-        .iter()
-        .map(|asked| usize::from(*asked > 0))
-        .sum();
+    // A frame is of a move: few draw the same face again (where a move starts).
+    let total: u64 = frames[JUDGED].iter().sum();
     let moved: usize = moves.iter().map(Vec::len).sum();
-    assert!(total * 4 <= moved * 5, "{total} frames for {moved} moves");
-    // At rest each moves about a third of the time, by its acts and its blinks: a face that never
-    // stopped would ask for a frame at each step.
-    let total: usize = asked[JUDGED]
-        .iter()
-        .map(|asked| usize::from(*asked > 0))
-        .sum();
-    assert!(total > 0, "the faces live");
     assert!(
-        total < JUDGED.len() * 9 / 10,
-        "{total} frames of {}",
-        JUDGED.len()
+        total * 2 <= moved as u64 * 3,
+        "{total} frames for {moved} moves"
     );
+    // At rest each moves about a third of the time, by its acts and its blinks: a face that never
+    // stopped would be drawn on each of the thirty ticks of a second.
+    assert!(total > 0, "the faces live");
+    assert!(total < 600 * 9 / 10, "{total} frames in twenty seconds");
     assert_eq!(
         renders(&shell, cx),
         before,
@@ -483,8 +529,8 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     assert!(!present(cx, "new-bot-face-preview"), "none chosen yet");
     // The kind, a tile and the swatches, clicked.
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-hexagon");
-    click(&shell, cx, "new-bot-colour-orange");
+    click(&shell, cx, "new-bot-face-head-hexagon");
+    click(&shell, cx, "new-bot-face-colour-orange");
     assert!(present(cx, "new-bot-face-preview"), "the face chosen shows");
     assert_eq!(head_drawn("new-bot-face-preview".into()), Some("hexagon"));
     let orange = flottille_window::machines::shade("orange");
@@ -496,12 +542,7 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     click(&shell, cx, "new-bot-create");
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
     let made = bots(&user);
-    assert_eq!(
-        made[0]["look"],
-        json!({"face": {"head": "hexagon", "colour": "orange"}}),
-        "{}",
-        made[0]
-    );
+    assert_eq!(made[0]["look"], plain("hexagon", "orange"), "{}", made[0]);
     let id = made[0]["id"].as_str().unwrap().to_owned();
     until(&shell, cx, "its row", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&id))
@@ -519,13 +560,13 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
         head_drawn("bot-settings-face-preview".into()),
         Some("hexagon")
     );
-    click(&shell, cx, "bot-settings-face-pill");
+    click(&shell, cx, "bot-settings-face-head-pill");
     assert_eq!(head_drawn("bot-settings-face-preview".into()), Some("pill"));
     // The toast that said the bot was made has gone from over the buttons.
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new head saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "pill", "colour": "orange"}})
+        bots(&user)[0]["look"] == plain("pill", "orange")
     });
 }
 
@@ -535,6 +576,8 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
 ) {
     let user = user();
     let (shell, cx) = window(&user, cx);
+    // The mouth is under the grids of the face.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     until(&shell, cx, "the Bots section", |cx| {
         present(cx, flottille_window::bots::new_bot_id())
     });
@@ -544,7 +587,7 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
         "no mouth to give without a face"
     );
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-dome");
+    click(&shell, cx, "new-bot-face-head-dome");
     assert!(present(cx, "new-bot-mouth"), "the mouth, beside the head");
     assert_eq!(
         seen("new-bot-face-preview-mouth"),
@@ -562,10 +605,11 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
-    assert_eq!(
-        bots(&user)[0]["look"],
-        json!({"face": {"head": "dome", "colour": "blue", "mouth": true}})
-    );
+    assert_eq!(bots(&user)[0]["look"], {
+        let mut look = plain("dome", "blue");
+        look["face"]["mouth"] = true.into();
+        look
+    });
     let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
     until(&shell, cx, "its row", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&id))
@@ -591,7 +635,7 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the mouth off saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "dome", "colour": "blue"}})
+        bots(&user)[0]["look"] == plain("dome", "blue")
     });
 }
 
@@ -614,7 +658,7 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-egg");
+    click(&shell, cx, "new-bot-face-head-egg");
     assert!(present(cx, "new-bot-face-preview"));
 
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
@@ -764,6 +808,136 @@ fn renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) 
     })
 }
 
+/// What the face `id` was last drawn at: its blink, its tilt whatever its size (`gain`, how much
+/// its size turns the head), how far its change is, and the expression it shows.
+fn moment(id: ElementId, gain: f32) -> [f32; 4] {
+    let ElementId::Name(name) = id else {
+        unreachable!()
+    };
+    let read = |part: &str| seen(format!("{name}{part}")).expect("the face was drawn");
+    [
+        read("-blink"),
+        read("-tilt") / gain,
+        read(""),
+        read("-shows"),
+    ]
+}
+
+/// The bot's face in its row (36 px) and on its page (40 px).
+fn both_moments(id: &str) -> [[f32; 4]; 2] {
+    // How much each size turns the head (`gain` of `flottille-face`'s `model.rs`).
+    [
+        moment(row_face_id(id), 1.058),
+        moment(page_face_id(id), 1.04),
+    ]
+}
+
+/// Whether two moments are one, but for the rounding of a size.
+fn same(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+}
+
+/// A minute of the bot `id`'s two faces, drawn the same at each step; how many steps they moved.
+fn a_minute_together(id: &str, cx: &mut VisualTestContext) -> usize {
+    let mut last = both_moments(id)[0];
+    let mut moved = 0;
+    for step in 0..3750 {
+        quiet_step(cx);
+        let [row, page] = both_moments(id);
+        assert!(same(row, page), "step {step}: {row:?} and {page:?}");
+        moved += usize::from(!same(row, last));
+        last = row;
+    }
+    moved
+}
+
+#[gpui_kit::test]
+fn the_faces_of_one_bot_do_the_same_at_the_same_moment(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "dome", "blue", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its two faces", |cx| {
+        present(cx, row_face_id(&id)) && present(cx, page_face_id(&id))
+    });
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    assert!(a_minute_together(&id, cx) > 100, "they live");
+
+    // Its turn begins: both change together, from the first step of it to its end.
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let busy = Expression::ALL
+        .iter()
+        .position(|e| *e == Expression::Busy)
+        .unwrap() as f32;
+    until(&shell, cx, "busy", |_| {
+        let [row, page] = both_moments(&id);
+        assert!(same(row, page), "{row:?} and {page:?}");
+        row[3] == busy
+    });
+    assert!(a_minute_together(&id, cx) > 600, "they talk to themselves");
+}
+
+#[gpui_kit::test]
+fn a_face_that_comes_into_sight_joins_the_others_of_its_bot(cx: &mut TestAppContext) {
+    let user = user();
+    made(&user, "Grace", "cloud", "teal", true);
+    let id = made(&user, "Ada", "dome", "blue", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    for _ in 0..1250 {
+        quiet_step(cx);
+    }
+    // Its page opens: its face there is in the middle of what the row's does.
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
+    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
+    let [row, page] = both_moments(&id);
+    assert!(
+        same(row, page),
+        "from its first frame: {row:?} and {page:?}"
+    );
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    assert!(a_minute_together(&id, cx) > 100, "they live");
+}
+
+#[gpui_kit::test]
+fn two_bots_in_one_state_do_not_move_together(cx: &mut TestAppContext) {
+    let user = user();
+    let ids = [
+        made(&user, "Ada", "dome", "blue", false),
+        made(&user, "Grace", "dome", "blue", false),
+    ];
+    let (shell, cx) = window(&user, cx);
+    for id in &ids {
+        until(&shell, cx, "its face", |cx| present(cx, row_face_id(id)));
+    }
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    let mut blinks = [Vec::new(), Vec::new()];
+    for _ in 0..3750 {
+        quiet_step(cx);
+        for (blinks, id) in blinks.iter_mut().zip(&ids) {
+            blinks.push(moment(row_face_id(id), 1.058)[0]);
+        }
+    }
+    let starts = blinks.each_ref().map(|blinks| blink_starts(blinks));
+    assert!(
+        starts.iter().all(|starts| starts.len() > 5),
+        "each blinks: {starts:?}"
+    );
+    assert_ne!(starts[0], starts[1], "each at its own times");
+}
+
 #[gpui_kit::test]
 fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     let user = user();
@@ -788,15 +962,12 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     }
     // Ten seconds of faces that talk to themselves, the window's link quiet: frames for them, and
     // neither the shell nor the section around them rendered again. They move nearly all the time
-    // (92 % at 36 px in the prototype), so three of them ask for nearly every frame.
+    // (92 % at 36 px in the prototype), so three of them are drawn on nearly every tick.
     let before = renders(&shell, cx);
-    let mut asked = 0;
+    let mut frames = 0;
     let mut blinks = [0.0f32; 3];
     for _ in 0..625 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
+        frames += quiet_step(cx);
         for (blink, id) in blinks.iter_mut().zip(&ids) {
             let ElementId::Name(name) = row_face_id(id) else {
                 unreachable!()
@@ -808,7 +979,7 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
         blinks.iter().all(|b| *b > 0.5),
         "each face blinked: {blinks:?}"
     );
-    assert!(asked > 0, "the faces live");
+    assert!(frames > 0, "the faces live");
     assert_eq!(
         renders(&shell, cx),
         before,
@@ -844,10 +1015,10 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
     click(&shell, cx, "new-bot-look-kind-face");
-    click(&shell, cx, "new-bot-face-egg");
-    pick_custom(&shell, cx, "new-bot", "#12ab34");
-    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
-    assert_eq!(chosen(cx, "new-bot-colour-blue"), Some(false));
+    click(&shell, cx, "new-bot-face-head-egg");
+    pick_custom(&shell, cx, "new-bot-face", "#12ab34");
+    assert_eq!(chosen(cx, "new-bot-face-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "new-bot-face-colour-blue"), Some(false));
     // The preview takes the colour's shade by the face's rule (too dark: lifted).
     let shade = flottille_window::bots::face_shade("#12ab34");
     assert!(
@@ -863,7 +1034,7 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
     assert_eq!(
         bots(&user)[0]["look"],
-        json!({"face": {"head": "egg", "colour": "#12ab34"}}),
+        plain("egg", "#12ab34"),
         "the hex is kept"
     );
     let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
@@ -876,18 +1047,18 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
         shell.open_bot_settings(&id, window, cx)
     });
     until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-colour-custom")
+        present(cx, "bot-settings-face-colour-custom")
     });
     settle(&shell, cx);
-    assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "bot-settings-face-colour-custom"), Some(true));
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
-    pick_custom(&shell, cx, "bot-settings", "#a0c4ff");
+    pick_custom(&shell, cx, "bot-settings-face", "#a0c4ff");
     let shade = flottille_window::bots::face_shade("#a0c4ff");
     let drawn = head_colour("bot-settings-face-preview".into()).unwrap();
     assert!(near(drawn, shade), "{drawn:?} is {shade:?}");
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new colour saved", |_| {
-        bots(&user)[0]["look"] == json!({"face": {"head": "egg", "colour": "#a0c4ff"}})
+        bots(&user)[0]["look"] == plain("egg", "#a0c4ff")
     });
 }
 

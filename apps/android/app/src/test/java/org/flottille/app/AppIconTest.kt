@@ -54,4 +54,16 @@ class AppIconTest {
         assertNotEquals("no drawable/ic_notification: the system's stands in", 0, id)
         assertNotNull(context.getDrawable(id))
     }
+
+    @Test
+    fun every_notification_wears_the_app_s_mark_on_its_own_dark() {
+        val notice = noticeBuilder(context, "any").build()
+        assertEquals("org.flottille.app:drawable/ic_notification", entry(notice.smallIcon.resId))
+        assertEquals(0xFF141414.toInt(), notice.color)
+        // And none is built another way: an icon of Android's would come back with it.
+        val sources = java.io.File("src/main/java").walk().filter { it.extension == "kt" }.associate { it.name to it.readText() }
+        assertEquals(emptySet<String>(), sources.filterValues { "android.R." in it }.keys)
+        assertEquals(mapOf("HubService.kt" to 1), sources.mapValues { Regex("""[ (]Notification(Compat)?\.Builder\(""").findAll(it.value).count() }.filterValues { it > 0 })
+        assertEquals(setOf("HubService.kt"), sources.filterValues { "setSmallIcon" in it }.keys)
+    }
 }

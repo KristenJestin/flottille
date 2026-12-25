@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::compaction::escaped;
 use crate::daemon::Daemon;
-use crate::mcp::{Grant, Outcome, arguments};
+use crate::mcp::{Grant, Masks, Outcome, arguments};
 use crate::projects::Failure;
 
 pub const TOOL: &str = "document";
@@ -142,6 +142,9 @@ struct List {
     agent: Option<String>,
     #[serde(default)]
     project: Option<String>,
+    /// The page after this place, as the answer before gave it.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +199,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 Value::Null => serde_json::from_value(json!({}))?,
                 params => serde_json::from_value(params)?,
             };
+            crate::fits::made_place(asked.cursor.as_deref())?;
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
             let mut documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
@@ -209,7 +213,17 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let away = crate::documents_away::copies(daemon, None);
             documents.extend(away.iter().map(|away| away.to_json()).filter(asked_of));
             documents.sort_by_key(|document| std::cmp::Reverse(document["version"]["at"].as_u64()));
-            Ok(json!({"documents": documents}))
+            // Its pages are by creation: the last change moves, and would skip one.
+            let page = crate::fits::page(
+                documents,
+                asked.cursor.as_deref(),
+                |document| {
+                    let made = document["created_at"].as_u64().unwrap_or_default();
+                    crate::fits::made_at(made, document["id"].as_str().unwrap_or_default())
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("documents", page))
         }
         "document.show" => show(daemon, serde_json::from_value(params)?),
         "document.history" => {
@@ -491,11 +505,17 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         Ok(call) => call,
         Err(refused) => return refused,
     };
+    // Read before any change is made, which is one at a time: a place that does not answer holds
+    // no other agent's document.
+    let masks = match Masks::read(&grant.place).await {
+        Ok(masks) => masks,
+        Err(why) => return Outcome::Failed(why),
+    };
     let (daemon, grant) = (daemon.clone(), grant.clone());
     // A long text is parsed and merged: off the daemon's thread.
     let done = crate::timings::spawn_blocking(move || match call.action {
-        Action::Hand => hand(&daemon, &grant, call),
-        Action::Change => change(&daemon, &grant, call),
+        Action::Hand => hand(&daemon, &grant, &masks, call),
+        Action::Change => change(&daemon, &grant, &masks, call),
         Action::List => Ok(list(&daemon, &grant)),
         Action::Read => read_own(&daemon, &grant, call),
     })
@@ -516,13 +536,13 @@ fn failed(failure: Failure) -> Outcome {
 }
 
 /// One line the agent gave, masked.
-fn one_line(grant: &Grant, what: &str, text: &str, most: usize) -> Result<String, Outcome> {
-    document::line(what, &crate::mcp::masked(text, &grant.place), most).map_err(invalid)
+fn one_line(masks: &Masks, what: &str, text: &str, most: usize) -> Result<String, Outcome> {
+    document::line(what, &masks.text(text), most).map_err(invalid)
 }
 
 /// A text the agent gave, as it is kept: masked, and not empty.
-fn of_agent(grant: &Grant, text: &str) -> Result<String, Outcome> {
-    let text = document::checked(&crate::mcp::masked(text, &grant.place)).map_err(invalid)?;
+fn of_agent(masks: &Masks, text: &str) -> Result<String, Outcome> {
+    let text = document::checked(&masks.text(text)).map_err(invalid)?;
     match text.is_empty() {
         true => Err(invalid("a document has a text: give it as text")),
         false => Ok(text),
@@ -544,7 +564,7 @@ fn own(daemon: &Daemon, grant: &Grant, id: Option<&str>) -> Result<Now, Outcome>
         })
 }
 
-fn hand(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome> {
+fn hand(daemon: &Daemon, grant: &Grant, masks: &Masks, call: Call) -> Result<String, Outcome> {
     let Call {
         title: Some(title),
         text: Some(text),
@@ -559,14 +579,14 @@ fn hand(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome> {
             "hand takes a title and the whole text, and kind: change is for a document handed",
         ));
     };
-    let title = one_line(grant, "title", &title, TITLE_CHARS)?;
+    let title = one_line(masks, "title", &title, TITLE_CHARS)?;
     let kind = one_line(
-        grant,
+        masks,
         "kind",
         kind.as_deref().unwrap_or(DEFAULT_KIND),
         KIND_CHARS,
     )?;
-    let text = of_agent(grant, &text)?;
+    let text = of_agent(masks, &text)?;
     let agent = daemon
         .read(|store| store.agent(&grant.agent))
         .map_err(|error| Outcome::Failed(error.to_string()))?
@@ -637,20 +657,20 @@ fn requoted(both: &Both, passage: &str, with: &str) -> Result<Both, Outcome> {
     }
 }
 
-fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome> {
+fn change(daemon: &Daemon, grant: &Grant, masks: &Masks, call: Call) -> Result<String, Outcome> {
     let Some(changed) = &call.changed else {
         return Err(invalid(
             "changed says in one line, for the user, what this version changes",
         ));
     };
-    let changed = one_line(grant, "changed", changed, SAID_CHARS)?;
+    let changed = one_line(masks, "changed", changed, SAID_CHARS)?;
     let _writing = writing();
     let now = own(daemon, grant, call.document.as_deref())?;
     let both = now.both(daemon).map_err(failed)?;
     let (made, whole) = match (&call.text, &call.passage, &call.with) {
-        (Some(text), None, None) => (both.handed(&of_agent(grant, text)?), true),
+        (Some(text), None, None) => (both.handed(&of_agent(masks, text)?), true),
         (None, Some(passage), Some(with)) => {
-            let with = crate::mcp::masked(with, &grant.place);
+            let with = masks.text(with);
             (requoted(&both, passage, &with)?, false)
         }
         _ => {
@@ -661,14 +681,14 @@ fn change(daemon: &Daemon, grant: &Grant, call: Call) -> Result<String, Outcome>
         }
     };
     // Its own words are within the bounds, whatever the user's add to them.
-    of_agent(grant, &made.handed)?;
+    of_agent(masks, &made.handed)?;
     let mut document = now.document;
     let title = match &call.title {
-        Some(title) => one_line(grant, "title", title, TITLE_CHARS)?,
+        Some(title) => one_line(masks, "title", title, TITLE_CHARS)?,
         None => document.title.clone(),
     };
     let kind = match &call.kind {
-        Some(kind) => one_line(grant, "kind", kind, KIND_CHARS)?,
+        Some(kind) => one_line(masks, "kind", kind, KIND_CHARS)?,
         None => document.kind.clone(),
     };
     let same = title == document.title && kind == document.kind;

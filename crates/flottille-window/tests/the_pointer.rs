@@ -33,7 +33,7 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
     ),
     (
         "src/session.rs",
-        ".on_mouse_down(MouseButton::Left, move |_, window, cx| { TextSelection::activate_scope(scope, window, cx)",
+        ".on_mouse_down(MouseButton::Left, move |_, window, cx| { crate::text_scope::press(scope, window, cx)",
         "begins a text selection on a message: the text view over it sets the I-beam",
     ),
     (

@@ -62,6 +62,8 @@ pub struct EntryForm {
     sources: Vec<SharedString>,
     problem: Option<SharedString>,
     saving: bool,
+    /// How many times it was opened: an answer is for the opening it was asked from alone.
+    opening: u64,
 }
 
 impl EntryForm {
@@ -81,6 +83,7 @@ impl EntryForm {
             sources: Vec::new(),
             problem: None,
             saving: false,
+            opening: 0,
         }
     }
 
@@ -194,6 +197,7 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.saving = false;
+        self.opening += 1;
         self.open = true;
         cx.notify();
     }
@@ -217,20 +221,29 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.saving = false;
+        self.opening += 1;
         self.open = true;
         cx.notify();
     }
 
-    pub fn saved(&mut self, cx: &mut Context<Self>) {
+    pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>) {
+        if asked != self.opening {
+            return;
+        }
         self.saving = false;
         self.open = false;
         cx.notify();
     }
 
-    pub fn refused(&mut self, why: String, cx: &mut Context<Self>) {
+    /// The daemon refused what the opening `asked` sent. Whether it is still open.
+    pub fn refused(&mut self, asked: u64, why: String, cx: &mut Context<Self>) -> bool {
+        if !self.open || asked != self.opening {
+            return false;
+        }
         self.saving = false;
         self.problem = Some(why.into());
         cx.notify();
+        true
     }
 
     fn kind(&self) -> Option<&Kind> {
@@ -314,7 +327,10 @@ impl EntryForm {
             &self.owner,
             method,
             params,
-            Then::Saved { editing },
+            Then::Saved {
+                editing,
+                opening: self.opening,
+            },
             cx,
         );
         cx.notify();
@@ -554,6 +570,8 @@ pub struct MoveForm {
     chosen: usize,
     problem: Option<SharedString>,
     saving: bool,
+    /// How many times it was opened: an answer is for the opening it was asked from alone.
+    opening: u64,
 }
 
 impl MoveForm {
@@ -568,6 +586,7 @@ impl MoveForm {
             chosen: 0,
             problem: None,
             saving: false,
+            opening: 0,
         }
     }
 
@@ -605,20 +624,29 @@ impl MoveForm {
         self.entry = Some(entry.clone());
         self.problem = None;
         self.saving = false;
+        self.opening += 1;
         self.open = true;
         cx.notify();
     }
 
-    pub fn moved(&mut self, cx: &mut Context<Self>) {
+    pub fn moved(&mut self, asked: u64, cx: &mut Context<Self>) {
+        if asked != self.opening {
+            return;
+        }
         self.saving = false;
         self.open = false;
         cx.notify();
     }
 
-    pub fn refused(&mut self, why: String, cx: &mut Context<Self>) {
+    /// The daemon refused what the opening `asked` sent. Whether it is still open.
+    pub fn refused(&mut self, asked: u64, why: String, cx: &mut Context<Self>) -> bool {
+        if !self.open || asked != self.opening {
+            return false;
+        }
         self.saving = false;
         self.problem = Some(why.into());
         cx.notify();
+        true
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -641,6 +669,7 @@ impl MoveForm {
             params,
             Then::Moved {
                 id: entry.id.clone(),
+                opening: self.opening,
             },
             cx,
         );

@@ -2,19 +2,20 @@
 //!
 //! An agent's or a session's state is held once, in a [`Status`] entity, and every component that
 //! shows it ([`StateIcon`], [`Pill`]) reads that entity: one change redraws all of them, and
-//! nothing else. Each is its own small view, so the spinner turning or the waiting ring pulsing
-//! redraws only that mark. The shape carries the state as well as the colour.
+//! nothing else. Each is its own small view, so the waiting ring pulsing redraws only that mark;
+//! the spinner turns with nothing drawn again. The shape carries the state as well as the colour.
 
-use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
-    canvas, div, point, px, relative,
+    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Svg, TestSupportExt,
+    TimedTransformation, Transformation, Window, canvas, div, point, px, relative, svg,
 };
 
 use crate::a11y::Told as _;
+use crate::clock;
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
 use gpui_design_system::theme::{Palette, palette, radius};
 use gpui_design_system::{Icon, Type};
@@ -177,40 +178,32 @@ pub const PULSE_PERIOD: Duration = Duration::from_millis(1800);
 /// the wait is new, then a page with a request left open draws no frame (#1036). A cycle ends
 /// with its halo gone, so the dot stops without a jump.
 pub const PULSE_SPAN: Duration = Duration::from_millis(5400);
-/// The spinner turns at a low frame rate: the cost of an animation is the frames it asks for.
-const SPIN_FRAME: Duration = Duration::from_millis(40);
-const PULSE_FRAME: Duration = Duration::from_millis(66);
 
-/// What a state view shares: the state it shows, the swap in when it changes, the ticker while
-/// its mark moves.
+/// What a state view shares: the state it shows, the swap in when it changes, since when its mark
+/// moves.
 struct Shown {
     status: Entity<Status>,
     state: AgentState,
     swap: Motion,
     since: Instant,
-    ticker: Option<Task<()>>,
     _observe: Subscription,
 }
 
 impl Shown {
-    fn new<V: 'static>(status: Entity<Status>, ticks: bool, cx: &mut Context<V>) -> Self {
+    fn new<V: 'static>(status: Entity<Status>, cx: &mut Context<V>) -> Self {
         let state = status.read(cx).state();
         let _observe = cx.observe(&status, |_, _, cx| cx.notify());
-        let mut shown = Self {
+        Self {
             status,
             state,
             swap: Motion::settled(1.0),
             since: cx.background_executor().now(),
-            ticker: None,
             _observe,
-        };
-        if ticks {
-            shown.tick(cx);
         }
-        shown
     }
 
-    /// Catches up with the model, and asks for a frame only while the swap runs.
+    /// Catches up with the model, and asks for a frame only while the swap runs, and for a tick
+    /// of the window's clock while the mark moves, when it `ticks`.
     fn sync<V: 'static>(&mut self, ticks: bool, window: &mut Window, cx: &mut Context<V>) -> f32 {
         let now = cx.background_executor().now();
         let state = self.status.read(cx).state();
@@ -225,46 +218,34 @@ impl Shown {
                 now,
                 cx.reduce_motion(),
             );
-            if ticks {
-                self.tick(cx);
-            }
         }
         if self.swap.is_running(now) {
             window.request_animation_frame();
         } else {
             self.swap.settle(now);
         }
+        if ticks {
+            self.tick(now, window, cx);
+        }
         self.swap.value(now)
     }
 
-    /// Starts the ticker if the mark moves (and motion is allowed), stops it otherwise.
-    fn tick<V: 'static>(&mut self, cx: &mut Context<V>) {
-        let frame = match self.state {
-            AgentState::Running => SPIN_FRAME,
-            AgentState::NeedsYou => PULSE_FRAME,
-            _ => {
-                self.ticker = None;
-                return;
-            }
+    /// Asks to be drawn again on the window's clock while the mark moves (and motion is allowed): the
+    /// dot of a wait for the user at every other tick until it rests. The spinner turns by itself,
+    /// drawn again once a second only: a scroll may leave it one frame in a cached picture of the
+    /// page (`spinner`), where it would stand still until something else has the page drawn.
+    fn tick<V: 'static>(&self, now: Instant, window: &mut Window, cx: &mut Context<V>) {
+        let pulses = now.saturating_duration_since(self.since) < PULSE_SPAN;
+        let (who, pace) = match self.state {
+            AgentState::Running => ("spinner", clock::EVERY_SECOND),
+            AgentState::NeedsYou if pulses => ("pulse", clock::EVERY_OTHER),
+            // The spinner it was may have asked.
+            _ => return clock::forget(cx.entity_id(), window, cx),
         };
-        if cx.reduce_motion() {
-            self.ticker = None;
-            return;
+        if !cx.reduce_motion() {
+            let (by, view) = (cx.weak_entity(), cx.entity_id());
+            clock::draw_at(who, by, view, now, pace, window, cx);
         }
-        let ends = (self.state == AgentState::NeedsYou).then(|| self.since + PULSE_SPAN);
-        self.ticker = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(frame).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-                // The tick that finds the pulse over drew its last frame: a ticker never runs
-                // for a mark that no longer moves.
-                if ends.is_some_and(|ends| cx.background_executor().now() >= ends) {
-                    break;
-                }
-            }
-        }));
     }
 
     /// How far into its pulse the dot of a wait for the user is, 0 to 1: 1 once it rested.
@@ -274,15 +255,6 @@ impl Shown {
             .now()
             .saturating_duration_since(self.since);
         pulse_at(elapsed)
-    }
-
-    /// How far into its cycle a moving mark is, 0 to 1.
-    fn phase(&self, period: Duration, cx: &App) -> f32 {
-        let elapsed = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(self.since);
-        (elapsed.as_secs_f32() / period.as_secs_f32()).fract()
     }
 }
 
@@ -303,12 +275,17 @@ pub struct StateIcon {
 impl StateIcon {
     pub fn new(status: Entity<Status>, cx: &mut Context<Self>) -> Self {
         Self {
-            shown: Shown::new(status, true, cx),
+            shown: Shown::new(status, cx),
         }
     }
 
     pub fn status(&self) -> &Entity<Status> {
         &self.shown.status
+    }
+
+    /// Whether it shows the spinner, turning: with reduced motion its ring is still.
+    pub fn turns(&self, cx: &App) -> bool {
+        self.shown.state == AgentState::Running && !cx.reduce_motion()
     }
 
     /// The side its shape is drawn at in the frame being built: its mark's [`glyph`] times how
@@ -374,16 +351,12 @@ impl Render for StateIcon {
         let opacity = ((scale - SWAP_FROM) / (1.0 - SWAP_FROM)).clamp(0.0, 1.0);
         let still = cx.reduce_motion();
         let mark = match state.mark() {
-            Mark::Spinner => {
-                let turn = if still {
-                    0.0
-                } else {
-                    self.shown.phase(SPIN_TURN, cx)
-                };
-                spinner(p.run, turn)
-                    .size(size(glyph(Mark::Spinner)))
-                    .into_any_element()
-            }
+            Mark::Spinner => div()
+                .size(size(glyph(Mark::Spinner)))
+                .relative()
+                .child(spinner(p.run, scale, self.turns(cx), window))
+                .when(self.turns(cx), |d| d.child(kept_live()))
+                .into_any_element(),
             Mark::Pulse => {
                 let t = if still { 0.0 } else { self.shown.pulse(cx) };
                 let ease = 1.0 - (1.0 - t).powi(2);
@@ -458,30 +431,42 @@ fn round(bg: Hsla) -> gpui_kit::Div {
         .justify_center()
 }
 
-/// A ring open on one quarter, `turn` (0 to 1) of the way round.
-fn spinner(color: Hsla, turn: f32) -> gpui_kit::Canvas<()> {
+/// A ring open on one quarter, which `turns` or is still. The window turns it in the frame it already
+/// has: a session at work draws no view again for it, where a frame of the window costs the same
+/// whatever moved (#2479). As often as the clock's ticks, half as often without the focus.
+fn spinner(color: Hsla, scale: f32, turns: bool, window: &Window) -> Svg {
+    let a_second = match window.is_window_active() {
+        true => clock::A_SECOND,
+        false => clock::A_SECOND / 2.,
+    };
+    // The room of the drawing around its ring.
+    let room = px(-scale);
+    let ring = svg()
+        .path(crate::glyphs::SPINNER)
+        .absolute()
+        .top(room)
+        .left(room)
+        .right(room)
+        .bottom(room)
+        .text_color(color);
+    match turns {
+        true => ring.with_timed_transformation(
+            TimedTransformation::rotation(SPIN_TURN, Transformation::default())
+                .with_max_fps(a_second),
+        ),
+        false => ring,
+    }
+}
+
+/// Keeps what scrolls around a spinner drawn as it is. GPUI Fast keeps a picture of a page that is
+/// scrolled, to move it whole, and a transformation is still in a picture: it makes none of a page
+/// where something is placed anew in each frame, which this says.
+fn kept_live() -> gpui_kit::Canvas<()> {
     canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let stroke = 1.6;
-            let r = f32::from(bounds.size.width) / 2.0 - stroke / 2.0;
-            let c = bounds.center();
-            let at = |a: f32| point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
-            let start = turn * TAU;
-            let mut path = PathBuilder::stroke(px(stroke));
-            path.move_to(at(start));
-            path.arc_to(
-                point(px(r), px(r)),
-                px(0.),
-                true,
-                true,
-                at(start + TAU * 0.75),
-            );
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
+        |_, window, _| window.note_native_view_placement(),
+        |_, _, _, _| {},
     )
+    .absolute()
 }
 
 /// Draws `points` (in a 12-unit box) as one stroked line, scaled to the bounds.
@@ -533,7 +518,7 @@ pub struct Pill {
 impl Pill {
     pub fn new(status: Entity<Status>, cx: &mut Context<Self>) -> Self {
         Self {
-            shown: Shown::new(status, false, cx),
+            shown: Shown::new(status, cx),
             quiet_running: false,
             quiet_needs_you: false,
         }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
-use flottille_core::bot::{self, Bot, BotState, Look, Models, Scope};
+use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, now_ms};
 
@@ -88,8 +88,7 @@ struct Set {
     name: Option<String>,
     #[serde(default)]
     role: Option<String>,
-    #[serde(default)]
-    look: Option<Look>,
+    look: Option<Value>,
     #[serde(default)]
     picture: Option<String>,
     #[serde(default)]
@@ -110,9 +109,21 @@ struct Set {
     default: Option<bool>,
 }
 
+/// Whether a test build answers as one of before, which knows nothing of what a face wears.
+fn of_before() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_PLAIN_FACES").is_some()
+}
+
 /// Answers a `bot.*` request.
-pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
+pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answer {
     let daemon = &daemon;
+    if of_before()
+        && let Some(face) = params
+            .pointer_mut("/look/face")
+            .and_then(Value::as_object_mut)
+    {
+        face.retain(|key, _| ["head", "colour", "mouth"].contains(&key.as_str()));
+    }
     match method {
         "bot.create" => {
             let made = create(daemon, serde_json::from_value(params)?)?;
@@ -123,6 +134,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(made)
         }
         "bot.list" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::named_place(cursor.as_deref())?;
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;
             let elsewhere = {
@@ -137,8 +150,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 bot["hidden"] = hidden.iter().any(|id| bot["id"] == id.as_str()).into();
             }
             // This machine's first, as many as fit in one answer (`fits`).
-            let more = crate::fits::fit(&mut bots, 0, crate::fits::Keep::First);
-            Ok(json!({"bots": bots, "more": more}))
+            let page = crate::fits::page(
+                bots,
+                cursor.as_deref(),
+                |bot| {
+                    let text = |key: &str| bot[key].as_str().unwrap_or_default();
+                    crate::fits::named(text("machine"), text("id"))
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("bots", page))
         }
         "bot.show" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -156,6 +177,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 shown["picture"] = base64::engine::general_purpose::STANDARD
                     .encode(picture)
                     .into();
+            }
+            // What its face wears or wore, for a form that gives it one again. That it is said, null
+            // or not, tells that a part of a face can be set here.
+            if !of_before() {
+                shown["worn"] = json!(daemon.read(|store| store.bot_worn(&bot.id))?);
             }
             Ok(json!({"bot": shown}))
         }
@@ -411,25 +437,14 @@ fn failed(daemon: &Daemon, agent: &Agent) -> bool {
     }
 }
 
-/// Whether the bot's last turn ended on its usage limit, and the limit still holds: until the reset
-/// its provider's windows give, else the one the turn said; until it works again when neither says
-/// one.
+/// Whether the bot waits for a usage limit to be over (`quota::waits`, the one reading of it); on a
+/// provider whose limits are not read, whether its last turn ended on one, until it works again.
 fn limited(daemon: &Daemon, agent: &Agent) -> bool {
-    if agent.state != AgentState::Idle {
-        return false;
-    }
-    let said = match crate::quota::reads(&agent.provider) {
-        // Its wait for the reset, which ends with it.
-        true => match daemon.read(|store| store.quota_wait(&agent.id)) {
-            Ok(Some(wait)) => wait.reset_at,
-            _ => return false,
-        },
-        false if cut_last(daemon, &agent.id, "agent.provider_limit") => None,
-        false => return false,
-    };
-    crate::providers::spent_until(daemon, &agent.provider, agent.account.as_deref())
-        .or(said)
-        .is_none_or(|reset| now_ms() < reset)
+    agent.state == AgentState::Idle
+        && match crate::quota::reads(&agent.provider) {
+            true => crate::quota::waits(daemon, &agent.id),
+            false => cut_last(daemon, &agent.id, "agent.provider_limit"),
+        }
 }
 
 fn last_event(daemon: &Daemon, id: &str, name: &str) -> Option<flottille_core::protocol::Event> {
@@ -685,6 +700,71 @@ pub fn settle(daemon: &Arc<Daemon>) {
     }
 }
 
+/// Gives each bot of before whose look is a face its eyes, its temper and the hat of its role, once
+/// (`docs/bots.md`, "Its look"): the store keeps that it was. A face whose look lost what it wore (a
+/// former build ran meanwhile) gets that back instead.
+pub fn give_own_faces(daemon: &Daemon) {
+    // Read and written at once: a change that comes meanwhile is not written over.
+    let given = daemon.write(|store| {
+        let mut given = Vec::new();
+        for mut bot in store.bots()? {
+            if bot.look.style() != FaceStyle::default() {
+                continue;
+            }
+            let look = match store.bot_worn(&bot.id)? {
+                Some(worn) => bot.look.clone().with_style(worn),
+                None => match crate::looks::of_its_own(&bot) {
+                    Some(look) => look,
+                    None => continue,
+                },
+            };
+            if look != bot.look {
+                bot.look = look;
+                store.update_bot(&bot, None)?;
+                given.push(bot);
+            }
+        }
+        Ok((given, None::<flottille_core::protocol::Event>))
+    });
+    match given {
+        Ok(given) => given.iter().for_each(|bot| updated(daemon, Some(bot))),
+        Err(error) => eprintln!("flottille daemon: the bots' own faces: {error}"),
+    }
+}
+
+/// The look asked of `bot`, which may say a part of a face alone: with its head and its colour both
+/// it is a whole one (no mouth said is none), else what is missing is as the bot has it, and so is
+/// a mouth said null.
+fn look_asked(mut look: Value, bot: &Bot) -> Result<Look, Failure> {
+    if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+        && !(face.contains_key("head")
+            && face.contains_key("colour")
+            && face.get("mouth") != Some(&Value::Null))
+    {
+        let Look::Face {
+            head,
+            colour,
+            mouth,
+            ..
+        } = &bot.look
+        else {
+            return Err(Failure::new(
+                "invalid-params",
+                "it has no face to change a part of: say its head and its colour too",
+            ));
+        };
+        face.retain(|_, said| !said.is_null());
+        for (key, had) in [
+            ("head", json!(head)),
+            ("colour", json!(colour)),
+            ("mouth", json!(mouth)),
+        ] {
+            face.entry(key).or_insert(had);
+        }
+    }
+    Ok(serde_json::from_value(look)?)
+}
+
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
     match asked {
         Some(text) => GateMode::parse(text).ok_or_else(|| {
@@ -708,8 +788,14 @@ fn picture_of(data: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|_| Failure::refused("the picture cannot be read"))
 }
 
-fn look_checked(look: &Look, picture: Option<&str>) -> Result<Option<Vec<u8>>, Failure> {
-    if let Some(why) = look.refusal() {
+/// The picture `look` comes with, once the look is checked: a face's names are those that exist, or
+/// what the bot `had` already.
+fn look_checked(
+    look: &Look,
+    had: &FaceStyle,
+    picture: Option<&str>,
+) -> Result<Option<Vec<u8>>, Failure> {
+    if let Some(why) = look.refusal_over(had) {
         return Err(Failure::new("invalid-params", why));
     }
     match (look, picture) {
@@ -749,6 +835,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched: None,
             account: None,
         },
+        Vec::new(),
     )?;
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);
@@ -1711,7 +1798,8 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
     if let Some(why) = bot::name_refusal(&asked.name) {
         return Err(Failure::new("invalid-params", why));
     }
-    let picture = look_checked(&asked.look, asked.picture.as_deref())?;
+    let none = FaceStyle::default();
+    let picture = look_checked(&asked.look, &none, asked.picture.as_deref())?;
     let scope = scope_checked(daemon, asked.scope)?;
     let now = now_ms();
     let id =
@@ -1724,7 +1812,10 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         role: asked.role,
         look: match asked.look {
             Look::Picture(_) => Look::Picture(true),
-            look => look,
+            look => {
+                let style = look.style().over(&none);
+                look.with_style(style)
+            }
         },
         mode: mode_of(daemon, asked.mode.as_deref())?,
         models: asked.models.unwrap_or_default(),
@@ -1771,10 +1862,23 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     }
     let picture = match asked.look {
         Some(look) => {
-            let picture = look_checked(&look, asked.picture.as_deref())?;
+            // What it does not say of a face is kept: a client of before says a head, a colour and
+            // a mouth alone. A bot that had another look wears again what its face wore.
+            let look = look_asked(look, &bot)?;
+            let had = match bot.look.style() {
+                none if none == FaceStyle::default() => {
+                    let worn = daemon.read(|store| store.bot_worn(&bot.id))?;
+                    worn.unwrap_or_default()
+                }
+                had => had,
+            };
+            let picture = look_checked(&look, &had, asked.picture.as_deref())?;
             bot.look = match look {
                 Look::Picture(_) => Look::Picture(true),
-                look => look,
+                look => {
+                    let style = look.style().over(&had);
+                    look.with_style(style)
+                }
             };
             Some(picture)
         }
@@ -1939,6 +2043,8 @@ struct NotebookCall {
     action: NotebookAction,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    edits: Option<Vec<crate::files::Change>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1946,11 +2052,13 @@ struct NotebookCall {
 enum NotebookAction {
     Read,
     Write,
+    Edit,
 }
 
-/// `notebook`: the bot reads its notebook, or replaces it. A write goes to the store only: the
-/// bot's context keeps the copy it was given when its process started, so that its cache holds.
-pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+/// `notebook`: the bot reads its notebook, replaces it, or corrects it where it changed. A write
+/// goes to the store only: the bot's context keeps the copy it was given when its process started,
+/// so that its cache holds.
+pub async fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let asked: NotebookCall = match crate::mcp::arguments(NOTEBOOK, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -1960,42 +2068,80 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         Ok(None) => return Outcome::Refused("refused: only a bot has a notebook".into()),
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    match (asked.action, asked.text) {
-        (NotebookAction::Read, None) if kept.is_empty() => {
+    match (asked.action, asked.text, asked.edits) {
+        (NotebookAction::Read, None, None) if kept.is_empty() => {
             Outcome::Done("Your notebook is empty.".into())
         }
-        (NotebookAction::Read, None) => Outcome::Done(format!(
+        (NotebookAction::Read, None, None) => Outcome::Done(format!(
             "Your notebook, {} of {NOTEBOOK_CHARS} characters:\n\n{kept}",
             kept.chars().count()
         )),
-        (NotebookAction::Read, Some(_)) => {
-            Outcome::Invalid("refused: read takes no text; write replaces the notebook".into())
-        }
-        (NotebookAction::Write, None) => Outcome::Invalid(
-            "refused: write takes the whole text the notebook holds from now on".into(),
+        (NotebookAction::Read, ..) => Outcome::Invalid(
+            "refused: read takes nothing; edit corrects the notebook, write replaces it".into(),
         ),
-        (NotebookAction::Write, Some(text)) => {
+        (NotebookAction::Write, Some(text), None) => {
+            keep_notebook(daemon, grant, |_| Ok(text)).await
+        }
+        (NotebookAction::Write, ..) => Outcome::Invalid(
+            "refused: write takes text alone, the whole text the notebook holds from now on".into(),
+        ),
+        (NotebookAction::Edit, None, Some(edits)) => {
+            if let Some(refused) = crate::files::edits_refusal("an edit of the notebook", &edits) {
+                return Outcome::Invalid(refused);
+            }
+            keep_notebook(daemon, grant, |kept| {
+                crate::files::edited(kept, &edits, "your notebook")
+                    .map_err(|refused| format!("{refused}: read gives it as it is now"))
+            })
+            .await
+        }
+        (NotebookAction::Edit, ..) => Outcome::Invalid(
+            "refused: edit takes edits alone, each the old text and the new one".into(),
+        ),
+    }
+}
+
+/// Keeps what `change` makes of the notebook as it is now, unless it refuses or the text is over
+/// the cap. Read and written at once: of two edits made together, none is lost.
+async fn keep_notebook(
+    daemon: &Daemon,
+    grant: &Grant,
+    change: impl FnOnce(String) -> Result<String, String>,
+) -> Outcome {
+    // Read before the store is held: they come from files.
+    let secrets = match grant.place.secrets().await {
+        Ok(secrets) => secrets,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let env = std::env::vars_os().collect();
+    let kept = daemon.write(|store| {
+        let now = store.bot_notebook(&grant.agent)?.unwrap_or_default();
+        let text = match change(now) {
             // Counted as it is kept: masked, a secret's place is not its length.
-            let text = crate::mcp::masked(&text, &grant.place);
-            let count = text.chars().count();
-            if count > NOTEBOOK_CHARS {
-                return Outcome::Invalid(format!(
+            Ok(text) => flottille_core::secrets::mask_also(&text, &env, &secrets),
+            Err(refused) => return Ok((Err(refused), None::<flottille_core::protocol::Event>)),
+        };
+        let count = text.chars().count();
+        if count > NOTEBOOK_CHARS {
+            return Ok((
+                Err(format!(
                     "refused: this text is {count} characters and your notebook holds \
                      {NOTEBOOK_CHARS} at most: prune it to what you still need and write it \
                      again. Your notebook is unchanged."
-                ));
-            }
-            match daemon.write(|store| {
-                store.set_bot_notebook(&grant.agent, &text)?;
-                Ok(((), None::<flottille_core::protocol::Event>))
-            }) {
-                Ok(()) => Outcome::Done(format!(
-                    "Your notebook is kept, {count} of {NOTEBOOK_CHARS} characters. It is given \
-                     back to you when your context starts again; this one keeps what it had."
                 )),
-                Err(error) => Outcome::Failed(error.to_string()),
-            }
+                None,
+            ));
         }
+        store.set_bot_notebook(&grant.agent, &text)?;
+        Ok((Ok(count), None))
+    });
+    match kept {
+        Ok(Ok(count)) => Outcome::Done(format!(
+            "Your notebook is kept, {count} of {NOTEBOOK_CHARS} characters. It is given \
+             back to you when your context starts again; this one keeps what it had."
+        )),
+        Ok(Err(refused)) => Outcome::Invalid(refused),
+        Err(error) => Outcome::Failed(error.to_string()),
     }
 }
 
@@ -2457,6 +2603,9 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
                 .into(),
         );
     }
+    // A whole face: only a bot of before has no temper.
+    let style = look.style().over(&FaceStyle::plain());
+    let look = look.with_style(style);
     let params = json!({
         "name": asked.name,
         "look": look,
@@ -2531,10 +2680,12 @@ mod tests {
         // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
         // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
         // `routine`, `notebook` and `bot_create` read on demand, made the
-        // room. With `document` (#2387, 62,836), `fs_read` and `search` read on demand made it. A
-        // change that grows them past the bound is seen here: weigh what it adds against
+        // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
+        // notebook of up to 8,000 characters no longer written whole at each compaction. With
+        // `document` (#2387), `fs_read` and `search` read on demand made the room. A change
+        // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 62_000;
+        const BOUND: usize = 62_200;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

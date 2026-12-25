@@ -3525,7 +3525,9 @@ fn a_streamed_piece_costs_one_row_however_long_the_conversation(cx: &mut TestApp
                         json!({"text": " more"}),
                     )),
                     cx,
-                )
+                );
+                // At the next tick, which nothing turns here.
+                p.take_pieces(cx);
             });
             let frame = Instant::now();
             cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -3716,7 +3718,7 @@ fn a_long_conversation_shows_its_last_page_and_earlier_ones_as_the_user_scrolls_
             .center()
     });
     for _ in 0..20 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(2000.))),
             ..Default::default()
@@ -3994,7 +3996,7 @@ fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &st
         } else {
             break;
         };
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: page.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(delta))),
             ..Default::default()
@@ -4038,7 +4040,7 @@ fn choose_settings_tab(key: &str, cx: &mut VisualTestContext) {
         } else {
             break;
         };
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: row.center(),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(delta), px(0.))),
             ..Default::default()
@@ -6081,7 +6083,9 @@ fn live(
             token,
             flottille_window::session_link::SessionUpdate::Live(event),
             cx,
-        )
+        );
+        // At the next tick, which nothing turns here.
+        p.take_pieces(cx);
     });
 }
 

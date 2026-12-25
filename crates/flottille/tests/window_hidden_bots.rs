@@ -648,7 +648,7 @@ fn removing_a_bot_never_opens_a_hidden_bot_s_page(cx: &mut TestAppContext) {
     settle(&shell, cx);
 
     let bot = shell.read_with(cx, |s, _| s.snapshot().bot(&ada).cloned().unwrap());
-    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, cx));
+    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, None, cx));
     until(&shell, cx, "a page after the removal", |cx| {
         selected(&shell, cx) != Some(Selection::Bot(ada.clone()))
     });
@@ -769,7 +769,7 @@ fn removing_a_hidden_bot_takes_it_out_of_the_hidden_list(cx: &mut TestAppContext
     });
 
     let bot = shell.read_with(cx, |s, _| s.snapshot().bot(&ada).cloned().unwrap());
-    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, cx));
+    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, None, cx));
     until(&shell, cx, "the daemon forgot it", |_| {
         hidden(&user).is_empty()
     });

@@ -468,6 +468,54 @@ fn a_question_asked_in_full_mode_shows_like_in_ask_mode(cx: &mut TestAppContext)
     release(&user);
 }
 
+/// A bot takes both at once (#2439, `window_bot_no_queue`): a session keeps its queue.
+#[gpui_kit::test]
+fn a_session_s_waiting_message_and_answers_keep_their_buttons(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "full", "draw the charts");
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    until(&shell, cx, "the card", |cx| {
+        questions(&page, cx)
+            .first()
+            .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    });
+    let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(&id).cloned())
+        .unwrap();
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("and the legend", window, cx)
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    let message = format!(
+        "pending-{}",
+        reply.read_with(cx, |reply, _| reply.pending()[0].key)
+    );
+    until(&shell, cx, "the message waits", |cx| {
+        label(format!("queued-{message}-waits"), cx).as_deref() == Some(WAITS)
+    });
+    answer(&shell, &page, at, "Drop it.", cx);
+    let answers = format!("ask-{ask}");
+    until(&shell, cx, "the answer waits", |cx| {
+        label(waits_of(ask), cx).as_deref() == Some(WAITS)
+    });
+    settle(cx);
+    for key in [&message, &answers] {
+        for which in ["send-now", "edit", "cancel"] {
+            assert!(has(queued_button(key, which), cx), "{which} of {key}");
+        }
+    }
+    // The answer, given last, is under the message.
+    let mut top = |key: &str| {
+        let id = format!("queued-item-{key}");
+        cx.update(|window, _| f32::from(window.find(id).bounds().top()))
+    };
+    assert!(top(&message) < top(&answers));
+    release(&user);
+}
+
 #[gpui_kit::test]
 fn answering_the_card_delivers_the_answer_and_folds_it(cx: &mut TestAppContext) {
     let user = user();
@@ -2047,7 +2095,7 @@ fn a_waiting_ask_is_docked_above_the_composer_and_stays_in_view_while_the_conver
     assert!(following(&page, cx), "at the end");
     let middle = conversation.center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
             ..Default::default()
@@ -2343,7 +2391,7 @@ fn a_tall_ask_scrolls_inside_its_card(cx: &mut TestAppContext) {
 
     let over = body.center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()
@@ -2560,7 +2608,7 @@ fn the_steps_stay_in_sight_while_the_questions_scroll(cx: &mut TestAppContext) {
     // Down to the last option, as the user scrolls the questions.
     let over = bounds(format!("ask-{ask}-question-0-area-scroll"), cx).center();
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
             ..Default::default()

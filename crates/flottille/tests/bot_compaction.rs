@@ -16,15 +16,13 @@ use serde_json::{Value, json};
 /// What the memory-first message starts with: the fake bot answers it with its checkpoint.
 const MEMORY_FIRST: &str = "Before Flottille compacts your conversation";
 
-/// The checkpoint the fake bot writes: two sections of the nine, the others left to Flottille.
+/// The checkpoint the fake bot writes: one section of the six, the others left to Flottille, and
+/// one of before #2442, which holds what the bot wrote under it.
 const WRITTEN: &str = "## Goal\nShip the CSV export.\n\n## Next\nMerge the pull request #12.";
 
 /// The fixed sections of a checkpoint, in order.
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 6] = [
     "## Goal",
-    "## Waiting for the user",
-    "## Open tasks",
-    "## Next",
     "## Done",
     "## Decisions",
     "## Constraints",
@@ -36,7 +34,8 @@ const SECTIONS: [&str; 9] = [
 const SECRET: &str = "s3cr3t-history-value-7341";
 
 /// The bot's turns. The new session's first prompt (`<checkpoint>`) comes first, before those its
-/// kept messages would match; `FULL` reports a context past 70 % of its window, `HOLD` does too
+/// kept messages would match; `FULL` reports a context past 70 % of its window and under 75 %, `BIG` and `HUGE` one under and over one and a half times
+/// its ceiling in a large window, `HOLD` does too
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
 /// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold,
 /// `WARM` reports a context worth compacting below the threshold (80k, past a third of 140k) and
@@ -55,11 +54,15 @@ fn script(memory: Value) -> Value {
             {"hold": "release"}, {"say": "Done holding."}]},
         {"when": "QUESTION", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which column comes first?"}}},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "MORE", "do": [told(), {"say": "More work."},
             {"usage": {"used": 180_000, "size": 200_000}}]},
+        {"when": "BIG", "do": [told(), {"say": "Wide."},
+            {"usage": {"used": 170_000, "size": 1_000_000}}]},
+        {"when": "HUGE", "do": [told(), {"say": "Wider."},
+            {"usage": {"used": 181_000, "size": 1_000_000}}]},
         {"when": "FULL", "do": [told(), {"say": "A long piece of work."},
-            {"usage": {"used": 150_000, "size": 200_000}}]},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
         {"when": "WARM", "do": [told(), {"say": "A fair piece of work."},
             {"usage": {"used": 80_000, "size": 200_000}}]},
         {"when": "SMALL", "do": [told(), {"say": "A small piece of work."},
@@ -382,9 +385,214 @@ fn the_checkpoint_holds_every_fixed_section_empty_ones_said_empty() {
         checkpoint.contains("## Next\nMerge the pull request #12."),
         "{checkpoint}"
     );
-    for empty in ["## Waiting for the user\nNone.", "## Not verified\nNone."] {
+    for empty in ["## Decisions\nNone.", "## Not verified\nNone."] {
         assert!(checkpoint.contains(empty), "{empty}: {checkpoint}");
     }
+}
+
+/// What is between `<tag>` and `</tag>` in `text`.
+fn block<'a>(text: &'a str, tag: &str) -> &'a str {
+    text.split_once(&format!("<{tag}>"))
+        .and_then(|(_, rest)| rest.split_once(&format!("</{tag}>")))
+        .map(|(block, _)| block)
+        .unwrap_or_else(|| panic!("no {tag} in {text}"))
+}
+
+/// The memory-first messages the bot was sent, in order.
+fn memory_asks(user: &User) -> Vec<String> {
+    prompts(user)
+        .into_iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .collect()
+}
+
+#[test]
+fn the_memory_turn_asks_for_each_fact_once() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let asked = memory_asks(&user).remove(0);
+    for section in SECTIONS {
+        assert_eq!(asked.matches(section).count(), 1, "{section}: {asked}");
+    }
+    // The tasks, what waits for the user and what is next are the tasks' and the notebook's.
+    // Next is there only for what the notebook refuses.
+    for section in ["## Waiting for the user", "## Open tasks"] {
+        assert!(!asked.contains(section), "{section}: {asked}");
+    }
+    assert!(
+        asked.contains("if your notebook refuses them, write them under `## Next`"),
+        "{asked}"
+    );
+    assert_eq!(asked.matches("## Next").count(), 1, "{asked}");
+    // What binds the work under way stays in the checkpoint, noted or not.
+    assert!(
+        asked.contains("every one that still binds the work under way, noted in memory or not"),
+        "{asked}"
+    );
+    assert_eq!(asked.matches("your next steps").count(), 1, "{asked}");
+    // The notebook is corrected, not written whole.
+    assert!(asked.contains("notebook edit"), "{asked}");
+}
+
+#[test]
+fn a_new_session_starts_with_the_tasks_and_what_waits_for_the_user_though_the_checkpoint_does_not_hold_them()
+ {
+    let user = user_with(json!([{"say": "## Goal\nShip the CSV export."}]), "");
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let task = |arguments: Value| {
+        let answer = mcp.call("bot_task", arguments);
+        assert!(!answer.error, "{}", answer.text);
+        answer
+            .text
+            .strip_prefix("Task ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|task| task.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("no task in {}", answer.text))
+    };
+    let open = task(json!({"action": "add", "title": "Add the export"}));
+    task(
+        json!({"action": "update", "task": open, "state": "waiting_for_you",
+        "pull": "https://forge.example/app/pull/12", "ticket": "ABC-12"}),
+    );
+    let ended = task(json!({"action": "add", "title": "Fix the login"}));
+    task(json!({"action": "update", "task": ended, "state": "done",
+        "proof": "https://forge.example/app/pull/11"}));
+
+    send(&user, &id, "QUESTION");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    let (state, checkpoint) = (
+        block(&first, "flottille_state"),
+        block(&first, "checkpoint"),
+    );
+    for held in [
+        "\"Add the export\": waiting_for_you",
+        "https://forge.example/app/pull/12",
+        "ABC-12",
+        "\"Fix the login\": done",
+        "https://forge.example/app/pull/11",
+        "Which column comes first?",
+    ] {
+        assert!(state.contains(held), "{held}: {first}");
+        assert!(!checkpoint.contains(held), "{held}: {checkpoint}");
+    }
+}
+
+/// The bot past the threshold after its notebook said `Next: the old step.`, its memory-first turn
+/// played by `memory`: the first message of its new session.
+fn after_an_old_step(memory: Value) -> String {
+    let user = user_with(memory, "");
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Next: the old step."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    new_context(&user)
+}
+
+/// The step that corrects `old` in the notebook.
+fn corrects(old: &str) -> Value {
+    json!({"mcp": {"tool": "notebook", "arguments": {"action": "edit",
+        "edits": [{"old": old, "new": "merge #12"}]}}})
+}
+
+const NOTEBOOK_WINS: &str = "Your notebook is the more recent";
+const CHECKPOINT_WINS: &str = "Your notebook was not changed when you wrote it";
+
+#[test]
+fn a_notebook_corrected_in_the_memory_turn_wins_over_the_checkpoint() {
+    let first = after_an_old_step(json!([
+        corrects("the old step"),
+        {"say": "## Goal\nShip the CSV export."}
+    ]));
+    assert!(first.contains("Next: merge #12."), "{first}");
+    assert!(first.contains(NOTEBOOK_WINS), "{first}");
+}
+
+#[test]
+fn the_next_steps_reach_the_new_session_when_the_notebook_refused_the_edit() {
+    let first = after_an_old_step(json!([
+        corrects("no such text"),
+        {"say": "## Goal\nShip the CSV export.\n\n## Next\nMerge #12."}
+    ]));
+    assert!(
+        block(&first, "checkpoint").contains("## Next\nMerge #12."),
+        "{first}"
+    );
+    assert!(first.contains(CHECKPOINT_WINS), "{first}");
+    assert!(
+        first.contains("Its section Next holds next steps"),
+        "{first}"
+    );
+}
+
+#[test]
+fn a_notebook_the_memory_turn_left_alone_is_said_to_be_the_older() {
+    let first = after_an_old_step(json!([{"say": "## Goal\nShip the CSV export."}]));
+    assert!(first.contains("Next: the old step."), "{first}");
+    assert!(first.contains(CHECKPOINT_WINS), "{first}");
+    assert!(
+        first.contains("The next steps in your notebook may be old"),
+        "{first}"
+    );
+}
+
+#[test]
+fn a_bot_whose_session_is_lost_starts_with_its_tasks() {
+    let user = losing(false);
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Add the export"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let first = lost(&user, &id);
+
+    let state = block(&first, "flottille_state");
+    assert!(state.contains("\"Add the export\": to_do"), "{first}");
+}
+
+#[test]
+fn a_checkpoint_of_before_keeps_its_next_steps_and_the_bot_is_asked_to_move_them() {
+    // The fake bot writes a section a checkpoint no longer has.
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+    let first = new_context(&user);
+    assert!(
+        block(&first, "checkpoint").contains("## Next\nMerge the pull request #12."),
+        "{first}"
+    );
+    assert!(!memory_asks(&user)[0].contains("no longer has"));
+
+    send(&user, &id, "MORE");
+    eventually("the second memory-first turn", || {
+        memory_asks(&user).len() == 2
+    });
+
+    let second = memory_asks(&user).remove(1);
+    assert!(second.contains("no longer has: Next."), "{second}");
+    assert!(
+        block(&second, "previous_checkpoint").contains("Merge the pull request #12."),
+        "{second}"
+    );
 }
 
 #[test]
@@ -1523,4 +1731,453 @@ fn the_memory_first_turn_lists_the_agents_that_wait_for_the_bot() {
         .unwrap();
     assert!(asked.contains("Find the CSV writer"), "{asked}");
     assert!(asked.contains("waiting for its parent's answer"), "{asked}");
+}
+
+// The user comes first (#2436): the memory-first turn waits until they are quiet, and what they
+// write during it cuts it, unless the bot's context nearly fills its window.
+
+/// A user whose bot waits for the user to be quiet for three minutes before it compacts, by the
+/// clock the test moves, and whose memory-first turn files its notebook, then waits for the test.
+fn patient() -> User {
+    let files = json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}},
+        {"hold": "release"},
+        {"say": WRITTEN}
+    ]);
+    patient_with(files)
+}
+
+fn patient_with(memory: Value) -> User {
+    user_with_env(
+        memory,
+        "",
+        &[
+            ("FLOTTILLE_TEST_CLOCK", "1"),
+            ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+            // Its daemon stopped as the test ends, a turn that waits for the test is cut at once.
+            ("FLOTTILLE_STOP_COMPACTION_MS", "500"),
+        ],
+    )
+}
+
+/// How many times the bot was asked for its memory-first turn.
+fn times_asked(user: &User) -> usize {
+    prompts(user)
+        .iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .count()
+}
+
+/// What `agent.tree` says of the bot tidying its memory.
+fn tidying(user: &User, bot: &str) -> Value {
+    user.call("agent.tree", json!({"agent": bot})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agent"]["id"] == bot)
+        .unwrap()["agent"]["tidying"]
+        .clone()
+}
+
+/// The bot at rest past its ceiling after `turn`, in its memory-first turn, its notebook filed.
+fn filing(user: &User, id: &str, turn: &str) {
+    worked(user, id, turn);
+    advance(user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(user));
+    eventually("its notebook filed", || {
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"] == "Next: merge #12."
+    });
+}
+
+#[test]
+fn a_message_during_the_memory_turn_of_a_bot_is_taken_at_once() {
+    let user = patient();
+    let id = bot(&user);
+    let watch = user.watch(&[]);
+    filing(&user, &id, "FULL");
+    assert_eq!(tidying(&user, &id), json!({"holds": false}));
+
+    // Its memory-first turn would last until the test lets it end.
+    let sent = user
+        .call("bot.send", json!({"bot": id, "message": "again"}))
+        .unwrap();
+    assert!(sent["waits_for"].is_null(), "{sent}");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+
+    assert_eq!(user.received_requests("session/cancel").len(), 1);
+    assert_eq!(sessions_opened(&user), 1, "in the conversation it has");
+    let last = prompts(&user).pop().unwrap();
+    assert!(
+        last.contains("again") && !last.contains(MEMORY_FIRST) && !last.contains("<checkpoint>"),
+        "{last}"
+    );
+    assert_eq!(tidying(&user, &id), Value::Null);
+    assert!(compacted_at(&user, &id).is_null());
+    // What it filed is kept, and nothing of the turn shows.
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        "Next: merge #12."
+    );
+    let text = serde_json::to_string(&shown(&user, &id)).unwrap();
+    for hidden in [MEMORY_FIRST, "Next: merge #12.", "agent.compaction"] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    // Its clients were told when it began and when it was over.
+    let said = watch.until(|e| e["name"] == "bot.tidying" && e["data"]["tidying"] == false);
+    let began = said.iter().find(|e| e["name"] == "bot.tidying").unwrap();
+    assert_eq!(
+        began["data"],
+        json!({"bot": id, "agent": id, "tidying": true, "holds": false})
+    );
+}
+
+#[test]
+fn an_answer_during_the_memory_turn_is_taken_at_once() {
+    let user = patient();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "QUESTION");
+    eventually("its question", || !open(&user, &id).is_empty());
+    eventually("the turn's end", || turns_ended(&user, &id) == 2);
+    advance(&user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(&user));
+    let seq = open(&user, &id)[0]["seq"].as_u64().unwrap();
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": seq, "answers": [{"text": "The date column."}]}),
+    )
+    .unwrap();
+
+    eventually("the answer read", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("The date column."))
+    });
+    assert_eq!(sessions_opened(&user), 1);
+    assert!(compacted_at(&user, &id).is_null());
+}
+
+#[test]
+fn a_memory_turn_that_was_cut_starts_again_at_rest_and_files_nothing_twice() {
+    let user = patient();
+    let mut script = script(json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}},
+        {"hold": "release"}
+    ]));
+    // Told what it filed, it only writes its checkpoint.
+    script["turns"].as_array_mut().unwrap().insert(
+        1,
+        json!({"when": "You began this already", "do": [{"say": WRITTEN}]}),
+    );
+    user.fake_script(script);
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+
+    // Not while the user may write again, then once they are quiet, twice as long as before,
+    // though its context did not grow.
+    advance(&user, 4 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(times_asked(&user), 1);
+    advance(&user, 3 * MINUTE);
+    compacted(&user, &id);
+
+    assert_eq!(times_asked(&user), 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    let filed = second
+        .split_once("<filed>")
+        .and_then(|(_, rest)| rest.split_once("</filed>"))
+        .map(|(filed, _)| filed)
+        .unwrap_or_else(|| panic!("{second}"));
+    assert!(
+        filed.contains("notebook") && filed.contains("Next: merge #12."),
+        "{filed}"
+    );
+    assert_eq!(sessions_opened(&user), 2);
+}
+
+#[test]
+fn a_bot_cut_again_and_again_waits_longer_each_time_up_to_twelve_minutes() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    // The quiet minutes that do not start its next memory-first turn, then the ones that do.
+    for (cut, still_waits) in [(1, 5), (2, 11), (3, 11)] {
+        send(&user, &id, "again");
+        eventually("the turn's end", || turns_ended(&user, &id) == 2 + cut);
+        advance(&user, still_waits * MINUTE);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(times_asked(&user), cut, "after {cut} cuts");
+        advance(&user, 2 * MINUTE);
+        eventually("its next memory-first turn", || {
+            times_asked(&user) == cut + 1
+        });
+    }
+}
+
+#[test]
+fn a_cut_memory_turn_keeps_the_prefix_the_prompt_cache_holds() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    send(&user, &id, "again");
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+
+    // The cached prefix is the tools, the instructions, then the conversation: from the
+    // memory-first prompt on, its one process was sent a cancel and the next prompt of the same
+    // session, and nothing that opens one, sets it or lists its tools again.
+    let received = user.received();
+    let methods = |from: usize| -> Vec<(String, Value)> {
+        received[from..]
+            .iter()
+            .filter_map(|entry| {
+                let message = &entry["received"];
+                Some((
+                    message["method"].as_str()?.to_owned(),
+                    message["params"]["sessionId"].clone(),
+                ))
+            })
+            .collect()
+    };
+    let asked = received
+        .iter()
+        .position(|entry| entry["received"].to_string().contains(MEMORY_FIRST))
+        .unwrap();
+    let after = methods(asked);
+    let session = after[0].1.clone();
+    assert_eq!(
+        after,
+        ["session/prompt", "session/cancel", "session/prompt"]
+            .map(|method| (method.to_owned(), session.clone()))
+    );
+    let opened: Vec<String> = methods(0)
+        .into_iter()
+        .map(|(method, _)| method)
+        .filter(|method| ["session/new", "session/load", "session/resume"].contains(&&**method))
+        .collect();
+    assert_eq!(opened, ["session/new"]);
+}
+
+#[test]
+fn the_memory_turn_waits_until_the_user_has_been_quiet() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    worked(&user, &id, "FULL");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user), "as its answer ended");
+    advance(&user, 2 * MINUTE);
+    send(&user, &id, "again");
+    eventually("the turn's end", || turns_ended(&user, &id) == 3);
+    // Two minutes after they wrote again, four after its long turn.
+    advance(&user, 2 * MINUTE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user), "the user had just written");
+
+    advance(&user, 2 * MINUTE);
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_bot_near_its_window_compacts_and_the_message_says_what_it_waits_for() {
+    let user = patient();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    // 180,000 tokens of 200,000, past 75 %: at once, with no quiet time.
+    send(&user, &id, "MORE");
+    eventually("its memory-first turn", || asked_to_remember(&user));
+    assert_eq!(tidying(&user, &id), json!({"holds": true}));
+
+    let sent = user
+        .call("bot.send", json!({"bot": id, "message": "again"}))
+        .unwrap();
+    assert_eq!(sent["waits_for"], "memory", "{sent}");
+    let sent = user.run(&["bot", "send", &id, "and the tests"]);
+    let said = String::from_utf8_lossy(&sent.stdout).into_owned();
+    assert!(
+        said.contains("Tidying its memory, reads this right after"),
+        "{said}"
+    );
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(user.received_requests("session/cancel").is_empty());
+    assert!(!prompts(&user).iter().any(|p| p.contains("and the tests")));
+
+    release(&user);
+    compacted(&user, &id);
+    eventually("both read", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("again") && p.contains("and the tests"))
+    });
+    eventually("its memory tidied", || tidying(&user, &id).is_null());
+}
+
+#[test]
+fn a_bot_written_to_without_pause_compacts_before_its_window_is_full() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    talked_to(&user, &id);
+    // 145,000 tokens of 200,000, and the user goes on: it waits.
+    for turn in ["FULL", "again"] {
+        send(&user, &id, turn);
+    }
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    assert!(!asked_to_remember(&user));
+
+    // 190,000: the user's next message, which cuts its turn, finds it nearly full.
+    send(&user, &id, "HOLD");
+    eventually("its long turn", || {
+        shown(&user, &id)
+            .iter()
+            .any(|e| e["name"] == "agent.usage" && e["data"]["used"].as_u64() == Some(190_000))
+    });
+    send(&user, &id, "and the tests");
+    compacted(&user, &id);
+    assert_eq!(times_asked(&user), 1);
+    assert_eq!(sessions_opened(&user), 2);
+    eventually("the message read", || {
+        prompts(&user).iter().any(|p| p.contains("and the tests"))
+    });
+}
+
+#[test]
+fn a_message_as_the_process_of_a_memory_turn_starts_is_read_alone_with_the_notebook() {
+    let user = user_with_env(
+        json!([{"hold": "release"}, {"say": WRITTEN}]),
+        "",
+        &[
+            ("FLOTTILLE_TEST_CLOCK", "1"),
+            ("FLOTTILLE_BOT_QUIET_MS", "180000"),
+            ("FLOTTILLE_STOP_COMPACTION_MS", "500"),
+            ("FLOTTILLE_IDLE_RELEASE_MS", "300"),
+        ],
+    );
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the zebra review."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    send(&user, &id, "FULL");
+    eventually("the turn's end", || turns_ended(&user, &id) == 2);
+    eventually("its release", || {
+        shown(&user, &id)
+            .iter()
+            .any(|event| event["name"] == "agent.released")
+    });
+
+    // Written as its process starts for its memory-first turn: before that turn or during it, the
+    // bot answers without waiting for its end.
+    advance(&user, 4 * MINUTE);
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    let read = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains("again"))
+        .unwrap();
+    assert!(!read.contains(MEMORY_FIRST), "{read}");
+    assert!(
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("Waiting for the zebra review.")),
+        "the notebook was lost"
+    );
+    assert_eq!(sessions_opened(&user), 1);
+}
+
+#[test]
+fn a_bot_on_a_large_window_compacts_at_one_and_a_half_times_its_ceiling() {
+    let user = patient_with(remembers());
+    let id = bot(&user);
+    // 170,000 tokens of a million, its ceiling 120,000: past it, it waits for the user.
+    worked(&user, &id, "BIG");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!asked_to_remember(&user));
+
+    send(&user, &id, "HUGE");
+    compacted(&user, &id);
+}
+
+#[test]
+fn a_memory_turn_that_failed_past_the_most_is_tried_again_at_the_next_turn_s_end() {
+    // It files its notebook, then writes no checkpoint.
+    let user = patient_with(json!([
+        {"mcp": {"tool": "notebook", "arguments": {"action": "write", "text": "Next: merge #12."}}}
+    ]));
+    let id = bot(&user);
+    talked_to(&user, &id);
+    send(&user, &id, "MORE");
+    eventually("its memory-first turn", || times_asked(&user) == 1);
+    eventually("it failed", || {
+        tidying(&user, &id).is_null() && turns_ended(&user, &id) == 2
+    });
+
+    // Its context did not grow.
+    send(&user, &id, "again");
+    eventually("it is tried again", || times_asked(&user) == 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(
+        second.contains("<filed>") && second.contains("Next: merge #12."),
+        "{second}"
+    );
+}
+
+#[test]
+fn what_a_memory_turn_the_daemon_s_stop_cut_filed_is_listed_to_the_next() {
+    let user = patient();
+    let id = bot(&user);
+    filing(&user, &id, "FULL");
+    // The stop waits for it, then cuts it past its cap.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    send(&user, &id, "MORE");
+    eventually("its next memory-first turn", || times_asked(&user) == 2);
+    let second = prompts(&user)
+        .into_iter()
+        .rfind(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(
+        second.contains("<filed>") && second.contains("Next: merge #12."),
+        "{second}"
+    );
+}
+
+#[test]
+fn two_messages_in_a_row_during_the_memory_turn_are_both_answered() {
+    let user = patient();
+    let mut script = script(json!([{"hold": "release"}, {"say": WRITTEN}]));
+    // Slow enough that a cancel left over would find its turn running.
+    script["turns"].as_array_mut().unwrap().insert(
+        0,
+        json!({"when": "the second", "do": [{"wait": 700}, {"say": "Both answered."}]}),
+    );
+    user.fake_script(script);
+    let id = bot(&user);
+    worked(&user, &id, "FULL");
+    advance(&user, 4 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(&user));
+
+    send(&user, &id, "the first");
+    send(&user, &id, "the second");
+
+    eventually("its answer", || said(&user, &id).contains("Both answered."));
+    let all = prompts(&user);
+    for message in ["the first", "the second"] {
+        assert!(all.iter().any(|p| p.contains(message)), "{all:#?}");
+    }
+    eventually("the turn's end", || {
+        shown(&user, &id)
+            .iter()
+            .rfind(|e| e["name"] == "agent.turn_ended")
+            .is_some_and(|e| e["data"]["stop_reason"] == "end_turn")
+    });
 }

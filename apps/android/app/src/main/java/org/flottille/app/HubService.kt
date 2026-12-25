@@ -26,10 +26,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.flottille.app.face.Head
 import org.flottille.app.face.facePicture
-import org.flottille.app.face.faceShadeOf
 import org.flottille.core.Bot
+import org.flottille.core.FaceLife
 import org.flottille.core.Notice
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
@@ -103,8 +102,7 @@ class HubService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_CONNECTED)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+        return noticeBuilder(this, CHANNEL_CONNECTED)
             .setContentTitle(
                 when {
                     hub.isEmpty() -> "Flottille is connected"
@@ -158,11 +156,23 @@ class HubService : Service() {
     }
 }
 
-/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again. */
+/**
+ * Every notification of the app starts here: its mark, on its own dark (the launcher icon's ground),
+ * never an icon of Android's nor the system's colour. A bot's face is its large picture.
+ */
+fun noticeBuilder(context: Context, channel: String): NotificationCompat.Builder =
+    NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setColor(context.getColor(R.color.ic_launcher_background))
+
+/** At boot, and once the app was updated: a paired phone keeps its connection to the hub again; an update says it is in place. */
 class StartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as FlottilleApplication
         if (app.phone.view.joined) HubService.start(context)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            UpToDateNotice.replaced(context, context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+        }
     }
 }
 
@@ -191,7 +201,7 @@ class Notices(private val context: Context) {
             if (key in done || key in drawn) return@forEach
             drawn[key] = notice
             manager.notify(notice.machine, notice.notification.toInt(), build(notice, view, said = null))
-            botOf(notice, view)?.takeIf { it.picture && it.faceHead.isEmpty() }?.let { picture(notice, it) }
+            botOf(notice, view)?.takeIf { it.picture && it.face == null }?.let { picture(notice, it) }
         }
     }
 
@@ -254,8 +264,7 @@ class Notices(private val context: Context) {
         }
         val text = said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · ")
         val channel = ChannelSounds(context).channel
-        val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+        val builder = noticeBuilder(context, channel)
             .setContentTitle(title)
             .setContentText(text)
             // What is said whole is read whole, on as many lines as it takes.
@@ -264,8 +273,7 @@ class Notices(private val context: Context) {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                NotificationCompat.Builder(context, channel)
-                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                noticeBuilder(context, channel)
                     .setContentTitle(title)
                     .setContentText(notice.machine)
                     .build(),
@@ -280,9 +288,8 @@ class Notices(private val context: Context) {
     /** The face of the bot it is of, as it is now, or its picture once it was read. */
     private fun faceOf(notice: Notice, view: PhoneView): Bitmap? {
         val bot = botOf(notice, view) ?: return null
-        if (bot.faceHead.isEmpty()) return pictures[key(notice.machine, notice.notification)]
-        val face = facePicture(Head.of(bot.faceHead), faceShadeOf(bot.faceColour), faceExpression(bot.expression), bot.faceMouth, FACE_SIDE)
-        return face.asAndroidBitmap()
+        val look = bot.face ?: return pictures[key(notice.machine, notice.notification)]
+        return facePicture(look, FaceLife.expression(bot.expression), FACE_SIDE).asAndroidBitmap()
     }
 
     /**

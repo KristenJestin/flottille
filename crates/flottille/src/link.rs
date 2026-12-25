@@ -208,6 +208,9 @@ pub struct Remote {
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
     /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
     bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
+    /// What the faces of this machine's bots have beside their head, their colour and their mouth,
+    /// while its member is a runner: a message of its own (`docs/bots.md`, "Its look").
+    looks: tokio::sync::watch::Sender<Option<flottille_link::LookList>>,
     /// What the face of each of this machine's bots shows, while its member is a runner: a message
     /// of its own, which changes in a turn where the bots do not (`docs/bots.md`, "Its face").
     faces: tokio::sync::watch::Sender<Option<flottille_link::FaceList>>,
@@ -481,6 +484,7 @@ impl Remote {
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
+            looks: tokio::sync::watch::Sender::new(None),
             faces: tokio::sync::watch::Sender::new(None),
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
@@ -862,6 +866,16 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.looks.subscribe(),
+            MachineMessage::Looks,
+            Some((
+                name.to_owned(),
+                "what the faces of this machine's bots wear: they are drawn there by their head \
+                 and their colour",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.faces.subscribe(),
             // A build before 0.7.4 has no face for what is new since, and refuses a list whose
             // faces say since when.
@@ -1149,7 +1163,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, faces, cards)) =
+        let (offers, sessions, projects, pilots, routines, words, (bots, looks, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1182,7 +1196,14 @@ impl Remote {
                     remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
-                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon), cards_of(&daemon)))
+                        .map(|daemon| {
+                            (
+                                bots_of(&daemon),
+                                looks_of(&daemon),
+                                faces_of(&daemon),
+                                cards_of(&daemon),
+                            )
+                        })
                         .unwrap_or_default(),
                 )
             })
@@ -1228,6 +1249,13 @@ impl Remote {
             self.bots.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&bots);
                 *current = Some(bots);
+                changed
+            });
+        }
+        if let Some(looks) = looks.filter(|_| !holding_bots_offer()) {
+            self.looks.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&looks);
+                *current = Some(looks);
                 changed
             });
         }
@@ -1321,6 +1349,53 @@ impl Remote {
             said["bot"] = bot.into();
         }
         let _ = daemon.emit("bot.updated", said);
+        Ok(json!({}))
+    }
+
+    /// What the faces of the bots of the machine of key `key` wear, said over its link: kept beside
+    /// its bots under the same conditions as them (`took_bots`).
+    fn took_looks(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::LookList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists looks",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let looks = serde_json::to_value(&list.looks).map_err(|error| error.to_string())?;
+        let same = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default()
+            .iter()
+            .any(|(kept, _, list, _)| *kept == machine && list["looks"] == looks);
+        // Said again at each link: nothing changed for a client then.
+        if same {
+            return Ok(json!({}));
+        }
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&machine, &member.name, "looks", &looks, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
         Ok(json!({}))
     }
 
@@ -1700,16 +1775,16 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
 pub(crate) fn try_sessions_of(
     daemon: &Daemon,
 ) -> flottille_core::Result<flottille_link::SessionList> {
-    sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())
+    Ok(sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())?.0)
 }
 
 /// [`try_sessions_of`], of the projects `projects` (all of them when the files could not be read).
 /// The live agents are read, the whole history only when a live agent's parent or pilot ended,
-/// and the launches of the sessions in one query.
+/// and the launches of the sessions in one query. With the title each is shown with here.
 fn sessions_among(
     daemon: &Daemon,
     projects: Option<&HashSet<String>>,
-) -> flottille_core::Result<flottille_link::SessionList> {
+) -> flottille_core::Result<(flottille_link::SessionList, HashMap<String, String>)> {
     use flottille_core::agent::AgentState;
     let mut live = daemon.read(|store| store.live_agents())?;
     // A bot's helpers are no session: no machine lists them.
@@ -1780,21 +1855,16 @@ fn sessions_among(
         .collect();
     // A child an agent of another machine launched here is that agent's, no session to list.
     let children = remote_children(daemon, &roots)?;
+    let titles = crate::titles::shown(daemon, roots.iter().copied())?;
     let mut sessions: Vec<flottille_link::LightSession> = roots
         .into_iter()
         .filter(|agent| !children.contains(&agent.id))
         .map(|agent| {
             let title = agent
                 .title
-                .clone()
-                .or_else(|| {
-                    agent
-                        .brief
-                        .as_deref()
-                        .and_then(|brief| brief.lines().find(|line| !line.trim().is_empty()))
-                        .map(|line| line.trim().to_owned())
-                })
-                .unwrap_or_default();
+                .as_ref()
+                .or_else(|| titles.get(&agent.id))
+                .map_or("", String::as_str);
             let busy = busy.contains(&agent.id);
             // A question to its pilot is the pilot's to answer, not the user's.
             let state = if crate::tree::asks_the_user(daemon, agent) || held.contains(&agent.id) {
@@ -1806,7 +1876,9 @@ fn sessions_among(
             };
             flottille_link::LightSession {
                 id: agent.id.clone(),
-                title: shown_text(&title, flottille_link::TITLE_LIMIT),
+                // The title it was launched with too, by which the agents of another machine name
+                // it: how it is shown there, its ghost says (`with_ghosts`).
+                title: shown_text(title, flottille_link::TITLE_LIMIT),
                 project: agent.project.clone(),
                 state: state.to_owned(),
                 exchanged_at: agent.exchanged_at.unwrap_or(agent.created_at),
@@ -1824,7 +1896,7 @@ fn sessions_among(
         .collect();
     sessions.sort_by(|a, b| b.exchanged_at.cmp(&a.exchanged_at).then(a.id.cmp(&b.id)));
     sessions.truncate(flottille_link::MOST_SESSIONS);
-    Ok(flottille_link::SessionList { sessions })
+    Ok((flottille_link::SessionList { sessions }, titles))
 }
 
 /// Those of `roots` an agent of another machine launched here as its child, as
@@ -1878,8 +1950,8 @@ const MOST_FOLLOWED: usize = 100;
 /// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
-/// between them and it, so that the window finds whose each subscription is. One with no ghost
-/// yet has none of the three.
+/// between them and it, so that the window finds whose each subscription is. `shown_title` is the
+/// title its machine shows it with, when it is not the one listed. One with no ghost yet has none.
 fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
     for session in sessions {
         let Some(id) = session["id"].as_str().map(str::to_owned) else {
@@ -1940,11 +2012,27 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "pinned",
             ],
         );
+        // How its machine titles it, unless it was named since the ghost was read.
+        if line["title"] == session["title"] {
+            shown_as(session, line["shown_title"].as_str());
+        }
         session["sub_agents"] = sub_agents
             .into_iter()
             .map(|(id, parent)| json!({"id": id, "parent": parent}))
             .collect();
         session["subscriptions"] = subscriptions.into();
+    }
+}
+
+/// Says beside the title a session is listed with the one its machine shows it with, when it is
+/// another: a session an agent there launched is listed with its launch's.
+fn shown_as(session: &mut Value, shown: Option<&str>) {
+    let Some(shown) = shown.filter(|shown| !shown.is_empty()) else {
+        return;
+    };
+    let shown = shown_text(shown, flottille_link::TITLE_LIMIT);
+    if session["title"] != shown.as_str() {
+        session["shown_title"] = shown.into();
     }
 }
 
@@ -1998,7 +2086,12 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
             .map(|bot| flottille_link::LightBot {
                 id: bot.id.clone(),
                 name: bot.name.clone(),
-                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                look: serde_json::to_string(
+                    &bot.look
+                        .clone()
+                        .with_style(flottille_core::bot::FaceStyle::default()),
+                )
+                .unwrap_or_default(),
                 state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
                 home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
                 mode: bot.mode.as_str().to_owned(),
@@ -2006,6 +2099,24 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
                 show_work: bot.show_work,
             })
             .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// What the faces of this machine's bots have beside what `bots_of` says of their look; `None` when
+/// the store cannot be read.
+fn looks_of(daemon: &Daemon) -> Option<flottille_link::LookList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::LookList {
+        looks: bots
+            .iter()
+            .take(flottille_link::MOST_BOTS)
+            .map(|bot| (bot, bot.look.style()))
+            .filter(|(_, style)| *style != flottille_core::bot::FaceStyle::default())
+            .map(|(bot, style)| flottille_link::LightLook {
+                bot: bot.id.clone(),
+                wears: serde_json::to_string(&style).unwrap_or_default(),
+            })
             .collect(),
     })
 }
@@ -2186,10 +2297,21 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             serde_json::from_value(list["bots"].clone()).unwrap_or_default();
         let faces: Vec<flottille_link::LightFace> =
             serde_json::from_value(list["faces"].clone()).unwrap_or_default();
+        let looks: Vec<flottille_link::LightLook> =
+            serde_json::from_value(list["looks"].clone()).unwrap_or_default();
         for bot in listed {
-            let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            let mut look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            // What its face wears came apart, but for a machine of before, whose faces wear nothing.
+            if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+                && let Some(worn) = looks.iter().find(|look| look.bot == bot.id)
+                && let Ok(Value::Object(wears)) = serde_json::from_str(&worn.wears)
+            {
+                for (key, value) in wears {
+                    face.entry(key).or_insert(value);
+                }
+            }
             // Null for a look of a machine of after, which this one does not know.
-            let appearance = serde_json::from_str::<flottille_core::bot::Look>(&bot.look)
+            let appearance = serde_json::from_value::<flottille_core::bot::Look>(look.clone())
                 .map_or(Value::Null, |look| look.appearance());
             let state = if linked {
                 bot.state.as_str()
@@ -2667,6 +2789,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 .unwrap_or_else(|_| Err("the bots could not be taken".to_owned()));
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the bots {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Looks(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_looks(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the looks could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the looks {name} lists were not kept: {why}");
                 }
                 received.answer(answer);
             }
@@ -3666,7 +3800,7 @@ impl Remote {
                 .map(|project| project.name.clone())
                 .collect()
         });
-        let listed = sessions_among(daemon, names.as_ref()).unwrap_or_default();
+        let (listed, titles) = sessions_among(daemon, names.as_ref()).unwrap_or_default();
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
         let routines = routines_of(daemon, &listed);
         if let Some(sessions) = this.as_array_mut() {
@@ -3674,6 +3808,13 @@ impl Remote {
                 with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
             }
             with_runs(sessions, &routines.sessions);
+            for session in sessions {
+                let shown = session["id"]
+                    .as_str()
+                    .and_then(|id| titles.get(id))
+                    .cloned();
+                shown_as(session, shown.as_deref());
+            }
         }
         let projects =
             serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
@@ -5079,6 +5220,25 @@ mod tests {
                 "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
                 "paused": false})
         );
+    }
+
+    #[test]
+    fn a_listed_session_says_the_title_its_machine_shows_it_with() {
+        let said = |listed: &str, line: Value| {
+            let view = json!({"tree": [{"agent": line}], "subscriptions": []});
+            let mut sessions = vec![json!({"id": "a1", "title": listed})];
+            with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+            sessions[0]["shown_title"].clone()
+        };
+        let line = json!({"id": "a1", "title": "Docs", "shown_title": "Write the guide"});
+        assert_eq!(said("Docs", line.clone()), "Write the guide");
+        // Named since its ghost was read: the list is the newer.
+        assert_eq!(said("The guide", line), Value::Null);
+        // The same one, or a machine of before: nothing beside the title listed.
+        let same = json!({"id": "a1", "title": "Docs", "shown_title": "Docs"});
+        assert_eq!(said("Docs", same), Value::Null);
+        let before = json!({"id": "a1", "title": "Docs"});
+        assert_eq!(said("Docs", before), Value::Null);
     }
 
     #[test]

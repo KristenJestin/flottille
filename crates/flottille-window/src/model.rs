@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
 use flottille_protocol::offers::Offers;
+use flottille_protocol::titles::{self, title_of};
 use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
@@ -68,6 +69,10 @@ pub struct Bot {
     pub name: String,
     pub role: String,
     pub look: BotLook,
+    /// What its face wears, or wore when its look is none now: read with `bot.show`.
+    pub worn: Option<crate::face::Style>,
+    /// Its machine takes a part of a face alone; one of before takes a whole one only.
+    pub takes_parts: bool,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
     /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
@@ -116,11 +121,12 @@ pub enum BotLook {
     /// Read with `bot.show`.
     Picture,
     /// A face: its head and its colour, by the names of `flottille_core::bot::FACE_HEADS` and
-    /// `FACE_COLOURS`, with a mouth or not.
+    /// `FACE_COLOURS`, with a mouth or not, and what tells it from another.
     Face {
         head: String,
         colour: String,
         mouth: bool,
+        style: crate::face::Style,
     },
 }
 
@@ -150,6 +156,7 @@ impl Bot {
                 head: head.to_owned(),
                 colour: colour.to_owned(),
                 mouth: look["face"]["mouth"] == true,
+                style: crate::face::style_of(&look["face"]),
             }
         } else {
             BotLook::Colour("#808080".to_owned())
@@ -159,6 +166,10 @@ impl Bot {
             name: text("name")?,
             role: text("role").unwrap_or_default(),
             look,
+            takes_parts: value.get("worn").is_some(),
+            worn: value["worn"]["temper"]
+                .is_string()
+                .then(|| crate::face::style_of(&value["worn"])),
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             expression: text("expression"),
             unread_since: value["unread_since"].as_u64(),
@@ -1227,7 +1238,14 @@ impl BellItem {
             key: format!("n-{id}"),
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
-            label: text(row, "title"),
+            label: match row["resets_at"].as_u64() {
+                Some(at) => flottille_core::provider::reset_retold(
+                    &text(row, "title"),
+                    at,
+                    crate::shell::now_ms(),
+                ),
+                None => text(row, "title"),
+            },
             // An agent's text is shown as its words, never its raw Markdown.
             detail: flottille_core::notification::shown(
                 row["kind"].as_str().unwrap_or_default(),
@@ -1451,10 +1469,8 @@ pub struct Answers<'a> {
     pub vault_asks: &'a Value,
     /// The roots whose `needs_user` the daemon says is true (`agent.trees`).
     pub needs_user: &'a HashSet<String>,
-    /// Each root's first message, by id.
+    /// The first message of each root whose daemon does not say its title, by id.
     pub briefs: &'a HashMap<String, String>,
-    /// The open questions of each root asking the user, by id, the oldest first (`agent.trees`).
-    pub questions: &'a HashMap<String, Vec<OpenQuestion>>,
     /// `run.list`: the commands running.
     pub commands: &'a Value,
     /// `subscription.list`: what the agents wait for outside Flottille.
@@ -1520,66 +1536,23 @@ fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value[key].as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-/// What a line of greeting is made of: a line of these words alone says no work.
-const GREETING: [&str; 17] = [
-    "hello",
-    "hi",
-    "hey",
-    "hiya",
-    "howdy",
-    "yo",
-    "good",
-    "morning",
-    "afternoon",
-    "evening",
-    "there",
-    "everyone",
-    "all",
-    "bonjour",
-    "salut",
-    "hola",
-    "greetings",
-];
-
-/// Whether a line says what the work is: not a greeting, not a single word.
-fn names_work(line: &str) -> bool {
-    let words: Vec<String> = line
-        .split_whitespace()
-        .map(|word| {
-            word.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .filter(|word| !word.is_empty())
-        .collect();
-    words.len() > 1 && !words.iter().all(|word| GREETING.contains(&word.as_str()))
-}
-
-/// The title a session is shown with: the first line of its first message that says what the work
-/// is. A greeting or a very short message gives none (`""`).
-pub fn title_of(brief: &str) -> String {
-    brief
-        .lines()
-        .map(str::trim)
-        .find(|line| names_work(line))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// The title of the session of `root`: the one its agent or the user gave it, or the one of the
-/// launch of another machine that started it, else the first line of its first message; the
-/// neutral `agent <id>` while none says what the work is.
+/// The title of the session of `root`: the one its daemon says (`shown_title`), else the one its
+/// agent or the user gave it, or the one of the launch of another machine that started it, else the
+/// first line of its first message; the neutral `agent <id>` while none says what the work is.
 fn session_title(root: &Value, id: &str, brief: Option<&String>) -> String {
-    // A root none named that has a title and no agent of this machine that launched it, nor was
-    // detached from one (which forgets who launched it), was launched with that title by another
-    // machine's agent, or by an extension: its brief is written for the agent, not the user. The
-    // agent of another machine that launched it is recorded here as a stand-in `<caller>@<machine>`
-    // (an id of this machine never has a `@`), which is no agent of this machine either.
-    let launcher_here = root["launched_by"]
-        .as_str()
-        .is_some_and(|launcher| !launcher.contains('@'));
-    if (!root["titled_by"].is_null() || (!launcher_here && root["detached_from"].is_null()))
-        && let Some(title) = root["title"].as_str().filter(|title| !title.is_empty())
-    {
+    // Decided by the daemon, for every client; one of before says nothing.
+    if let Some(shown) = root["shown_title"].as_str() {
+        return match shown.is_empty() {
+            true => format!("agent {id}"),
+            false => shown.to_owned(),
+        };
+    }
+    if let Some(title) = titles::given(
+        root["title"].as_str(),
+        !root["titled_by"].is_null(),
+        root["launched_by"].as_str(),
+        !root["detached_from"].is_null(),
+    ) {
         return title.to_owned();
     }
     brief
@@ -1588,7 +1561,7 @@ fn session_title(root: &Value, id: &str, brief: Option<&String>) -> String {
         .unwrap_or_else(|| format!("agent {id}"))
 }
 
-/// A question a root asked the user that waits for the answer, as `agent.trees` gives it.
+/// A question a root asked the user that waits for the answer, as `agent.tree` gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OpenQuestion {
     /// The number of its `agent.asked` event: the card at its place in the conversation.
@@ -1726,7 +1699,6 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         vault_asks: &empty,
         needs_user: &HashSet::new(),
         briefs: &HashMap::new(),
-        questions: &HashMap::new(),
         commands: &empty,
         subscriptions: &json!({"subscriptions": listed.subscriptions}),
     })
@@ -1839,6 +1811,7 @@ impl Snapshot {
             let agent = agents.iter().find(|a| a["id"].as_str() == Some(id));
             agent
                 .and_then(|a| a["title"].as_str())
+                .or_else(|| agent.and_then(|a| a["shown_title"].as_str()))
                 .map(str::to_owned)
                 .or_else(|| answers.briefs.get(id).map(|brief| title_of(brief)))
                 .filter(|name| !name.is_empty())
@@ -3050,7 +3023,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &needs_user.iter().map(|id| id.to_string()).collect(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([("r1".into(), "\n  Fix the login\nmore".into())]),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4074,28 +4046,6 @@ mod tests {
     }
 
     #[test]
-    fn a_greeting_or_a_very_short_message_is_no_title() {
-        for brief in [
-            "Hello",
-            "hello!",
-            "Hi there,",
-            "Hey",
-            "Good morning",
-            "ok",
-            "  \n",
-            "",
-        ] {
-            assert_eq!(title_of(brief), "", "{brief:?}");
-        }
-        assert_eq!(
-            title_of("Hello\n\nFix the login form"),
-            "Fix the login form"
-        );
-        assert_eq!(title_of("Fix the login form"), "Fix the login form");
-        assert_eq!(title_of("Hello world app"), "Hello world app");
-    }
-
-    #[test]
     fn a_root_started_with_a_greeting_is_named_by_its_id_as_one_without_a_brief_is() {
         let snapshot = Snapshot::build(Answers {
             projects: &json!({"projects": []}),
@@ -4104,12 +4054,25 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([("r2".into(), "Hello".into())]),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
         });
         assert_eq!(snapshot.sessions[0].title, "agent r2");
+    }
+
+    #[test]
+    fn the_title_the_daemon_says_is_the_one_shown() {
+        let mut root = agent("r1", None, "idle", None);
+        root["title"] = json!("Login");
+        root["launched_by"] = json!("r0");
+        root["shown_title"] = json!("Rework the login page");
+        let mut silent = agent("r2", None, "idle", None);
+        silent["shown_title"] = json!("");
+        let snapshot = build(json!({"agents": [root, silent]}), json!({}), &[]);
+        let title = |id: &str| snapshot.session(id).unwrap().title.clone();
+        assert_eq!(title("r1"), "Rework the login page");
+        assert_eq!(title("r2"), "agent r2", "it has none yet");
     }
 
     #[test]
@@ -4161,7 +4124,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::from([
                 ("r1".into(), "Lead the work".into()),
                 ("r2".into(), "Write the docs\nwith care".into()),
@@ -4252,7 +4214,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4341,7 +4302,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4385,7 +4345,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": []}),
@@ -4432,7 +4391,6 @@ mod tests {
                 approvals: &json!({"requests": []}),
                 vault_asks: &json!({"asks": []}),
                 needs_user,
-                questions: &HashMap::new(),
                 briefs: &HashMap::new(),
                 commands: &json!({"commands": []}),
                 subscriptions: &subscriptions,
@@ -4480,15 +4438,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &asking,
-            questions: &HashMap::from([(
-                "r2".to_owned(),
-                vec![OpenQuestion {
-                    seq: 7,
-                    text: "Which one?".to_owned(),
-                    at: 40,
-                    questions: Vec::new(),
-                }],
-            )]),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4538,7 +4487,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4565,7 +4513,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &subscriptions,
@@ -4592,7 +4539,6 @@ mod tests {
             approvals: &json!({"requests": []}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &commands,
             subscriptions: &json!({"subscriptions": []}),
@@ -4931,7 +4877,6 @@ mod tests {
             approvals: &json!({}),
             vault_asks: &json!({"asks": []}),
             needs_user: &HashSet::new(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({"subscriptions": wake}),
@@ -5078,7 +5023,6 @@ mod tests {
             approvals: &approvals,
             vault_asks: &json!({"asks": []}),
             needs_user: &needs.iter().map(|id| id.to_string()).collect(),
-            questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
             subscriptions: &json!({ "subscriptions": follows }),

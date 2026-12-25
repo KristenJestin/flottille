@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_core::store::now_ms;
-use flottille_window::face::Still;
+use flottille_window::face::{Still, Style, Temper};
 use serde_json::{Value, json};
 
 /// What the bridge says of a turn its provider cut.
@@ -186,12 +186,14 @@ fn bot_list_json_gives_a_faces_head_colour_and_mouth_and_each_looks_kind() {
 
     assert_eq!(
         listed(&user, &face)["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true})
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     // A face without a mouth says so: nothing is left to guess.
     assert_eq!(
         listed(&user, &plain)["appearance"],
-        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false})
+        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     assert_eq!(
         listed(&user, &colour)["appearance"],
@@ -722,7 +724,11 @@ fn bot_face_svg_draws_the_windows_head_and_eyes_for_that_frame() {
         svg.contains("width=\"40\"") && svg.contains("height=\"40\""),
         "{svg}"
     );
-    let window = Still::named("dome", "teal", "awake", 40, true).unwrap();
+    let style = Style {
+        temper: Some(Temper::Calm),
+        ..Style::default()
+    };
+    let window = Still::named_dressed("dome", "teal", "awake", 40, true, style).unwrap();
     assert_same_outline(&path_points(&svg, "head"), &window.head, "the head");
     assert_same_outline(&path_points(&svg, "eye-0"), &window.eyes[0], "the left eye");
     assert_same_outline(
@@ -821,6 +827,35 @@ fn bot_face_draws_the_expression_asked_and_refuses_one_it_does_not_know() {
 }
 
 #[test]
+fn bot_face_draws_each_of_the_three_sailors_with_no_bot_and_no_daemon() {
+    let user = user();
+    let mut drawn = Vec::new();
+    for look in ["deckhand", "sea-dog", "dandy"] {
+        let svg = String::from_utf8(ran(&user, &["bot", "face", "--look", look])).unwrap();
+        // All it wears is in it: what is on its head and its mark, over the head.
+        assert!(svg.contains("id=\"over-3\""), "{look}: {svg}");
+        assert!(svg.contains("id=\"mouth\""), "{look}");
+        let asks = ["bot", "face", "--look", look, "--expression", "asking"];
+        assert_ne!(ran(&user, &asks), svg.as_bytes(), "{look}");
+        drawn.push(svg);
+    }
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
+    let png = ran(&user, &["bot", "face", "--look", "dandy", "--png"]);
+    assert!(png.starts_with(b"\x89PNG"));
+
+    for args in [
+        &["bot", "face"][..],
+        &["bot", "face", "Ada", "--look", "dandy"],
+        &["bot", "face", "--look", "pirate"],
+        &["bot", "face", "--look", "dandy", "--expression", "grumpy"],
+        &["bot", "face", "--look", "dandy", "--size", "4"],
+    ] {
+        assert!(!user.run(args).status.success(), "{args:?}");
+    }
+    assert!(!user.path("state/flottille/flottille.db").exists());
+}
+
+#[test]
 fn bot_face_of_a_bot_without_a_face_says_it_has_none() {
     let user = user();
     project(&user);
@@ -831,4 +866,167 @@ fn bot_face_of_a_bot_without_a_face_says_it_has_none() {
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("Cy has no face"), "{said}");
+}
+
+/// What `flottille bot face <args> --sheet <file> --json` answers, and the picture it writes.
+fn sheet_of(user: &User, args: &[&str]) -> (Value, Vec<u8>) {
+    let file = user.path("sheet.png");
+    let to = ["--sheet", file.to_str().unwrap(), "--json"];
+    let answer = ran(user, &[&["bot", "face"], args, &to[..]].concat());
+    (
+        serde_json::from_slice(&answer).unwrap(),
+        std::fs::read(file).unwrap(),
+    )
+}
+
+#[test]
+fn the_sheet_wears_what_the_bot_wears() {
+    let user = user();
+    project(&user);
+    let look = "face:dome:teal:mouth";
+    bot(&user, "Ada", &["--look", look]);
+    bot(
+        &user,
+        "Bo",
+        &["--look", look, "--top", "cook", "--mark", "round-glasses"],
+    );
+
+    let asks = ["--expression", "asking", "--size", "76"];
+    let (plain, bare) = sheet_of(&user, &[&["Ada"], &asks[..]].concat());
+    let (said, png) = sheet_of(&user, &[&["Bo"], &asks[..]].concat());
+    assert!(png != bare, "{plain}");
+
+    // Its cells are the pictures the window's code draws of that very look, the first at rest.
+    assert_eq!((&said["width"], &said["height"]), (&json!(76), &json!(76)));
+    assert_eq!(said["loops"], true, "{said}");
+    assert_eq!(said["expression"], "asking", "{said}");
+    let (columns, frames) = (
+        said["columns"].as_u64().unwrap(),
+        said["frames"].as_u64().unwrap(),
+    );
+    let sheet = image::load_from_memory(&png).unwrap().to_rgba8();
+    let rows = frames.div_ceil(columns);
+    assert_eq!(
+        sheet.dimensions(),
+        (columns as u32 * 76, rows as u32 * 76),
+        "{said}"
+    );
+    let still = ran(
+        &user,
+        &[&["bot", "face", "Bo", "--png"], &asks[..]].concat(),
+    );
+    let still = image::load_from_memory(&still).unwrap().to_rgba8();
+    let first = image::imageops::crop_imm(&sheet, 0, 0, 76, 76).to_image();
+    assert!(first == still, "the first picture is the resting face");
+    let play = said["play"].as_array().unwrap();
+    assert_eq!(play[0]["image"], 0, "{said}");
+    assert_eq!(play[play.len() - 1]["image"], 0, "{said}");
+    let mut images = play.iter().map(|shown| shown["image"].as_u64().unwrap());
+    assert!(images.all(|image| image < frames), "{said}");
+
+    // Its size and its scale: more pixels, the same face.
+    let (twice, _) = sheet_of(&user, &[&["Bo"], &asks[..], &["--scale", "2"]].concat());
+    assert_eq!(twice["width"], 152, "{twice}");
+
+    // What only a sheet has is refused without one.
+    for args in [&["--scale", "2"][..], &["--json"]] {
+        let refused = user.run(&[&["bot", "face", "Bo"], args].concat());
+        assert!(!refused.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_look_that_changes_changes_its_sheet_and_says_bot_updated() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let asks = ["Ada", "--expression", "unread", "--size", "32"];
+    let before = sheet_of(&user, &asks);
+    assert!(sheet_of(&user, &asks) == before, "the same look, the same");
+
+    ran(&user, &["bot", "set", "Ada", "--top", "rabbit"]);
+
+    user.watch(&["--after", "0"]).until(|event| {
+        event["name"] == "bot.updated"
+            && event["data"]["bot"]["id"] == id
+            && event["data"]["bot"]["look"]["face"]["top"] == "rabbit"
+    });
+    assert!(sheet_of(&user, &asks).1 != before.1);
+}
+
+#[test]
+fn an_expression_with_no_sheet_has_an_exit_code_of_its_own() {
+    let user = user();
+    project(&user);
+    bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let file = user.path("none.png");
+    let to = file.to_str().unwrap();
+    for who in [&["Ada"][..], &["--look", "dandy"]] {
+        let ends = |expression: &str, to: &str| {
+            let asks = ["--expression", expression, "--sheet", to];
+            let refused = user.run(&[&["bot", "face"], who, &asks].concat());
+            let words = String::from_utf8_lossy(&refused.stderr).into_owned();
+            (refused.status.code(), words)
+        };
+        let (code, words) = ends("asleep", to);
+        assert_eq!(code, Some(4), "{words}");
+        assert!(words.contains("asleep has no sheet"), "{words}");
+        // A real failure: a name nobody knows, a folder that is not there.
+        assert_eq!(ends("grumpy", to).0, Some(1));
+        assert_eq!(ends("asking", &format!("{to}/in/it.png")).0, Some(1));
+    }
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_sheet_replaces_its_file_whole_or_leaves_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let user = user();
+    let folder = user.path("sheets");
+    std::fs::create_dir(&folder).unwrap();
+    let (file, kept) = (folder.join("ada.png"), folder.join("kept.png"));
+    let draws = |file: &std::path::Path| {
+        let asks = ["bot", "face", "--look", "dandy", "--size", "16", "--sheet"];
+        user.run(&[&asks[..], &[file.to_str().unwrap()]].concat())
+    };
+    std::fs::write(&file, "the last good one").unwrap();
+    // One who reads it meanwhile keeps the old one, whole: another file takes its place.
+    let mut reads = std::fs::File::open(&file).unwrap();
+    let was = file.metadata().unwrap();
+    assert!(draws(&file).status.success());
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut reads, &mut old).unwrap();
+    assert_eq!(old, "the last good one");
+    assert_ne!(file.metadata().unwrap().ino(), was.ino());
+    // It is as open to others as a file the user makes.
+    assert_eq!(file.metadata().unwrap().mode(), was.mode());
+
+    // A link is replaced itself.
+    std::fs::rename(&file, &kept).unwrap();
+    std::fs::write(&kept, "elsewhere").unwrap();
+    std::os::unix::fs::symlink(&kept, &file).unwrap();
+    assert!(draws(&file).status.success());
+    assert!(!file.is_symlink());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"elsewhere");
+    // Nothing is left beside them.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+
+    // What cannot be written leaves the last good one.
+    let good = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = draws(&file);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), good);
+}
+
+#[test]
+fn a_sailor_has_a_sheet_with_no_bot_and_no_daemon() {
+    let user = user();
+    let (said, png) = sheet_of(&user, &["--look", "deckhand", "--size", "32"]);
+    assert!(png.starts_with(b"\x89PNG"));
+    assert!(said["frames"].as_u64().unwrap() > 1, "{said}");
+    let (done, _) = sheet_of(&user, &["--look", "dandy", "--expression", "done"]);
+    assert_eq!(done["loops"], false, "{done}");
+    assert!(!user.path("state/flottille/flottille.db").exists());
 }

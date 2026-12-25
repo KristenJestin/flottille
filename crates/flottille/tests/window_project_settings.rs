@@ -1255,7 +1255,7 @@ fn the_user_s_wheel_ends_the_hold_on_the_tracker(cx: &mut TestAppContext) {
     let page = cx.update(|window, _| window.find("project-settings-page").bounds());
     let held = top(cx, "tracker-title") - f32::from(page.origin.y);
     // The user reads what is above it: the wheel moves the page up by 200 px.
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: page.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(200.))),
         ..Default::default()

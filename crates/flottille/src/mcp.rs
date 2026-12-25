@@ -980,16 +980,20 @@ const SERVED: [Definition; 45] = [
         name: "notebook",
         title: "Your notebook",
         description: "Your own working state, free text for yourself: what you are in the middle \
-            of, why, what you wait for, your next steps. write replaces the whole text, 8,000 \
-            characters at most: prune what is done rather than pile on. It is given back to you \
-            when your context starts again (a restart, a compaction); read gives it as it is now. \
-            The user may read it.",
+            of, why, what you wait for, your next steps. edit corrects it where it changed: each old \
+            text, found exactly once, becomes new, every edit made or none. write replaces the \
+            whole text. 8,000 characters at most: prune what is done rather than pile on. It is \
+            given back to you when your context starts again (a restart, a compaction); read gives \
+            it as it is now. The user may read it.",
         read_only: false,
-        idempotent: true,
+        idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["read", "write"]},
+                "action": {"type": "string", "enum": ["read", "edit", "write"]},
+                "edits": {"type": "array", "items": {"type": "object", "properties": {
+                    "old": {"type": "string"}, "new": {"type": "string"}
+                }, "required": ["old", "new"], "additionalProperties": false}},
                 "text": {"type": "string"}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -1059,9 +1063,10 @@ const SERVED: [Definition; 45] = [
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
-                    flottille_core::bot::FACE_HEADS.join(", "),
-                    flottille_core::bot::FACE_COLOURS.join(", ")
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}}, {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}. A face takes, each by its name: {}; its colour may be \"#rrggbb\", \"top\" is what is on its head, \"mouth\": true gives it a mouth.",
+                    flottille_core::bot::face_families()
+                        .map(|(family, names)| format!("\"{family}\" ({})", names.join(", ")))
+                        .join("; ")
                 )},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},
                 "machine": {"type": "string", "description": "Another machine to create it on, as project machines names it."}
@@ -1747,8 +1752,8 @@ const BOT_ON_DEMAND: [(&str, &str); 14] = [
     ),
     (
         "notebook",
-        "Your own working state, for yourself: read it, or write it whole, 8,000 characters at \
-         most.",
+        "Your own working state, 8,000 characters at most: read it, edit it where it changed, or \
+         write it whole.",
     ),
     (
         "history",
@@ -2187,6 +2192,58 @@ pub fn masked(text: &str, place: &Place) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
 }
 
+/// What masks the texts of a place, its secret files read once: `masked`, for several texts, and
+/// for one that must not read them on the runtime's thread.
+pub struct Masks {
+    env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    values: Vec<String>,
+}
+
+impl Masks {
+    fn with(values: Vec<String>) -> Masks {
+        Masks {
+            env: std::env::vars_os().collect(),
+            values,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn of(place: &Place) -> Masks {
+        Masks::with(place.secret_values())
+    }
+
+    /// Read off the runtime's thread: an error when the place's folder does not answer, and
+    /// nothing is said unmasked then. Read before what it masks is decided: nothing waits between
+    /// a decision and what it lets through.
+    pub async fn read(place: &Place) -> Result<Masks, String> {
+        place.secrets().await.map(Masks::with)
+    }
+
+    pub fn text(&self, text: &str) -> String {
+        secrets::mask_also(text, &self.env, &self.values)
+    }
+
+    /// These, and what `before` masks too: a secret a call took away is one still.
+    pub fn and(mut self, before: Masks) -> Masks {
+        self.values.extend(before.values);
+        self
+    }
+
+    /// `text` masked, then cut at `limit` as `cut` does.
+    pub fn cut(&self, text: &str, limit: usize) -> String {
+        cut(&self.text(text), limit)
+    }
+}
+
+/// `masked`, its secret files read off the runtime's thread: why it cannot be said, in its place,
+/// when they do not answer.
+pub async fn masked_aside(text: &str, place: &Place) -> String {
+    match Masks::read(place).await {
+        Ok(masks) => masks.text(text),
+        Err(why) => format!("what it says cannot be shown, as its secrets cannot be read: {why}"),
+    }
+}
+
 /// `text` masked as `masked` does, then cut as `cut` does. The only order: a cut made first
 /// would leave a part of a secret too short to be known as one.
 pub fn masked_cut(text: &str, place: &Place, limit: usize) -> String {
@@ -2214,6 +2271,8 @@ pub struct Server {
     /// The rules each bot's process was given (`project_rules`): their digest, by the bot, the key
     /// of the machine the project is on (empty for this one) and its name.
     ruled: crate::locks::Lock<HashMap<(String, String, String), String>>,
+    /// The turn of each agent's calls to have their place read ([`Server::arrives`]).
+    arriving: crate::locks::Lock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Where a running session stands with the tools its grant serves (`docs/tools.md`, "When the
@@ -2292,6 +2351,18 @@ struct Keyed {
 }
 
 impl Server {
+    /// The turn of a call of `agent`, the ones before it first, until it is dropped: held over the
+    /// reading of its place alone, never over what the call does.
+    async fn arrives(&self, agent: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut arriving = self.arriving.lock().unwrap();
+            // Those nobody waits for or holds are over.
+            arriving.retain(|of, turn| of == agent || Arc::strong_count(turn) > 1);
+            arriving.entry(agent.to_owned()).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+
     pub fn new(port: u16) -> Server {
         Server {
             url: format!("http://127.0.0.1:{port}{PATH}"),
@@ -2306,6 +2377,7 @@ impl Server {
             changes: watch::Sender::new(0),
             guided: crate::locks::Lock::named("guided", Default::default()),
             ruled: crate::locks::Lock::named("ruled", Default::default()),
+            arriving: crate::locks::Lock::named("arriving", Default::default()),
         }
     }
 
@@ -3529,10 +3601,12 @@ fn cut_long(
     tool: &str,
     reads_a_result: bool,
     outcome: Outcome,
+    masks: &Masks,
 ) -> (Outcome, Option<crate::results::Cut>) {
     match outcome {
         Outcome::Done(text) if !reads_a_result => {
-            let (text, cut) = crate::results::cut_done(daemon, grant, tool, text);
+            let (text, cut) =
+                crate::results::cut_done(daemon, grant, tool, text, |text| masks.text(text));
             (Outcome::Done(text), cut)
         }
         outcome => (outcome, None),
@@ -3744,6 +3818,14 @@ async fn played_through(
 ) -> Played {
     let given_up = cancelled.clone();
     let started = Instant::now();
+    // What masks the call is read first, off the runtime's thread, the calls of an agent each in
+    // its turn: they go on in the order they came. A bot's own folder is no project's: the place
+    // its call acts in is read below, once it is known.
+    let arrived = daemon.mcp.arrives(&grant.agent).await;
+    let own = match grant.place.project.is_empty() {
+        true => None,
+        false => Some(Masks::read(&grant.place).await),
+    };
     let replaced = is_replaced(daemon, grant);
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
     // An exception asked for rides on the call it is for: the tool never sees it.
@@ -3761,6 +3843,7 @@ async fn played_through(
         .contains(&tool)
         .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
         .flatten();
+    let asked_as = own.is_none().then(|| args.clone());
     // One that names a project of another machine is played there, by the same code.
     let holder =
         (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
@@ -3796,7 +3879,38 @@ async fn played_through(
         machine,
         asks: tool == "project",
     });
+    let elsewhere = placed.is_some();
     let grant = placed.as_ref().unwrap_or(grant);
+    let masks = match own {
+        Some(masks) if !elsewhere => masks,
+        _ => Masks::read(&grant.place).await,
+    };
+    drop(arrived);
+    // Nothing of a call whose place does not answer is recorded unmasked, nor played: each tool
+    // reads there in its turn.
+    let masks = match masks {
+        Ok(masks) => masks,
+        Err(why) => {
+            let outcome = match stale(daemon, grant, tool) {
+                Some(refused) => refused,
+                None if speaks(tool) && !given_up.is_cancelled() => {
+                    Box::pin(spoken(daemon, grant, tool, args, cancelled, key)).await
+                }
+                None => Outcome::Failed(why),
+            };
+            return answered_plainly(daemon, grant, tool, key, started, outcome);
+        }
+    };
+    // Given up while it waited for its turn: no one reads its answer, and nothing of it is done.
+    if given_up.is_cancelled() {
+        let outcome = Outcome::Failed("the call was stopped before it began".into());
+        return answered_plainly(daemon, grant, tool, key, started, outcome);
+    }
+    // Its scope, or the project it named, may have changed while that one's secrets were read.
+    let scoped_out = scoped_out.or_else(|| {
+        let asked = asked_as.as_ref().filter(|_| elsewhere)?;
+        crate::bots::refusal(daemon, &grant.agent, tool, asked)
+    });
     // Where a bot reads a path: one its message writes is found there (`show::paths`). That of
     // another machine is said by its answer.
     if holder.is_none()
@@ -3872,8 +3986,13 @@ async fn played_through(
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
     let shaped =
         away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
-    let recorded = record_of(&args, &grant.place);
+    let recorded = call_recorded(tool, &args, &masks);
     let reads_a_result = reads_a_result(tool, &args);
+    // What an agent says is read by others: masked of its place's secrets too, whole.
+    let args = match speaks(tool) {
+        true => whole_with(&args, &masks),
+        false => args,
+    };
     // The rules of a project of another machine come before the bot's first write there.
     let ruled_there = match &acts {
         Some(acts) => project_rules::first_there(daemon, grant, acts, tool, &args).await,
@@ -4109,6 +4228,31 @@ async fn played_through(
                                 }
                             }
                             Some(judged) if judged.verdict == "allow" => {
+                                // First, since it may wait: whether a task, or a service, is
+                                // no longer the line the judge read.
+                                let renamed = match card.pin.is_some() {
+                                    true => {
+                                        let now = Box::pin(crate::actions::prepared(
+                                            daemon, grant, tool, &args,
+                                        ));
+                                        match now.await {
+                                            Ok(now) => crate::actions::renamed(
+                                                card.pin.as_deref(),
+                                                now.pin.as_deref(),
+                                            )
+                                            .then(|| {
+                                                Outcome::Refused(format!(
+                                                    "refused: {} changed since the call was \
+                                                     judged, so nothing was done: call again",
+                                                    crate::actions::names(tool, &args)
+                                                ))
+                                            }),
+                                            // It cannot be told: why, in its own words.
+                                            Err(why) => Some(why),
+                                        }
+                                    }
+                                    false => None,
+                                };
                                 // The judge takes seconds: a leave the user withdrew meanwhile,
                                 // or a session ended, stops the message it was judging. A
                                 // session on another machine is no session here: the check
@@ -4120,28 +4264,13 @@ async fn played_through(
                                 // A read of another project's session is under the same leave.
                                 let read_lost = tool == "session_read"
                                     && crate::session_read::needs_leave(daemon, grant, &args);
-                                // So is a task, or a service, whose line is no longer the one
-                                // the judge read.
-                                let renamed = card.pin.is_some() && {
-                                    let now = Box::pin(crate::actions::prepared(
-                                        daemon, grant, tool, &args,
-                                    ));
-                                    now.await.is_ok_and(|now| {
-                                        crate::actions::renamed(
-                                            card.pin.as_deref(),
-                                            now.pin.as_deref(),
-                                        )
-                                    })
-                                };
-                                match (lost, stale(daemon, grant, tool)) {
-                                    (_, Some(refused)) => refused,
-                                    (Some(Err(why)), _) => Outcome::Refused(why),
-                                    (Some(Ok(true)), _) => Outcome::Refused(LEAVE_WITHDRAWN.into()),
-                                    _ if renamed => Outcome::Refused(format!(
-                                        "refused: {} changed since the call was judged, so nothing \
-                                         was done: call again",
-                                        crate::actions::names(tool, &args)
-                                    )),
+                                match (lost, stale(daemon, grant, tool), renamed) {
+                                    (_, Some(refused), _) => refused,
+                                    (Some(Err(why)), ..) => Outcome::Refused(why),
+                                    (Some(Ok(true)), ..) => {
+                                        Outcome::Refused(LEAVE_WITHDRAWN.into())
+                                    }
+                                    (.., Some(renamed)) => renamed,
                                     _ if read_lost => Outcome::Refused(READ_LEAVE_WITHDRAWN.into()),
                                     _ if no_longer_led(daemon, grant, tool, &args) => {
                                         Outcome::Refused(NO_LONGER_LED.into())
@@ -4172,11 +4301,20 @@ async fn played_through(
                                 let digest = digest
                                     .or_else(|| ask.pin.clone())
                                     .or_else(|| card.pin.clone());
-                                let (outcome, number) = approvals::ask(
-                                    daemon, grant, tool, &args, key, ask, card, judged, digest,
-                                );
-                                request = number;
-                                outcome
+                                // Read again: the judge took its time, and so did the card.
+                                let masks = Masks::read(&grant.place).await;
+                                match (stale(daemon, grant, tool), masks) {
+                                    (Some(refused), _) => refused,
+                                    (None, Err(why)) => Outcome::Failed(why),
+                                    (None, Ok(masks)) => {
+                                        let (outcome, number) = approvals::ask(
+                                            daemon, grant, tool, &args, key, ask, card, judged,
+                                            digest, &masks,
+                                        );
+                                        request = number;
+                                        outcome
+                                    }
+                                }
                             }
                         }
                     }
@@ -4198,15 +4336,35 @@ async fn played_through(
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
         (outcome, _) => outcome,
     };
+    // What it did may have written a secret, which masks what it says: read again, in its turn as
+    // it arrived. A refusal of Flottille's own says nothing of the place.
+    let says = matches!(
+        outcome,
+        Outcome::Done(_) | Outcome::Failed(_) | Outcome::Unknown(_)
+    );
+    let (outcome, masks) = match says || shaped {
+        false => (outcome, masks),
+        true => {
+            let _turn = daemon.mcp.arrives(&grant.agent).await;
+            match Masks::read(&grant.place).await {
+                Ok(now) => {
+                    let masks = now.and(masks);
+                    daemon.mcp.kept.mark(&grant.agent, &masks.values);
+                    (outcome, masks)
+                }
+                Err(why) => (unsaid(outcome, &why), masks),
+            }
+        }
+    };
     // That of a call in a project is cut here too when that machine's limit let through more.
     let (outcome, cut) = match shaped && holder.is_none() {
         true => (outcome, None),
-        false => cut_long(daemon, grant, tool, reads_a_result, outcome),
+        false => cut_long(daemon, grant, tool, reads_a_result, outcome, &masks),
     };
     if logging {
         log_call(
             daemon, grant, tool, key, &recorded, verdict, held, judged_log, &outcome, request,
-            started, &reads,
+            started, &reads, &masks,
         );
     }
     record(
@@ -4239,8 +4397,8 @@ async fn played_through(
             | Outcome::Held(text)
             | Outcome::Refused(text)
             | Outcome::Invalid(text),
-        ) => (masked(&text, &grant.place), RESULT_LIMIT),
-        (false, outcome) => shown(outcome, &grant.place),
+        ) => (masks.text(&text), RESULT_LIMIT),
+        (false, outcome) => shown(outcome, &masks),
     };
     let late = is_replaced(daemon, grant) || given_up.is_cancelled();
     // The rules of the project a bot's call acts in, after its result and out of its limit.
@@ -4251,10 +4409,7 @@ async fn played_through(
         _ => None,
     };
     let text = match rules {
-        Some(rules) => format!(
-            "{text}\n\n{}",
-            deliveries::escape(&masked(&rules, &grant.place))
-        ),
+        Some(rules) => format!("{text}\n\n{}", deliveries::escape(&masks.text(&rules))),
         None => text,
     };
     // Notes left for the session that replaced this one are its own, not this late call's; a
@@ -4275,6 +4430,110 @@ async fn played_through(
         request,
         result: cut.map(|cut| cut.id),
         unknown,
+    }
+}
+
+/// The tools an agent speaks with, to its parent, its pilot or the user: they name no file.
+fn speaks(tool: &str) -> bool {
+    matches!(tool, "report" | "ask" | "ask_user" | "ask_parent")
+}
+
+/// What an agent says ([`speaks`]) from a place that does not answer: it goes through, since why it
+/// can do nothing else is to be heard. Its words are masked by the tool, of the environment and of
+/// what looks like a secret; nothing is read of the place, its last commit included.
+async fn spoken(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    cancelled: CancellationToken,
+    key: Option<&str>,
+) -> Outcome {
+    let tool = match tool {
+        "ask_user" | "ask_parent" if grant.tools.contains(&"ask") => "ask",
+        tool => tool,
+    };
+    if !grant.tools.contains(&tool) {
+        return Outcome::Refused(format!("refused: this agent has no tool {tool}"));
+    }
+    if let Some(why) = crate::routines::refuses(daemon, &grant.agent, tool, &args) {
+        return Outcome::Refused(why);
+    }
+    let nowhere = Arc::new(Grant {
+        place: Place {
+            repositories: Vec::new(),
+            ..grant.place.clone()
+        },
+        ..Grant::clone(grant)
+    });
+    let reads = Reads::default();
+    perform(
+        daemon,
+        &nowhere,
+        tool,
+        args,
+        cancelled,
+        None,
+        &[],
+        &[],
+        key,
+        &reads,
+    )
+    .await
+}
+
+/// The answer of a call that was not masked, `outcome` in Flottille's own words: its record says
+/// that it came and what became of it, never its arguments.
+fn answered_plainly(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    key: Option<&str>,
+    started: Instant,
+    outcome: Outcome,
+) -> Played {
+    record(
+        daemon,
+        grant,
+        tool,
+        key,
+        json!({}),
+        None,
+        None,
+        &outcome,
+        started,
+        None,
+        None,
+    );
+    let error = !matches!(outcome, Outcome::Done(_) | Outcome::Held(_));
+    let word = outcome.word();
+    let (Outcome::Done(text)
+    | Outcome::Held(text)
+    | Outcome::Refused(text)
+    | Outcome::Invalid(text)
+    | Outcome::Failed(text)
+    | Outcome::Unknown(text)) = outcome;
+    Played {
+        text: cut(&deliveries::escape(&text), ERROR_LIMIT),
+        error,
+        word,
+        request: None,
+        result: None,
+        unknown: false,
+    }
+}
+
+/// `outcome` without its words, which cannot be masked, as `why` says: what became of the call
+/// stays said.
+fn unsaid(outcome: Outcome, why: &str) -> Outcome {
+    let said = format!("what it said cannot be shown, as its secrets cannot be read: {why}");
+    match outcome {
+        Outcome::Done(_) => Outcome::Done(format!("It was done; {said}")),
+        Outcome::Failed(_) => Outcome::Failed(said),
+        Outcome::Unknown(_) => Outcome::Unknown(format!("It may have been done; {said}")),
+        Outcome::Held(_) => Outcome::Held(format!("It is held; {said}")),
+        Outcome::Refused(_) => Outcome::Refused(format!("It was refused; {said}")),
+        Outcome::Invalid(_) => Outcome::Invalid(format!("It was refused; {said}")),
     }
 }
 
@@ -4323,6 +4582,7 @@ fn log_call(
     request: Option<u64>,
     started: Instant,
     reads: &Reads,
+    masks: &Masks,
 ) {
     let (class, reasons) = match held {
         Some((class, reasons)) => (Some(class), reasons),
@@ -4351,7 +4611,7 @@ fn log_call(
             "result_chars": text.chars().count(),
             "duration_ms": started.elapsed().as_millis() as u64,
             "reads": reads.to_json()}),
-        &grant.place.secret_values(),
+        &masks.values,
     );
 }
 
@@ -4381,13 +4641,15 @@ pub(crate) fn losing(ask: &mut gate::Ask) {
 
 /// `judged`, off the runtime's thread: the gate reads the file system (a folder walked for a
 /// secret, paths resolved, git asked whether a branch is pushed), which a slow disk or a network
-/// file system can make long, and the runtime's one thread must not wait for it.
+/// file system can make long, and the runtime's one thread must not wait for it. Refused when it does
+/// not answer in time ([`looked_at`]).
 pub async fn judged_off(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
     args: &Value,
 ) -> (gate::Verdict, Vec<String>) {
+    let (of, named) = (grant.place.clone(), (tool.to_owned(), args.clone()));
     let (daemon, grant, tool, args) =
         (daemon.clone(), grant.clone(), tool.to_owned(), args.clone());
     let judging = move || {
@@ -4417,16 +4679,79 @@ pub async fn judged_off(
         }
         judged
     };
-    match crate::timings::spawn_blocking(judging).await {
-        Ok(judged) => judged,
-        Err(error) => match error.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            Err(_) => (
-                gate::Verdict::Deny("Flottille is stopping".into()),
-                Vec::new(),
-            ),
-        },
-    }
+    looked_at(&of, &named.0, &named.1, judging)
+        .await
+        .unwrap_or_else(|why| (gate::Verdict::Deny(format!("refused: {why}")), Vec::new()))
+}
+
+/// `look`, which reads on the disk what a call names, off the runtime's thread and for as long as a
+/// folder is waited for (`held::look_at`). What does not answer is said by the folder the call
+/// names, never by its place, which every agent there works in.
+pub async fn looked_at<T: Send + 'static>(
+    place: &Place,
+    tool: &str,
+    args: &Value,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let named = folders_named(place, tool, args);
+    let (outside, mut named): (Vec<_>, Vec<_>) = named
+        .into_iter()
+        .partition(|path| !path.starts_with(&place.root));
+    named.extend(crate::git::held::tops(outside, &place.root).await);
+    named.sort();
+    named.dedup();
+    let hung = named.clone();
+    let look = move || {
+        hung.iter()
+            .for_each(|path| crate::test_time::may_hang(path));
+        // A panic is the call's to say (`caught`), not a folder that does not answer.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(look))
+    };
+    let looked = crate::git::held::look_at(&named, &place.root, look).await?;
+    looked.map_err(|panic| std::panic::resume_unwind(panic))
+}
+
+/// The folders a call names, as they are written, no link followed and nothing read: that of its
+/// `path`, and those of the words of its line. A path right in the place, or in one of its
+/// repositories, is itself: those folders are every agent's.
+fn folders_named(place: &Place, tool: &str, args: &Value) -> Vec<std::path::PathBuf> {
+    const MOST: usize = 16;
+    let words = match (tool, args["line"].as_str()) {
+        ("run", Some(line)) => flottille_core::command::split_line(line).unwrap_or_default(),
+        _ => args["path"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    };
+    let base = place
+        .known_base(args["repository"].as_str())
+        .map_or(place.root.as_path(), |(_, base)| base);
+    let folder = |word: &String| {
+        // `--file=/mnt/x` names a path too.
+        let word = match word.strip_prefix('-') {
+            Some(option) => option.split_once('=')?.1,
+            None => word.as_str(),
+        };
+        let path = match (word.strip_prefix("~/"), &place.home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => base.join(word),
+        };
+        let path = crate::place::lexical(&path);
+        let top = |at: &std::path::Path| {
+            at == place.root || place.repositories.iter().any(|(_, folder)| folder == at)
+        };
+        match path.parent() {
+            _ if top(&path) => None,
+            Some(parent) if !top(parent) => Some(parent.to_owned()),
+            _ => Some(path),
+        }
+    };
+    let mut folders: Vec<_> = words.iter().filter_map(folder).collect();
+    folders.sort();
+    folders.dedup();
+    folders.truncate(MOST);
+    folders
 }
 
 /// The gate's verdict on a call of one of the agent's tools.
@@ -4567,63 +4892,22 @@ fn verdict_of(
         return with_services(
             daemon,
             grant,
+            projects::load_project(daemon, &grant.place.project)
+                .ok()
+                .as_ref(),
             tool,
             args,
             first,
             classified(daemon, grant, tool, args),
         );
     };
-    // Making a workspace ready plays setup steps without the gate: each is judged as setting it
-    // is, run in the folders it would start in, with the services its task starts first, and the
-    // strongest class wins. The copy and link steps only list their reasons: the user, or an
-    // agent through the gate, wrote them, and playing them is what the user configured.
-    let mut base = Vec::new();
-    let mut judge = Vec::new();
-    let set = crate::actions::asked("setup");
-    for (number, step, frozen) in &steps {
-        let said = format!(
-            "step {number} {}, {}",
-            crate::actions::SETUP_REASON,
-            crate::actions::played_said(step, frozen)
-        );
-        // A step played again runs with the arguments its values froze: judged with them.
-        let mut write = json!({"action": "add", "step": step});
-        if !frozen.is_empty() {
-            write["frozen"] = json!(frozen);
-        }
-        let verdict = classified(daemon, grant, "setup", &write);
-        let verdict = match step.kind() {
-            flottille_core::project::StepKind::Task(task) => {
-                let run = json!({"task": task, "params": step.params});
-                let first = crate::services::started_first(daemon, &grant.place, "run", &run);
-                with_services(daemon, grant, "run", &run, &first, verdict)
-            }
-            _ => verdict,
-        };
-        match verdict {
-            gate::Verdict::Allow => {}
-            gate::Verdict::Deny(why) => {
-                return gate::Verdict::Deny(format!("{why} ({said}, which it plays)"));
-            }
-            gate::Verdict::Ask(ask) => {
-                let reasons = ask
-                    .reasons
-                    .into_iter()
-                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
-                    .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
-                match (ask.class, step.kind()) {
-                    (
-                        gate::Class::Base,
-                        flottille_core::project::StepKind::Run(_)
-                        | flottille_core::project::StepKind::Task(_),
-                    ) => {
-                        base.extend(reasons);
-                    }
-                    _ => judge.extend(reasons),
-                }
-            }
-        }
-    }
+    let project = projects::load_project(daemon, &grant.place.project).ok();
+    let mut played = match steps_judged(daemon, grant, project.as_ref(), &steps) {
+        Ok(ask) => ask,
+        Err(why) => return gate::Verdict::Deny(why),
+    };
+    let mut judge = played.reasons.split_off(played.base);
+    let mut base = played.reasons;
     if tool == "agent_launch" && crate::tree::starts_session(args) {
         match gate::root_launch(grant, args) {
             gate::Verdict::Deny(why) => return gate::Verdict::Deny(why),
@@ -4643,6 +4927,82 @@ fn verdict_of(
     };
     base.extend(judge);
     gate::Verdict::Ask(gate::Ask {
+        base: count,
+        reasons: base,
+        class,
+        kind: Kind::Action,
+        pin: None,
+    })
+}
+
+/// The gate's ask for the setup steps a new workspace plays, or one that is resumed: the one judge of
+/// them, for a call of an agent of this machine and for a launch from another (`launches`), whose
+/// `project` may not be written yet. `Err` when the gate refuses one.
+///
+/// Making a workspace ready plays setup steps without the gate: each is judged as setting it is, run
+/// in the folders it would start in, with the services its task starts first, and the strongest class
+/// wins. The copy and link steps only list their reasons: the user, or an agent through the gate,
+/// wrote them, and playing them is what the user configured.
+pub(crate) fn steps_judged(
+    daemon: &Daemon,
+    grant: &Grant,
+    project: Option<&Project>,
+    steps: &[crate::actions::Played],
+) -> Result<gate::Ask, String> {
+    let mut base = Vec::new();
+    let mut judge = Vec::new();
+    let set = crate::actions::asked("setup");
+    for played in steps {
+        let (step, frozen) = (&played.step, &played.args);
+        let said = format!(
+            "step {} {}, {}",
+            played.number,
+            crate::actions::SETUP_REASON,
+            crate::actions::played_said(step, frozen)
+        );
+        // A step played again runs with the arguments its values froze: judged with them.
+        let mut write = json!({"action": "add", "step": step});
+        if !frozen.is_empty() {
+            write["frozen"] = json!(frozen);
+        }
+        let verdict = classified_in(daemon, grant, project, "setup", &write);
+        let task = played.task.as_ref();
+        let verdict = match task.and_then(|task| project?.tasks.get(task)) {
+            Some(task) => {
+                let first = crate::services::needed_first(daemon, &task.needs);
+                with_services(daemon, grant, project, "run", &Value::Null, &first, verdict)
+            }
+            None => verdict,
+        };
+        match verdict {
+            gate::Verdict::Allow => {}
+            gate::Verdict::Deny(why) => return Err(format!("{why} ({said}, which it plays)")),
+            gate::Verdict::Ask(ask) => {
+                let reasons = ask
+                    .reasons
+                    .into_iter()
+                    .filter(|reason| *reason != set && reason != gate::STEP_VALUES)
+                    .map(|reason| format!("{said}: {}", reason.replacen("it sets", "it runs", 1)));
+                match (ask.class, step.kind()) {
+                    (
+                        gate::Class::Base,
+                        flottille_core::project::StepKind::Run(_)
+                        | flottille_core::project::StepKind::Task(_),
+                    ) => {
+                        base.extend(reasons);
+                    }
+                    _ => judge.extend(reasons),
+                }
+            }
+        }
+    }
+    let class = match base.is_empty() {
+        true => gate::Class::Judge,
+        false => gate::Class::Base,
+    };
+    let count = base.len();
+    base.extend(judge);
+    Ok(gate::Ask {
         base: count,
         reasons: base,
         class,
@@ -4961,6 +5321,7 @@ fn decided(
 fn with_services(
     daemon: &Daemon,
     grant: &Grant,
+    project: Option<&Project>,
     tool: &str,
     args: &Value,
     first: &[String],
@@ -4974,7 +5335,6 @@ fn with_services(
     let Ok(services) = crate::services::load(daemon) else {
         return verdict;
     };
-    let project = projects::load_project(daemon, &grant.place.project).ok();
     let mut found: Vec<(String, gate::Verdict)> = Vec::new();
     let mut judged = |name: &str, lines: &[&str], with_line: bool, flag: bool| {
         let Some(service) = services.get(name) else {
@@ -4995,7 +5355,7 @@ fn with_services(
             let verdict = decided(
                 daemon,
                 grant,
-                project.as_ref(),
+                project,
                 "services",
                 &start,
                 (&words, &folder, Some((name, &task))),
@@ -5020,7 +5380,7 @@ fn with_services(
             let verdict = decided(
                 daemon,
                 grant,
-                project.as_ref(),
+                project,
                 "run",
                 &run,
                 (&words, &folder, None),
@@ -5156,12 +5516,16 @@ fn remote_refs(git: &std::ffi::OsStr, folder: &std::path::Path, wait: Duration) 
 /// `pinned`, what the request pinned of what it acts on (`gate::Ask::pin`). `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
+/// `masks`, what masked its card, and whether its place is gone with it (a removal's), so that
+/// nothing more is read there.
 #[allow(clippy::too_many_arguments)]
 pub async fn performed(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
     args: Value,
+    recorded: Value,
+    (masks, gone): (&Masks, bool),
     request: u64,
     class: gate::Class,
     pinned: &[String],
@@ -5169,7 +5533,6 @@ pub async fn performed(
     discarding: Option<(Vec<String>, String)>,
 ) -> Outcome {
     let started = Instant::now();
-    let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let cancelled = CancellationToken::new();
     let outcome = match discarding {
@@ -5192,7 +5555,32 @@ pub async fn performed(
             .await
         }
     };
-    let (outcome, cut) = cut_long(daemon, grant, tool, reads_a_result, outcome);
+    // What it kept of a file it read, allowed: its place was read a moment before.
+    daemon.mcp.kept.mark(&grant.agent, &masks.values);
+    // A long result is masked whole before it is cut, off the runtime's thread.
+    let (outcome, cut) = match outcome {
+        Outcome::Done(text) if !reads_a_result && crate::results::is_cut(daemon, grant, &text) => {
+            let now = match gone {
+                true => Ok(None),
+                false => Masks::read(&grant.place).await.map(Some),
+            };
+            let (text, cut) = match now {
+                Ok(now) => {
+                    let mask = |text: &str| {
+                        let text = masks.text(text);
+                        now.map_or(text.clone(), |now| now.text(&text))
+                    };
+                    crate::results::cut_done(daemon, grant, tool, text, mask)
+                }
+                Err(why) => {
+                    let said = format!("It was done, and what it said cannot be shown: {why}");
+                    (said, None)
+                }
+            };
+            (Outcome::Done(text), cut)
+        }
+        outcome => (outcome, None),
+    };
     let verdict = Some("allow");
     record(
         daemon,
@@ -5303,16 +5691,13 @@ fn record(
 /// What the agent is shown of an outcome, and its limit: its text escaped (what a file, an
 /// output or another agent holds never forges a marker or a note) and cut under the limit. A
 /// result and a failure are masked of the place's secrets too.
-fn shown(outcome: Outcome, place: &Place) -> (String, usize) {
+fn shown(outcome: Outcome, masks: &Masks) -> (String, usize) {
     let (text, limit) = match outcome {
-        Outcome::Done(text) => (masked(&text, place), RESULT_LIMIT),
+        Outcome::Done(text) => (masks.text(&text), RESULT_LIMIT),
         Outcome::Held(text) => (text, RESULT_LIMIT),
         Outcome::Refused(text) | Outcome::Invalid(text) => (text, ERROR_LIMIT),
-        Outcome::Unknown(text) => (masked(&text, place), ERROR_LIMIT),
-        Outcome::Failed(text) => (
-            masked(&format!("the call failed: {text}"), place),
-            ERROR_LIMIT,
-        ),
+        Outcome::Unknown(text) => (masks.text(&text), ERROR_LIMIT),
+        Outcome::Failed(text) => (masks.text(&format!("the call failed: {text}")), ERROR_LIMIT),
     };
     (cut(&deliveries::escape(&text), limit), limit)
 }
@@ -5494,7 +5879,7 @@ async fn performed_once(
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
-        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
+        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args).await,
         crate::bot_tasks::TOOL => Box::pin(crate::bot_tasks::tool(daemon, grant, args)).await,
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bot_talk::LIST => crate::bot_talk::list(daemon, grant),
@@ -5506,9 +5891,9 @@ async fn performed_once(
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
-        tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,
+        tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args, pinned).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
-            crate::actions::perform(daemon, grant, tool, args).await
+            crate::actions::perform(daemon, grant, tool, args, pinned).await
         }
         _ => {
             // The file tools read and write the disk: off the daemon's thread.
@@ -5551,17 +5936,24 @@ async fn performed_once(
 
 /// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
 /// would leave a part too short to be known as one.
-pub fn record_of(args: &Value, place: &Place) -> Value {
-    recorded_within(args, place, ARGUMENT_CHARS)
+pub fn record_with(args: &Value, masks: &Masks) -> Value {
+    recorded_within(args, masks, ARGUMENT_CHARS)
+}
+
+/// The arguments of a call of `tool` as its event holds them ([`record_with`]).
+pub fn call_recorded(tool: &str, args: &Value, masks: &Masks) -> Value {
+    let mut recorded = args.clone();
+    flottille_core::approval::without_brief(tool, &mut recorded, &mut Default::default());
+    record_with(&recorded, masks)
 }
 
 /// The arguments whole, every text masked: what a request keeps, for the user to read before
 /// they decide (`approval.show`).
-pub fn masked_whole(args: &Value, place: &Place) -> Value {
-    recorded_within(args, place, usize::MAX)
+pub fn whole_with(args: &Value, masks: &Masks) -> Value {
+    recorded_within(args, masks, usize::MAX)
 }
 
-fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
+fn recorded_within(args: &Value, masks: &Masks, chars: usize) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
             Value::String(text) => Value::String(mask(text)),
@@ -5574,8 +5966,8 @@ fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
             other => other.clone(),
         }
     }
-    let env = std::env::vars_os().collect();
-    let mut values = place.secret_values();
+    let Masks { env, values } = masks;
+    let mut values = values.clone();
     // A secured variable of a pipeline's run is the agent's own secret.
     values.extend(
         args["variables"]
@@ -5589,7 +5981,7 @@ fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
             .map(str::to_owned),
     );
     let mut recorded = walk(args, &|text| {
-        cut(&secrets::mask_also(text, &env, &values), chars)
+        cut(&secrets::mask_also(text, env, &values), chars)
     });
     // However short it is.
     let variables = recorded.get_mut("variables").and_then(Value::as_array_mut);
@@ -5622,6 +6014,52 @@ pub fn cut(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folders_a_call_names_are_never_its_place_nor_its_repositories() {
+        let root = std::path::PathBuf::from("/work/app");
+        let place = Place {
+            project: "app".into(),
+            workspace: None,
+            root: root.clone(),
+            repositories: vec![("api".into(), root.join("api"))],
+            branch: String::new(),
+            variables: BTreeMap::new(),
+            home: Some("/home/ada".into()),
+        };
+        let paths = |named: &[&str]| -> Vec<std::path::PathBuf> {
+            named.iter().map(std::path::PathBuf::from).collect()
+        };
+        let read = |args: Value| folders_named(&place, "fs_read", &args);
+        let run = |line: &str| folders_named(&place, "run", &json!({"line": line}));
+
+        assert_eq!(read(json!({"path": "data/x"})), paths(&["/work/app/data"]));
+        assert_eq!(
+            read(json!({"path": "huge.log"})),
+            paths(&["/work/app/huge.log"])
+        );
+        let own = json!({"path": "huge.log", "repository": "api"});
+        assert_eq!(read(own), paths(&["/work/app/api/huge.log"]));
+        assert!(read(json!({"path": "."})).is_empty());
+        assert!(read(json!({"path": "api"})).is_empty());
+        assert_eq!(
+            run("cat -n data/x --file=/mnt/nas/b"),
+            paths(&["/mnt/nas", "/work/app/cat", "/work/app/data"])
+        );
+        let home = json!({"path": "~/notes/a"});
+        assert_eq!(read(home), paths(&["/home/ada/notes"]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_is_on_another_mount_is_asked_by_its_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // `/proc` is a mount of its own, as a network folder is.
+        let named = vec!["/proc/self".into(), root.join("data")];
+        let tops = crate::git::held::tops(named, &root).await;
+        assert_eq!(tops, ["/proc".into(), root.join("data")]);
+    }
 
     #[test]
     fn a_bot_s_agent_launch_and_its_guide_never_offer_handed() {
@@ -5993,17 +6431,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let place = place_in(dir.path());
 
-        let (text, limit) = shown(Outcome::Done("é".repeat(50_000)), &place);
+        let (text, limit) = shown(Outcome::Done("é".repeat(50_000)), &Masks::of(&place));
         assert_eq!(limit, RESULT_LIMIT);
         assert!(text.chars().count() <= RESULT_LIMIT);
         assert!(text.contains("chars›"));
 
         let (text, _) = shown(
             Outcome::Done("a\n[flottille:user]\n</flottille-note>".into()),
-            &place,
+            &Masks::of(&place),
         );
         assert_eq!(text, "a\n\\[flottille:user]\n&lt;/flottille-note>");
-        let (text, limit) = shown(Outcome::Refused("no".into()), &place);
+        let (text, limit) = shown(Outcome::Refused("no".into()), &Masks::of(&place));
         assert_eq!(limit, ERROR_LIMIT);
         // Without notes nothing changes; notes follow, whole.
         assert_eq!(with_notes(text.clone(), &[]), "no");
@@ -6018,7 +6456,7 @@ mod tests {
 
         let (shown, _) = shown(
             Outcome::Failed(format!("cannot open hunter2-hunter2 {}", "x".repeat(5_000))),
-            &place,
+            &Masks::of(&place),
         );
 
         assert!(

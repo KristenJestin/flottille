@@ -84,6 +84,8 @@ pub struct TreeAgent {
     pub tools_reload: bool,
     /// Flottille compacts its conversation: the compactor works, or it writes its handoff.
     pub compacting: bool,
+    /// A bot tidies its memory, and whether a message written now waits for it.
+    pub tidying: Option<bool>,
     /// The root waits for its quota's reset (`docs/design.md` §5.9).
     pub quota: Option<Quota>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
@@ -218,6 +220,9 @@ impl TreeAgent {
             tools_reload: agent["tools_reload"] == true,
             extensions: entry["extensions"].clone(),
             compacting: agent["compacting"] == true,
+            tidying: agent["tidying"]
+                .is_object()
+                .then(|| agent["tidying"]["holds"] == true),
             quota: Quota::of(&agent["quota"]),
             led_by: text(&agent["led_by"]),
             lasting: false,
@@ -830,6 +835,8 @@ const TREE_EVENTS: &[&str] = &[
     // The session waits for its quota's reset, or no longer does.
     "agent.quota",
     "agent.compaction_failed",
+    // A bot tidies its memory, or no longer does: its composer says it.
+    "bot.tidying",
     "delivery.queued",
     // A waiting message taken back leaves the queue under the conversation.
     "delivery.withdrawn",
@@ -1248,6 +1255,24 @@ impl Link {
         Ok(answer.ok())
     }
 
+    /// [`Self::part`], for a list read page by page: `None` when a page was refused, the page keeping
+    /// what it showed; one whose rest a daemon of before cannot give is said too.
+    fn whole(
+        &self,
+        conn: &mut Conn,
+        what: &'static str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>, String> {
+        let (read, failed) = crate::link::whole(conn, method, params)?;
+        let refused = failed.is_some();
+        let missing = failed
+            .map(|why| format!("{method}: {why}"))
+            .or_else(|| (read["more"] == true).then(|| flottille_protocol::pages::cut(method)));
+        self.said_of(what, missing);
+        Ok((!refused).then_some(read))
+    }
+
     /// Says on the page that `what` could not be read, with why, or that it is again.
     fn said_of(&self, what: &'static str, refused: Option<String>) {
         self.tell_unread(|unread| {
@@ -1315,11 +1340,13 @@ impl Link {
                         Ok(Err(why)) => why,
                         Err(failed) => format!(
                             "its follow failed: {}",
-                            failed
-                                .downcast_ref::<String>()
-                                .map(String::as_str)
-                                .or_else(|| failed.downcast_ref::<&str>().copied())
-                                .unwrap_or("a panic")
+                            crate::window_log::unquoted(
+                                failed
+                                    .downcast_ref::<String>()
+                                    .map(String::as_str)
+                                    .or_else(|| failed.downcast_ref::<&str>().copied())
+                                    .unwrap_or("a panic")
+                            )
                         ),
                     }
                 }
@@ -1366,7 +1393,7 @@ impl Link {
         conn.about = format!("{}: ", self.said());
         #[cfg(feature = "test-support")]
         if self.panics.swap(false, Ordering::SeqCst) {
-            panic!("a scenario's panic");
+            panic!("a scenario panics; it is inside 'é' of `Café secret`");
         }
         let started = conn.request("events.watch", json!({"after": resume.last}))?;
         self.log.info(match resume.last {
@@ -1969,7 +1996,7 @@ impl Link {
             self.send(SessionUpdate::Requests(requests));
         }
         // The requests for a vault entry wait for the user too; the daemon lists every open one.
-        if let Some(answer) = self.part(conn, VAULT_REQUESTS, "vault.asks", json!({}))? {
+        if let Some(answer) = self.whole(conn, VAULT_REQUESTS, "vault.asks", json!({}))? {
             let asks = answer["asks"]
                 .as_array()
                 .into_iter()
@@ -2048,7 +2075,7 @@ impl Link {
     /// every agent below them, whose requests the followings say too.
     fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let asked = json!({"tree": self.root});
-        let Some(answer) = self.part(conn, SUBSCRIPTIONS, "subscription.list", asked)? else {
+        let Some(answer) = self.whole(conn, SUBSCRIPTIONS, "subscription.list", asked)? else {
             return Ok(HashSet::new());
         };
         let listed = answer["subscriptions"]

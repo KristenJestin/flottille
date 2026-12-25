@@ -265,6 +265,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .map_err(Into::into);
+    // Nothing the daemon or its bridges started stays behind it.
+    crate::codex_catalogue::end_asking(paths);
     // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
     // daemon that no longer runs needs, the next one copies them again.
     let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));
@@ -529,6 +531,10 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// When agents last went on after a usage limit, and when an account's limits were last read
+    /// again for one (`quota::check`).
+    pub quota_resumed: AtomicU64,
+    pub quota_read: AtomicU64,
     /// When the memory was last cut (`memory_corrections::cut`); 0 before the first.
     pub memory_cut: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
@@ -732,6 +738,8 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            quota_resumed: AtomicU64::new(0),
+            quota_read: AtomicU64::new(0),
             memory_cut: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             unanswered: Default::default(),
@@ -1124,6 +1132,7 @@ async fn serve(
     agents::settle_at_start(&daemon);
     // Before a bot's process starts: a bot of before ran in a project's checkout.
     crate::bots::settle(&daemon);
+    crate::bots::give_own_faces(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     approvals::settle_at_start(&daemon);

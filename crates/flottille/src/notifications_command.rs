@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LIMIT: usize = flottille_core::notification::KEPT_ROWS;
 
 pub fn list(paths: &Paths, unread: bool, json: bool) -> Result<()> {
-    let listed = Client::connect_or_start(paths)?.request(
+    let listed = Client::connect_or_start(paths)?.whole(
         "notifications.list",
         json!({"unread": unread, "limit": LIMIT}),
     )?;

@@ -1,6 +1,7 @@
 //! `flottille document`: the documents the user's bots and sessions handed them (`docs/cli.md`,
 //! "Documents"): listed, read, compared, corrected, restored, written to a file, removed.
 
+use std::cmp::Reverse;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -149,8 +150,12 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             project,
             json,
         } => {
-            let listed = Client::connect_or_start(paths)?
-                .request("document.list", json!({"agent": agent, "project": project}))?;
+            let mut listed = Client::connect_or_start(paths)?
+                .whole("document.list", json!({"agent": agent, "project": project}))?;
+            // Read by pages, they come by creation.
+            if let Some(documents) = listed["documents"].as_array_mut() {
+                documents.sort_by_key(|document| Reverse(document["version"]["at"].as_u64()));
+            }
             say(json, &listed, || {
                 let documents = array(&listed["documents"]);
                 match documents.is_empty() {

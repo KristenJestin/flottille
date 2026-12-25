@@ -648,7 +648,7 @@ pub enum Then {
     Listed {
         asked: u64,
     },
-    Written(Writing),
+    Written(Writing, Option<u64>),
     /// `connection.review` of `name`.
     Reviewed {
         name: String,
@@ -987,6 +987,9 @@ pub struct ConnectionsSection {
     limit_rows: RefCell<Listing<String>>,
     made: u64,
     saving: bool,
+    /// How many times the form was opened: the answer of a save closes only the opening it was
+    /// asked from.
+    opening: u64,
     form_error: Option<SharedString>,
     /// Why the URL of the connection edited is not reached: under its field, left empty, until
     /// the user types one.
@@ -1050,6 +1053,7 @@ impl ConnectionsSection {
             limit_rows: RefCell::default(),
             made: 0,
             saving: false,
+            opening: 0,
             form_error: None,
             url_fault: None,
             review: None,
@@ -1383,7 +1387,7 @@ impl ConnectionsSection {
                     Err(why) => self.problem = Some(why.into()),
                 }
             }
-            Then::Written(writing) => self.written(writing, answer, cx),
+            Then::Written(writing, asked) => self.written(writing, asked, answer, cx),
             Then::Reviewed { name } => {
                 if let Some(mut review) = self.review_mut().filter(|r| r.name == name) {
                     let answer = answer.map(|diff| Diff::of(&diff));
@@ -1545,8 +1549,20 @@ impl ConnectionsSection {
         cx.notify();
     }
 
-    fn written(&mut self, writing: Writing, answer: Result<Value, String>, cx: &mut Context<Self>) {
-        self.saving = false;
+    /// The daemon answered a write; `asked` is the opening of the form it was asked from, `None`
+    /// from the list.
+    fn written(
+        &mut self,
+        writing: Writing,
+        asked: Option<u64>,
+        answer: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Asked from the form as it is open now: another answer leaves it as it is.
+        let its = asked == Some(self.opening);
+        if its {
+            self.saving = false;
+        }
         match answer {
             Ok(saved) => {
                 // The daemon says whether this very write gave the tool to agents (it pins what a
@@ -1616,7 +1632,7 @@ impl ConnectionsSection {
                     }
                     _ => said,
                 };
-                if matches!(writing, Writing::Added(_) | Writing::Edited(_)) {
+                if its {
                     self.form = Form::Closed;
                     self.form_error = None;
                 }
@@ -1624,7 +1640,7 @@ impl ConnectionsSection {
                 self.read(cx);
             }
             Err(why) => match writing {
-                Writing::Added(_) | Writing::Edited(_) if self.form != Form::Closed => {
+                Writing::Added(_) | Writing::Edited(_) if its && self.form != Form::Closed => {
                     self.form_error = Some(why.into())
                 }
                 Writing::Switched(name, _) => toast(
@@ -1830,6 +1846,7 @@ impl ConnectionsSection {
             .and_then(|s| s.url_fault.clone())
             .map(SharedString::from);
         self.saving = false;
+        self.opening += 1;
         self.request = None;
         self.vault.update(cx, |vault, cx| vault.read(cx));
         let focus = match server {
@@ -1985,7 +2002,12 @@ impl ConnectionsSection {
                 };
                 self.saving = true;
                 self.form_error = None;
-                self.ask(method, params, Then::Written(writing), cx);
+                self.ask(
+                    method,
+                    params,
+                    Then::Written(writing, Some(self.opening)),
+                    cx,
+                );
             }
             Err(why) => self.form_error = Some(why.into()),
         }
@@ -2169,7 +2191,7 @@ impl ConnectionsSection {
         self.ask(
             "connection.edit",
             json!({"name": name, "enabled": on}),
-            Then::Written(Writing::Switched(name.to_owned(), on)),
+            Then::Written(Writing::Switched(name.to_owned(), on), None),
             cx,
         );
     }
@@ -2186,7 +2208,7 @@ impl ConnectionsSection {
         self.ask(
             "connection.remove",
             json!({"name": name}),
-            Then::Written(Writing::Removed(name.to_owned())),
+            Then::Written(Writing::Removed(name.to_owned()), None),
             cx,
         );
         cx.notify();
@@ -4252,7 +4274,7 @@ impl ConnectionsSection {
             .on_key_down(
                 window.listener_for(this, |this, event: &KeyDownEvent, _, cx| {
                     let keys = &event.keystroke;
-                    if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift {
+                    if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift {
                         cx.stop_propagation();
                         this.select_all_shown(cx);
                     }

@@ -5,19 +5,20 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
 
 ## The stack
 
-- **gpui-kit** (crates.io, 0.7.x, by Longbridge): components (lists, tables, inputs, icons
-  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine. It pins a GPUI snapshot (`gpui-pre`).
-- **GPUI Fast** (`gpui-fast`, 0.1.x, by Longbridge): a fork of GPUI in retained mode, which
-  redraws only the views that changed. The kit (below) always builds gpui-kit's `gpui-fast`
-  feature (no `[patch]` needed): the window has no plain-GPUI build. Keep `gpui-fast` at 0.1.10
-  in `Cargo.lock` (0.1.11 breaks `gpui-base` 0.8). `GPUI_VIEW_RETENTION=0` turns retention off
-  to compare or to rule out a stale display.
+- **gpui-kit** (crates.io, `=1.1.0`, by Longbridge): components (lists, tables, inputs, icons
+  Lucide, dialogs) on top of GPUI, Zed's GPU UI engine.
+- **GPUI Fast** (`gpui-fast`, 0.1.24 in `Cargo.lock`, by Longbridge): a fork of GPUI in retained
+  mode, which redraws only the views that changed. The kit (below) always builds gpui-kit's
+  `gpui-fast` feature (no `[patch]` needed): the window has no plain-GPUI build. gpui-kit,
+  `gpui-base` and `gpui-fast` move together, the kit first, then here: a version of `gpui-fast`
+  alone may break `gpui-base`, and gpui-kit says which one it is made for. They need Rust 1.100.
+  `GPUI_VIEW_RETENTION=0` turns retention off to compare or to rule out a stale display.
 - **The kit** ([`gpui-design-system`](https://github.com/KristenJestin/gpui-design-system)): the
   components, tokens and motion of the window, shared with other GPUI applications. It is a git
   dependency of `flottille-window` (and of `flottille`'s window tests) pinned to one of its tags,
   never a path: Flottille holds no component of its own beside the window's few (`state.rs`,
   `steps.rs`, `tree.rs`) and the one that is Flottille's alone, the bot's face (`face/`, its
-  expressions on the prototype's own curves and frame and timer loop, its head and colour
+  expressions on the prototype's own curves and the window's clock, its head and colour
   changes on the kit's motion; `AGENTS.md`, "The components live in the kit"). **Adding or changing a component** is a pull request in the kit, with
   its scenarios in the kit's `tests/` and its rules (its `AGENTS.md`); each push of its branch
   publishes an alpha tag (`vX.Y.Z-alpha.<branch>.N`), its merge into the kit's `main` a beta
@@ -62,6 +63,12 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   timer at a few Hz in a separate view to a continuous `with_animation` loop (340 ms of drawing
   per second against 22).
 - Never notify or write a global during prepaint or paint, nor on every frame.
+- **What follows a row of a list is placed after the list is laid out**, in the same frame: a
+  `canvas` beside the list, in the view that draws it, reads `ListState::bounds_for_item` in its
+  prepaint and prepaints its child there (Quote, #2440). The bounds a row noted when it was
+  painted are not enough: a list that only scrolls moves its rows without painting them again.
+  A row out of sight is no longer drawn, and a text no longer drawn loses its selection, unless
+  the list was given the row's focus handle (`splice_focusable`) and it holds the focus.
 - **An animation that is not the work itself settles.** A running agent's spinner turns as long
   as it runs; a wait's pulse (`PULSE_SPAN`) is three cycles and ends on its still dot, and its
   ticker ends with it (#1036: two pulses ticking at 15 Hz drew a page with a request pending
@@ -71,6 +78,29 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   (#444): fourteen skeletons' pulses left ticking drew a settled session page 140 times a
   second. A ticker stops at the first tick that finds its view was not drawn since the last one
   (`Skeleton`'s pulse does).
+- **What is out of sight in a long column is not built**: wrap each row in `in_sight`
+  (`sight.rs`), as the sidebar's sessions and a project's workspaces are. A frame costs what the
+  window holds, not what shows of it: GPUI Fast goes over every record kept (views, hit boxes, tab
+  stops, reads) each time anything moves (#2426). A row built again remembers nothing: what it had
+  must not enter as new (`InSight::returns`). A conversation is a list and already does so.
+- **A text's selection scope is written only while a text is being selected** (`text_scope.rs`):
+  `.text_selection_scope(..)` writes a global each time it is drawn, which every selectable text
+  reads, so one text drawn in a scope has all of them built again on every frame.
+- **What moves for long goes on the window's clock** (`clock.rs`, `clock::draw_at`), never on
+  `request_animation_frame` nor a timer of its own. A frame costs the same whatever moved in it
+  (GPUI Fast goes over the whole window's records, so more with a long conversation), and a frame
+  asked at each refresh is 165 of them a second on a fast screen: a bot's face at rest took most
+  of a core (#2426). The clock draws all that wait for a tick in one frame, thirty a second at
+  most, fifteen without the focus; what is no longer drawn asks for no more. A motion that ends
+  within `COVER` keeps the screen's rate.
+- **What turns or fades for ever on its own is a timed transformation**
+  (`svg().with_timed_transformation`, `state.rs`' spinner): GPUI Fast moves it in the frame it
+  already has, with no view drawn again. One spinner on the clock drew the whole window thirty
+  times a second for as long as an agent worked (#2479). It stands still in the picture GPUI Fast
+  keeps of a page that scrolls (`fast/layers`): what holds one says `note_native_view_placement` in
+  its prepaint, and the page is drawn as it is (`state.rs`, `kept_live`).
+- **What comes many times a second waits for the tick too** (`clock::until_tick`): the pieces of a
+  reply are taken together, in its one frame, never one frame each.
 - An animation requested in the same view as a list makes the list lose its scroll layer: split
   them.
 - A **text input** (`gpui_kit::component::input`) notifies its state on every caret blink: render
@@ -511,8 +541,9 @@ scrolled to.
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button. A shell block of an agent's
-  reply has Run before Copy (#2140, `run_line.rs`): only a piece holding one has the padding of two
-  buttons.
+  reply is a Markdown piece of its own (#2445, `run_block.rs`, `cut`), out of the list it is in too,
+  so that its foot unfolds under it on the same ground: Copy, then Run, and the commands not started
+  dimmed by the piece's highlighter.
 - A reply's fenced code block whose info string names a known language is coloured (#1806,
   `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
   The view asks for a block's colours where it draws it, on the main thread, and reuses them

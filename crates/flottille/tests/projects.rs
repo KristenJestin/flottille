@@ -2210,6 +2210,30 @@ mod removal {
     }
 
     #[test]
+    fn no_project_is_added_under_the_name_of_one_being_removed() {
+        let (user, held, release) = holding_removals();
+        project(&user, "app");
+        workspace(&user, "app", "w");
+        let other = user.path("work/elsewhere");
+        user.git_init(&other);
+        let again = json!({"folder": other, "name": "app"});
+        let mut refused = None;
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| user.call("project.remove", json!({"name": "app"})));
+            eventually("the removal holds", || held.exists());
+            // Its file is gone by hand: nothing but the removal holds the name.
+            std::fs::remove_file(user.project_file("app")).unwrap();
+            refused = Some(user.call("project.add", again.clone()));
+            std::fs::write(&release, "").unwrap();
+            let _ = removing.join().unwrap();
+        });
+
+        let (_, why) = refused.unwrap().unwrap_err();
+        assert!(why.contains("is being removed"), "{why}");
+        assert!(!user.project_file("app").exists());
+    }
+
+    #[test]
     fn nothing_starts_in_a_project_being_removed() {
         let (user, held, release) = holding_removals();
         project(&user, "app");
