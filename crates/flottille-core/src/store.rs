@@ -2145,6 +2145,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE approval_requests ADD COLUMN started TEXT;
 "#,
     ),
+    (
+        "runs_listed",
+        r#"
+    -- `run.list` is asked at each refresh of a window (#2512). A run's row holds what it printed,
+    -- 64 KiB at most: the runs going on, and the last ones an agent ended, are found by these
+    -- alone, however many runs the store keeps.
+    CREATE INDEX runs_running ON runs (agent, started_at) WHERE state = 'running';
+    CREATE INDEX runs_ended ON runs (agent, ended_at, id)
+        WHERE state != 'running' AND dismissed = 0;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -13630,18 +13641,28 @@ mod tests {
         assert_eq!(store.agents_with_runs().unwrap(), [agent]);
     }
 
+    /// #2512: a list of runs is found by an index that holds the runs listed only, so that a long
+    /// history makes it no slower: no row is read, with all it printed, to be left out.
     #[test]
-    fn runs_are_looked_up_by_agent_through_an_index() {
-        let store = Store::open_in_memory().unwrap();
-        let plan: String = store
-            .connection
-            .query_row(
-                "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE agent = 'a' AND state = 'running'",
-                [],
-                |row| row.get(3),
-            )
-            .unwrap();
-        assert!(plan.contains("runs_by_agent"), "{plan}");
+    fn the_runs_listed_are_found_without_reading_the_others() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agents = ["a".to_owned()];
+        let plans = plans_of(&mut store, |store| {
+            store.running_runs()?;
+            store.running_runs_of(&agents)?;
+            store.ended_runs_of(&agents, 30, 100).map(drop)
+        });
+        let [all, running, ended] = &plans[..] else {
+            panic!("{plans:#?}");
+        };
+        assert!(all.contains("USING INDEX runs_running"), "{all}");
+        assert!(
+            running.contains("INDEX runs_running (agent=?)"),
+            "{running}"
+        );
+        assert!(ended.contains("INDEX runs_ended (agent=?)"), "{ended}");
+        // In the order of the index: no row past the last one listed is read.
+        assert!(!ended.contains("TEMP B-TREE"), "{ended}");
     }
 
     #[test]
