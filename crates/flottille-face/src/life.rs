@@ -651,6 +651,19 @@ pub struct Sketch {
     fit: [f64; 2],
 }
 
+impl Sketch {
+    /// The same, `k` as far from `rest` up, down and in its stretch: a hop that is lower.
+    pub(crate) fn lower(&self, rest: &Self, k: f64) -> Self {
+        let mut out = *self;
+        for key in [Key::Bob, Key::Sx, Key::Sy] {
+            let i = key as usize;
+            out.pose[i] = lerp(rest.pose[i], self.pose[i], k);
+        }
+        out.trail[1] *= k;
+        out
+    }
+}
+
 /// What the face is drawn as at one time: outlines in the 32-unit square of the head, before the
 /// head's transform, which [`Drawing::place`] applies.
 #[derive(Clone, Debug, Default)]
@@ -754,6 +767,14 @@ impl Drawing {
             });
         }
         out
+    }
+
+    /// How far it goes over the top of its box ([`VIEW`]), in units, if it does.
+    pub(crate) fn over_the_top(&self) -> f64 {
+        let layers = self.layers();
+        let points = layers.iter().flat_map(|layer| &layer.outlines);
+        let points = points.flat_map(|outline| outline.iter());
+        points.fold(0.0, |over, &p| over.max(VIEW[1] - self.place(p)[1]))
     }
 
     /// How far the head is tilted, in degrees.

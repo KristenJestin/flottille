@@ -49,7 +49,7 @@ What a face does there, and when, is written once for each expression (`told.rs`
 the acts of its life, and calmer than in the window, for a face that may stay shown for long: a loop
 of `asking` is 4 to 8 s and one of `unread` 20 to 30 s. The face is still at least two thirds of the
 time, moves at 30 pictures a second at most, and has 150 pictures at most (about 3.5 MB in memory at
-76 px). A change from one expression to another is not in them: the program goes from one resting
+76 px). One whose hat is tall hops lower, so that no picture cuts it. A change from one expression to another is not in them: the program goes from one resting
 face to the other as it likes.
 
 ## The file

@@ -190,8 +190,20 @@ pub fn told(
 ) -> Option<Told> {
     let score = score(expression)?;
     let (life, frames, play) = sketched(&score, head, rgb, mouth, style, expression, size);
+    // A picture cuts at its edge: a face whose hat is tall hops as high as its picture lets it.
+    let rest = life.build(&frames[0]).over_the_top();
+    let hops = |k: f64| -> Vec<Drawing> {
+        let lower = frames.iter().map(|frame| frame.lower(&frames[0], k));
+        lower.map(|frame| life.build(&frame)).collect()
+    };
+    let fits = |frames: &Vec<Drawing>| {
+        let mut over = frames.iter().map(Drawing::over_the_top);
+        over.all(|over| over <= rest + 0.1)
+    };
+    let mut lower = (0..10).map(|tenths| hops(1.0 - f64::from(tenths) / 10.0));
+    let drawn = lower.find(fits).unwrap_or_else(|| hops(0.0));
     Some(Told {
-        frames: frames.iter().map(|frame| life.build(frame)).collect(),
+        frames: drawn,
         play,
         loops: score.loops,
     })
@@ -374,6 +386,37 @@ mod tests {
         let (_, play) = at(Expression::Unread, Head::Cloud, Style::default());
         let blink = play[1].0;
         assert_eq!(play.iter().filter(|(i, _)| *i == blink).count(), 3);
+    }
+
+    #[test]
+    fn a_tall_hat_is_never_cut_by_the_top_of_its_picture() {
+        for expression in [Expression::Unread, Expression::Asking, Expression::Done] {
+            for (i, &top) in Top::ALL.iter().enumerate() {
+                let style = Style {
+                    top,
+                    ..Style::default()
+                };
+                let head = Head::ALL[i % Head::ALL.len()];
+                let told = told(head, TEAL, true, style, expression, FaceSize::Large).unwrap();
+                let over = told.frames.iter().map(Drawing::over_the_top);
+                let over = over.fold(0.0, f64::max);
+                let rest = told.frames[0].over_the_top();
+                assert!(over <= rest + 0.1, "{expression:?} {top:?}: {over}, {rest}");
+            }
+        }
+        // It still hops: a plain face as high as it always did.
+        let hop = |top| {
+            let style = Style {
+                top,
+                ..Style::default()
+            };
+            let done = Expression::Done;
+            let told = told(Head::Dome, TEAL, true, style, done, FaceSize::Large).unwrap();
+            let up = told.frames.iter().map(|frame| -frame.moved().0[1]);
+            up.fold(0.0, f64::max)
+        };
+        assert!(hop(Top::None) > 3.0, "{}", hop(Top::None));
+        assert!(hop(Top::Cook) > 0.5, "{}", hop(Top::Cook));
     }
 
     #[test]
