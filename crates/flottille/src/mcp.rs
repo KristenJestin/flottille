@@ -5561,7 +5561,7 @@ async fn performed_once(
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
-        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
+        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args).await,
         crate::bot_tasks::TOOL => Box::pin(crate::bot_tasks::tool(daemon, grant, args)).await,
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bot_talk::LIST => crate::bot_talk::list(daemon, grant),
