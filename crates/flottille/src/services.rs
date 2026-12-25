@@ -938,7 +938,7 @@ async fn start_one(
             }
             let (line, folder) = (prepared.line.clone(), prepared.folder.clone());
             let has_ready = prepared.has_ready();
-            match runs::start_service(daemon, name, prepared) {
+            match runs::start_service(daemon, name, prepared).await {
                 Ok(id) => {
                     daemon.services.set(
                         name,
@@ -1371,38 +1371,100 @@ pub fn starts_said(daemon: &Daemon, place: &Place, tool: &str, args: &Value) -> 
 
 /// What a call of `run` or `services start` runs that it names rather than writes, as it is now: its
 /// line, where it runs and what it needs, in words, and their `pin`. `None` for a call that writes
-/// its line, or that does not fit (the tool refuses it).
-pub fn named(
+/// its line, or that does not fit (the tool refuses it); an error when its folder does not answer.
+///
+/// Its folder is resolved off the runtime's thread, then all of it is read again and decided with
+/// no wait left: one that names another folder by then is resolved in its turn.
+pub async fn named(
     daemon: &Daemon,
     place: &Place,
     tool: &str,
     args: &Value,
-) -> Option<(String, Vec<String>)> {
-    let services = load(daemon).unwrap_or_default();
-    let (what, words, folder, mut service, beside) = match tool {
+) -> Result<Option<(String, Vec<String>)>, String> {
+    let mut seen: Option<(std::path::PathBuf, crate::place::Resolved)> = None;
+    loop {
+        let known = |base: &std::path::Path| {
+            let (at, folder) = seen.as_ref()?;
+            (at == base).then(|| folder.clone())
+        };
+        let base = match named_in(daemon, place, tool, args, known) {
+            Ok(named) => return Ok(named),
+            Err(base) => base,
+        };
+        let (of, at) = (place.clone(), base.clone());
+        let resolved = move || of.resolve(&at, ".");
+        let resolved = crate::git::held::read_in(&base, crate::git::Class::Read, resolved).await?;
+        seen = Some((base, resolved));
+    }
+}
+
+/// [`named`], its folder as `resolved` knows it: the folder to resolve when it does not.
+fn named_in(
+    daemon: &Daemon,
+    place: &Place,
+    tool: &str,
+    args: &Value,
+    resolved: impl FnOnce(&std::path::Path) -> Option<crate::place::Resolved>,
+) -> Result<Option<(String, Vec<String>)>, std::path::PathBuf> {
+    match tool {
         "run" => {
-            let task = runs::named(daemon, place, args)?;
-            // Another `PATH` is another program: its variables are those of its place.
-            let beside = json!([place.variables, task.restarts]);
-            let what = format!("It runs the task {}", task.name);
-            (what, task.words, task.folder, task.service, beside)
+            let task = runs::named(daemon, place, args, resolved)?;
+            Ok(task.map(|task| task_said(daemon, place, &task)))
         }
         "services" if args["action"] == "start" => {
-            let name = args["name"].as_str()?;
-            let service = services.get(name)?.clone();
-            let folder = service.folder_in(place.home.as_deref()).ok()?;
-            let words = flottille_core::command::split_line(&service.line).ok()?;
-            let folder = place.resolve(&folder, ".");
-            (
-                format!("It starts the service {name}"),
-                words,
-                folder,
-                service,
-                Value::Null,
-            )
+            let services = load(daemon).unwrap_or_default();
+            let fits = || {
+                let name = args["name"].as_str()?;
+                let service = services.get(name)?.clone();
+                let folder = service.folder_in(place.home.as_deref()).ok()?;
+                let words = flottille_core::command::split_line(&service.line).ok()?;
+                Some((name, service, folder, words))
+            };
+            let Some((name, service, folder, words)) = fits() else {
+                return Ok(None);
+            };
+            let folder = resolved(&folder).ok_or(folder)?;
+            let what = format!("It starts the service {name}");
+            let beside = Value::Null;
+            Ok(Some(held_to(
+                daemon, place, &services, &what, &words, &folder, service, &beside,
+            )))
         }
-        _ => return None,
-    };
+        _ => Ok(None),
+    }
+}
+
+/// What the task `task` runs as it was taken, in words, and its `pin` with the services as they are
+/// now.
+pub fn task_said(daemon: &Daemon, place: &Place, task: &runs::NamedTask) -> (String, Vec<String>) {
+    let services = load(daemon).unwrap_or_default();
+    // Another `PATH` is another program: its variables are those of its place.
+    let beside = json!([place.variables, task.restarts]);
+    let what = format!("It runs the task {}", task.name);
+    let service = task.service.clone();
+    held_to(
+        daemon,
+        place,
+        &services,
+        &what,
+        &task.words,
+        &task.folder,
+        service,
+        &beside,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn held_to(
+    daemon: &Daemon,
+    place: &Place,
+    services: &BTreeMap<String, Service>,
+    what: &str,
+    words: &[String],
+    folder: &crate::place::Resolved,
+    mut service: Service,
+    beside: &Value,
+) -> (String, Vec<String>) {
     let held = json!([
         words,
         folder.path.to_string_lossy(),
@@ -1410,7 +1472,7 @@ pub fn named(
         service.url,
         beside
     ]);
-    let pin = pin(daemon, &services, &held, &service.needs);
+    let pin = pin(daemon, services, &held, &service.needs);
     service.folder = Some(match (folder.shown.as_str(), &place.workspace) {
         (".", Some(workspace)) => format!("the workspace {workspace}"),
         (".", None) => "the project folder".to_owned(),
@@ -1424,7 +1486,7 @@ pub fn named(
             names.join(", ")
         ));
     }
-    Some((said, pin))
+    (said, pin)
 }
 
 /// What a call runs and what it would start for it, as digests, never the words, which may hold a

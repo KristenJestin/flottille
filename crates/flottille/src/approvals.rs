@@ -852,6 +852,7 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
             Some((placed, arguments)) => (Arc::new(placed), arguments),
             None => (grant, request.arguments.clone()),
         };
+    let masks = mcp::Masks::read(&grant.place).await.ok()?;
     let states = actions::removal_states(daemon, &grant, &arguments).await?;
     let asked = request.digest.as_ref()?;
     // A state named before #2217 left out what is in no repository, which the card named, each
@@ -862,11 +863,7 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
             .iter()
             .filter_map(|said| said.strip_suffix(" is in no repository"))
             .collect();
-        let loose: Vec<String> = states
-            .loose
-            .iter()
-            .map(|path| mcp::masked(path, &grant.place))
-            .collect();
+        let loose: Vec<String> = states.loose.iter().map(|path| masks.text(path)).collect();
         *asked == states.before && named == loose.iter().map(String::as_str).collect()
     };
     if *asked != states.digest && !before() {
@@ -874,8 +871,8 @@ async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String
     }
     let card = actions::prepared(daemon, &grant, &request.tool, &arguments)
         .await
-        .ok()?
-        .masked(&grant.place);
+        .ok()?;
+    let card = card.masked_with(&masks);
     Some((card.says, states.digest))
 }
 
@@ -896,14 +893,14 @@ fn does_otherwise(request: &Request, card: &actions::Card) -> bool {
 }
 
 /// Why a call allowed cannot be judged again.
-fn why_of(outcome: Outcome, grant: &Grant) -> String {
+fn why_of(outcome: Outcome, masks: &mcp::Masks) -> String {
     let (Outcome::Refused(why)
     | Outcome::Invalid(why)
     | Outcome::Failed(why)
     | Outcome::Unknown(why)
     | Outcome::Held(why)
     | Outcome::Done(why)) = outcome;
-    mcp::masked(&why, &grant.place)
+    masks.text(&why)
 }
 
 /// A call as it is now, made as when it was asked (`mcp::played_through`).
@@ -916,6 +913,8 @@ struct Now {
     first: Vec<String>,
     /// What that exception would cover.
     scope: Option<String>,
+    /// What masks the words of its verdict, as it masked its card.
+    masks: mcp::Masks,
 }
 
 /// The call `tool` as it is now, asked with the exception `why` when it was asked with one; or why
@@ -927,6 +926,10 @@ async fn card_now(
     arguments: &Value,
     why: Option<&str>,
 ) -> Result<Now, String> {
+    // Read first: nothing waits between what is found here and what the caller does of it.
+    let masks = mcp::Masks::read(&grant.place)
+        .await
+        .map_err(|why| format!("{why}."))?;
     let (mut verdict, first) = mcp::judged_off(daemon, grant, tool, arguments).await;
     let mut scope = None;
     if let Some(why) = why {
@@ -939,11 +942,12 @@ async fn card_now(
         }
     }
     if let Verdict::Deny(why) = &verdict {
-        return Err(mcp::masked(why, &grant.place));
+        return Err(masks.text(why));
     }
-    let mut card = actions::prepared(daemon, grant, tool, arguments)
-        .await
-        .map_err(|refused| why_of(refused, grant))?;
+    let mut card = match actions::prepared(daemon, grant, tool, arguments).await {
+        Ok(card) => card,
+        Err(refused) => return Err(why_of(refused, &masks)),
+    };
     if tool == "forge" {
         // One the gate lets through was asked for its exception: its card is made as it was.
         let mut lifted = gate::Ask {
@@ -957,15 +961,16 @@ async fn card_now(
             Verdict::Ask(ask) => ask,
             _ => &mut lifted,
         };
-        actions::read_before(daemon, grant, arguments, ask, &mut card)
-            .await
-            .map_err(|refused| why_of(refused, grant))?;
+        if let Err(refused) = actions::read_before(daemon, grant, arguments, ask, &mut card).await {
+            return Err(why_of(refused, &masks));
+        }
     }
     Ok(Now {
-        card: card.masked(&grant.place),
+        card: card.masked_with(&masks),
         verdict,
         first,
         scope,
+        masks,
     })
 }
 
@@ -999,10 +1004,11 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
         card,
         verdict,
         scope,
+        masks,
         ..
     } = now?;
     let (mut reasons, base, digest) = match verdict {
-        Verdict::Deny(why) => return Err(mcp::masked(&why, &grant.place)),
+        Verdict::Deny(why) => return Err(masks.text(&why)),
         // Nothing its exception lifted holds it any more: it asks none.
         Verdict::Allow if excepted.is_some() => (Vec::new(), request.base, None),
         Verdict::Allow => (request.reasons.clone(), request.base, digest),
@@ -1013,7 +1019,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
             let reasons = ask
                 .reasons
                 .iter()
-                .map(|reason| mcp::masked(reason, &grant.place))
+                .map(|reason| masks.text(reason))
                 .collect();
             let digest = match (scope, ask.pin) {
                 (Some(scope), _) => Some(scope),
@@ -1159,14 +1165,18 @@ async fn performed(
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
     let about = actions::sets_about_for_all(tool, &arguments);
-    let (card, verdict, first, scope) = match about {
+    let (card, verdict, first, scope, masks) = match about {
         // Its card says what the values were, which the user's device changed already.
         true => {
+            let masks = match mcp::Masks::read(&grant.place).await {
+                Ok(masks) => masks,
+                Err(why) => return not_executed(format!("{why}.")),
+            };
             let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
-            (None, verdict, first, None)
+            (None, verdict, first, None, masks)
         }
         false => match card_now(daemon, &grant, tool, &arguments, excepted.as_deref()).await {
-            Ok(now) => (Some(now.card), now.verdict, now.first, now.scope),
+            Ok(now) => (Some(now.card), now.verdict, now.first, now.scope, now.masks),
             Err(why) => return not_executed(why),
         },
     };
@@ -1183,12 +1193,12 @@ async fn performed(
         _ => first,
     };
     let changed = match verdict {
-        Verdict::Deny(why) => return not_executed(mcp::masked(&why, &grant.place)),
+        Verdict::Deny(why) => return not_executed(masks.text(&why)),
         Verdict::Ask(ask) => {
             let new: Vec<String> = ask
                 .reasons
                 .iter()
-                .map(|reason| mcp::masked(reason, &grant.place))
+                .map(|reason| masks.text(reason))
                 .filter(|reason| {
                     let same = |read: &String| crate::exceptions::same_reason(read, reason);
                     !request.reasons.iter().any(same)
@@ -1250,7 +1260,9 @@ async fn performed(
     // The losses the user discards are the ones they read, up to the removal itself, and so is
     // the state they were read in: a workspace whose state was not read is kept.
     let discarding = match discard {
-        true => match actions::approved_losses(daemon, &grant, &arguments, &request.says).await {
+        true => match actions::approved_losses(daemon, &grant, &arguments, &request.says, &masks)
+            .await
+        {
             Ok(losses) => match &request.digest {
                 Some(digest) => Some((losses, digest.clone())),
                 None => {
@@ -1269,7 +1281,7 @@ async fn performed(
                 | Outcome::Unknown(why)
                 | Outcome::Held(why),
             ) => {
-                let why = mcp::masked(&why, &grant.place);
+                let why = masks.text(&why);
                 return refused_or_asked_again(daemon, request, why).await;
             }
             Err(Outcome::Done(_)) => None,
@@ -1281,7 +1293,10 @@ async fn performed(
     } else {
         gate::Class::Judge
     };
+    let recorded = mcp::record_with(&arguments, &masks);
     // The agent may have ended, or its workspace begun to go, while the call was judged again.
+    // Nothing waits from the comparison above to the call, which takes all it is to do before it
+    // waits for anything (`runs::request_of`).
     if let Err(why) = still_to_perform(daemon, request) {
         return not_executed(why);
     }
@@ -1302,6 +1317,8 @@ async fn performed(
         &grant,
         tool,
         arguments.clone(),
+        recorded,
+        removes_a_workspace(request).then_some(&masks),
         number,
         class,
         &pinned,
@@ -1329,6 +1346,13 @@ async fn performed(
     {
         tree::grant_leave(daemon, &request.agent, session, number);
     }
+    // What the call wrote may be a secret of its place: read again. A removal takes its place with
+    // it, maybe still being deleted: what masked its card masks its answer, which leaves out a
+    // secret that its teardown would have written meanwhile and printed.
+    let masks = match removes_a_workspace(request) {
+        true => Ok(masks),
+        false => mcp::Masks::read(&grant.place).await,
+    };
     let approved = match asked_again(&request.reasons) {
         true => "was approved by the user as it is now, changed since they first allowed it",
         false => "was approved by the user",
@@ -1354,7 +1378,10 @@ async fn performed(
             ),
         ),
         Outcome::Refused(why) => {
-            let why = mcp::masked(&why, &grant.place);
+            let why = match &masks {
+                Ok(masks) => masks.text(&why),
+                Err(unread) => format!("what it says cannot be shown: {unread}"),
+            };
             return refused_or_asked_again(daemon, request, why).await;
         }
         Outcome::Invalid(why) | Outcome::Held(why) => {
@@ -1363,7 +1390,14 @@ async fn performed(
         }
     };
     let pictures = if word == "done" { pictures } else { Vec::new() };
-    (word, mcp::masked(&body, &grant.place), pictures)
+    let body = match masks {
+        Ok(masks) => masks.text(&body),
+        Err(why) => format!(
+            "Request #{number} ({tool}) {approved}. It ended ({word}), and what it said cannot be \
+             shown: {why}"
+        ),
+    };
+    (word, body, pictures)
 }
 
 /// How a performed request ended when nobody knows whether it was done: stored as `failed`, the word

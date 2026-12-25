@@ -396,10 +396,12 @@ impl Card {
     }
 
     pub fn masked(self, place: &Place) -> Card {
+        self.masked_with(&crate::mcp::Masks::of(place))
+    }
+
+    pub fn masked_with(self, masks: &crate::mcp::Masks) -> Card {
         let masked = |said: Vec<String>| -> Vec<String> {
-            said.iter()
-                .map(|said| crate::mcp::masked(said, place))
-                .collect()
+            said.iter().map(|said| masks.text(said)).collect()
         };
         Card {
             says: masked(self.says),
@@ -443,7 +445,9 @@ pub async fn prepared(
         "workspace" => workspace_card(daemon, grant, args).await,
         _ => {
             // Taken before the words: one changed in between is asked again, never run.
-            let named = crate::services::named(daemon, &grant.place, tool, args);
+            let named = crate::services::named(daemon, &grant.place, tool, args)
+                .await
+                .map_err(Outcome::Failed)?;
             let says = written_says(daemon, grant, tool, args).await?;
             Ok(match named {
                 Some((said, pin)) => Card {
@@ -948,13 +952,14 @@ pub async fn approved_losses(
     grant: &Grant,
     args: &Value,
     card: &[String],
+    masks: &crate::mcp::Masks,
 ) -> Result<Vec<String>, Outcome> {
     let call: WorkspaceCall = arguments("workspace", args.clone())?;
     let removal = removal_losses(daemon, grant, &call).await?;
     let losses = removal.losses.clone();
     let says: Vec<String> = removal_words(removal)
         .iter()
-        .map(|said| crate::mcp::masked(said, &grant.place))
+        .map(|said| masks.text(said))
         .collect();
     match compared(&says) == compared(card) {
         true => Ok(losses),
