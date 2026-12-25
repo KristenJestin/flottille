@@ -1509,21 +1509,28 @@ impl CheckedIn {
 }
 
 /// Where folders of the user's really are, looked at together off the runtime's thread: one that
-/// does not answer is where it is written, and holds none of the others.
-struct Led(std::collections::HashMap<PathBuf, PathBuf>);
+/// does not answer is where it is written ([`Led::silent`]), and holds none of the others.
+struct Led(std::collections::HashMap<PathBuf, Option<PathBuf>>);
 
 impl Led {
     async fn of<'a>(folders: impl Iterator<Item = &'a PathBuf>) -> Led {
         let looks = folders.cloned().map(|folder| async move {
             let at = crate::message_checks::in_folder(&folder, |at| Ok(real(at))).await;
-            at.ok().map(|at| (folder, at))
+            (folder, at.ok())
         });
         let found = futures::future::join_all(looks).await;
-        Led(found.into_iter().flatten().collect())
+        Led(found.into_iter().collect())
+    }
+
+    /// One of the folders that did not answer.
+    fn silent(&self) -> Option<&Path> {
+        let mut found = self.0.iter().filter(|(_, at)| at.is_none());
+        found.next().map(|(folder, _)| folder.as_path())
     }
 
     fn at<'a>(&'a self, folder: &'a Path) -> &'a Path {
-        self.0.get(folder).map_or(folder, PathBuf::as_path)
+        let at = self.0.get(folder).and_then(Option::as_deref);
+        at.unwrap_or(folder)
     }
 }
 
@@ -1610,6 +1617,14 @@ pub async fn checked_in(
                 }
             }
         };
+        // It may be in one that does not answer, whose checks would not run.
+        if place.is_none()
+            && !astray
+            && let Some(silent) = led.silent()
+        {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let place = place.or_else(|| {
             let only = projects_in(daemon, &scope);
             let [only] = only.as_slice() else {
@@ -1641,6 +1656,10 @@ pub async fn checked_in(
             continue;
         };
         let led = Led::of(place.repositories.iter().map(|(_, folder)| folder)).await;
+        if let Some(silent) = led.silent() {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let checked = CheckedIn::of(place, &at, &led);
         if !found.iter().any(|known| {
             (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)

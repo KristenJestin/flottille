@@ -2537,6 +2537,9 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     let env = std::env::vars_os().collect();
     let text = secrets::mask(&asked.text, &env);
     let mut said = json!({"agent": caller.id, "text": text});
+    if crate::mcp::secrets_of(&grant.place).is_err() {
+        said[crate::subscriptions::UNREAD] = true.into();
+    }
     if let Some(act) = waits_for {
         said["waits_for"] = secrets::mask(act, &env).into();
     }

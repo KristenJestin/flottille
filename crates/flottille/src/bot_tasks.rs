@@ -326,6 +326,12 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     for session in gone {
         let_go(daemon, bot, session);
     }
+    let mut open = String::new();
+    if asked.action == Action::Attach {
+        for session in &sessions {
+            open.push_str(&open_said(daemon, session).await);
+        }
+    }
     Outcome::Done(match asked.action {
         Action::Add => format!(
             "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
@@ -340,10 +346,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             task.title,
             task.sessions.len(),
             task.sessions.join(", "),
-            sessions
-                .iter()
-                .map(|session| open_said(daemon, session))
-                .collect::<String>()
+            open
         ),
         Action::Detach => format!(
             "Task {} \"{}\" has {} session(s) attached{}. One you did not launch that no other \
@@ -381,8 +384,8 @@ const QUESTION_CHARS: usize = 300;
 
 /// What a bot that attaches `session` is told of its questions open to the user, which no wake
 /// told it: each by its number, and how the user's answer is passed on. Empty when it has none.
-fn open_said(daemon: &Daemon, session: &str) -> String {
-    let open = open_to_user(daemon, session);
+async fn open_said(daemon: &Daemon, session: &str) -> String {
+    let open = open_to_user(daemon, session).await;
     if open.is_empty() {
         return String::new();
     }
@@ -414,8 +417,9 @@ fn open_said(daemon: &Daemon, session: &str) -> String {
 }
 
 /// The questions `session` has open to the user, each with its number, the oldest first, masked: of
-/// a session of another machine, as its ghost here holds them.
-fn open_to_user(daemon: &Daemon, session: &str) -> Vec<(u64, String)> {
+/// a session of another machine, as its ghost here holds them. The secrets of its place are read off
+/// the runtime's thread.
+async fn open_to_user(daemon: &Daemon, session: &str) -> Vec<(u64, String)> {
     let (open, place) = match daemon.read(|store| store.agent(session)) {
         Ok(Some(agent)) => (
             crate::tree::open_questions(daemon, &agent).unwrap_or_default(),
@@ -440,11 +444,16 @@ fn open_to_user(daemon: &Daemon, session: &str) -> Vec<(u64, String)> {
             (open.unwrap_or_default(), None)
         }
     };
+    let masks = match &place {
+        Some(place) if !open.is_empty() => Some(crate::mcp::Masks::read(place).await),
+        _ => None,
+    };
     open.iter()
         .filter_map(|question| {
             let text = question["question"].as_str().unwrap_or_default();
-            let text = match &place {
-                Some(place) => crate::mcp::masked(text, place),
+            let text = match &masks {
+                Some(Ok(masks)) => masks.text(text),
+                Some(Err(why)) => crate::mcp::unshown(why),
                 None => text.to_owned(),
             };
             Some((question["seq"].as_u64()?, text))

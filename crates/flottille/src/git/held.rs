@@ -56,7 +56,7 @@ struct Silence {
 const MOST_STUCK: usize = 4;
 
 /// How long a silent folder is refused before a call asks it again.
-fn before_again() -> Duration {
+pub fn before_again() -> Duration {
     crate::test_time::tuned("FLOTTILLE_TEST_AGAIN_MS", Duration::from_secs(60))
 }
 

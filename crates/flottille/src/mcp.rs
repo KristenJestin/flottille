@@ -2196,10 +2196,9 @@ pub async fn with_secrets<T>(place: &Place, then: impl FnOnce() -> T) -> T {
     with_read(read_of(place).await, then)
 }
 
-/// [`with_secrets`] for what waits in its turn.
-pub async fn within_secrets<T>(place: &Place, then: impl Future<Output = T>) -> T {
-    let read = Mutex::new(Some(read_of(place).await));
-    ARRIVED.scope(read, then).await
+/// [`with_read`] for what waits in its turn.
+pub async fn within_read<T>(read: Arrived, then: impl Future<Output = T>) -> T {
+    ARRIVED.scope(Mutex::new(Some(read)), then).await
 }
 
 /// What masks the texts of a place, its secret files read once: `masked`, for several texts, and
@@ -3905,7 +3904,7 @@ async fn played_through(
             let outcome = match stale(daemon, grant, tool) {
                 Some(refused) => refused,
                 None if speaks(tool) && !given_up.is_cancelled() => {
-                    Box::pin(spoken(daemon, grant, tool, args, cancelled, key)).await
+                    Box::pin(spoken(daemon, grant, tool, args, cancelled, (key, why))).await
                 }
                 None => Outcome::Failed(why),
             };
@@ -4461,7 +4460,7 @@ async fn spoken(
     tool: &str,
     args: Value,
     cancelled: CancellationToken,
-    key: Option<&str>,
+    (key, why): (Option<&str>, String),
 ) -> Outcome {
     let tool = match tool {
         "ask_user" | "ask_parent" if grant.tools.contains(&"ask") => "ask",
@@ -4481,7 +4480,7 @@ async fn spoken(
         ..Grant::clone(grant)
     });
     let reads = Reads::default();
-    perform(
+    let performing = perform(
         daemon,
         &nowhere,
         tool,
@@ -4492,8 +4491,10 @@ async fn spoken(
         &[],
         key,
         &reads,
-    )
-    .await
+    );
+    // What it says is marked as masked of no secret of the place (`subscriptions::UNREAD`).
+    let unread = (nowhere.place.tops(), Err(why));
+    ARRIVED.scope(Mutex::new(Some(unread)), performing).await
 }
 
 /// The answer of a call that was not masked, `outcome` in Flottille's own words: its record says
