@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::shell::Shell;
 
 /// A command as the daemon shows it (`docs/protocol.md`, "The command methods").
@@ -497,15 +497,15 @@ impl CommandsSection {
     /// "New command": what a command is, the templates, and a blank one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         self.form.open(Form::Choosing);
-        self.close_reading();
+        self.close_reading(cx);
         self.form_error = None;
         cx.notify();
     }
 
     /// Another form is opened: the command being read to be edited no longer opens over it.
-    fn close_reading(&mut self) {
+    fn close_reading(&mut self, cx: &mut Context<Self>) {
         self.reading.close();
-        self.unread.forget();
+        self.unread.forget(cx);
     }
 
     fn blank(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -532,7 +532,7 @@ impl CommandsSection {
         });
         self.form
             .open(Form::Editing(info.map(|info| info.name.clone())));
-        self.close_reading();
+        self.close_reading(cx);
         self.form_error = None;
         let focus = if info.is_some() { description } else { name }
             .read(cx)
@@ -544,9 +544,10 @@ impl CommandsSection {
     /// Reads the command whole, then opens it for editing.
     /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.unread.waits(name) {
+        if self.unread.waits(name, cx) {
             return;
         }
+        self.unread.reads_first(name, cx);
         self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::CommandRead {
@@ -558,7 +559,8 @@ impl CommandsSection {
         cx.notify();
     }
 
-    /// The daemon's reading of the command to edit. Another form opened since it was asked stays.
+    /// The daemon's reading of the command to edit. Another form opened since it was asked
+    /// stays, and one forgotten since (the user went to another page) does not open.
     pub fn read_whole(
         &mut self,
         asked: &For,
@@ -567,12 +569,13 @@ impl CommandsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.reading.answered(asked, true) {
+        if !self.reading.answered(asked, true) || !self.unread.is_awaited(name, cx) {
             return;
         }
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
+                self.unread.forget(cx);
                 toast(
                     Toast::failure(format!("The command {name} cannot be read")).detail(why),
                     cx,
@@ -682,7 +685,7 @@ impl CommandsSection {
         if let Writing::Saved(name) = &asked.what {
             self.unread.answered(name, 0);
             // Read from here on, it is as saved.
-            if let Some([name, _]) = self.unread.read(1) {
+            if let Some([name, _]) = self.unread.read(1, cx) {
                 self.edit(&name, cx);
             }
         }
@@ -732,7 +735,8 @@ impl CommandsSection {
         let p = palette(cx);
         let name = info.name.clone();
         let menu = self.menu(&name, cx);
-        ListRow::new(
+        let waits = self.unread.is_awaited(&name, cx);
+        let row = ListRow::new(
             ElementId::Name(format!("command-{name}").into()),
             SharedString::from(format!("/{name}")),
         )
@@ -741,10 +745,11 @@ impl CommandsSection {
         .line(SharedString::from(info.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.reading.is_open() {
+            if !this.unread.is_awaited(&name, cx) {
                 this.edit(&name, cx)
             }
-        }))
+        }));
+        said_opening(row, waits)
     }
 
     /// The confirmation of a removal.

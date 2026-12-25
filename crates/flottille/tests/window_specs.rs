@@ -1566,6 +1566,59 @@ fn a_spec_section_is_edited_in_the_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_late_save_does_not_close_the_editor_of_a_spec_section_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    turn(&user, true, None);
+    let spec = user
+        .call(
+            "spec.new",
+            json!({"project": "app", "title": "Sign in with a link"}),
+        )
+        .unwrap()["spec"]
+        .as_u64()
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = open_spec(&shell, cx, spec);
+    let refused = format!("The section Expected behaviour of the spec {spec} was not saved");
+    // One saved, then one refused: no item the spec can take.
+    for (section, typed, said) in [
+        ("problem", "A link sent by mail.", "Section saved"),
+        ("behaviour", r#"[{"nothing": 1}]"#, refused.as_str()),
+    ] {
+        page.update_in(cx, |p, window, cx| p.open_edit(section, window, cx));
+        settle(cx);
+        click(cx, "spec-edit-text");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(typed);
+        // The window reads an answer only as it is polled.
+        click(cx, "spec-edit-save");
+        settle(cx);
+        assert!(found(cx, "spec-edit-modal"), "the answer waits");
+        click(cx, "spec-edit-modal-cancel");
+        settle(cx);
+        assert!(!found(cx, "spec-edit-modal"));
+        page.update_in(cx, |p, window, cx| p.open_edit("notes", window, cx));
+        settle(cx);
+        until(&shell, cx, said, |cx| {
+            shell.read_with(cx, |s, cx| {
+                let toasts = s.toasts().read(cx);
+                toasts.toasts().any(|toast| toast.title() == said)
+            })
+        });
+        settle(cx);
+        assert!(found(cx, "spec-edit-modal"), "{said}: closed");
+        assert_eq!(
+            label(cx, "spec-edit-modal-title").as_deref(),
+            Some("Edit what the agent found")
+        );
+        assert!(!found(cx, "spec-edit-error"), "{said}");
+        click(cx, "spec-edit-modal-cancel");
+        settle(cx);
+    }
+}
+
+#[gpui_kit::test]
 fn a_ticket_is_linked_to_a_spec_and_unlinked(cx: &mut TestAppContext) {
     let user = user();
     project(&user);

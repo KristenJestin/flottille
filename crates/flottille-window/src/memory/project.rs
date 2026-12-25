@@ -7,7 +7,9 @@
 //! is on; the private words fade in where the former ones were when they change; a refusal unfolds
 //! under the dialog's field; the switch and the buttons fade as the kit's do.
 
-use gpui_design_system::{Button, Card, Field, Modal, Section, Switch, presence, space};
+use gpui_design_system::{
+    Button, Card, Field, Modal, Section, Switch, Toast, presence, space, toast,
+};
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
     App, Context, ElementId, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -17,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, perform_later};
+use crate::opening::{For, Opened};
 use crate::project_settings::value_row;
 
 /// What the daemon's answers lead to.
@@ -24,8 +27,25 @@ use crate::project_settings::value_row;
 pub enum Then {
     /// `memory.settings` of the project, the read `asked`.
     Read { asked: u64 },
-    /// `memory.set` of the project: its switch, or its private words.
-    Set { private: bool },
+    /// `memory.set` of the project.
+    Set(For<Setting>),
+}
+
+/// What of the project's memory is set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Setting {
+    On,
+    Private,
+}
+
+impl Setting {
+    /// What says that it was refused, in a toast: no form of `project` is there to say it.
+    pub fn refused(self, project: &str) -> String {
+        match self {
+            Setting::On => format!("The memory of {project} was not turned on or off"),
+            Setting::Private => format!("The private words of {project} were not saved"),
+        }
+    }
 }
 
 pub struct ProjectMemory {
@@ -36,10 +56,11 @@ pub struct ProjectMemory {
     said: Option<Value>,
     /// What the switch was asked to become.
     switching: Option<bool>,
-    editing: bool,
+    form: Opened,
     field: Option<Entity<InputState>>,
     problem: Option<SharedString>,
-    saving: bool,
+    /// The save of the private words that waits for the daemon.
+    saving: Option<For<Setting>>,
 }
 
 impl ProjectMemory {
@@ -50,10 +71,10 @@ impl ProjectMemory {
             asked: 0,
             said: None,
             switching: None,
-            editing: false,
+            form: Opened::default(),
             field: None,
             problem: None,
-            saving: false,
+            saving: None,
         }
     }
 
@@ -95,21 +116,23 @@ impl ProjectMemory {
                     cx.notify();
                 }
             }
-            Then::Set { private } => {
-                self.switching = None;
-                self.saving = false;
+            Then::Set(asked) => {
+                match asked.what {
+                    Setting::On => self.switching = None,
+                    Setting::Private => {
+                        self.saving.take_if(|saving| *saving == asked);
+                    }
+                }
+                let its = self.form.answered(&asked, answer.is_ok());
                 match answer {
                     Ok(said) => {
                         self.said = Some(said);
-                        if private {
-                            self.editing = false;
-                            self.problem = None;
-                        }
+                        // A read asked before says what it was.
+                        self.asked += 1;
                     }
-                    Err(why) if private => self.problem = Some(why.into()),
-                    Err(why) => gpui_design_system::toast(
-                        gpui_design_system::Toast::failure("The memory was not changed")
-                            .detail(why),
+                    Err(why) if its => self.problem = Some(why.into()),
+                    Err(why) => toast(
+                        Toast::failure(asked.what.refused(&self.project)).detail(why),
                         cx,
                     ),
                 }
@@ -142,7 +165,7 @@ impl ProjectMemory {
         self.ask(
             "memory.set",
             json!({"project": self.project, "on": on}),
-            Then::Set { private: false },
+            Then::Set(For::no_form(Setting::On)),
             cx,
         );
         cx.notify();
@@ -157,7 +180,7 @@ impl ProjectMemory {
             field.update(cx, |field, cx| field.set_value(&words, window, cx));
         }
         self.problem = None;
-        self.editing = true;
+        self.form.open(());
         cx.notify();
     }
 
@@ -173,11 +196,12 @@ impl ProjectMemory {
             .filter(|word| !word.is_empty())
             .map(str::to_owned)
             .collect();
-        self.saving = true;
+        let asked = self.form.ask(Setting::Private);
+        self.saving = Some(asked.clone());
         self.ask(
             "memory.set",
             json!({"project": self.project, "private": words}),
-            Then::Set { private: true },
+            Then::Set(asked),
             cx,
         );
         cx.notify();
@@ -186,7 +210,7 @@ impl ProjectMemory {
     /// Its dialog, drawn with the project's settings' others.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let closed = this.downgrade();
-        let open = this.read(cx).editing;
+        let open = this.read(cx).form.is_open();
         let modal = crate::dialogs::modal_of(
             "project-memory-private-form",
             "Private words",
@@ -201,7 +225,7 @@ impl ProjectMemory {
         .on_close(move |_, cx| {
             closed
                 .update(cx, |this, cx| {
-                    this.editing = false;
+                    this.form.close();
                     cx.notify();
                 })
                 .ok();
@@ -222,7 +246,7 @@ impl ProjectMemory {
             )
             .action(
                 Button::primary("project-memory-private-save", "Save")
-                    .disabled(s.saving)
+                    .disabled(s.saving.is_some())
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
     }
@@ -234,7 +258,7 @@ impl Render for ProjectMemory {
         let shown = self.said.as_ref().is_some_and(|said| said["on"] != false);
         let id = |part: &str| ElementId::Name(format!("project-memory-private-{part}").into());
         let edit = Button::secondary("project-memory-private-edit", "Edit")
-            .disabled(self.said.is_none() || self.saving)
+            .disabled(self.said.is_none() || self.saving.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let words = self.private().join(", ");
         let body = div()

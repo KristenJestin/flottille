@@ -231,11 +231,13 @@ pub enum Command {
     /// (`about.set`, `about.reset`).
     AboutWrite {
         fields: Option<Vec<(String, String)>>,
+        asked: For<crate::about::Writing>,
     },
     /// Saves the fields given as the values of all machines (`about.share`), signed with this
     /// device's key.
     AboutShare {
         fields: Vec<(String, String)>,
+        asked: For<crate::about::Writing>,
     },
     /// The values of all machines this machine follows (`settings.shared`), and the connections
     /// they may share (`connection.list`).
@@ -473,10 +475,14 @@ pub enum Command {
         project: String,
         key: &'static str,
         value: String,
+        asked: For<crate::conventions::Kind>,
     },
     /// Writes the user's title rule for every project (`provider.set_new_session_title_rule`),
     /// empty for none.
-    SaveTitleRule(String),
+    SaveTitleRule {
+        value: String,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Reads each repository's commit checks and what its hooks propose (`project.commit_checks`).
     ReadCommitChecks(String),
     /// Writes one repository's commit checks (`project.set_commit_checks`).
@@ -485,11 +491,13 @@ pub enum Command {
         repository: String,
         pre_commit: Vec<String>,
         commit_msg: Vec<String>,
+        asked: For,
     },
     /// Writes the project's message checks (`project.set_message_checks`).
     SaveMessageChecks {
         project: String,
         checks: Vec<String>,
+        asked: For,
     },
     /// Detects the project's repositories again, against its file.
     CheckProject(String),
@@ -714,6 +722,7 @@ pub enum Command {
         params: Value,
         /// A change to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
     },
     /// What the project's `.claude` folder holds of skills or commands (`skill.detect`,
     /// `command.detect`).
@@ -770,6 +779,7 @@ pub enum Command {
         project: Option<String>,
         place: Option<String>,
         path: Option<String>,
+        asked: For<crate::workspaces_folder::Place>,
     },
     /// What rings, and when (`notifications.settings`).
     NotificationSettingsRead,
@@ -783,6 +793,7 @@ pub enum Command {
     /// Keeps it (`travelled_folder.set`): the user's folder, or none for the data folder.
     TravelledFolderSet {
         folder: Option<String>,
+        asked: For,
     },
     /// A message to a session's root agent: the only agent the window writes to.
     Reply {
@@ -1374,21 +1385,26 @@ pub enum Outcome {
         project: String,
         key: &'static str,
         saved: Result<String, String>,
+        asked: For<crate::conventions::Kind>,
     },
     /// The title rule new sessions follow once the user's was saved, empty for none, and
     /// whether it is all machines' (this machine's emptied under it), or why nothing was saved.
-    TitleRule(Result<(String, bool), String>),
+    TitleRule {
+        saved: Result<(String, bool), String>,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Each repository's commit checks and proposals, read or after the save of `saved`'s
     /// repository, or why nothing was read or written.
     CommitChecks {
         project: String,
         read: Result<Value, String>,
-        saved: Option<String>,
+        saved: Option<(String, For)>,
     },
     /// The project's message checks as saved, or why nothing was.
     MessageChecks {
         project: String,
         saved: Result<Vec<String>, String>,
+        asked: For,
     },
     /// The project's repositories, read, added to or removed from, or why not.
     Repositories {
@@ -1566,10 +1582,10 @@ pub enum Outcome {
         written: Option<bool>,
         shown: Result<crate::all_settings::Shown, String>,
     },
-    /// What the user says of themselves as the daemon says it, after a read (`written` false) or a
-    /// save or a reset.
+    /// What the user says of themselves as the daemon says it, after a read, or a save or a
+    /// reset (`written`, what it was asked for).
     About {
-        written: bool,
+        written: Option<For<crate::about::Writing>>,
         shown: Result<crate::about::Shown, String>,
     },
     /// The developer mode as the daemon says it, after a read (`written` false) or a switch.
@@ -1680,10 +1696,11 @@ pub enum Outcome {
         project: String,
         shown: Result<Shown, String>,
     },
-    /// Where workspaces go as the daemon says it, after a read (`written` false) or a choice.
+    /// Where workspaces go as the daemon says it, after a read, or a choice (`written`, what it
+    /// was asked for).
     WorkspacesFolder {
         project: Option<String>,
-        written: bool,
+        written: Option<For<crate::workspaces_folder::Place>>,
         shown: Result<crate::workspaces_folder::Shown, String>,
     },
     /// What rings and when, as the daemon says it, after a read (`written` false) or a choice.
@@ -1691,10 +1708,10 @@ pub enum Outcome {
         written: bool,
         shown: Result<crate::notification_settings::Shown, String>,
     },
-    /// Where this machine makes the projects of other machines' launches, after a read
-    /// (`written` false) or a choice.
+    /// Where this machine makes the projects of other machines' launches, after a read, or a
+    /// choice (`written`, what it was asked for).
     TravelledFolder {
-        written: bool,
+        written: Option<For>,
         shown: Result<crate::travelled_folder::Shown, String>,
     },
     /// What `.claude` holds of a kind, each file with its state, or why it cannot be read.
@@ -1795,9 +1812,10 @@ pub enum Outcome {
     ServiceOutput {
         output: Option<Box<CommandOutput>>,
     },
-    /// The setup and the teardown.
+    /// The setup and the teardown, with the read's number (`providers::next_read`).
     Setup {
         project: String,
+        read: u64,
         #[allow(clippy::type_complexity)]
         listed: Result<
             (
@@ -1812,6 +1830,7 @@ pub enum Outcome {
         project: String,
         /// The change was to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
         refused: Option<String>,
     },
     /// An image read back from the daemon, `None` when it could not be.
@@ -3568,12 +3587,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::AboutRead => Outcome::About {
-            written: false,
+            written: None,
             shown: answer(ask_alone(connect, "about.show", json!({}), bounds.quick))
                 .map(|shown| crate::about::Shown::of(&shown)),
         },
-        Command::AboutWrite { fields } => {
-            let asked = match fields {
+        Command::AboutWrite { fields, asked } => {
+            let said = match fields {
                 Some(fields) => ask_alone(
                     connect,
                     "about.set",
@@ -3588,11 +3607,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 None => ask_alone(connect, "about.reset", json!({}), bounds.quick),
             };
             Outcome::About {
-                written: true,
-                shown: answer(asked).map(|shown| crate::about::Shown::of(&shown)),
+                written: Some(asked),
+                shown: answer(said).map(|shown| crate::about::Shown::of(&shown)),
             }
         }
-        Command::AboutShare { fields } => {
+        Command::AboutShare { fields, asked } => {
             let params = Value::Object(
                 fields
                     .into_iter()
@@ -3600,7 +3619,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     .collect(),
             );
             Outcome::About {
-                written: true,
+                written: Some(asked),
                 shown: signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
                     .map(|shown| crate::about::Shown::of(&shown)),
             }
@@ -3929,7 +3948,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
             value,
+            asked,
         } => Outcome::Convention {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_conventions",
@@ -3940,8 +3961,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
         },
-        Command::SaveTitleRule(value) => Outcome::TitleRule(
-            answer(ask_alone(
+        Command::SaveTitleRule { value, asked } => Outcome::TitleRule {
+            asked,
+            saved: answer(ask_alone(
                 connect,
                 "provider.set_new_session_title_rule",
                 json!({"title_rule": value}),
@@ -3956,7 +3978,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     saved["from"] == "all",
                 )
             }),
-        ),
+        },
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {
             read: answer(ask_alone(
                 connect,
@@ -3972,6 +3994,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             repository,
             pre_commit,
             commit_msg,
+            asked,
         } => Outcome::CommitChecks {
             read: answer(ask_alone(
                 connect,
@@ -3985,9 +4008,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             )),
             project,
-            saved: Some(repository),
+            saved: Some((repository, asked)),
         },
-        Command::SaveMessageChecks { project, checks } => Outcome::MessageChecks {
+        Command::SaveMessageChecks {
+            project,
+            checks,
+            asked,
+        } => Outcome::MessageChecks {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_message_checks",
@@ -4396,7 +4424,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: false,
+                written: None,
                 project,
             }
         }
@@ -4424,6 +4452,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             place,
             path,
+            asked,
         } => {
             let params = match &project {
                 Some(project) => json!({"project": project, "own": path}),
@@ -4434,7 +4463,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: true,
+                written: Some(asked),
                 project,
             }
         }
@@ -4444,10 +4473,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: false,
+                written: None,
             }
         }
-        Command::TravelledFolderSet { folder } => {
+        Command::TravelledFolderSet { folder, asked } => {
             let shown = ask_alone(
                 connect,
                 "travelled_folder.set",
@@ -4458,7 +4487,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: true,
+                written: Some(asked),
             }
         }
         Command::RulesWrite { project, text } => {
@@ -4842,6 +4871,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::Setup { project } => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(
                 connect,
                 "setup.list",
@@ -4849,6 +4879,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::Setup {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     let steps = listed["steps"]
                         .as_array()
@@ -4872,6 +4903,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             method,
             params,
             teardown,
+            asked,
         } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
@@ -4880,6 +4912,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             Outcome::SetupWritten {
                 project,
                 teardown,
+                asked,
                 refused,
             }
         }

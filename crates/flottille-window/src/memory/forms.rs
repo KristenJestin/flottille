@@ -196,7 +196,7 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.form.open(());
-        self.unread.forget();
+        self.unread.forget(cx);
         cx.notify();
     }
 
@@ -219,7 +219,7 @@ impl EntryForm {
         self.sources = Vec::new();
         self.problem = None;
         self.form.open(());
-        self.unread.forget();
+        self.unread.forget(cx);
         cx.notify();
     }
 

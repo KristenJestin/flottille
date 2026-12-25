@@ -29,7 +29,7 @@ use crate::claude::{Found, found_block};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 
 /// How many entries of a folder the picker lists.
 const LISTED: usize = 200;
@@ -402,23 +402,24 @@ impl SkillsSection {
             .map(Path::to_owned)
             .unwrap_or_default();
         self.form.open(());
-        self.close_reading();
+        self.close_reading(cx);
         self.form_error = None;
         cx.notify();
     }
 
     /// Another form is opened: the skill being read to be edited no longer opens over it.
-    fn close_reading(&mut self) {
+    fn close_reading(&mut self, cx: &mut Context<Self>) {
         self.reading.close();
-        self.unread.forget();
+        self.unread.forget(cx);
     }
 
     /// Reads the skill whole (a text skill's text), then opens it for editing.
     /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.unread.waits(name) {
+        if self.unread.waits(name, cx) {
             return;
         }
+        self.unread.reads_first(name, cx);
         self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::SkillRead {
@@ -430,7 +431,8 @@ impl SkillsSection {
         cx.notify();
     }
 
-    /// The daemon's reading of the skill to edit. Another form opened since it was asked stays.
+    /// The daemon's reading of the skill to edit. Another form opened since it was asked
+    /// stays, and one forgotten since (the user went to another page) does not open.
     pub fn read_whole(
         &mut self,
         asked: &For,
@@ -439,12 +441,13 @@ impl SkillsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.reading.answered(asked, true) {
+        if !self.reading.answered(asked, true) || !self.unread.is_awaited(name, cx) {
             return;
         }
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
+                self.unread.forget(cx);
                 toast(
                     Toast::failure(format!("The skill {name} cannot be read")).detail(why),
                     cx,
@@ -582,7 +585,7 @@ impl SkillsSection {
         if let Writing::Saved(name) = &asked.what {
             self.unread.answered(name, 0);
             // Read from here on, it is as saved.
-            if let Some([name, _]) = self.unread.read(1) {
+            if let Some([name, _]) = self.unread.read(1, cx) {
                 self.edit(&name, cx);
             }
         }
@@ -630,7 +633,8 @@ impl SkillsSection {
             Icon::Text
         };
         let menu = self.menu(&name, cx);
-        ListRow::new(
+        let waits = self.unread.is_awaited(&name, cx);
+        let row = ListRow::new(
             ElementId::Name(format!("skill-{name}").into()),
             SharedString::from(name.clone()),
         )
@@ -640,10 +644,11 @@ impl SkillsSection {
         .line(SharedString::from(skill.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.reading.is_open() {
+            if !this.unread.is_awaited(&name, cx) {
                 this.edit(&name, cx)
             }
-        }))
+        }));
+        said_opening(row, waits)
     }
 
     /// The confirmation of a removal.
