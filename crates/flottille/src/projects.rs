@@ -645,7 +645,7 @@ async fn remove_marked(
 }
 
 /// `project.show`: the project, and the branch each repository's checkout in the project folder
-/// is on (`null` when it is on none), read by git outside the projects' lock.
+/// is on (`null` when it is on none), read by git outside the projects' lock, once until it moves.
 pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let mut project = call(&daemon, "project.show", params)?;
     // A project that follows a default which cannot be followed gets the data folder: it says so.
@@ -665,18 +665,77 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
             repository["branch"] = Value::Null;
             continue;
         }
-        let head = git::run(
+        // Looked at before git is asked: a move meanwhile has it asked again.
+        let head = Head::of(&checkout);
+        if let Some(branch) = BRANCHES.known(&checkout, head) {
+            repository["branch"] = branch.into();
+            continue;
+        }
+        let said = git::run(
             &checkout,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
             Class::Read,
         )
         .await;
-        repository["branch"] = match head {
-            Ok(head) if head.success => head.stdout.trim().into(),
+        repository["branch"] = match said {
+            Ok(said) if said.success => {
+                let branch = said.stdout.trim();
+                BRANCHES.keep(&checkout, head, branch);
+                branch.into()
+            }
             _ => Value::Null,
         };
     }
     Ok(project)
+}
+
+/// The branch each checkout was last on, as git said it: a session's page asks for its project's
+/// after every turn (#2512).
+static BRANCHES: Branches = Branches(std::sync::Mutex::new(BTreeMap::new()));
+
+/// Each branch git said, by its checkout, with the `HEAD` it was said of.
+struct Branches(std::sync::Mutex<BTreeMap<PathBuf, (Head, String)>>);
+
+/// The `HEAD` file of a checkout as it is now: git writes another in its place at each move, so
+/// one that is the same file, written at the same time, says the same branch.
+#[derive(Clone, Copy, PartialEq)]
+struct Head {
+    file: (u64, u64),
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Head {
+    /// None for a checkout whose `HEAD` is elsewhere (`.git` is a file), or says no branch by
+    /// itself (the `reftable` format keeps it in its tables): git is asked each time.
+    fn of(checkout: &Path) -> Option<Head> {
+        use std::os::unix::fs::MetadataExt;
+        let head = checkout.join(".git/HEAD");
+        let at = std::fs::symlink_metadata(&head)
+            .ok()
+            .filter(|at| at.is_file())?;
+        let said = std::fs::read_to_string(&head).ok()?;
+        (said.trim_end() != "ref: refs/heads/.invalid").then(|| Head {
+            file: (at.dev(), at.ino()),
+            written: (at.mtime(), at.mtime_nsec()),
+            changed: (at.ctime(), at.ctime_nsec()),
+        })
+    }
+}
+
+impl Branches {
+    fn known(&self, checkout: &Path, head: Option<Head>) -> Option<String> {
+        let kept = self.0.lock().unwrap();
+        let (of, branch) = kept.get(checkout)?;
+        (Some(*of) == head).then(|| branch.clone())
+    }
+
+    fn keep(&self, checkout: &Path, head: Option<Head>, branch: &str) {
+        if let Some(head) = head {
+            let kept = (head, branch.to_owned());
+            self.0.lock().unwrap().insert(checkout.to_owned(), kept);
+        }
+    }
 }
 
 /// The folder of a repository of the project; none when it is not its own repository: git would
@@ -2408,6 +2467,35 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    /// #2512: git is asked for a checkout's branch once, then once more after each move.
+    #[test]
+    fn the_branch_of_a_checkout_is_kept_until_its_head_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path();
+        std::fs::create_dir(checkout.join(".git")).unwrap();
+        // As git writes it: beside, then in its place.
+        let write = |said: &str| {
+            std::fs::write(checkout.join(".git/HEAD.lock"), said).unwrap();
+            std::fs::rename(checkout.join(".git/HEAD.lock"), checkout.join(".git/HEAD")).unwrap();
+        };
+        let branches = Branches(Default::default());
+        write("ref: refs/heads/main\n");
+        let head = Head::of(checkout);
+        assert_eq!(branches.known(checkout, head), None);
+        branches.keep(checkout, head, "main");
+        assert_eq!(
+            branches.known(checkout, Head::of(checkout)).as_deref(),
+            Some("main")
+        );
+        write("ref: refs/heads/next\n");
+        assert_eq!(branches.known(checkout, Head::of(checkout)), None);
+        // A `HEAD` that does not say its branch is never trusted.
+        write("ref: refs/heads/.invalid\n");
+        assert!(Head::of(checkout).is_none());
+        branches.keep(checkout, None, "next");
+        assert_eq!(branches.known(checkout, None), None);
+    }
 
     /// Another change of the file comes between its reading and its writing: the edit is played
     /// once more on what it is now, and refused when that happens again.
