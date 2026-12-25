@@ -313,12 +313,26 @@ fn no_workspace_turns_for_ever_wherever_the_project_s_page_is_scrolled(cx: &mut 
     settle(cx);
     cx.simulate_resize(size(px(1280.), px(240.)));
     settle(cx);
+    // A pull request still being read pulses, and a session at work turns: as they should.
+    let waits = |cx: &mut VisualTestContext| {
+        let skeleton =
+            |n| gpui_kit::ElementId::Name(format!("place-pull-skeleton-work-{n}").into());
+        cx.update(|window, _| {
+            !window.find_all(icon_id(AgentState::Running)).is_empty()
+                || (0..8).any(|n| !window.find_all(skeleton(n)).is_empty())
+        })
+    };
     // To its end, back a little, to the middle, to the top, and to the end again.
     for by in [-5000., 30., 300., 5000., -200., -5000.] {
         cx.simulate_event(gpui_kit::ScrollEvent {
             position: gpui_kit::point(px(700.), px(150.)),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
             ..Default::default()
+        });
+        until(&shell, cx, "nothing is waited for", |cx| {
+            // What was waited for fades in on the window's clock, which `until` leaves still.
+            cx.executor().advance_clock(Duration::from_millis(16));
+            !waits(cx)
         });
         settle(cx);
         cx.update(|window, _| window.reset_layout_stats());
