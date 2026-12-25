@@ -14,7 +14,7 @@ use super::model::{
     out_back, out_cubic, smooth as smoothstep, timing::*,
 };
 use super::temper::{self, Habit, Posture};
-use super::worn::{self, Fill, How, Spots};
+use super::worn::{self, Fill, How, MouthBox, Spots};
 use super::{COVER, Expression, FaceSize, Head, ease_out_cubic};
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -301,32 +301,47 @@ impl Spring {
 
 /// The eyes of a look, as the numbers every expression's are drawn with: width, height, gap, place,
 /// how much larger the right one is, how far the upper lid hangs (a share of what the expression
-/// leaves open) and its slope, how square, how almond, how glossy, lashes, a coloured iris.
-type EyeLook = [f64; 12];
+/// leaves open) and its slope, how square, how almond, how glossy, lashes, a coloured iris, and how
+/// much its slope goes away with a lid that lifts.
+type EyeLook = [f64; 13];
 
 /// Where in it is how far the lid hangs.
 const LID: usize = 5;
 
 fn eye_look(eyes: Eyes) -> EyeLook {
     match eyes {
-        Eyes::Round => [1., 1., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0.],
-        Eyes::Tall => [0.72, 1.2, 0.95, -0.3, 0., 0., 0., 0., 0., 0., 0., 0.],
-        Eyes::Dots => [0.6, 0.6, 0.98, 0.2, 0., 0., 0., 0., 0., 0., 0., 0.],
-        Eyes::Glossy => [1.09, 1.09, 1.04, 0., 0., 0., 0., 0., 0., 1., 0., 0.],
-        Eyes::CloseSet => [0.8, 0.98, 0.66, 0., 0., 0., 0., 0., 0., 0., 0., 0.],
-        Eyes::WideSet => [0.74, 0.74, 1.32, 0.9, 0., 0., 0., 0., 0., 0., 0., 0.],
-        Eyes::Sleepy => [1.06, 1.02, 1.02, 0.3, 0., 0.36, 0.1, 0., 0., 0., 0., 0.],
-        Eyes::Almond => [1., 1., 1.02, 0., 0., 0., 0., 0., 1., 0., 0., 0.],
-        Eyes::Square => [0.86, 0.84, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0.],
-        Eyes::Lashes => [0.94, 0.98, 0.97, 0.1, 0., 0., 0., 0., 0., 0., 1., 0.],
-        Eyes::Iris => [1.06, 1.06, 1.02, 0., 0., 0., 0., 0., 0., 0., 0., 1.],
-        Eyes::Mismatched => [0.86, 0.86, 1., 0., 0.33, 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::Round => [1., 1., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::Tall => [0.72, 1.2, 0.95, -0.3, 0., 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::Dots => [0.6, 0.6, 0.98, 0.2, 0., 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::Glossy => [1.09, 1.09, 1.04, 0., 0., 0., 0., 0., 0., 1., 0., 0., 0.],
+        Eyes::CloseSet => [0.8, 0.98, 0.66, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::WideSet => [0.74, 0.74, 1.32, 0.9, 0., 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::Sleepy => [1.06, 1.02, 1.02, 0.3, 0., 0.36, 0.1, 0., 0., 0., 0., 0., 0.],
+        Eyes::Almond => [1., 1., 1.02, 0., 0., 0., 0., 0., 1., 0., 0., 0., 0.],
+        Eyes::Square => [0.86, 0.84, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0.],
+        Eyes::Lashes => [0.94, 0.98, 0.97, 0.1, 0., 0., 0., 0., 0., 0., 1., 0., 0.],
+        Eyes::Iris => [1.06, 1.06, 1.02, 0., 0., 0., 0., 0., 0., 0., 0., 1., 0.],
+        Eyes::Mismatched => [0.86, 0.86, 1., 0., 0.33, 0., 0., 0., 0., 0., 0., 0., 0.],
+        Eyes::FarSighted => [
+            1.08, 0.94, 1.04, 0., 0., 0.27, 0.13, 0., 0.5, 0., 0., 0., 1.,
+        ],
     }
 }
 
 /// How much of a hanging lid an expression keeps: it lifts in those that look at the user, which
 /// must stay told.
-fn hangs(expression: Expression) -> f64 {
+fn hangs(eyes: Eyes, expression: Expression) -> f64 {
+    // Narrowed by habit, wide open to ask.
+    if eyes == Eyes::FarSighted {
+        return match expression {
+            Expression::Asking => 0.1,
+            Expression::Unread => 0.35,
+            Expression::Done => 0.4,
+            Expression::Error => 0.2,
+            Expression::Blocked => 0.08,
+            _ => 1.0,
+        };
+    }
     match expression {
         Expression::Asking => 0.3,
         Expression::Unread => 0.45,
@@ -361,7 +376,7 @@ pub(crate) struct Shape {
     pub points: [P; HEAD_POINTS],
     pub eyes_y: f64,
     spread: f64,
-    mouth_y: f64,
+    pub mouth_y: f64,
     pub base: f64,
 }
 
@@ -402,6 +417,11 @@ impl Shape {
     /// The y of its upper edge at `x`.
     pub(crate) fn top_at(&self, x: f64) -> f64 {
         self.crossed(0, x).fold(f64::INFINITY, f64::min)
+    }
+
+    /// The y of its lower edge at `x`, if it has one there.
+    pub(crate) fn chin_at(&self, x: f64) -> Option<f64> {
+        self.crossed(0, x).reduce(f64::max)
     }
 
     /// Its half width at `y`.
@@ -590,7 +610,7 @@ pub struct Life {
     tired: Ease,
     /// What tells it from another, and each part of it as it eases in.
     style: Style,
-    eyes: Slide<12>,
+    eyes: Slide<13>,
     top: Worn<Top>,
     mark: Worn<Mark>,
     /// How it is set in its box for what it wears ([`worn::fit`]).
@@ -617,7 +637,7 @@ pub struct Sketch {
     blink: [f64; 2],
     shape: Shape,
     rgb: Rgb,
-    /// The mouth, and its share, while it shows.
+    /// The mouth, and its share, while it shows or its mark follows it.
     mouth: Option<(Mouth, f64)>,
     eyes: EyeLook,
     /// How far the upper lids hang.
@@ -851,10 +871,10 @@ impl Life {
             eyes: Slide::at_rest(eye_look(Eyes::Round), VARIANT),
             top: Worn::at_rest(Top::None),
             mark: Worn::at_rest(Mark::None),
-            fit: Slide::at_rest(worn::fit(Top::None, head), SHRINKS + GROWS),
+            fit: Slide::at_rest(worn::fit(Top::None, Mark::None, head), SHRINKS + GROWS),
             postures: temper::postures(None).map(|p| Slide::at_rest(p, POSTURE_IN)),
             perk: Ease::at_rest(perks(state), PERK_IN),
-            hang: Ease::at_rest(hangs(state), HANG_IN),
+            hang: Ease::at_rest(hangs(Eyes::Round, state), HANG_IN),
             spring: Spring::REST,
             // Of a generator of its own: what a face wears changes none of its acts.
             loose: Rng::new(seed ^ 0x6c6f_6f73).within([0.8, 1.25]),
@@ -1077,11 +1097,11 @@ impl Life {
         }
         if was.top != style.top {
             self.top.set(style.top, t, jump);
-            self.refit(t, jump);
         }
         if was.mark != style.mark {
             self.mark.set(style.mark, t, jump);
         }
+        self.refit(t, jump);
         if was.temper != style.temper {
             let to = temper::postures(style.temper);
             for (posture, to) in self.postures.iter_mut().zip(to) {
@@ -1090,9 +1110,9 @@ impl Life {
         }
     }
 
-    /// Sets it in its box for its head and what is on it.
+    /// Sets it in its box for its head and what it wears.
     fn refit(&mut self, t: f64, jump: bool) {
-        let fit = worn::fit(self.style.top, self.head_now);
+        let fit = worn::fit(self.style.top, self.style.mark, self.head_now);
         if fit != self.fit.to {
             self.fit.set(fit, t, jump);
         }
@@ -1230,6 +1250,11 @@ impl Life {
         if t > self.glance_at {
             self.glance_at = t + r.within([0.5, 6.0]);
         }
+    }
+
+    /// Its next act comes at once, whatever it waited for.
+    pub fn hurry(&mut self, t: f64) {
+        self.act_at = t + self.rand.within([0.1, 0.4]);
     }
 
     /// Whether it glances instead of playing acts: asking, which lives as it always did.
@@ -1438,7 +1463,7 @@ impl Life {
             true => self.eyes.to,
             false => self.eyes.values(t),
         };
-        let [.., to_square, to_almond, _, _, _] = eyes;
+        let [.., to_square, to_almond, _, _, _, _] = eyes;
         let mut pose = now.pose;
         let mut eye = formed(&now.eye, to_square, to_almond);
         let mut add = |key: Key, value: f64| pose[key as usize] += value;
@@ -1509,7 +1534,7 @@ impl Life {
         };
         // What is worn: how large it is, and how far what is on the head trails its moves.
         self.perk.set(perks(self.state), t, still);
-        self.hang.set(hangs(self.state), t, still);
+        self.hang.set(hangs(self.style.eyes, self.state), t, still);
         let (top, mark) = match still {
             true => ((self.top.is, 1.0), (self.mark.is, 1.0)),
             false => (self.top.at(t), self.mark.at(t)),
@@ -1538,7 +1563,7 @@ impl Life {
             blink,
             shape,
             rgb,
-            mouth: (share > 0.0).then_some((self.mouth_now, share)),
+            mouth: (share > 0.0 || mark.0.follows_the_mouth()).then_some((self.mouth_now, share)),
             eyes,
             hang: match eyes[LID] > 0.0 {
                 true if still => eyes[LID] * self.hang.to,
@@ -1581,6 +1606,7 @@ impl Life {
             gloss,
             lashes,
             iris,
+            soft_slope,
         ] = sketch.eyes;
         let q = |key: Key| pose[key as usize];
         let d = self.detail;
@@ -1589,7 +1615,8 @@ impl Life {
         let own = *rgb;
         let greyed = |rgb: Rgb| [0, 1, 2].map(|i| lerp(rgb[i], NEUTRAL[i], grey));
         let rgb = greyed(own);
-        let lids = blink.map(|blink| clamp01(q(Key::Lid) + blink));
+        let lids = [(blink[0], 0.0), (blink[1], q(Key::Wink))]
+            .map(|(blink, wink)| clamp01(q(Key::Lid) + blink + wink));
 
         let yaw = (q(Key::Yaw) * d.gain).clamp(-1.0, 1.0);
         let pitch = (q(Key::Pitch) * d.gain).clamp(-1.0, 1.0);
@@ -1633,8 +1660,9 @@ impl Life {
             if hung > 0.001 {
                 let [_, lo, _, hi] = worn::bounds(&open);
                 let line = lo + hung * (hi - lo);
+                let slope = lid_slope * lerp(1.0, (hung / 0.25).min(1.0), soft_slope);
                 for p in &mut open {
-                    p[1] = p[1].max(line + lid_slope * p[0]);
+                    p[1] = p[1].max(line + slope * p[0]);
                 }
             }
             let scaled = open.map(|[x, y]| [x * side * wide * size, y * tall * size]);
@@ -1681,8 +1709,21 @@ impl Life {
             }
         }
 
-        // What is worn: on the head, trailing it, and on the face, under the eyes.
+        // The mouth: inside the head's transform, so it turns, tilts, bobs and squashes with it;
+        // it grows in with its share. Known before what sits round it, which follows it.
         let mouth_y = shape.mouth_y + pitch * 2.2;
+        let mouth = mouth.map(|(m, share)| {
+            let grown = lerp(MOUTH_GROW_FROM, 1.0, share);
+            let mx = 16.0 + turned.sin() * shape.spread * 1.15 + gx * 0.6;
+            let narrow = turned.cos().max(0.6);
+            let outline = m
+                .points
+                .map(|[x, y]| [mx + x * grown * narrow, mouth_y + y * grown]);
+            let width = (m.weight * grown).max(0.1) * d.weight;
+            (outline, width, clamp01(share * m.alpha))
+        });
+
+        // What is worn: on the head, trailing it, and on the face, under the eyes.
         let ((top, top_k), (mark, mark_k)) = (sketch.top, sketch.mark);
         let little = matches!(self.size, FaceSize::Mini | FaceSize::Tiny | FaceSize::Small);
         let how = How {
@@ -1690,6 +1731,9 @@ impl Life {
             lift: sketch.trail[1],
             perk: sketch.perk,
             k: top_k,
+            cap: q(Key::Cap),
+            turn: turned,
+            pitch,
         };
         let on_head = worn::on_head(top, shape, own, eyes_y, how);
         let spots = Spots {
@@ -1698,6 +1742,10 @@ impl Life {
             mouth_y,
             k: mark_k,
             little,
+            mouth: mouth.map_or_else(MouthBox::default, |(outline, width, _)| {
+                MouthBox::of(&outline, width / 2.0)
+            }),
+            turn: turned,
         };
         let mut over = worn::marks(mark, shape, own, &spots);
         over.extend(on_head.front);
@@ -1805,18 +1853,9 @@ impl Life {
             visible[slot] = outline;
         }
 
-        // The mouth: inside the head's transform, so it turns, tilts, bobs and squashes with it;
-        // it grows in with its share.
         let (mouth, mouth_alpha) = match mouth {
-            Some((m, share)) if clamp01(share * m.alpha) > 0.001 => {
-                let grown = lerp(MOUTH_GROW_FROM, 1.0, *share);
-                let mx = 16.0 + turned.sin() * shape.spread * 1.15 + gx * 0.6;
-                let narrow = turned.cos().max(0.6);
-                let outline = m
-                    .points
-                    .map(|[x, y]| [mx + x * grown * narrow, mouth_y + y * grown]);
-                let width = (m.weight * grown).max(0.1) * d.weight;
-                (grow(&smooth(&outline), width), clamp01(share * m.alpha))
+            Some((outline, width, alpha)) if alpha > 0.001 => {
+                (grow(&smooth(&outline), width), alpha)
             }
             _ => (Vec::new(), 0.0),
         };

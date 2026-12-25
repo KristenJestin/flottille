@@ -55,6 +55,11 @@ pub fn device(word: &str) -> Icon {
 /// muddy ring when it is drawn at 14 px.
 pub const STOP: Icon = Icon::Filled(STOP_PATH);
 
+/// Nothing: a button whose glyph moves draws it itself, over it.
+pub const BLANK: Icon = Icon::Asset(BLANK_PATH);
+
+const BLANK_PATH: &str = "icons/flottille-blank.svg";
+const BLANK_SVG: &[u8] = include_bytes!("../assets/icons/blank.svg");
 const STOP_PATH: &str = "icons/flottille-stop.svg";
 const STOP_SVG: &[u8] = include_bytes!("../assets/icons/stop.svg");
 
@@ -111,6 +116,9 @@ impl AssetSource for Assets {
         if path == SPINNER {
             return Ok(Some(Cow::Borrowed(SPINNER_SVG)));
         }
+        if path == BLANK_PATH {
+            return Ok(Some(Cow::Borrowed(BLANK_SVG)));
+        }
         match Lucide.load(path)? {
             Some(found) => Ok(Some(found)),
             None => Icons.load(path),
@@ -120,7 +128,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = Icons.list(path)?;
         paths.extend(Lucide.list(path)?);
-        for own in [STOP_PATH, SPINNER] {
+        for own in [STOP_PATH, BLANK_PATH, SPINNER] {
             if own.starts_with(path) {
                 paths.push(own.into());
             }

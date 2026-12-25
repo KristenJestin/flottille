@@ -22,7 +22,7 @@ mod worn_tests;
 use std::time::Duration;
 
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
-pub use look::{Eyes, Locked, Look, Mark, Style, Surprise, Temper, Top, hat_of};
+pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
 pub use worn::Fill;
 
@@ -66,9 +66,14 @@ pub enum Head {
     /// A capsule with ears.
     Eared,
     Cloud,
+    // The three sailors' own ([`Sailor`]): no bot is offered them.
+    Deckhand,
+    SeaDog,
+    Dandy,
 }
 
 impl Head {
+    /// Those a bot's look may have.
     pub const ALL: [Self; 10] = [
         Self::Squircle,
         Self::Dome,
@@ -95,6 +100,28 @@ impl Head {
             Self::Egg => "egg",
             Self::Eared => "eared",
             Self::Cloud => "cloud",
+            Self::Deckhand => "deckhand",
+            Self::SeaDog => "sea-dog",
+            Self::Dandy => "dandy",
+        }
+    }
+
+    /// What the user reads for it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Squircle => "Squircle",
+            Self::Dome => "Dome",
+            Self::Pill => "Pill",
+            Self::Circle => "Circle",
+            Self::Hexagon => "Soft hexagon",
+            Self::Tv => "TV",
+            Self::Bean => "Bean",
+            Self::Egg => "Egg",
+            Self::Eared => "Capsule with ears",
+            Self::Cloud => "Cloud",
+            Self::Deckhand => "Deckhand",
+            Self::SeaDog => "Sea dog",
+            Self::Dandy => "Dandy",
         }
     }
 }

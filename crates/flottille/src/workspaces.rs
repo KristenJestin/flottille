@@ -1918,23 +1918,6 @@ fn hold_services(steps: &mut [Step], held: &BTreeMap<String, Vec<String>>) {
     }
 }
 
-/// What the setup of `project` starts first, in words, and as it is held to: for a launch of
-/// another machine, whose card says the tasks but runs the steps checked by default.
-pub(crate) fn setup_starts(daemon: &Daemon, project: &Project) -> (Vec<String>, Vec<String>) {
-    let mut needs: Vec<String> = Vec::new();
-    for step in project.setup.iter().filter(|step| step.checked) {
-        if let StepKind::Task(name) = step.kind()
-            && let Some(task) = project.tasks.get(name)
-        {
-            needs.extend(task.needs.iter().cloned());
-        }
-    }
-    (
-        crate::services::needs_said(daemon, &needs),
-        crate::services::needs_pin(daemon, &needs),
-    )
-}
-
 /// The setup steps a creation runs, one flag per step of the project's setup: those `labels`
 /// names (a step's label, or its name when it has none), or those checked by default when it
 /// names none. A label the project has no step for is refused, naming its steps, before anything

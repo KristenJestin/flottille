@@ -26,7 +26,11 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line, spaced, stack};
-use crate::face::{Expression, Face, FaceSize, Head, Reaction, Style};
+use crate::face::{
+    Expression, Eyes, Face, FaceSize, Head, Locked, Look, Mark, PALETTE, Reaction, Style, Temper,
+    Top, hat_of, look_of,
+};
+use crate::face_maker::{self, Act, Being, Family, Free, Maker};
 use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus, Launched};
@@ -74,11 +78,6 @@ pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
     ("branch", "Branch", Icon::Branch),
     ("folder", "Folder", Icon::Folder),
     ("clock", "Clock", Icon::Clock),
-];
-
-/// The heads a face may have, with their titles, in the order of `flottille_core::bot::FACE_HEADS`.
-pub const FACE_HEAD_TITLES: [&str; 10] = [
-    "Squircle", "Dome", "Pill", "Circle", "Hexagon", "TV", "Bean", "Egg", "Eared", "Cloud",
 ];
 
 /// The face drawn in a bot's row of the sidebar.
@@ -339,10 +338,10 @@ pub fn bots_machine_id(machine: &str) -> ElementId {
 /// What an answer of the daemon about bots is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
-    /// `bot.create`.
-    Created,
-    /// `bot.set` of this bot.
-    Set(String),
+    /// `bot.create`, with the face sent (null for another look): its machine may keep a part of it.
+    Created(Value),
+    /// `bot.set` of this bot, with the face sent.
+    Set(String, Value),
     /// `bot.set` of this bot's "Show its work": only a failure is said, the switch says the rest.
     ShowWork(String),
     /// `bot.remove` of this bot.
@@ -1105,9 +1104,10 @@ pub struct LookChoice {
     pub shown_face: usize,
     /// The face has a mouth.
     pub mouth: bool,
-    /// What the bot's face has beside them: drawn here, and kept by its daemon, which is not told
-    /// it (a key it is not given keeps what the bot has). Chosen here from the next step on (#2429).
+    /// What the face has beside them. No temper is a bot's of before, on a machine not updated yet.
     pub style: Style,
+    /// What "Surprise me" keeps: what was chosen by hand locks itself.
+    pub locked: Locked,
     /// The picture chosen, in base64, and the name of its file.
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
@@ -1120,6 +1120,11 @@ impl LookChoice {
     fn new() -> Self {
         Self {
             colour: 6,
+            // A face chosen has a temper, always.
+            style: Style {
+                temper: Some(Temper::default()),
+                ..Style::default()
+            },
             ..Self::default()
         }
     }
@@ -1230,6 +1235,66 @@ impl LookChoice {
         }
     }
 
+    /// The choice that says the look of `bot`, in its settings: the head and the colour, by which
+    /// it is known, are locked. A bot that is no face now wears again what its face wore.
+    fn of_bot(bot: &Bot) -> Self {
+        let choice = Self::of(&bot.look);
+        Self {
+            style: match (&bot.look, bot.worn) {
+                (BotLook::Face { .. }, _) | (_, None) => choice.style,
+                (_, Some(worn)) => worn,
+            },
+            locked: Locked {
+                head: true,
+                colour: true,
+                ..Locked::default()
+            },
+            ..choice
+        }
+    }
+
+    /// The face as the model draws it.
+    fn drawn(&self) -> Look {
+        let head = Head::ALL[self.shown_face.max(1) - 1];
+        look_of(head.name(), &self.colour_said(), self.mouth, self.style)
+            .expect("a head and a colour of the form")
+    }
+
+    /// Takes the look a surprise gave: a free colour it kept stays as it was picked.
+    fn wear(&mut self, look: Look) {
+        if look.colour != self.drawn().colour
+            && let Some(at) = PALETTE.iter().position(|(_, shade)| *shade == look.colour)
+        {
+            self.colour = at;
+        }
+        let head = Head::ALL.iter().position(|head| *head == look.head);
+        self.face = head.map_or(self.face, |at| at + 1);
+        self.shown_face = self.face;
+        self.style = look.style;
+    }
+
+    /// Takes the option `at` of `family`, chosen by hand: it locks itself.
+    pub fn choose(&mut self, family: Family, at: usize) {
+        match family {
+            Family::Head => {
+                self.face = at + 1;
+                self.shown_face = at + 1;
+            }
+            Family::Colour => self.colour = at,
+            Family::Top => self.style.top = Top::ALL[at],
+            Family::Eyes => self.style.eyes = Eyes::ALL[at],
+            Family::Mark => self.style.mark = Mark::ALL[at],
+            Family::Temper => self.style.temper = Some(Temper::ALL[at]),
+        }
+        *family.lock(&mut self.locked) = true;
+    }
+
+    /// Takes any colour, picked in the custom swatch.
+    fn pick(&mut self, colour: gpui_kit::Hsla) {
+        self.custom = Some(hex_of(colour));
+        self.choose(Family::Colour, COLOURS.len());
+    }
+
     /// The look and the picture `bot.create` and `bot.set` take: its kind's, its colour while
     /// the kind has nothing chosen yet.
     fn params(&self) -> (Value, Option<String>) {
@@ -1244,6 +1309,12 @@ impl LookChoice {
                     // Written only when it has one, as the store keeps it.
                     if self.mouth {
                         face["mouth"] = true.into();
+                    }
+                    face["eyes"] = self.style.eyes.name().into();
+                    face["top"] = self.style.top.name().into();
+                    face["mark"] = self.style.mark.name().into();
+                    if let Some(temper) = self.style.temper {
+                        face["temper"] = temper.name().into();
                     }
                     json!({ "face": face })
                 },
@@ -1275,7 +1346,8 @@ impl LookChoice {
         if kind != LookKind::Face {
             self.face = 0;
         } else if self.face == 0 {
-            self.face = 1;
+            // The head it had, looked away from.
+            self.face = self.shown_face.max(1);
         }
         if self.face > 0 {
             self.shown_face = self.face;
@@ -1337,6 +1409,145 @@ pub trait Looks: 'static + Sized {
         cx.notify();
     }
     fn said_picture(&mut self, _why: Option<String>, _cx: &mut Context<Self>) {}
+    /// The look being chosen and what its maker keeps.
+    fn maker(&mut self) -> (&mut LookChoice, &mut Maker);
+    /// The faces of the user's other bots, on every machine: the shell's, which is not being updated.
+    fn others(&self, cx: &App) -> Vec<Look>;
+    /// The role as it is written.
+    fn role(&self, cx: &App) -> String;
+
+    /// "Surprise me": another face, with what is locked kept, unlike the user's other bots.
+    fn surprise(&mut self, cx: &mut Context<Self>) {
+        let (others, role) = (self.others(cx), self.role(cx));
+        let (choice, maker) = self.maker();
+        let next = maker
+            .surprise
+            .next(&choice.drawn(), choice.locked, &others, &role);
+        maker.nothing_left = next.is_none();
+        if let Some(next) = next {
+            choice.wear(next);
+        }
+        cx.notify();
+    }
+
+    /// What the user does in the grids.
+    fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        let (choice, maker) = self.maker();
+        match act {
+            Act::Choose(family, at) => choice.choose(family, at),
+            Act::Free if choice.custom.is_none() => return,
+            Act::Free => choice.choose(Family::Colour, COLOURS.len()),
+            Act::Picked(colour) => {
+                // The options wait for it to rest: some eighty pictures at each move of the pointer
+                // would hold the large face, which follows at once.
+                maker.rests.get_or_insert(choice.drawn().colour);
+                choice.pick(colour);
+            }
+            Act::Show(option) => {
+                let now = cx.background_executor().now();
+                if maker.show(option, now, cx.reduce_motion()) {
+                    cx.notify();
+                }
+                return;
+            }
+            Act::Turn(family) => {
+                let lock = family.lock(&mut choice.locked);
+                *lock = !*lock;
+            }
+        }
+        maker.nothing_left = false;
+        maker.rested = maker.rests.map(|_| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(face_maker::RESTED).await;
+                this.update(cx, |this, cx| {
+                    this.maker().1.rests = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+
+    /// The hat the role suggests now, as it is written.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let hat = hat_of(&self.role(cx));
+        let (_, maker) = self.maker();
+        if maker.hat != hat {
+            maker.hat = hat;
+            cx.notify();
+        }
+    }
+
+    /// The form opens afresh: its maker with it.
+    fn opens(&mut self, cx: &mut Context<Self>) {
+        let (_, maker) = self.maker();
+        *maker = Maker::new();
+        maker.drawn = true;
+        self.suggest(cx);
+    }
+
+    /// The form closed: nothing of it is built once it has faded out. `open` says whether it was
+    /// opened again meanwhile.
+    fn closes(&mut self, open: fn(&Self) -> bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PANEL * 2).await;
+            this.update(cx, |this, cx| {
+                if !open(this) && std::mem::take(&mut this.maker().1.drawn) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The faces of the bots of every machine, but that of `but`.
+fn faces_of(shell: &WeakEntity<Shell>, but: Option<&Bot>, cx: &App) -> Vec<Look> {
+    let Some(shell) = shell.upgrade() else {
+        return Vec::new();
+    };
+    let section = shell.read(cx).bots_section().read(cx);
+    section
+        .bots()
+        .iter()
+        .filter(|bot| but.is_none_or(|but| (&but.id, &but.machine) != (&bot.id, &bot.machine)))
+        .filter_map(|bot| match &bot.look {
+            BotLook::Face {
+                head,
+                colour,
+                mouth,
+                style,
+            } => look_of(head, colour, *mouth, *style),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the machine kept of the face it was `sent` is not all of it: its Flottille is of before what
+/// a face wears, and says nothing of what it drops.
+fn left_out(sent: &Value, kept: &Value) -> bool {
+    ["eyes", "top", "mark", "temper"]
+        .iter()
+        .any(|key| sent[key].is_string() && sent[key] != kept[key])
+}
+
+/// Says that the machine `machine` kept a part only of the face of the bot named `name`, when it
+/// did.
+pub(crate) fn say_left_out(sent: &Value, answer: &Value, machine: Option<&str>, cx: &mut App) {
+    let bot = &answer["bot"];
+    if let Some(machine) = machine
+        && left_out(sent, &bot["look"]["face"])
+    {
+        let name = bot["name"].as_str().unwrap_or("The bot");
+        gpui_design_system::toast(
+            Toast::notice(format!("{name} has a part of its face only")).detail(format!(
+                "Update Flottille on {machine} to keep the rest of it."
+            )),
+            cx,
+        );
+    }
 }
 
 /// Opens the system's file picker for a picture of `this`'s look.
@@ -1359,8 +1570,6 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
 
 /// The side of the look's preview: the avatar as it will be, the hero of its section.
 const PREVIEW: f32 = 128.;
-/// The side of a head's tile: its face, its padding and its ring.
-const TILE: f32 = 50.;
 
 /// The dialog's sections in one column, each under a rule but the first, as the prototype draws
 /// them: what is one thing reads as one.
@@ -1444,7 +1653,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
         .justify_center();
     let (key, drawn) = match (choice.kind, &choice.image) {
         (LookKind::Face, _) if choice.face > 0 => (
-            format!("face:{}:{}", choice.face, choice.colour),
+            "face".to_owned(),
             Face::new(
                 SharedString::from(format!("{scope}-face-preview")),
                 Head::ALL[choice.face - 1],
@@ -1491,88 +1700,6 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
         .size(px(PREVIEW))
         .opacity(shown)
         .child(drawn)
-        .test_support()
-        .into_any_element()
-}
-
-/// The heads as tiles, each a still face in the colour chosen, the chosen one ringed: the ring
-/// moves to the tile chosen, and fades in half way under the pointer.
-fn face_tiles<T: Looks>(
-    scope: &str,
-    choice: &LookChoice,
-    window: &mut Window,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let p = palette(cx);
-    let colour = face_shade(&choice.colour_said());
-    let tiles: Vec<AnyElement> = Head::ALL
-        .into_iter()
-        .zip(FACE_HEAD_TITLES)
-        .enumerate()
-        .map(|(at, (head, title))| {
-            let chosen = choice.face == at + 1;
-            let id = format!("{scope}-face-{}", head.name());
-            let face = Face::new(
-                SharedString::from(format!("{id}-face")),
-                head,
-                colour,
-                Expression::Awake,
-            )
-            .size(FaceSize::Medium)
-            .mouth(choice.mouth)
-            .style(choice.style)
-            .view(window, cx);
-            let picks = cx.entity().downgrade();
-            let mut tile = div()
-                .id(SharedString::from(id.clone()))
-                .reads(title)
-                .aria_selected(chosen)
-                .flex_none()
-                .p(space::XS)
-                .rounded(px(10.))
-                .border_1()
-                .child(face);
-            if !chosen {
-                tile = tile.cursor_pointer().presses(move |_, _, cx| {
-                    picks
-                        .update(cx, |this, cx| {
-                            let look = this.look();
-                            look.face = at + 1;
-                            look.shown_face = at + 1;
-                            cx.notify();
-                        })
-                        .ok();
-                });
-            }
-            let tile = gpui_design_system::selectable(tile, chosen, move |tile, hover, chosen| {
-                tile.bg(p.hover.opacity(hover)).border_color(mix(
-                    p.line,
-                    p.text,
-                    chosen.max(hover * 0.5),
-                ))
-            });
-            tipped(
-                div()
-                    .id(SharedString::from(format!("{id}-tip")))
-                    .flex_none()
-                    .child(tile),
-                title,
-                50.,
-                window,
-                cx,
-            )
-            .into_any_element()
-        })
-        .collect();
-    // Five a row: two rows of five read as one set.
-    div()
-        .id(SharedString::from(format!("{scope}-face")))
-        .reads("The bot's face")
-        .max_w(px(5. * TILE + 4. * f32::from(space::SM)))
-        .flex()
-        .flex_wrap()
-        .gap(space::SM)
-        .children(tiles)
         .test_support()
         .into_any_element()
 }
@@ -1653,10 +1780,14 @@ fn icon_tiles<T: Looks>(
 /// the kind is chosen and folds away when another is.
 fn look_row<T: Looks>(
     scope: &str,
-    choice: &LookChoice,
+    this: &mut T,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
+    let (choice, maker) = this.maker();
+    maker.glide(window, cx);
+    let (choice, hat, nothing_left) = (&choice.clone(), maker.hat, maker.nothing_left);
+    let rests = maker.rests;
     let colours_of = cx.entity().downgrade();
     let colours = COLOURS
         .iter()
@@ -1671,7 +1802,7 @@ fn look_row<T: Looks>(
                     let look = this.look();
                     // The custom swatch is chosen by a click only once it holds a colour.
                     if at < COLOURS.len() || look.custom.is_some() {
-                        look.colour = at;
+                        look.choose(Family::Colour, at);
                         cx.notify();
                     }
                 })
@@ -1687,9 +1818,7 @@ fn look_row<T: Looks>(
         move |colour, _, cx| {
             picks
                 .update(cx, |this, cx| {
-                    let look = this.look();
-                    look.custom = Some(hex_of(colour));
-                    look.colour = COLOURS.len();
+                    this.look().pick(colour);
                     cx.notify();
                 })
                 .ok();
@@ -1740,7 +1869,116 @@ fn look_row<T: Looks>(
                     .into_any_element()
             },
         ));
-    // The heads, and under them the mouth: on or off, the preview's mouth grows in or out.
+    let is_face = choice.kind == LookKind::Face;
+    let surprises = cx.entity().downgrade();
+    let face = face_maker::surprise(
+        scope,
+        choice.locked,
+        nothing_left,
+        move |cx| {
+            surprises.update(cx, |this, cx| this.surprise(cx)).ok();
+        },
+        cx,
+    );
+    // The grids fold away with the kind, then nothing of them is built.
+    let unfolded = fade(
+        SharedString::from(format!("{scope}-face-unfolded")),
+        is_face,
+        PANEL,
+        window,
+        cx,
+    );
+    let families = match is_face || unfolded > 0.0 {
+        true => face_families(scope, choice, rests, hat, window, cx),
+        false => div().into_any_element(),
+    };
+    let block = |kind: LookKind, name: &str, label: &'static str, control: AnyElement| {
+        presence(
+            SharedString::from(format!("{scope}-{name}-block")),
+            choice.kind == kind,
+            Field::new(format!("{scope}-{name}-field"), label, control),
+        )
+        .space(space::LG)
+    };
+    let narrow = face_maker::narrow(window);
+    let column = stack(space::LG)
+        .when(!narrow, |column| column.flex_1())
+        .min_w_0()
+        // A face's colour is one of its grids.
+        .child(
+            presence(
+                SharedString::from(format!("{scope}-colour-block")),
+                !is_face,
+                Field::new(format!("{scope}-colour-field"), "Colour", colours),
+            )
+            .space(space::LG),
+        )
+        .child(spaced(
+            space::LG,
+            Field::new(format!("{scope}-look-kind-field"), "Shown as", kinds),
+        ))
+        .child(block(LookKind::Face, "face", "Face", face))
+        .child(block(LookKind::Icon, "icon", "Icon", icons))
+        .child(block(
+            LookKind::Picture,
+            "picture",
+            "Picture",
+            picture.into_any_element(),
+        ));
+    let hero = div()
+        .flex()
+        .map(|hero| match narrow {
+            true => hero.flex_col().items_center(),
+            false => hero.items_start(),
+        })
+        .gap(space::LG)
+        .child(look_preview(scope, choice, window, cx))
+        .child(column);
+    div()
+        .id(SharedString::from(format!("{scope}-look")))
+        .flex()
+        .flex_col()
+        .child(hero)
+        .child(
+            presence(
+                SharedString::from(format!("{scope}-face-families-block")),
+                is_face,
+                families,
+            )
+            .space(space::LG),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// A face's grids, one a family (in the colour `rests` while another is being picked), and under them the mouth: on or off, the preview's grows in or
+/// out.
+fn face_families<T: Looks>(
+    scope: &str,
+    choice: &LookChoice,
+    rests: Option<u32>,
+    hat: Option<Top>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let being = Being {
+        look: choice.drawn(),
+        rests,
+        locked: choice.locked,
+        free: Free {
+            colour: choice
+                .custom
+                .as_deref()
+                .and_then(gpui_design_system::color::parse_hex),
+            chosen: choice.custom_chosen().is_some(),
+        },
+        hat,
+    };
+    let acts = cx.entity().downgrade();
+    let on_act = move |act, cx: &mut App| {
+        acts.update(cx, |this, cx| this.act(act, cx)).ok();
+    };
+    let families = face_maker::families(scope, being, on_act, window, cx);
     let mouths_of = cx.entity().downgrade();
     let mouth =
         Switch::new(format!("{scope}-mouth"), choice.mouth, "Mouth").on_click(move |_, _, cx| {
@@ -1752,49 +1990,22 @@ fn look_row<T: Looks>(
                 })
                 .ok();
         });
-    let faces = div()
+    div()
         .flex()
         .flex_col()
-        .gap(space::MD)
-        .child(face_tiles(scope, choice, window, cx))
-        .child(mouth)
-        .into_any_element();
-    let block = |kind: LookKind, name: &str, label: &'static str, control: AnyElement| {
-        presence(
-            SharedString::from(format!("{scope}-{name}-block")),
-            choice.kind == kind,
-            Field::new(format!("{scope}-{name}-field"), label, control),
-        )
-        .space(space::LG)
-    };
-    let column = stack(space::LG)
-        .flex_1()
-        .min_w_0()
-        .child(spaced(
-            space::LG,
-            Field::new(format!("{scope}-colour-field"), "Colour", colours),
-        ))
-        .child(spaced(
-            space::LG,
-            Field::new(format!("{scope}-look-kind-field"), "Shown as", kinds),
-        ))
-        .child(block(LookKind::Face, "face", "Face", faces))
-        .child(block(LookKind::Icon, "icon", "Icon", icons))
-        .child(block(
-            LookKind::Picture,
-            "picture",
-            "Picture",
-            picture.into_any_element(),
-        ));
-    div()
-        .id(SharedString::from(format!("{scope}-look")))
-        .flex()
-        .items_start()
         .gap(space::LG)
-        .child(look_preview(scope, choice, window, cx))
-        .child(column)
-        .test_support()
+        .children(families)
+        .child(mouth)
         .into_any_element()
+}
+
+/// The hat a role suggests follows it as it is written.
+fn suggests<T: Looks>(role: &Entity<TextareaState>, cx: &mut Context<T>) -> Subscription {
+    cx.subscribe(role, |this, _, event, cx| {
+        if let InputEvent::Change = event {
+            this.suggest(cx);
+        }
+    })
 }
 
 /// The role's box, under its section's title (the title is its label, said once), and the line
@@ -1991,6 +2202,7 @@ pub struct NewBot {
     name: Entity<InputState>,
     role: Entity<TextareaState>,
     look: LookChoice,
+    maker: Maker,
     /// "All projects" is on: its scope follows the projects as they are registered.
     scope_all: bool,
     /// The projects its scope covers while it is not all.
@@ -2006,12 +2218,21 @@ pub struct NewBot {
     machine: Option<String>,
     error: Option<SharedString>,
     asking: bool,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Looks for NewBot {
     fn look(&mut self) -> &mut LookChoice {
         &mut self.look
+    }
+    fn maker(&mut self) -> (&mut LookChoice, &mut Maker) {
+        (&mut self.look, &mut self.maker)
+    }
+    fn others(&self, cx: &App) -> Vec<Look> {
+        faces_of(&self.shell, None, cx)
+    }
+    fn role(&self, cx: &App) -> String {
+        self.role.read(cx).value().to_string()
     }
     fn said_picture(&mut self, why: Option<String>, _: &mut Context<Self>) {
         self.error = why.map(SharedString::from);
@@ -2028,17 +2249,21 @@ impl NewBot {
             gpui_design_system::follow_theme(&mut field, cx);
             field
         });
-        let subscription = cx.subscribe_in(&name, window, |this, _, event, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.create(cx);
-            }
-        });
+        let subscriptions = [
+            cx.subscribe_in(&name, window, |this, _, event, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.create(cx);
+                }
+            }),
+            suggests(&role, cx),
+        ];
         Self {
             shell,
             open: false,
             name,
             role,
             look: LookChoice::new(),
+            maker: Maker::new(),
             scope_all: true,
             scope: Vec::new(),
             scope_search: line_field("Add a project…", window, cx),
@@ -2048,7 +2273,7 @@ impl NewBot {
             machine: None,
             error: None,
             asking: false,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -2165,6 +2390,7 @@ impl NewBot {
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.role
             .update(cx, |field, cx| field.set_value("", window, cx));
+        self.opens(cx);
         let focus = self.name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -2172,6 +2398,16 @@ impl NewBot {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.closes(Self::is_open, cx);
+        cx.notify();
+    }
+
+    /// Its look a face and its role written, as the user does it: for a capture.
+    pub fn make_a_face(&mut self, role: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.look.choose_kind(LookKind::Face);
+        self.role
+            .update(cx, |field, cx| field.set_value(role.to_owned(), window, cx));
+        self.suggest(cx);
         cx.notify();
     }
 
@@ -2220,12 +2456,13 @@ impl NewBot {
             }
             Ok(params) => {
                 self.asking = true;
+                let sent = params["look"]["face"].clone();
                 let shell = self.shell.clone();
                 let machine = self.machine.clone();
                 cx.defer(move |cx| {
                     shell
                         .update(cx, |shell, cx| {
-                            shell.ask_bot("bot.create", params, Then::Created, machine, cx)
+                            shell.ask_bot("bot.create", params, Then::Created(sent), machine, cx)
                         })
                         .ok();
                 });
@@ -2239,7 +2476,7 @@ impl NewBot {
         self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
-            None => self.open = false,
+            None => self.close(cx),
         }
         cx.notify();
     }
@@ -2248,7 +2485,10 @@ impl NewBot {
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let look = look_row("new-bot", &self.look.clone(), window, cx);
+        let look = match self.maker.drawn {
+            true => look_row("new-bot", self, window, cx),
+            false => div().into_any_element(),
+        };
         let providers = providers_of(&self.shell, cx);
         let choices = self
             .shell
@@ -2379,6 +2619,7 @@ impl Render for NewBot {
                  to you.",
             )
             .wide()
+            .scroll(&self.maker.scroll)
             .takes_focus()
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
@@ -2431,6 +2672,8 @@ pub struct BotSettings {
     scope_projects: Vec<String>,
     scope_search: Entity<InputState>,
     look: LookChoice,
+    maker: Maker,
+    _suggests: Subscription,
     error: Option<SharedString>,
     asking: bool,
     /// The removal's confirmation is open.
@@ -2480,6 +2723,15 @@ impl Looks for BotSettings {
     fn look(&mut self) -> &mut LookChoice {
         &mut self.look
     }
+    fn maker(&mut self) -> (&mut LookChoice, &mut Maker) {
+        (&mut self.look, &mut self.maker)
+    }
+    fn others(&self, cx: &App) -> Vec<Look> {
+        faces_of(&self.shell, self.bot.as_ref(), cx)
+    }
+    fn role(&self, cx: &App) -> String {
+        self.role.read(cx).value().to_string()
+    }
     fn said_picture(&mut self, why: Option<String>, _: &mut Context<Self>) {
         self.error = why.map(SharedString::from);
     }
@@ -2495,6 +2747,8 @@ impl BotSettings {
             field
         });
         Self {
+            _suggests: suggests(&role, cx),
+            maker: Maker::new(),
             shell,
             bot: None,
             projects: Vec::new(),
@@ -2680,7 +2934,7 @@ impl BotSettings {
             .iter()
             .position(|(key, _, _)| *key == bot.mode)
             .unwrap_or(1);
-        self.look = LookChoice::of(&bot.look);
+        self.look = LookChoice::of_bot(&bot);
         self.stale_days = bot.stale_days;
         self.ceiling = bot.ceiling;
         self.apart = bot.apart;
@@ -2696,6 +2950,7 @@ impl BotSettings {
         self.error = None;
         self.asking = false;
         self.removing = false;
+        self.opens(cx);
         cx.notify();
     }
 
@@ -2710,6 +2965,7 @@ impl BotSettings {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.bot = None;
         self.removing = false;
+        self.closes(Self::is_open, cx);
         cx.notify();
     }
 
@@ -2781,8 +3037,29 @@ impl BotSettings {
         }
         // A picture already there stays unless a colour, an icon or another picture is chosen.
         if !self.look.keeps_its_picture() {
-            let (look, picture) = self.look.params();
-            if LookChoice::of(&bot.look).params().0 != look || picture.is_some() {
+            let (mut look, picture) = self.look.params();
+            let had = LookChoice::of(&bot.look).params().0;
+            if had != look || picture.is_some() {
+                // What changed is said alone, so that nothing changed elsewhere meanwhile is taken
+                // back, and a name of a later version, which draws nothing here, is kept. A machine
+                // of before is told the head, the colour and the mouth whatever changed.
+                if let (Some(face), Some(had)) = (
+                    look.get_mut("face").and_then(Value::as_object_mut),
+                    had.get("face"),
+                ) {
+                    let whole =
+                        |key: &str| !bot.takes_parts && ["head", "colour", "mouth"].contains(&key);
+                    face.retain(|key, name| whole(key) || had[key] != *name);
+                    if bot.takes_parts {
+                        // No mouth is said, and one that did not change is null: left out beside a
+                        // head and a colour, it would be none.
+                        if had["mouth"].as_bool().unwrap_or(false) != self.look.mouth {
+                            face.insert("mouth".to_owned(), self.look.mouth.into());
+                        } else if face.contains_key("head") && face.contains_key("colour") {
+                            face.insert("mouth".to_owned(), Value::Null);
+                        }
+                    }
+                }
                 changes.insert("look".into(), look);
                 if let Some(picture) = picture {
                     changes.insert("picture".into(), picture.into());
@@ -2807,13 +3084,20 @@ impl BotSettings {
         }
         let mut params = Value::Object(changes);
         params["bot"] = bot.id.clone().into();
+        let sent = params["look"]["face"].clone();
         self.asking = true;
         let shell = self.shell.clone();
         let machine = bot.machine.clone();
         cx.defer(move |cx| {
             shell
                 .update(cx, |shell, cx| {
-                    shell.ask_bot("bot.set", params, Then::Set(bot.id.clone()), machine, cx)
+                    shell.ask_bot(
+                        "bot.set",
+                        params,
+                        Then::Set(bot.id.clone(), sent),
+                        machine,
+                        cx,
+                    )
                 })
                 .ok();
         });
@@ -2837,10 +3121,7 @@ impl BotSettings {
         self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
-            None => {
-                self.bot = None;
-                self.removing = false;
-            }
+            None => self.close(cx),
         }
         cx.notify();
     }
@@ -2942,7 +3223,10 @@ impl Render for BotSettings {
             .map(|bot| bot.name.clone())
             .unwrap_or_default();
         let closes = cx.entity().downgrade();
-        let look = look_row("bot-settings", &self.look.clone(), window, cx);
+        let look = match self.maker.drawn {
+            true => look_row("bot-settings", self, window, cx),
+            false => div().into_any_element(),
+        };
         let providers = providers_of(&self.shell, cx);
         let days_of = cx.entity().downgrade();
         let offered = stale_days_offered(self.stale_days);
@@ -3202,6 +3486,7 @@ impl Render for BotSettings {
         )
         .sentence("Changes apply from its next message.")
         .wide()
+        .scroll(&self.maker.scroll)
         .takes_focus()
         .on_close(move |_, cx| {
             closes.update(cx, |this, cx| this.close(cx)).ok();
