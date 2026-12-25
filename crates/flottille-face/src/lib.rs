@@ -1,7 +1,8 @@
 //! The bots' face (`docs/bots.md`, "Its face"): one model for the window, the command line and the
 //! phone, which each draw what it gives with their own toolkit.
 //!
-//! The design is the prototype's (`docs/research/face.html`), and so are its numbers (`model.rs`).
+//! The design is the prototype's (`docs/research/face.html`, and `face-worn.js` beside it for what
+//! tells one bot from another, `look.rs`), and so are its numbers (`model.rs`).
 //! A [`Life`] is what a face is over time, a pure function of its own seconds: whoever draws it
 //! says when it is, asks when it moves next ([`Life::moving`], [`Life::next_event`]) and fills the
 //! outlines of a [`Drawing`]. No clock, no colour of a theme and no toolkit is known here.
@@ -9,14 +10,21 @@
 mod acts;
 mod geometry;
 mod life;
+mod look;
 mod model;
 #[cfg(test)]
 mod phone;
+mod temper;
+mod worn;
+#[cfg(test)]
+mod worn_tests;
 
 use std::time::Duration;
 
-pub use life::{Drawing, Life, Rgb, Sketch, seed_of};
+pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
+pub use look::{Eyes, Locked, Look, Mark, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
+pub use worn::Fill;
 
 /// How long a new head or a new colour eases in: the kit's `COVER`, the cross-fade of the window's
 /// palette, which a colour that follows the theme moves with (a test of the window holds the two
@@ -43,7 +51,7 @@ pub const PALETTE: [(&str, u32); 8] = [
 ];
 
 /// The shape of a head.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Head {
     Squircle,
     Dome,
