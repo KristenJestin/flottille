@@ -9,17 +9,38 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
-use flottille_window::face::Still;
+use flottille_core::store::now_ms;
+use flottille_window::face::{Still, Style, Temper};
 use serde_json::{Value, json};
+
+/// What the bridge says of a turn its provider cut.
+fn failure(category: &str, message: &str) -> Value {
+    json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+        {"sessionFailure": {"severity": "error", "category": category, "message": message}}}}}})
+}
 
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "hello", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Hello from the bot."}}}]},
         {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
         {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
             {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]},
-        {"when": "fifty", "do": fifty_steps()},
+        {"when": "break", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
+            failure("service", "The service is overloaded.")]},
+        {"when": "spend", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
+            failure("limit", "You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+        // Its words say no reset: the windows of its account do.
+        {"when": "drain", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
+            {"update": {"sessionUpdate": "session_info_update", "_meta": {"flottille": {"limits": [
+                {"minutes": 300, "used_percent": 100, "resets_at": now_ms() + 3_600_000},
+                {"minutes": 10_080, "used_percent": 40, "resets_at": now_ms() + 90 * 3_600_000}]}}}},
+            failure("limit", "You've hit your limit · resets whenever")]},
+        {"when": "Fail for good.", "do": [], "error": "its session is broken"},
         {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]},
         // A session that hands its work to a sub-agent and rests while it works.
         {"when": "Fix the signup.", "do": [
@@ -32,19 +53,9 @@ fn user() -> User {
     user
 }
 
-/// A turn that thinks and acts fifty times, then holds until `release`.
-fn fifty_steps() -> Value {
-    let mut steps: Vec<Value> = (0..50)
-        .flat_map(|step| {
-            [
-                json!({"think": format!("Step {step}?")}),
-                json!({"say": format!("Step {step}.")}),
-            ]
-        })
-        .collect();
-    steps.push(json!({"hold": "release"}));
-    steps.push(json!({"say": "Done."}));
-    Value::Array(steps)
+/// [`user`], on a clock the test moves.
+fn clocked() -> User {
+    user().with_env("FLOTTILLE_TEST_CLOCK", "1")
 }
 
 fn project(user: &User) {
@@ -105,7 +116,21 @@ fn expression(user: &User, id: &str) -> String {
         .to_owned()
 }
 
-/// The bot `id` once it answered its first message: its MCP session.
+/// The user saw what the bot `id` told them.
+fn sees(user: &User, id: &str) {
+    user.call("notifications.read", json!({"session": id}))
+        .unwrap();
+}
+
+/// Until the bot `id` is awake, the user seeing what it tells them meanwhile.
+fn awake(user: &User, id: &str) {
+    eventually("the bot awake", || {
+        sees(user, id);
+        listed(user, id)["state"] == "at_rest" && expression(user, id) == "awake"
+    });
+}
+
+/// The bot `id` once it answered its first message, which the user saw: its MCP session.
 fn talked_to(user: &User, id: &str) -> Mcp {
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -117,8 +142,9 @@ fn talked_to(user: &User, id: &str) -> Mcp {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|event| event["data"]["text"] == "Hello from the bot.")
+                .any(|event| event["name"] == "agent.told")
     });
+    awake(user, id);
     Mcp::initialize(&url, &authorization)
 }
 
@@ -160,12 +186,14 @@ fn bot_list_json_gives_a_faces_head_colour_and_mouth_and_each_looks_kind() {
 
     assert_eq!(
         listed(&user, &face)["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true})
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     // A face without a mouth says so: nothing is left to guess.
     assert_eq!(
         listed(&user, &plain)["appearance"],
-        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false})
+        json!({"kind": "face", "head": "cloud", "colour": "purple", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": "calm"})
     );
     assert_eq!(
         listed(&user, &colour)["appearance"],
@@ -210,92 +238,283 @@ fn a_bot_in_a_turn_shows_busy() {
     assert_eq!(expression(&user, &id), "busy");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("the bot back at rest, awake", || {
-        expression(&user, &id) == "awake"
+    awake(&user, &id);
+}
+
+/// The `expression` of each `bot.state` said of the bot `id`, from the first event on, until
+/// `last` is said after `first`.
+fn said_until(user: &User, id: &str, first: &str, last: &str) -> Vec<String> {
+    let began = std::cell::Cell::new(false);
+    let watch = user.watch(&["--after", "0"]);
+    let events = watch.until(|event| {
+        let said = match event["name"] == "bot.state" && event["data"]["bot"] == id {
+            true => event["data"]["expression"].as_str().unwrap_or_default(),
+            false => "",
+        };
+        began.set(began.get() || said == first);
+        began.get() && said == last
     });
+    events
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .filter_map(|event| event["data"]["expression"].as_str().map(str::to_owned))
+        .collect()
 }
 
 #[test]
-fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
+fn a_bot_that_thinks_in_its_turn_is_busy_all_along() {
     let user = user();
     project(&user);
     let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
     talked_to(&user, &id);
     user.call("bot.send", json!({"bot": id, "message": "ponder"}))
         .unwrap();
-    eventually("the bot thinking in its turn", || {
-        expression(&user, &id) == "thinking"
-    });
-    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
-    assert_eq!(shown["bot"]["expression"], "thinking");
-
-    // It acts again: busy, its thought behind it.
+    eventually("the bot in its turn", || expression(&user, &id) == "busy");
     std::fs::write(user.path("fake").join("thought"), "").unwrap();
-    eventually("the bot busy once it speaks", || {
-        expression(&user, &id) == "busy"
-    });
-    // From the first event: each change is a `bot.state` that says it.
-    let watch = user.watch(&["--after", "0"]);
-    let thought = std::cell::Cell::new(false);
-    let said: Vec<Value> = watch
-        .until(|event| {
-            let its = event["name"] == "bot.state" && event["data"]["bot"] == id;
-            if its && event["data"]["expression"] == "thinking" {
-                thought.set(true);
-            }
-            its && thought.get() && event["data"]["expression"] == "busy"
-        })
-        .into_iter()
-        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
-        .map(|event| event["data"].clone())
-        .collect();
-    let [.., thought, acted] = &said[..] else {
-        panic!("{said:?}")
-    };
-    assert_eq!(thought["expression"], "thinking", "{said:?}");
-    assert_eq!(acted["state"], "working", "{said:?}");
-
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("the bot back at rest, awake", || {
-        expression(&user, &id) == "awake"
-    });
+    awake(&user, &id);
+    let said = said_until(&user, &id, "busy", "awake");
+    assert!(!said.iter().any(|said| said == "thinking"), "{said:?}");
+}
+
+/// The bot tells the user something, its turn over.
+fn tells(mcp: &Mcp, text: &str) {
+    let told = mcp.call("tell", json!({"text": text}));
+    assert!(!told.error, "{}", told.text);
 }
 
 #[test]
-fn a_turn_that_thinks_and_acts_fifty_times_says_its_face_a_few_times() {
+fn a_bot_whose_message_the_user_has_not_seen_shows_unread_until_it_is() {
     let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    assert_eq!(listed(&user, &id)["unread_since"], Value::Null);
+
+    tells(&mcp, "The export is merged.");
+    eventually("unread", || expression(&user, &id) == "unread");
+    let shown = listed(&user, &id);
+    assert_eq!(shown["state"], "at_rest");
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    let row = rows["notifications"].as_array().unwrap().last().unwrap();
+    assert_eq!(shown["unread_since"], row["at"], "{shown}");
+
+    // Its own turn is over it, and it is back after.
+    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
+        .unwrap();
+    eventually("busy", || expression(&user, &id) == "busy");
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("unread again", || expression(&user, &id) == "unread");
+
+    user.call("notifications.read", json!({"session": id}))
+        .unwrap();
+    awake(&user, &id);
+    // Each said to the clients.
+    said_until(&user, &id, "unread", "awake");
+}
+
+#[test]
+fn a_bot_at_rest_for_ten_minutes_dozes_and_wakes_with_a_message() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    assert_eq!(expression(&user, &id), "awake");
+
+    user.call("test.advance", json!({"ms": 9 * 60_000}))
+        .unwrap();
+    assert_eq!(expression(&user, &id), "awake");
+    user.call("test.advance", json!({"ms": 2 * 60_000}))
+        .unwrap();
+    // Said by the daemon, with nobody asking.
+    said_until(&user, &id, "awake", "asleep");
+    assert_eq!(expression(&user, &id), "asleep");
+
+    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
+        .unwrap();
+    eventually("busy", || expression(&user, &id) == "busy");
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    awake(&user, &id);
+}
+
+#[test]
+fn a_bot_whose_turn_failed_or_whose_limit_is_reached_shows_it_until_it_works_again() {
+    let user = clocked();
     project(&user);
     let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
     talked_to(&user, &id);
 
-    user.call("bot.send", json!({"bot": id, "message": "fifty"}))
-        .unwrap();
-    // Its last message is held back until the turn goes on: the one before it, which the last
-    // thought ended, says the steps are through.
-    eventually("its fifty steps", || {
-        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|event| event["data"]["text"] == "Step 48.")
-    });
-    // Each change held about a second, the last winning: what is said settles.
-    std::thread::sleep(Duration::from_millis(1500));
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("the bot back at rest", || expression(&user, &id) == "awake");
+    for (message, shows) in [("break", "error"), ("spend", "blocked")] {
+        user.call("bot.send", json!({"bot": id, "message": message}))
+            .unwrap();
+        eventually(shows, || {
+            listed(&user, &id)["state"] == "at_rest" && expression(&user, &id) == shows
+        });
+        user.call("bot.send", json!({"bot": id, "message": "hello"}))
+            .unwrap();
+        awake(&user, &id);
+    }
+}
+
+/// The reactions said of the bot `id` within `time`, each with when.
+fn reactions(user: &User, id: &str, time: Duration) -> Vec<(String, u64)> {
     let watch = user.watch(&["--after", "0"]);
-    // Every event stored since the daemon started, the turn's included.
-    let said: Vec<Value> = watch
-        .within(Duration::from_secs(3))
-        .into_iter()
-        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
-        .collect();
-    // From its first turn: awake, busy, awake; this one: busy, maybe a thought or two, awake.
-    assert!(
-        said.len() <= 10,
-        "a turn of fifty thoughts says its face {} times: {said:?}",
-        said.len()
+    watch
+        .within(time)
+        .iter()
+        .filter(|event| event["name"] == "bot.reaction" && event["data"]["bot"] == id)
+        .map(|event| {
+            let said = event["data"]["reaction"].as_str().unwrap().to_owned();
+            (said, event["at"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+/// The bot closes the task `title`, with its proof.
+fn closes(mcp: &Mcp, title: &str) {
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task(mcp, title), "state": "done",
+            "proof": "https://forge.example/app/pull/7"}),
     );
+    assert!(!done.error, "{}", done.text);
+}
+
+#[test]
+fn reactions_are_thirty_seconds_apart() {
+    // Two seconds stand for the thirty.
+    assert_eq!(flottille_core::bot::REACTIONS_APART_MS, 30_000);
+    let user = user().with_env("FLOTTILLE_REACTIONS_APART_MS", "2000");
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    for title in ["Fix the login", "Fix the export", "Fix the signup"] {
+        closes(&mcp, title);
+    }
+    let said = reactions(&user, &id, Duration::from_secs(5));
+    let [(first, at), (last, then)] = &said[..] else {
+        panic!("the first at once, the last of the others after: {said:?}")
+    };
+    assert_eq!((first.as_str(), last.as_str()), ("done", "done"));
+    assert!(then - at >= 1900, "{said:?}");
+}
+
+#[test]
+fn no_reaction_plays_over_a_bot_that_asks() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("ask", json!({"question": "Merge now?"}));
+    assert!(!asked.error, "{}", asked.text);
+    eventually("asking", || expression(&user, &id) == "asking");
+    closes(&mcp, "Fix the login");
+    let said = reactions(&user, &id, Duration::from_secs(2));
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[test]
+fn a_long_turn_that_ends_well_is_a_reaction_and_a_short_one_is_none() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
+        .unwrap();
+    eventually("busy", || expression(&user, &id) == "busy");
+    user.call("test.advance", json!({"ms": 3 * 60_000}))
+        .unwrap();
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("at rest", || listed(&user, &id)["state"] == "at_rest");
+    let said = reactions(&user, &id, Duration::from_secs(2));
+    assert_eq!(said.len(), 1, "of the long turn alone: {said:?}");
+    assert_eq!(said[0].0, "done");
+}
+
+#[test]
+fn a_command_that_fails_inside_a_call_is_no_reaction_and_one_it_waits_for_is() {
+    let user = user();
+    project(&user);
+    let app = user.path("work/app");
+    for (name, body) in [("nothing", "exit 1"), ("slow", "sleep 2; exit 3")] {
+        let file = app.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&file, mode).unwrap();
+    }
+    let (id, mcp) = face_bot_in(&user, "full");
+    let run = |line: &str| {
+        let args = json!({"line": line, "project": "app", "timeout": 1});
+        mcp.call("run", args).text
+    };
+
+    // As a search that finds nothing: the call's answer says it.
+    let answer = run("./nothing");
+    assert!(answer.contains('1'), "{answer}");
+    let said = reactions(&user, &id, Duration::from_secs(2));
+    assert!(said.is_empty(), "{said:?} for {answer}");
+
+    // Left in the background, its end is waited for.
+    let answer = run("./slow");
+    let watch = user.watch(&["--after", "0"]);
+    let said = watch.until(|event| event["name"] == "bot.reaction");
+    let said = &said.last().unwrap()["data"];
+    assert_eq!(said["reaction"], "error", "{said} for {answer}");
+}
+
+#[test]
+fn a_bot_at_its_limit_is_blocked_until_its_reset() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "spend"}))
+        .unwrap();
+    eventually("blocked", || {
+        sees(&user, &id);
+        expression(&user, &id) == "blocked"
+    });
+    // Its reset, at 1 pm, is within a day.
+    user.call("test.advance", json!({"ms": 25 * 3_600_000_u64}))
+        .unwrap();
+    eventually("no longer blocked past its reset", || {
+        expression(&user, &id) != "blocked"
+    });
+}
+
+#[test]
+fn a_bot_whose_limit_says_no_reset_is_blocked_until_the_one_its_provider_gives() {
+    let user = clocked();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "drain"}))
+        .unwrap();
+    eventually("blocked", || {
+        sees(&user, &id);
+        expression(&user, &id) == "blocked"
+    });
+    user.call("test.advance", json!({"ms": 30 * 60_000}))
+        .unwrap();
+    assert_eq!(expression(&user, &id), "blocked", "half an hour in");
+    user.call("test.advance", json!({"ms": 40 * 60_000}))
+        .unwrap();
+    // Said with nobody asking.
+    said_until(&user, &id, "blocked", "awake");
+}
+
+#[test]
+fn a_session_it_launched_that_fails_is_a_reaction() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "full");
+    let answer = launch(&mcp, "Broken", "Fail for good.");
+    assert!(!answer.error, "{}", answer.text);
+    let watch = user.watch(&["--after", "0"]);
+    let said = watch.until(|event| event["name"] == "bot.reaction");
+    let said = &said.last().unwrap()["data"];
+    assert_eq!(said["bot"], id.as_str());
+    assert_eq!(said["reaction"], "error");
 }
 
 /// The bot Ada with a face, in `mode`, once it answered: its id and its MCP session.
@@ -348,21 +567,19 @@ fn a_bot_whose_request_waits_for_the_user_after_its_turn_shows_asking() {
     });
     assert_eq!(listed(&user, &id)["state"], "at_rest");
 
-    // Allowed: no longer asking, busy while the session it launched works.
+    // Allowed: no longer asking, waiting while the session it launched works.
     let pending = user.call("approval.list", json!({})).unwrap()["requests"][0]["number"].clone();
     user.call("approval.approve", json!({"number": pending}))
         .unwrap();
-    eventually("busy once allowed, its session working", || {
-        expression(&user, &id) == "busy"
+    eventually("waiting once allowed, its session working", || {
+        expression(&user, &id) == "waiting"
     });
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("awake once its session rests", || {
-        expression(&user, &id) == "awake"
-    });
+    awake(&user, &id);
 }
 
 #[test]
-fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_busy() {
+fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_waiting() {
     let user = user();
     project(&user);
     let (id, mcp) = face_bot_in(&user, "full");
@@ -370,7 +587,7 @@ fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_busy() {
     assert!(!answer.error, "{}", answer.text);
 
     // The session handed its work to a sub-agent (held until `release`) and rests: its tree
-    // works, the bot is busy.
+    // works, the bot waits.
     let session_state = |user: &User| {
         user.call("agent.list", json!({})).unwrap()["agents"]
             .as_array()
@@ -380,39 +597,35 @@ fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_busy() {
             .map(|agent| agent["state"].as_str().unwrap_or_default().to_owned())
     };
     eventually(
-        "the session at rest, the bot busy for its sub-agent",
-        || session_state(&user).as_deref() == Some("idle") && expression(&user, &id) == "busy",
+        "the session at rest, the bot waiting for its sub-agent",
+        || session_state(&user).as_deref() == Some("idle") && expression(&user, &id) == "waiting",
     );
     assert_eq!(listed(&user, &id)["state"], "at_rest");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("awake once its sub-agent is done", || {
-        expression(&user, &id) == "awake"
-    });
+    awake(&user, &id);
 }
 
 #[test]
-fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy() {
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_waiting() {
     let user = user();
     project(&user);
     let (id, mcp) = face_bot_in(&user, "full");
     let answer = launch(&mcp, "Login", "Fix the login.");
     assert!(!answer.error, "{}", answer.text);
 
-    // Its session works, the bot at rest: busy, as the daemon says it to every client.
-    eventually("the bot busy while its session works", || {
-        expression(&user, &id) == "busy"
+    // Its session works, the bot at rest: waiting, as the daemon says it to every client.
+    eventually("the bot waiting while its session works", || {
+        expression(&user, &id) == "waiting"
     });
     assert_eq!(listed(&user, &id)["state"], "at_rest");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    eventually("the bot awake once its session rests", || {
-        expression(&user, &id) == "awake"
-    });
+    awake(&user, &id);
 }
 
 #[test]
-fn an_offline_bot_shows_offline() {
+fn a_bot_whose_process_died_shows_error_until_it_is_back() {
     let user = user();
     project(&user);
     let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
@@ -430,7 +643,22 @@ fn an_offline_bot_shows_offline() {
     eventually("the bot offline", || {
         listed(&user, &id)["state"] == "offline"
     });
-    assert_eq!(expression(&user, &id), "offline");
+    assert_eq!(expression(&user, &id), "error");
+    awake(&user, &id);
+}
+
+#[test]
+fn a_bot_whose_process_does_not_run_at_rest_is_awake_never_offline() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    // Made and never written to: no process yet.
+    assert_eq!(expression(&user, &id), "awake");
+    talked_to(&user, &id);
+    // Flottille started again: none either.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(expression(&user, &id), "awake");
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
 }
 
 #[test]
@@ -496,7 +724,11 @@ fn bot_face_svg_draws_the_windows_head_and_eyes_for_that_frame() {
         svg.contains("width=\"40\"") && svg.contains("height=\"40\""),
         "{svg}"
     );
-    let window = Still::named("dome", "teal", "awake", 40, true).unwrap();
+    let style = Style {
+        temper: Some(Temper::Calm),
+        ..Style::default()
+    };
+    let window = Still::named_dressed("dome", "teal", "awake", 40, true, style).unwrap();
     assert_same_outline(&path_points(&svg, "head"), &window.head, "the head");
     assert_same_outline(&path_points(&svg, "eye-0"), &window.eyes[0], "the left eye");
     assert_same_outline(
@@ -591,10 +823,36 @@ fn bot_face_draws_the_expression_asked_and_refuses_one_it_does_not_know() {
     let refused = user.run(&["bot", "face", "Ada", "--expression", "grumpy"]);
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        said.contains("grumpy") && said.contains("thinking"),
-        "{said}"
-    );
+    assert!(said.contains("grumpy") && said.contains("unread"), "{said}");
+}
+
+#[test]
+fn bot_face_draws_each_of_the_three_sailors_with_no_bot_and_no_daemon() {
+    let user = user();
+    let mut drawn = Vec::new();
+    for look in ["deckhand", "sea-dog", "dandy"] {
+        let svg = String::from_utf8(ran(&user, &["bot", "face", "--look", look])).unwrap();
+        // All it wears is in it: what is on its head and its mark, over the head.
+        assert!(svg.contains("id=\"over-3\""), "{look}: {svg}");
+        assert!(svg.contains("id=\"mouth\""), "{look}");
+        let asks = ["bot", "face", "--look", look, "--expression", "asking"];
+        assert_ne!(ran(&user, &asks), svg.as_bytes(), "{look}");
+        drawn.push(svg);
+    }
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
+    let png = ran(&user, &["bot", "face", "--look", "dandy", "--png"]);
+    assert!(png.starts_with(b"\x89PNG"));
+
+    for args in [
+        &["bot", "face"][..],
+        &["bot", "face", "Ada", "--look", "dandy"],
+        &["bot", "face", "--look", "pirate"],
+        &["bot", "face", "--look", "dandy", "--expression", "grumpy"],
+        &["bot", "face", "--look", "dandy", "--size", "4"],
+    ] {
+        assert!(!user.run(args).status.success(), "{args:?}");
+    }
+    assert!(!user.path("state/flottille/flottille.db").exists());
 }
 
 #[test]
@@ -608,4 +866,167 @@ fn bot_face_of_a_bot_without_a_face_says_it_has_none() {
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("Cy has no face"), "{said}");
+}
+
+/// What `flottille bot face <args> --sheet <file> --json` answers, and the picture it writes.
+fn sheet_of(user: &User, args: &[&str]) -> (Value, Vec<u8>) {
+    let file = user.path("sheet.png");
+    let to = ["--sheet", file.to_str().unwrap(), "--json"];
+    let answer = ran(user, &[&["bot", "face"], args, &to[..]].concat());
+    (
+        serde_json::from_slice(&answer).unwrap(),
+        std::fs::read(file).unwrap(),
+    )
+}
+
+#[test]
+fn the_sheet_wears_what_the_bot_wears() {
+    let user = user();
+    project(&user);
+    let look = "face:dome:teal:mouth";
+    bot(&user, "Ada", &["--look", look]);
+    bot(
+        &user,
+        "Bo",
+        &["--look", look, "--top", "cook", "--mark", "round-glasses"],
+    );
+
+    let asks = ["--expression", "asking", "--size", "76"];
+    let (plain, bare) = sheet_of(&user, &[&["Ada"], &asks[..]].concat());
+    let (said, png) = sheet_of(&user, &[&["Bo"], &asks[..]].concat());
+    assert!(png != bare, "{plain}");
+
+    // Its cells are the pictures the window's code draws of that very look, the first at rest.
+    assert_eq!((&said["width"], &said["height"]), (&json!(76), &json!(76)));
+    assert_eq!(said["loops"], true, "{said}");
+    assert_eq!(said["expression"], "asking", "{said}");
+    let (columns, frames) = (
+        said["columns"].as_u64().unwrap(),
+        said["frames"].as_u64().unwrap(),
+    );
+    let sheet = image::load_from_memory(&png).unwrap().to_rgba8();
+    let rows = frames.div_ceil(columns);
+    assert_eq!(
+        sheet.dimensions(),
+        (columns as u32 * 76, rows as u32 * 76),
+        "{said}"
+    );
+    let still = ran(
+        &user,
+        &[&["bot", "face", "Bo", "--png"], &asks[..]].concat(),
+    );
+    let still = image::load_from_memory(&still).unwrap().to_rgba8();
+    let first = image::imageops::crop_imm(&sheet, 0, 0, 76, 76).to_image();
+    assert!(first == still, "the first picture is the resting face");
+    let play = said["play"].as_array().unwrap();
+    assert_eq!(play[0]["image"], 0, "{said}");
+    assert_eq!(play[play.len() - 1]["image"], 0, "{said}");
+    let mut images = play.iter().map(|shown| shown["image"].as_u64().unwrap());
+    assert!(images.all(|image| image < frames), "{said}");
+
+    // Its size and its scale: more pixels, the same face.
+    let (twice, _) = sheet_of(&user, &[&["Bo"], &asks[..], &["--scale", "2"]].concat());
+    assert_eq!(twice["width"], 152, "{twice}");
+
+    // What only a sheet has is refused without one.
+    for args in [&["--scale", "2"][..], &["--json"]] {
+        let refused = user.run(&[&["bot", "face", "Bo"], args].concat());
+        assert!(!refused.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_look_that_changes_changes_its_sheet_and_says_bot_updated() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let asks = ["Ada", "--expression", "unread", "--size", "32"];
+    let before = sheet_of(&user, &asks);
+    assert!(sheet_of(&user, &asks) == before, "the same look, the same");
+
+    ran(&user, &["bot", "set", "Ada", "--top", "rabbit"]);
+
+    user.watch(&["--after", "0"]).until(|event| {
+        event["name"] == "bot.updated"
+            && event["data"]["bot"]["id"] == id
+            && event["data"]["bot"]["look"]["face"]["top"] == "rabbit"
+    });
+    assert!(sheet_of(&user, &asks).1 != before.1);
+}
+
+#[test]
+fn an_expression_with_no_sheet_has_an_exit_code_of_its_own() {
+    let user = user();
+    project(&user);
+    bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let file = user.path("none.png");
+    let to = file.to_str().unwrap();
+    for who in [&["Ada"][..], &["--look", "dandy"]] {
+        let ends = |expression: &str, to: &str| {
+            let asks = ["--expression", expression, "--sheet", to];
+            let refused = user.run(&[&["bot", "face"], who, &asks].concat());
+            let words = String::from_utf8_lossy(&refused.stderr).into_owned();
+            (refused.status.code(), words)
+        };
+        let (code, words) = ends("asleep", to);
+        assert_eq!(code, Some(4), "{words}");
+        assert!(words.contains("asleep has no sheet"), "{words}");
+        // A real failure: a name nobody knows, a folder that is not there.
+        assert_eq!(ends("grumpy", to).0, Some(1));
+        assert_eq!(ends("asking", &format!("{to}/in/it.png")).0, Some(1));
+    }
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_sheet_replaces_its_file_whole_or_leaves_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let user = user();
+    let folder = user.path("sheets");
+    std::fs::create_dir(&folder).unwrap();
+    let (file, kept) = (folder.join("ada.png"), folder.join("kept.png"));
+    let draws = |file: &std::path::Path| {
+        let asks = ["bot", "face", "--look", "dandy", "--size", "16", "--sheet"];
+        user.run(&[&asks[..], &[file.to_str().unwrap()]].concat())
+    };
+    std::fs::write(&file, "the last good one").unwrap();
+    // One who reads it meanwhile keeps the old one, whole: another file takes its place.
+    let mut reads = std::fs::File::open(&file).unwrap();
+    let was = file.metadata().unwrap();
+    assert!(draws(&file).status.success());
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut reads, &mut old).unwrap();
+    assert_eq!(old, "the last good one");
+    assert_ne!(file.metadata().unwrap().ino(), was.ino());
+    // It is as open to others as a file the user makes.
+    assert_eq!(file.metadata().unwrap().mode(), was.mode());
+
+    // A link is replaced itself.
+    std::fs::rename(&file, &kept).unwrap();
+    std::fs::write(&kept, "elsewhere").unwrap();
+    std::os::unix::fs::symlink(&kept, &file).unwrap();
+    assert!(draws(&file).status.success());
+    assert!(!file.is_symlink());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"elsewhere");
+    // Nothing is left beside them.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+
+    // What cannot be written leaves the last good one.
+    let good = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = draws(&file);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), good);
+}
+
+#[test]
+fn a_sailor_has_a_sheet_with_no_bot_and_no_daemon() {
+    let user = user();
+    let (said, png) = sheet_of(&user, &["--look", "deckhand", "--size", "32"]);
+    assert!(png.starts_with(b"\x89PNG"));
+    assert!(said["frames"].as_u64().unwrap() > 1, "{said}");
+    let (done, _) = sheet_of(&user, &["--look", "dandy", "--expression", "done"]);
+    assert_eq!(done["loops"], false, "{done}");
+    assert!(!user.path("state/flottille/flottille.db").exists());
 }

@@ -1,0 +1,670 @@
+//! The documents of the user's other machines (`docs/documents.md`, "Machines are one"): the last
+//! copy of each, kept here from what its machine sends while it is linked, read while that machine
+//! is off, with what the user corrected meanwhile. A correction for a machine that is off waits as
+//! any message of theirs to it does (`across::keep_write`) and is merged there by the very code
+//! that merges it here; the copy only reflects.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use flottille_core::document::merge::{Both, Choice};
+use flottille_core::store::{DocumentCopy, Outgoing, TakenWrite};
+use flottille_link::{
+    DocumentNews, DocumentsAsk, Link, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS, MachineMessage, Message,
+    PublicKey, Received, Request, Role, Streamed,
+};
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::daemon::Daemon;
+use crate::documents::CHANGED;
+use crate::link::Remote;
+use crate::projects::Failure;
+
+/// The most bytes a document takes in a frame: under the link's limit, with room to spare.
+const FRAME_BYTES: usize = flottille_link::FRAME_LIMIT - 4_096;
+
+/// Held while a copy is read and said: what is said last is what it is.
+static SAYING: Mutex<()> = Mutex::new(());
+
+// The machine of the documents.
+
+/// Sends the machine `name` the documents it does not hold as they are, then each as it changes,
+/// for as long as the stream lasts.
+pub(crate) async fn serve(
+    remote: Arc<Remote>,
+    name: String,
+    received: Received,
+    ask: DocumentsAsk,
+) {
+    if let Err(why) = ask.check() {
+        received.answer(Err(why));
+        return;
+    }
+    let live = remote
+        .daemon()
+        .and_then(|daemon| daemon.live().map(|live| (daemon, live)));
+    // Subscribed before anything is read: what changes from now comes live.
+    let Some((daemon, mut live)) = live else {
+        received.answer(Err("the daemon is stopping".to_owned()));
+        return;
+    };
+    let mut stream = received.stream();
+    if !stream.send(b"{}").await {
+        return;
+    }
+    let mut sent = ask.held;
+    let gone = stream.gone();
+    tokio::pin!(gone);
+    let mut all = true;
+    loop {
+        if all && !send_all(&daemon, &name, &mut stream, &mut sent).await {
+            break;
+        }
+        all = false;
+        let event = tokio::select! {
+            _ = &mut gone => break,
+            event = live.recv() => event,
+        };
+        match event {
+            Ok(event) if event.name == CHANGED && event.data["document"]["machine"].is_null() => {
+                let Some(id) = event.data["document"]["id"].as_str() else {
+                    continue;
+                };
+                if !send(&daemon, &name, &mut stream, &mut sent, id, false).await {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            // Too many at once: what changed meanwhile is told by the marks.
+            Err(RecvError::Lagged(_)) => all = true,
+            Err(RecvError::Closed) => break,
+        }
+    }
+    stream.end().await;
+}
+
+/// Sends what changed while the two machines were apart, then its end.
+async fn send_all(
+    daemon: &Arc<Daemon>,
+    name: &str,
+    stream: &mut Streamed,
+    sent: &mut BTreeMap<String, u64>,
+) -> bool {
+    let (reading, held) = (daemon.clone(), sent.clone());
+    let read = crate::timings::spawn_blocking(move || {
+        reading.read(|store| {
+            let mut ids = Vec::new();
+            for id in held.into_keys() {
+                if store.document_revision(&id)?.is_none() {
+                    ids.push(id);
+                }
+            }
+            ids.extend(store.documents_to_copy(MOST_DOCUMENTS, MOST_DOCUMENT_BYTES)?);
+            Ok(ids)
+        })
+    });
+    let Ok(Ok(ids)) = read.await else {
+        return true;
+    };
+    for id in ids {
+        if !send(daemon, name, stream, sent, &id, true).await {
+            return false;
+        }
+    }
+    let end = serde_json::to_vec(&DocumentNews::default()).unwrap_or_default();
+    stream.send(&end).await
+}
+
+/// Sends the document `id` as it is now, unless it was sent so already; `more`: another follows.
+async fn send(
+    daemon: &Daemon,
+    name: &str,
+    stream: &mut Streamed,
+    sent: &mut BTreeMap<String, u64>,
+    id: &str,
+    more: bool,
+) -> bool {
+    let read = daemon.read(|store| {
+        let Some(document) = store.document(id)? else {
+            return Ok(None);
+        };
+        let text = store.document_text(id, document.version.number)?;
+        let handed = store.document_handed(id)?.unwrap_or_default();
+        let mark = store.document_revision(id)?.unwrap_or_default();
+        Ok(Some((document, text.map(|text| text.text), handed, mark)))
+    });
+    let mut news = DocumentNews {
+        id: id.to_owned(),
+        more,
+        ..DocumentNews::default()
+    };
+    match read {
+        Ok(Some((document, text, handed, mark))) => {
+            news.mark = mark;
+            if sent.get(id) == Some(&news.mark) {
+                return true;
+            }
+            sent.insert(id.to_owned(), mark);
+            news.document = Some(document.to_json());
+            news.choices = serde_json::to_value(&document.choices).unwrap_or_default();
+            (news.text, news.handed) = (text, handed);
+        }
+        Ok(None) => {
+            sent.remove(id);
+        }
+        Err(error) => {
+            eprintln!("flottille daemon: the document {id} was not sent to {name}: {error}");
+            return true;
+        }
+    }
+    let mut frame = serde_json::to_vec(&news).unwrap_or_default();
+    if frame.len() > FRAME_BYTES {
+        // Read there alone.
+        (news.text, news.handed, news.choices) = (None, String::new(), json!([]));
+        frame = serde_json::to_vec(&news).unwrap_or_default();
+    }
+    stream.send(&frame).await
+}
+
+// The machine that keeps their copy.
+
+/// Asks the machine `name`, linked by `link` of `generation`, for its documents, and keeps their
+/// last copy while that link is the machine's.
+pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
+    let key = link.peer();
+    let Some(daemon) = remote.daemon() else {
+        return;
+    };
+    let machine = crate::link::hex_of(&key);
+    if !is_runner(&remote, &key) {
+        return;
+    }
+    let held = daemon
+        .read(|store| store.document_marks(&machine))
+        .unwrap_or_default();
+    let ask = DocumentsAsk {
+        held: held.into_iter().collect(),
+    };
+    let message = Message::Machine(MachineMessage::Documents(ask));
+    let Ok(mut answers) = link.ask(&message).await else {
+        return;
+    };
+    // One of before knows no document, and has none.
+    let Some(Ok(_)) = answers.next().await else {
+        return;
+    };
+    // What came of the list of what changed meanwhile, said once it is whole.
+    let mut unsaid = false;
+    while let Some(Ok(frame)) = answers.next().await {
+        let news = match serde_json::from_value::<DocumentNews>(frame) {
+            Ok(news) if news.check().is_ok() => news,
+            _ => {
+                eprintln!("flottille daemon: {name} sent what is no document's");
+                continue;
+            }
+        };
+        if news.ends() {
+            if std::mem::take(&mut unsaid) {
+                say_all(&daemon, &name);
+            }
+            continue;
+        }
+        // Its link and its role as of this frame, as a ghost's.
+        if !remote.on_link(&key, generation) {
+            break;
+        }
+        // The text is merged with what waits, off the daemon's thread.
+        let (keeping, machine, name) = (daemon.clone(), machine.clone(), name.clone());
+        let remote = remote.clone();
+        let more = news.more;
+        let kept = crate::timings::spawn_blocking(move || {
+            if is_runner(&remote, &key) {
+                keep(&keeping, &machine, &name, news);
+                // Its role may have changed since it was checked: then the next list cuts it.
+                remote.kept_for(&key);
+            }
+        });
+        unsaid |= more && kept.await.is_ok();
+    }
+    if unsaid {
+        say_all(&daemon, &name);
+    }
+}
+
+/// Says that several of the documents of the machine `name` changed at once.
+fn say_all(daemon: &Daemon, name: &str) {
+    if let Err(error) = daemon.emit(CHANGED, json!({"machine": name})) {
+        eprintln!("flottille daemon: the documents of {name}: {error}");
+    }
+}
+
+/// Forgets the copies of every machine but `runners`: one that left the user's, or all of them
+/// once this one did.
+pub(crate) fn forget_but(daemon: &Daemon, runners: &[String]) {
+    let any = daemon.read(|store| store.document_copies(None, false));
+    if !any.is_ok_and(|copies| copies.iter().any(|copy| !runners.contains(&copy.machine))) {
+        return;
+    }
+    let names = names(daemon);
+    let gone = daemon.write(|store| {
+        store
+            .forget_document_copies_except(runners)
+            .map(|gone| (gone, None))
+    });
+    for machine in gone.unwrap_or_default() {
+        say_all(daemon, names.get(&machine).unwrap_or(&machine));
+    }
+}
+
+/// The name each machine that listed its sessions here had then, by its key.
+fn names(daemon: &Daemon) -> BTreeMap<String, String> {
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, name, ..)| (key, name))
+        .collect()
+}
+
+fn is_runner(remote: &Remote, key: &PublicKey) -> bool {
+    remote.listed().is_ok_and(|(members, _)| {
+        members
+            .by_machine(key)
+            .is_some_and(|member| member.role == Role::Runner)
+    })
+}
+
+fn keep(daemon: &Daemon, machine: &str, name: &str, news: DocumentNews) {
+    let (id, more) = (news.id.clone(), news.more);
+    let gone = news.document.is_none();
+    let kept = match news.document {
+        Some(document) => {
+            let copy = DocumentCopy {
+                machine: machine.to_owned(),
+                id: id.clone(),
+                document,
+                text: news.text,
+                handed: news.handed,
+                choices: serde_json::from_value(news.choices).unwrap_or_default(),
+                mark: news.mark,
+                taken: Vec::new(),
+            };
+            daemon.write(|store| {
+                store
+                    .keep_document_copy(&copy, MOST_DOCUMENTS, MOST_DOCUMENT_BYTES)
+                    .map(|()| ((), None))
+            })
+        }
+        None => daemon.write(|store| {
+            store
+                .forget_document_copy(machine, &id)
+                .map(|()| ((), None))
+        }),
+    };
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: the copy of the document {id} of {name}: {error}");
+        return;
+    }
+    if more {
+        return;
+    }
+    if !gone {
+        say_now(daemon, &id);
+        return;
+    }
+    let said = json!({"document": {"id": id, "machine": name}, "removed": true});
+    if let Err(error) = daemon.emit(CHANGED, said) {
+        eprintln!("flottille daemon: the copy of the document {id} of {name}: {error}");
+    }
+}
+
+// What is read here.
+
+/// A copy with what the user wrote of it since, which waits for its machine or is on its way back
+/// from it.
+pub struct Away {
+    pub copy: DocumentCopy,
+    /// Its machine's name.
+    pub machine: String,
+    /// Its text and what is left to choose in it, with what waits.
+    pub both: Both,
+    pub waiting: usize,
+}
+
+impl Away {
+    fn new(copy: DocumentCopy, machine: String, writes: &[(String, Value)]) -> Away {
+        let mut both = Both {
+            handed: copy.handed.clone(),
+            text: copy.text.clone().unwrap_or_default(),
+            choices: copy.choices.clone(),
+            numbered: copy
+                .choices
+                .iter()
+                .map(|choice| choice.id)
+                .max()
+                .unwrap_or(0),
+        };
+        for (method, params) in writes {
+            both = written(both, method, params);
+        }
+        // What the corrections that wait leave to choose is numbered there, once they are merged.
+        both.choices
+            .retain(|choice| copy.choices.iter().any(|there| there.id == choice.id));
+        Away {
+            copy,
+            machine,
+            both,
+            waiting: writes.len(),
+        }
+    }
+
+    /// The document as `document.list` gives it, on its machine.
+    pub fn to_json(&self) -> Value {
+        let mut document = self.copy.document.clone();
+        document["machine"] = json!(self.machine);
+        document["waiting"] = json!(self.waiting);
+        document["choices"] = json!(self.both.choices.len());
+        document
+    }
+}
+
+/// `both` with a write of the user's, as its machine will make it. A version restored is on that
+/// machine alone: the copy reads as it did until then.
+fn written(mut both: Both, method: &str, params: &Value) -> Both {
+    let text = |key: &str| params[key].as_str().map(crate::documents::of_user);
+    match (
+        method,
+        text("from"),
+        text("text"),
+        params["choice"].as_u64(),
+    ) {
+        ("document.edit", Some(from), Some(text), _) => both.corrected(&from, &text),
+        ("document.choose", _, _, Some(choice)) if params["take"] == true => {
+            both.took(choice).unwrap_or(both)
+        }
+        ("document.choose", _, _, Some(choice)) => {
+            both.choices.retain(|left: &Choice| left.id != choice);
+            both
+        }
+        _ => both,
+    }
+}
+
+/// The copies of the documents of the user's other machines, only that of `id` when given: each as
+/// it reads with what waits. Without `id`, a text is read only of those something waits for.
+pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return Vec::new();
+    };
+    // Read at once: what its machine takes leaves what waits as it comes beside the copy.
+    let read = daemon.read(|store| {
+        let copies = store.document_copies(id, id.is_some())?;
+        let waiting = match copies.is_empty() {
+            true => Vec::new(),
+            false => store.outgoing(None)?,
+        };
+        Ok((copies, waiting))
+    });
+    let (copies, waiting) = read.unwrap_or_default();
+    if copies.is_empty() {
+        return Vec::new();
+    }
+    // The runners among the user's machines now; those trusted while that list cannot be read.
+    let machines: BTreeMap<String, String> = match remote.listed() {
+        Ok((members, _)) => members
+            .members()
+            .iter()
+            .filter(|member| member.role == Role::Runner)
+            .filter_map(|member| {
+                let key = member.machine.as_ref()?;
+                Some((crate::link::hex_of(key), member.name.clone()))
+            })
+            .collect(),
+        Err(_) => remote
+            .trusted_keys()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|key| Some((crate::link::hex_of(key), remote.name_of(key)?)))
+            .collect(),
+    };
+    let waiting: Vec<(String, Request)> = waiting
+        .into_iter()
+        .filter_map(|outgoing| Some((outgoing.machine.clone(), write_of(&outgoing)?)))
+        .collect();
+    copies
+        .into_iter()
+        .filter_map(|mut copy| {
+            let machine = machines.get(&copy.machine)?.clone();
+            let mut writes: Vec<(String, Value)> = copy
+                .taken
+                .iter()
+                .map(|write| (write.method.clone(), write.params.clone()))
+                .collect();
+            for (key, request) in &waiting {
+                let params = params_of(request);
+                if *key == copy.machine && params["document"] == copy.id.as_str() {
+                    writes.push((request.signed.method.clone(), params));
+                }
+            }
+            if id.is_none() && !writes.is_empty() {
+                let whole = daemon
+                    .read(|store| store.document_copies(Some(&copy.id), true))
+                    .unwrap_or_default();
+                copy = whole
+                    .into_iter()
+                    .find(|whole| whole.machine == copy.machine)
+                    .unwrap_or(copy);
+            }
+            Some(Away::new(copy, machine, &writes))
+        })
+        .collect()
+}
+
+/// `document.show` of a document of another machine, from its copy here; none when there is none.
+pub fn show(daemon: &Daemon, id: &str, version: Option<u64>) -> Option<Result<Value, Failure>> {
+    let away = copies(daemon, Some(id)).pop()?;
+    let last = away.copy.document["version"]["number"].as_u64();
+    let there = |what: &str| {
+        Failure::refused(format!(
+            "{what} is on {} alone: ask it there (--machine {})",
+            away.machine, away.machine
+        ))
+    };
+    if version.is_some() && version != last {
+        return Some(Err(there(&format!(
+            "the version {} of the document {id}",
+            version.unwrap_or_default()
+        ))));
+    }
+    if away.copy.text.is_none() {
+        return Some(Err(there(&format!(
+            "the text of the document {id}, too long for a copy here,"
+        ))));
+    }
+    let choices: Vec<Value> = away.both.choices.iter().map(|c| c.to_json()).collect();
+    Some(Ok(json!({
+        "document": away.to_json(),
+        "version": last,
+        "text": away.both.text,
+        "given": null,
+        "choices": choices,
+    })))
+}
+
+// What the user writes there, which waits here.
+
+/// The write of a document kept for its machine as `outgoing`; none for any other message.
+fn write_of(outgoing: &Outgoing) -> Option<Request> {
+    match serde_json::from_value(outgoing.message.clone()).ok()? {
+        MachineMessage::Write(request) if is_document_s(&request) => Some(*request),
+        _ => None,
+    }
+}
+
+/// Whether `request` is what the user writes in a document.
+pub(crate) fn is_document_s(request: &Request) -> bool {
+    request.signed.method.starts_with("document.")
+}
+
+fn params_of(request: &Request) -> Value {
+    serde_json::from_str(&request.signed.params).unwrap_or_default()
+}
+
+/// Whether `request` may wait for the machine of key `machine`, named `name`: a choice is one its
+/// copy here has, by the number its machine gave it.
+pub(crate) fn may_wait(
+    daemon: &Daemon,
+    machine: &str,
+    name: &str,
+    request: &Request,
+) -> Result<(), String> {
+    if request.signed.method != "document.choose" {
+        return Ok(());
+    }
+    let params = params_of(request);
+    let (id, choice) = (
+        params["document"].as_str().unwrap_or_default(),
+        &params["choice"],
+    );
+    let there = copies(daemon, Some(id)).into_iter().any(|away| {
+        away.copy.machine == machine && away.both.choices.iter().any(|left| *choice == left.id)
+    });
+    match there {
+        true => Ok(()),
+        false => Err(format!(
+            "the last copy here of the document {id} has nothing to choose as {choice}: what is \
+             left to choose once {name} took what waits for it is chosen then"
+        )),
+    }
+}
+
+/// `outgoing` waits, or no longer does: says how the document it writes in reads, if it does.
+pub(crate) fn say(daemon: &Arc<Daemon>, outgoing: &Outgoing) {
+    let Some(id) = write_of(outgoing).and_then(|request| {
+        let id = params_of(&request)["document"].as_str()?.to_owned();
+        Some(id)
+    }) else {
+        return;
+    };
+    let daemon = daemon.clone();
+    crate::timings::spawn_blocking(move || say_now(&daemon, &id));
+}
+
+/// Says that the copy of the document `id` reads otherwise.
+fn say_now(daemon: &Daemon, id: &str) {
+    let _saying = SAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(away) = copies(daemon, Some(id)).pop()
+        && let Err(error) = daemon.emit(CHANGED, json!({"document": away.to_json()}))
+    {
+        eprintln!("flottille daemon: the copy of the document {id}: {error}");
+    }
+}
+
+/// The machine of `outgoing` took it, and answered `answer`: a write of a document stays beside the
+/// copy until one that has it comes. Whether it was one: it is forgotten then.
+pub(crate) fn taken(daemon: &Daemon, outgoing: &Outgoing, answer: &Value) -> bool {
+    let (Some(request), Some(mark)) = (write_of(outgoing), answer["mark"].as_u64()) else {
+        return false;
+    };
+    let params = params_of(&request);
+    let id = params["document"].as_str().unwrap_or_default().to_owned();
+    let write = TakenWrite {
+        method: request.signed.method,
+        params,
+        mark,
+    };
+    daemon
+        .write(|store| {
+            store
+                .document_write_taken(&outgoing.id, &outgoing.machine, &id, write)
+                .map(|()| ((), None))
+        })
+        .is_ok()
+}
+
+/// Leaves the user's words in a file (`Paths::corrections`) before `outgoing`, a correction, is
+/// dropped: its machine never had them. None for anything else, which holds no text of theirs.
+pub(crate) fn leave_words(
+    daemon: &Daemon,
+    outgoing: &Outgoing,
+) -> std::io::Result<Option<PathBuf>> {
+    let Some(request) = write_of(outgoing) else {
+        return Ok(None);
+    };
+    let params = params_of(&request);
+    let Some(text) = params["text"].as_str() else {
+        return Ok(None);
+    };
+    let title = title(daemon, &outgoing.machine, &params);
+    let slug: String = flottille_core::project::slug(&title)
+        .chars()
+        .take(40)
+        .collect();
+    let nonce = &request.signed.nonce.0;
+    let folder = daemon.paths.corrections();
+    flottille_core::paths::ensure_private_dir(&folder)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // Named by its request's own number: another correction of the same document is another file.
+    let file = folder.join(format!(
+        "{}{}.md",
+        match slug.is_empty() {
+            true => String::new(),
+            false => format!("{}-", slug.trim_end_matches('-')),
+        },
+        nonce[..6]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut to| {
+            to.write_all(crate::documents::of_user(text).as_bytes())?;
+            to.sync_all()
+        })?;
+    Ok(Some(file))
+}
+
+/// What the notice says of `request`, a write of a document of the machine of key `machine`, once
+/// it is dropped: what it was, the document and its title.
+pub(crate) fn dropped(daemon: &Daemon, machine: &str, request: &Request) -> Option<Value> {
+    let kind = match request.signed.method.as_str() {
+        "document.edit" => "correction",
+        "document.choose" => "choice",
+        "document.restore" => "restored version",
+        _ => return None,
+    };
+    let params = params_of(request);
+    Some(json!({"kind": kind, "document": params["document"],
+        "title": title(daemon, machine, &params)}))
+}
+
+/// The title of the document a write of `params` is of, as its copy here says it; once there is
+/// none, the first line it was given, else its id.
+fn title(daemon: &Daemon, machine: &str, params: &Value) -> String {
+    let id = params["document"].as_str().unwrap_or_default();
+    let copies = daemon
+        .read(|store| store.document_copies(Some(id), false))
+        .unwrap_or_default();
+    let copy = copies.into_iter().find(|copy| copy.machine == machine);
+    if let Some(title) = copy.and_then(|copy| copy.document["title"].as_str().map(str::to_owned)) {
+        return title;
+    }
+    let text = crate::documents::of_user(params["text"].as_str().unwrap_or_default());
+    let first = text
+        .lines()
+        .map(|line| line.trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or(id);
+    first.chars().take(80).collect()
+}

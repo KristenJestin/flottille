@@ -44,6 +44,37 @@ fn every_method_of_the_catalogue_is_answered() {
     assert!(unknown.is_empty(), "answered unknown: {unknown:?}");
 }
 
+/// `git worktree prune` makes git forget every worktree whose folder it cannot see, those of a disk
+/// that is away with it (#2389): Flottille forgets the one it removes (`git::held::forget_copy`).
+#[test]
+fn no_source_prunes_the_worktrees() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut folders: Vec<_> = fs::read_dir(crates)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("src"))
+        .filter(|sources| sources.is_dir())
+        .collect();
+    let mut pruning = Vec::new();
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                read += 1;
+                let mut text = fs::read_to_string(&path).unwrap();
+                text.retain(|letter| !letter.is_whitespace());
+                if text.contains("\"worktree\",\"prune\"") {
+                    pruning.push(path);
+                }
+            }
+        }
+    }
+    assert!(read > 100, "the sources are read: {read}");
+    assert!(pruning.is_empty(), "{pruning:?}");
+}
+
 /// A method the daemon routes, the window or the command line sends, or an extension's `call`
 /// answers is written in the sources as a literal `<family>.<verb>`: every such literal is
 /// catalogued or an event (`docs/events.md`), so that a method added without the catalogue fails

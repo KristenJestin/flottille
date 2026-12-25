@@ -21,6 +21,8 @@ encoding_rs = "0.8.42"
 flate2 = "1.1.10"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
+# Already built for the window: the names a face takes, "Surprise me" and the hat of a role.
+flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 flottille-window = { version = "0.1.0", path = "../flottille-window" }
@@ -51,7 +53,7 @@ rmcp = { version = "3.7.0", default-features = false, features = ["server", "tra
 # own (`web::tls`), no redirect followed.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # Already built for the window; its `openat2` and `*at` calls open the file tools' paths by descriptors.
-rustix = { version = "1.1.5", features = ["fs"] }
+rustix = { version = "1.1.5", features = ["event", "fs"] }
 rustls-native-certs = "0.8.5"
 # The store's own, for the extensions' tables (`docs/extensions.md`, "Data").
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
@@ -99,8 +101,8 @@ brotli = "9.1.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The window's scenarios run on GPUI's test platform, in front of a real daemon.
 flottille-window = { version = "0.1.0", path = "../flottille-window", features = ["test-support"] }
-gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.48", features = ["chart"] }
-gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "test-support"] }
+gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.4.0-beta.83", features = ["chart"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "test-support"] }
 # The handles a window of the accessibility scenarios' own platform must name.
 raw-window-handle = "0.6.2"
 rmcp = { version = "3.7.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }

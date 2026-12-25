@@ -292,7 +292,7 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
 }
 
 #[test]
-fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
+fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_waiting() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(
         &server,
@@ -302,12 +302,16 @@ fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
 
     let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
 
-    // Its session works on the server, the bot rests on the pc: busy, as its machine says it.
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
-    eventually("the bot busy while its session works there", || {
+    // Its session works on the server, the bot rests on the pc: waiting, as its machine says it.
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
+    eventually("the bot waiting while its session works there", || {
         let shown = shown(&pc);
-        shown["state"] == "at_rest" && shown["expression"] == "busy"
+        shown["state"] == "at_rest" && shown["expression"] == "waiting"
     });
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
     eventually("its session at rest there", || {
@@ -319,7 +323,7 @@ fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
 }
 
 #[test]
-fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_busy() {
+fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_waiting() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(
         &server,
@@ -335,12 +339,16 @@ fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_
 
     let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
 
-    // The session rests on the server, its sub-agent works: its tree works, the bot is busy.
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    // The session rests on the server, its sub-agent works: its tree works, the bot waits.
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
     eventually(
-        "the session at rest there, the bot busy for its sub-agent",
-        || server.agent(&session)["state"] == "idle" && shown(&pc)["expression"] == "busy",
+        "the session at rest there, the bot waiting for its sub-agent",
+        || server.agent(&session)["state"] == "idle" && shown(&pc)["expression"] == "waiting",
     );
     assert_eq!(shown(&pc)["state"], "at_rest");
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
@@ -359,22 +367,26 @@ fn a_bot_whose_session_s_machine_goes_off_shows_its_face_again() {
     );
 
     let (bot, _session) = launched_by_bot(&pc, &server, "Finish the export.");
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
-    eventually("the bot busy while its session works there", || {
-        shown(&pc)["expression"] == "busy"
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
+    eventually("the bot waiting while its session works there", || {
+        shown(&pc)["expression"] == "waiting"
     });
 
     // The server goes off: what it said of its sessions says nothing any more, the face is said
     // again once its link is cleared, as a `bot.state` every client follows.
     assert!(server.user.run(&["daemon", "stop"]).status.success());
-    let busy = std::cell::Cell::new(false);
+    let waited = std::cell::Cell::new(false);
     pc.user.watch(&["--after", "0"]).until(|event| {
         let its = event["name"] == "bot.state" && event["data"]["bot"] == bot.as_str();
-        if its && event["data"]["expression"] == "busy" {
-            busy.set(true);
+        if its && event["data"]["expression"] == "waiting" {
+            waited.set(true);
         }
-        its && busy.get() && event["data"]["expression"] == "awake"
+        its && waited.get() && event["data"]["expression"] == "awake"
     });
     assert_eq!(shown(&pc)["expression"], "awake");
 }
@@ -1329,6 +1341,38 @@ fn an_agent_of_a_machine_that_is_off_wakes_nobody_and_a_compaction_says_it_is_of
     let told = prompt_of(&pc, "Your agents that run");
     assert!(told.contains(&agent), "{told}");
     assert!(told.contains("on server, which is off"), "{told}");
+}
+
+#[test]
+fn a_compaction_says_the_state_of_a_task_s_session_on_a_machine_that_is_off() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    script(
+        &pc,
+        json!([{"when": "FULL", "times": 1, "do": [
+            {"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}]),
+    );
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its session at rest there", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        listed["open"][0]["sessions"][0]["state"] == "idle"
+    });
+    off(&server);
+    offline(&pc, "server");
+
+    pc.user
+        .call("bot.send", json!({"bot": bot, "message": "FULL"}))
+        .unwrap();
+
+    let told = prompt_of(&pc, "Before Flottille compacts your conversation");
+    // The prompt is read as JSON, its quotes escaped.
+    let line =
+        format!("session {session} \\\"Finish the export\\\": idle, on server, which is off");
+    assert!(told.contains(&line), "{line}: {told}");
 }
 
 // A session that waits for something is not idle, wherever it runs (#2231).

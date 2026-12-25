@@ -1527,6 +1527,7 @@ impl Render for DocumentPage {
                 move |_, cx| {
                     me.update(cx, |page, cx| page.to_text(cx)).ok();
                 },
+                window,
                 cx,
             );
         }
@@ -1540,6 +1541,7 @@ impl Render for DocumentPage {
                 move |_, cx| {
                     me.update(cx, |page, cx| page.leave_side(cx)).ok();
                 },
+                window,
                 cx,
             );
         }

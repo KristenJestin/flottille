@@ -4,7 +4,7 @@
 //! own temporary HOME and XDG folders and fake agents, the fake `gh` and `ssh` on the server.
 
 use crate::remote_bot_reads::{machines, played, site};
-use crate::remote_bot_scope::{bot, machines_with, passed};
+use crate::remote_bot_scope::{bot, machines_with, no_request, passed};
 use crate::remote_deliveries::prompts_with;
 use crate::remote_launch::{Machine, TestHub, allowing, done, eventually, refused, server_user};
 
@@ -255,4 +255,117 @@ fn a_run_on_another_machine_is_followed_there() {
 
     passed(&stopped);
     assert_eq!(played(&server, "run_status"), 1, "{}", server.log());
+}
+
+/// The task `api` of `site`, on the server, and the service `db` it needs, as they are written.
+fn names_on(server: &Machine, task: &str, service: &str) {
+    let config = server.user.path("config/flottille/services.toml");
+    std::fs::write(
+        config,
+        format!("[services.db]\nline = \"sleep {service}\"\n"),
+    )
+    .unwrap();
+    let method = match server
+        .user
+        .call("task.show", json!({"project": "site", "name": "api"}))
+    {
+        Ok(_) => "task.edit",
+        Err(_) => "task.add",
+    };
+    server
+        .user
+        .call(
+            method,
+            json!({"project": "site", "name": "api", "line": task, "needs": ["db"]}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_task_of_another_machine_edited_after_the_request_is_not_run_by_its_allow() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    // Its own line, then that of what it needs.
+    for (line, service, now) in [
+        ("touch other.txt", "301", "touch other.txt"),
+        ("touch read.txt", "302", "sleep 302"),
+    ] {
+        names_on(&server, "touch read.txt", "301");
+        let held = mcp.call("run", json!({"task": "api", "project": "site"}));
+        assert!(done(&held).starts_with("Waiting for"), "{}", held.text);
+        let card = server.requests()[0].clone();
+        // The card says the line, there as here.
+        assert!(
+            card["says"]
+                .to_string()
+                .contains("It runs the task api: `touch read.txt`"),
+            "{card}"
+        );
+
+        names_on(&server, line, service);
+        let number = card["number"].as_u64().unwrap();
+        server
+            .user
+            .call("approval.approve", json!({"number": number}))
+            .unwrap();
+
+        let again = server.user.asked_again(number);
+        assert!(again["says"].to_string().contains(now), "{again}");
+        for made in ["read.txt", "other.txt"] {
+            assert!(!site(&server).join(made).exists(), "{made}: {again}");
+        }
+        server
+            .user
+            .call("approval.deny", json!({"number": number}))
+            .unwrap();
+        assert!(no_request(&server), "{:#?}", server.requests());
+    }
+}
+
+#[test]
+fn the_call_after_an_allowed_one_asks_again_with_the_line_of_then_of_another_machine() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let run = json!({"task": "api", "project": "site"});
+    names_on(&server, "touch read.txt", "301");
+    done(&mcp.call("run", run.clone()));
+    let first = server.requests()[0]["number"].clone();
+    server
+        .user
+        .call("approval.approve", json!({"number": first}))
+        .unwrap();
+    eventually("the line allowed run", || {
+        site(&server).join("read.txt").exists()
+    });
+
+    names_on(&server, "touch other.txt", "301");
+    let held = mcp.call("run", run);
+
+    assert!(done(&held).starts_with("Waiting for"), "{}", held.text);
+    let card = server.requests()[0].clone();
+    assert_ne!(card["number"], first);
+    assert!(
+        card["says"].to_string().contains("touch other.txt"),
+        "{card}"
+    );
+    assert!(!site(&server).join("other.txt").exists());
+}
+
+#[test]
+fn the_judge_reads_the_line_of_a_task_of_another_machine() {
+    let (_hub, pc, server, _, _) = machines_with(server_user(allowing()));
+    let (_, mcp) = bot(&pc, "auto", json!(["app", "site"]));
+    names_on(&server, "touch read.txt", "301");
+
+    passed(&mcp.call("run", json!({"task": "api", "project": "site"})));
+
+    assert!(site(&server).join("read.txt").exists());
+    let judged = server.user.judge_received();
+    assert!(
+        judged.iter().any(|message| message
+            .to_string()
+            .contains("It runs the task api: `touch read.txt`")),
+        "{judged:#?}"
+    );
 }

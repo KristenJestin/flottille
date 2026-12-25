@@ -69,12 +69,6 @@ struct Level {
     before: Option<FocusHandle>,
 }
 
-/// The dialogs open changed: one opened or closed. The window's root, which says which overlays
-/// are open as it is drawn, is drawn again.
-pub struct StackChanged;
-
-impl gpui_kit::EventEmitter<StackChanged> for Modals {}
-
 /// The dialogs, the first opened first and the one on top last.
 pub struct Modals {
     slots: Vec<Slot>,
@@ -314,8 +308,6 @@ impl Modals {
             });
             return;
         }
-        // The window's root says again which overlays are open.
-        cx.emit(StackChanged);
         if let Some(at) = at {
             self.closed(at, false, window, cx);
         }
@@ -457,7 +449,6 @@ impl Render for Modals {
         // A dialog that keeps itself what had the focus (What's new, which `dialogs.rs` does not
         // hold) gives it back here; every other one in `changed`.
         let mut closed = false;
-        let mut changed = false;
         let mut left = false;
         let mut back = None;
         for slot in &mut self.slots {
@@ -466,12 +457,8 @@ impl Render for Modals {
                 back = slot.back.clone();
                 closed = true;
             }
-            changed |= slot.was_open != open;
             left |= slot.was_open && !open;
             slot.was_open = open;
-        }
-        if changed {
-            cx.emit(StackChanged);
         }
         // What got the focus before this frame may have left with its page (another one chosen in
         // the switcher).

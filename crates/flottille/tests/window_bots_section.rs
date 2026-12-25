@@ -569,7 +569,7 @@ fn a_removal_keeps_the_name_and_the_next_page_it_was_asked_with_across_a_read(
     // Asked, then the window reads the bots without Ada before it hears the answer.
     shell.update(cx, |shell, cx| {
         let bot = shell.snapshot().bot(&ada).cloned().unwrap();
-        shell.remove_bot(&bot, cx);
+        shell.remove_bot(&bot, None, cx);
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while bots(&user).iter().any(|bot| bot["id"] == ada.as_str()) {
@@ -934,17 +934,26 @@ fn a_bot_s_header_and_its_row_show_the_same_face(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| s.machines().read(cx).machines().is_some())
     });
 
-    // One of this machine, then one of another: to work (a thought, then an act) and back to rest.
+    // One of this machine, then one of another: to work and back to rest.
     for (user, id, other) in [(&pc.user, &here, &there), (&server.user, &there, &here)] {
         shell.update_in(cx, |shell, window, cx| shell.open_bot(id, window, cx));
         until(&shell, cx, "its page", |cx| present(cx, page_face_id(id)));
         the_same_face(&shell, (id, other), "Awake", cx);
         user.call("bot.send", json!({"bot": id, "message": "ponder"}))
             .unwrap();
-        the_same_face(&shell, (id, other), "Thinking", cx);
-        std::fs::write(user.path("fake").join("thought"), "").unwrap();
         the_same_face(&shell, (id, other), "Busy", cx);
+        std::fs::write(user.path("fake").join("thought"), "").unwrap();
         std::fs::write(user.path("fake").join("release"), "").unwrap();
+        // Its turn over, what it told seen: at rest.
+        for _ in 0..400 {
+            user.call("notifications.read", json!({"session": id}))
+                .unwrap();
+            let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+            if shown["bot"]["expression"] == "awake" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         the_same_face(&shell, (id, other), "Awake", cx);
     }
 }

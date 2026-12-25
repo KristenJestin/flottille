@@ -103,9 +103,9 @@ Sent only on a connection that subscribed with `events.watch`. The event's field
 
 A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
 `bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
-`subscription.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+`subscription.list`, `document.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
 counted whole (one at least), and says `more` when it left some out (`agent.trees`, `agent.messages` and
-`agent.show` page on from there): the same for every client, so that an answer read from another
+`agent.show` page on from there; the others give a `cursor`, below): the same for every client, so that an answer read from another
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
 the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
 under it, and a project left out would vanish from every window. A single item past it (one event
@@ -117,8 +117,21 @@ bytes, more than a link to another machine carries (1048576 bytes)` by the machi
 for another one. A page of the window that reads one opens all the same: a line over its composer
 says what was not read, with Try again, and first how many requests wait for the user that it could
 not show. The window reads each of these lists
-alone: one that fails, or that says `more`, leaves the rest of that machine as it is, and a toast
-says what could not be read or was cut.
+alone: one that fails leaves the rest of that machine as it is, and a toast says what could not be
+read.
+
+**The rest of a list** (#2481). `agent.list`, `approval.list` (without `tree`), `bot.list`,
+`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`),
+`document.list` and `subscription.list` that left some out say where: `cursor`, a string that means something to the
+daemon alone. The same request with that `cursor` answers what follows, until an answer says
+`more: false` and has none. A place in a list never moves while its item is listed, whatever comes,
+ends or goes on between two pages: none is given twice, none is missed. The window, the phone and the
+command line read these lists whole this way (`flottille_protocol::pages`), on any machine. A daemon
+of before gives no `cursor` with its `more` (and refuses the argument as an unknown field): its first
+answer is what is shown, and the client says in plain words that some are missing and that it is to be
+updated. A `cursor` no answer gave is refused (`invalid-params`). A list one page of which is refused
+is said, and never takes the place of the whole one a client knew: the window keeps that one, the
+phone adds what it was given to it.
 
 ## Methods
 
@@ -628,7 +641,8 @@ ended, `runs` its command runs still running, `workspaces` by name, each `state`
 `unknown` (its state could not be read, `losses` saying why), `losses` the sentences
 `workspace.remove` would refuse with, `digest` an opaque string for the state its worktrees were
 read in (each one's commit, `git status` and the content of each file that names), empty when it
-could not be read. `not-found` when there is no such project.
+could not be read. A workspace whose removal waits for a disk that is not mounted has `left`, the folder
+its files stay in: it is forgotten without its disk. `not-found` when there is no such project.
 
 #### `project.remove`
 
@@ -654,7 +668,7 @@ back during the wait (put back by hand, or by `project.add`) is kept with its fi
 then `{"removed": null, "project_kept": "…", "stopped", "workspaces"}`, what was asked of the agents,
 runs and workspaces done.
 
-`branches` as `workspace.remove` gives them. The folder and its repositories' checkouts are never
+`branches`, and `left` for one forgotten without its disk, as `workspace.remove` gives them. The folder and its repositories' checkouts are never
 touched. Meanwhile nothing starts in the project: `agent.run`, `agent.start`, `agent.resume`,
 `workspace.create`, `task.run` and every edit of the project's file are `refused`, "project
 <name> is being removed". `not-found`
@@ -1042,7 +1056,7 @@ configuration folder.
 - `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
   the daemon's and the window's timings files (of their last `since` milliseconds when given):
   `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
-  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "store_ms", "store_accesses", "slow_frames", "frames", "event_waits", "carried"}` (`carried`: `{"count",
   "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
   `flottille timings` prints them.
 
@@ -1628,7 +1642,7 @@ door alone reaches them: no tool of an agent does.
 `sessions.show` and `sessions.set` read and keep after how many days without activity the daemon
 ends a root session (`docs/design.md` §5.7): `end_inactive_days` in `sessions.toml` of Flottille's
 configuration folder; and whether a session waiting for its quota's reset is resumed at it
-(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, false when it is absent; and after
+(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, true when it is absent; and after
 how many minutes an agent is reminded of what it asked that is still unanswered (`docs/design.md`
 §5.2): `remind_unanswered_minutes`, 3 when it is absent. A key left out follows all machines'
 value (`sessions.remind_unanswered_minutes`, as the other two).
@@ -1641,8 +1655,8 @@ value (`sessions.remind_unanswered_minutes`, as the other two).
   30.
 - `sessions.set {days?, resume?, remind?}` takes a number of days or `"off"`, a boolean, a number
   of minutes or `"off"`, or several, keeps what it is not given as the file says, writes the file
-  (`end_inactive_days = 7`, or `end_inactive_days = "off"`, then `resume_at_reset = true` when it
-  is on, then `remind_unanswered_minutes = 10` or `"off"` once chosen) and answers as
+  (`end_inactive_days = 7`, or `end_inactive_days = "off"`, then `resume_at_reset = false` or
+  `true` once chosen, then `remind_unanswered_minutes = 10` or `"off"` once chosen) and answers as
   `sessions.show`; `invalid-params` for anything else, a number out of the range and no field
   given included (a client leaves null fields out, so `"off"` is a word). The window sends 7 when
   the user first turns the ending on, and 3 when they turn reminders on again.
@@ -1862,7 +1876,7 @@ Each write emits `key.changed`.
 
 The requests agents made for an entry (`docs/vault.md`, "Asking the user for an entry"):
 
-- `vault.asks` answers `{"more", "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
+- `vault.asks {cursor?}` answers `{"more", "cursor"?, "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
   "url", "host", "username", "for", "every", "takes_username", "edit", "joined"}]}`, the open requests,
   oldest first, the first that fit in one answer ("What one answer holds"); `ask` is the number of its `vault.asked` event, `project` the asking agent's,
   `every` whether the entry is every project's, `description`, `url`, `username` and `for` what
@@ -1991,7 +2005,10 @@ was removed on 2026-11-21).
   host in lower case), sorted, each once, `[]` when one of its repositories has no remote: two
   projects are the same one when their `remotes` are equal and not empty. A machine whose list
   came before projects were listed says `null` for them. A session is `{"id", "title", "project", "state",
-  "exchanged_at", "created_at", "pilot"}`, `state` `running`, `needs you`, `waiting` or `idle`,
+  "exchanged_at", "created_at", "pilot"}`, `title` the one it was given, its launch's included, by
+  which the agents of another machine name it; `shown_title` beside it, only when it is another,
+  the one its machine shows it with (as its ghost says, for a session of another machine), which
+  the window shows; `state` `running`, `needs you`, `waiting` or `idle`,
   `pilot` the session of the agent that leads it on that machine, or `null`; `routine` whether it
   is a routine's run the user did not write to, as its machine said it (`routines`; `false` from
   a machine of before); a `routines` entry is `{"name", "running", "results"}`, a project of that
@@ -2234,7 +2251,7 @@ workspace is answered `failed`, with the step's failure.
 
 #### `workspace.list`
 
-`{"project"?}`. `{"workspaces": [...], "more"}`, every workspace or the project's, by project then
+`{"project"?, "cursor"?}`. `{"workspaces": [...], "more", "cursor"?}`, every workspace or the project's, by project then
 name, the first that fit in one answer ("What one answer holds").
 
 #### `workspace.show`
@@ -2255,7 +2272,8 @@ worktrees inside it left out), each `null` when its worktree is not there.
 `ready_at` is when its last preparation ended, the time of its newest `workspace.ready` event
 (`docs/events.md`), kept with the workspace; `null` while it is not `ready`. `total_ms` is
 the time from the request to then, `ready_at` less `created_at`, `null` as long as it is not
-`ready`. `workspace.list` leaves both out.
+`ready`. `workspace.list` leaves both out. `waits_for_disk` is `true`, in both, while its removal waits for a disk
+that is not mounted; absent otherwise.
 
 #### `workspace.step_output`
 
@@ -2388,7 +2406,9 @@ gone: `branches` says, for each repository that still had the workspace's local 
 was deleted because its work landed and why (`"it has no commit of its own"`, `"its pull request
 #12 is merged"`), or why it is kept (`"its pull request #12 is open, not merged"`, `"the forge
 cannot say whether it is merged: …"`); the remote branch is never deleted (`docs/workspaces.md`,
-"Removal"). `refused`, with nothing touched, while it is being prepared or removed, while an agent
+"Removal"). While its removal, cut by a restart, waits for a disk that is not mounted, asked again it ends
+the wait: the workspace is forgotten without its disk, `left` in the answer is the folder its files stay in,
+and no branch is deleted. `refused`, with nothing touched, while it is being prepared or removed, while an agent
 not ended or a command run works in it (each named), or when a worktree holds a
 changed or untracked file or a commit on no remote, unless the forge says the branch's pull
 request merged it: the message names every one, and the branch that holds the commit.
@@ -2739,7 +2759,10 @@ launched it (`null` for a root), `depth` its depth in the tree, `epoch` the numb
 (each replacement adds one), `title` and `brief` a child's task, or for a root the title its
 agent or the user named its session with (`docs/tools.md`, "The session's title"), `titled_by`
 who did (`agent` or `user`; `null` for a child and a session not named yet, which keeps the first
-line of its first message), `launched_by` the id of the agent
+line of its first message), `shown_title` (in `agent.show`, `agent.list` and the tree, #2502) the
+title every client shows a session with, decided by the daemon alone (`docs/tools.md`, "The
+session's title"): `""` while nothing says its work, each client then naming it in its own words;
+left out for a child, whose title is its `title`, and by a daemon of before, `launched_by` the id of the agent
 that started a root for the user (`null` for a root the user started, and for a child), whose
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
@@ -3200,7 +3223,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `tidying`: only while a bot tidies its memory (`docs/bots.md`, "Its compaction"), `{"holds"}`, whether what the user writes now waits for it, and `bot.tidying` says each change; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -3300,8 +3323,8 @@ messages, the oldest first, each cut at 600 characters.
 
 #### `agent.list`
 
-`{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
-`{"agents", "more"}`, as many as fit in one answer ("What one answer holds"), `more` saying that
+`{"project"?, "live"?, "ended"?, "cursor"?}`. Every agent, or the project's, in short as in `agent.tree`:
+`{"agents", "more", "cursor"?}`, as many as fit in one answer ("What one answer holds"), `more` saying that
 some were left out: every agent is listed by creation, oldest first, and the newest are kept; the
 live list holds its live trees, then the roots that ended (the latest end first), and its first are
 kept. With `live: true`, the agents of the trees that are not over only (a live agent and
@@ -3309,6 +3332,11 @@ every agent under it, ended ones included, with the sessions its agents lead), a
 ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
 the others, the sessions an agent leads counted out. What the window shows, read in a few queries
 however many agents ever ran (#1744).
+
+With `cursor` (empty for the first page), the same agents by pages, all of them by creation, oldest
+first, which no end and no resume moves ("What one answer holds"); without it, an answer that left
+some out gives no `cursor`. With `live` and `cursor`, a field of an agent that is `null` is left out
+of its row: this list is read again at each event by every open window.
 
 #### `agent.trees`
 
@@ -3322,6 +3350,14 @@ listed (another `project`, or a launcher that ended in a live-only listing): it 
 its own, so that what it needs of the user is still said. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
 `agent_status` are built on it. A live-only listing reads the live trees alone, never the agents
 of the trees that are over.
+
+`{"needs_user": true, "project"?}` answers only which sessions need the user: `{"sessions": [<id>,
+…]}`, the oldest first, those the trees say `needs_user` of: a live session that asks the user, or
+whose tree holds a request that waits for them, and the sessions whose agents lead it, at any depth
+(#2485). It is what an open window reads again at each event, on any machine: one answer however many
+sessions run, a few bytes for each that needs the user. `invalid-params` with `ended` or `before`. A
+daemon of before refuses `needs_user` as an unknown field, and the window then reads the trees page
+by page.
 
 #### `agent.show`
 
@@ -3346,6 +3382,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "name": "server",
   "line": "npm run dev",
   "by_user": false,
+  "block": null, "begun": 1,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3375,11 +3412,13 @@ last line of its output with something on it, masked of secrets and as the progr
 (colours included), cut at 300 characters. `needs_stopped` lists the services its task needs that
 stopped while it runs (`run.needs`). `tail` is the last 20 lines
 of its output (a list of texts, masked and as written, each cut at 300 characters), which a result
-card in the conversation shows folded, a running command's as well as one that ended.
+card in the conversation shows folded, a running command's as well as one that ended. `block` is the client's name
+for the block of a message it was run from (`run.start`), `null` for any other, and `begun` how many of
+that block's commands were started.
 
 #### `run.list`
 
-`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...], "more"}`: the commands running,
+`{"project"?, "tree"?, "ended"?, "user"?, "cursor"?}`. `{"commands": [...], "more", "cursor"?}`: the commands running,
 oldest first, the first that fit in one answer ("What one answer holds"). With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
 agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
 it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
@@ -3398,26 +3437,41 @@ command running, what it wrote so far. `not-found` when there is no such run.
 
 #### `run.check`
 
-`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
-dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
-`words` is the program then each argument as it is given (empty for a line that is not read),
-`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
-for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
-the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
-starts nothing. `refused` as an error for an unknown agent.
+`{"agent", "line", "language"?, "block"?}`. What `run.start` would run for the same `line`, read by the same code,
+for **Run** to say: `{"commands", "shell", "words", "folder", "project", "workspace", "machine",
+"refused", "last"}`. `line` is a shell block of a message: one command, or several with a new line or
+`&&` between two, and the `cd`s that say their folders. `commands` is those it runs, in order, each
+`{"words", "folder"}`: `words` the program then each argument as it is given, `folder` where it runs
+(`~/…` in the user's home, the real folder where a link leads elsewhere). `shell` is, for a block that
+needs one, the text it is given (`commands` is then empty), else `null`. `language` is the shell the
+block is marked with: one that needs a shell is refused unless it is `sh`, `bash` or `shell`, in any
+case, and when it is not said. `words` is that of a block of
+one command, and empty for any other, so that a client older than `commands` (#2445) never runs the
+first alone. `folder` is where the block starts, `project` and `workspace` its place (`null` for a
+bot, and where a `cd` led out of it; `workspace` also in the project folder), `machine` this machine's
+name (`null` when it has none for the user's others), and `refused` why none of it runs, in the user's
+words, `null` when it does. `last` is the last run of the block the client names `block` (a name of
+its own, the same for whoever reads the conversation), as `run.list` gives it, dismissed ones
+included; `null` with none. It starts nothing. `refused` as an error for an unknown agent.
 
 #### `run.start`
 
-`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
-conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
-them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
-and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
-dialog to check again. It is the user's word, so the gate is not
-asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
-end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+`{"agent", "line", "read", "language"?, "block"?}`. `{"run": {...}}`, answered as it starts: the user runs a block
+of the conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder",
+"machine"}` as `run.check` gave them, with its `commands` for a block of several, or its `shell`:
+when the machine now reads any of them otherwise, nothing starts and the error's code is `changed`
+(`the place changed since you read it: nothing ran`), for the client to check again. It is the user's
+word, so the gate is not asked, and the run is the agent's, with `by_user`: it is in its runs,
+`run_status` reads it, and its end is delivered to it (`command-ended`). `block` is kept with the run.
+How the block is read, when it is given to a shell, what is refused, who may ask and what environment
 it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
-a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
-be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
+a shell reads them the same, its commands joined by ` && ` with a `cd` where the folder changes, or
+the text given to a shell. A block is one run: the next command starts once the one before exited with
+0 (`run.step`), and the exit code is the last one's that ran (127 for one that could not start, which
+`begun` counts); one given to a shell ends where `-e` ends it. Of
+several, each is written as `$ <command>` above its output. `refused` with the reason `run.check`
+gives, or when the program cannot be started. Emits `run.started`, then `run.ended`
+(`docs/events.md`).
 
 #### `run.stop`
 
@@ -3428,7 +3482,8 @@ already ended is answered as it is. `not-found` when there is no such run.
 
 #### `run.restart`
 
-`{"run"}`. `{"run": {...}, "notice"}`, the new run: stops the command if it runs (as `run.stop` does,
+`{"run", "read"?}`. `{"run": {...}, "notice"}`, the new run: for a block the user ran (`run.start`), its
+commands and folders as they were kept, nothing read again. It stops the command if it runs (as `run.stop` does,
 and waits for its end), then starts the same line again in the same place (the same project,
 workspace, repository and folder, the same task if it was one, with the environment of a command
 started the same way, no shell) and answers with the new run, which keeps who started the first: a
@@ -3444,7 +3499,12 @@ says so; otherwise `notice` is `null`. `not-found` when there is no such run; `r
 line cannot be started again (the task is gone, or the line holds a secret its stored form masks),
 or when the run is already being restarted (`run R is being restarted`): the command is then left as
 it was. A start that fails after the stop (the program cannot be spawned) is refused too, but then
-the command is stopped; its agent is told so. Emits `run.ended` for the first, if it ran, then `run.started` (`docs/events.md`).
+the command is stopped; its agent is told so. A task whose line, folder, variables or needs are no
+longer those the run was allowed to is refused as `changed`, the run left as it was: the message
+says what the task runs now, and the names of the variables that changed, never their values; the
+error's data holds it, `{"says": [...], "read": "<digest>"}`.
+The same call with that `read` runs it as it was said; edited again meanwhile, it is `changed`
+again. Emits `run.ended` for the first, if it ran, then `run.started` (`docs/events.md`).
 
 #### `run.dismiss`
 
@@ -3458,7 +3518,7 @@ it. The agent's own way is the `forge` and `tickets` tools (`docs/tools.md`).
 
 #### `subscription.list`
 
-`{"tree"?}`. `{"subscriptions": [...], "more"}`, the open ones, the oldest first, the first that fit
+`{"tree"?, "cursor"?}`. `{"subscriptions": [...], "more", "cursor"?}`, the open ones, the oldest first, the first that fit
 in one answer ("What one answer holds"). With `tree`, an agent's id,
 those of the agents of its root's tree (`not-found` when it names no agent); without, every one. Each
 is `{"id", "agent", "source", "named", "target", "events", "from", "created_at", "expires_at", "paused"}`: `named`
@@ -3874,7 +3934,7 @@ marked read. The user's own list, read and unread, is the notification centre (`
 
 ### `notifications.list`
 
-`{"after"?, "limit"?, "unread"?}`. The notification centre: one list of what the daemon tells the
+`{"after"?, "limit"?, "unread"?, "cursor"?}`. The notification centre: one list of what the daemon tells the
 user, kept in its store, which every client reads and marks (the window's bell, the command line,
 and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
 first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
@@ -3944,12 +4004,14 @@ not offered is absent, and `{}` is only opened:
 | `failure` | `Failed` | its reason | never |
 | `failure` | `The workspace login is not removed` | why its removal, which went on after its answer, did not finish (`workspace.removal_failed`) | never |
 | `failure` | `The folder of app is kept, its launch did not start` | what was found in the folder, and its path (`project.folder_kept`) | never |
+| `failure` | `The folder of app is not deleted yet, its launch did not start` | what it waits for, its disk or a look that failed (`project.folder_kept` with `why`) | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
 | `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, ended, or its machine was removed (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
+| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 
@@ -4103,30 +4165,40 @@ result:
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
-  to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
+  to an agent, or `{"face": {"head", "colour", "mouth"?, "eyes"?, "top"?, "mark"?, "temper"?}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
   `yellow`, `green`, `teal`, `blue`, `purple` or any `#rrggbb` (`invalid-params` otherwise; a free
   colour is drawn in the shade of `docs/reference/face.md`, "A free colour"), which the window draws
-  as a face following the bot's state (`docs/bots.md`, "Its face"). Carried between machines as
-  the others are.
+  as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
+  `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
+  `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
+  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). In `bot.set`
+  a face without its `head` or its `colour` says a part of one: all it leaves out is kept, `mouth` too (`null` beside both keeps it);
+  `invalid-params` for a bot that has no face. A client shows nothing for a name it does not
+  know. Carried between machines as the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
   machine is off: it comes back by itself).
 - `appearance`: the look as another program draws it, its kind first and nothing left to a
-  default: `{"kind": "face", "head", "colour", "mouth"}` (`mouth` `true` or `false`),
+  default: `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`mouth` `true` or
+  `false`; `round` eyes and `none` for a face that says nothing of the rest, and `temper` `null`: it is
+  drawn with none, `calm` being what a look that is chosen gets),
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
   has and this one does not know.
-- `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
-  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
-  streams a thought, `asking` while something of its tree waits for the user (a question, a
-  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
-  state not read. The one answer every client shows, and computes none. A bot of another machine
-  has the one its machine says; `null` for one of a machine of before, which says none: a client
-  gives it by its state and what its bell counts of it. Given
-  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
-  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
+- `expression`: what the bot's face shows now, the first that holds of (`docs/bots.md`, "Its face";
+  `flottille_core::bot::FaceMoment`): `offline` while its machine is off, `loading` while its process starts or its context
+  is compacted, `asking` while something of its tree waits for the user, `error` after a turn that
+  failed or with its account signed out, `blocked` at its usage limit, `busy` in its turn, `unread`
+  while the user has not seen a message of it, `waiting` while a session it launched works, `asleep`
+  after ten minutes at rest, else `awake`. The one answer every client shows, and computes none; a
+  client shows a face it knows for a name it does not. A bot of another machine has the one its
+  machine says, one of 0.7.3 or before `thinking` too (busy now); `null` for one of a machine of
+  before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
+  over it (`done`, which is no expression of a state, and `error`).
+- `unread_since`: for `unread`, when the newest message not seen came; else `null`. Its face is
+  tired ten minutes after.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.
@@ -4150,7 +4222,7 @@ record is made at once, at rest: no process runs until it has something to answe
 
 #### `bot.list`
 
-`{}` → `{"bots": [...], "more"}`: this machine's bots, then those other machines listed, each with
+`{"cursor"?}` → `{"bots": [...], "more", "cursor"?}`: this machine's bots, then those other machines listed, each with
 its machine, `offline` while that machine is not linked; the first that fit in one answer ("What one
 answer holds"). Each has `hidden` too, `true` or `false`: whether the machine that answers hides it
 (`bot.hide`), whichever machine it runs on. `bot.hidden_changed` says each change of it; a bot in
@@ -4160,7 +4232,9 @@ another answer or an event has no `hidden`.
 
 `{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one, and `compacted_at`, when
 it was last compacted (milliseconds since the epoch; `null` before its first compaction): its
-conversation never shows it (`docs/bots.md`, "Its compaction").
+conversation never shows it (`docs/bots.md`, "Its compaction"). `worn`: the
+`eyes`, `top`, `mark` and `temper` its face wears, or takes again when its look is no face now; `null`
+when it never had any. A daemon that says no `worn` takes no part of a face (`look`).
 
 #### `bot.notebook`
 
@@ -4199,8 +4273,13 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 
-`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
-message, delivered as a session's is; its process starts in its own folder.
+`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?, "quotes"?}` → `{"bot", "after", "delivery"}`: the user's
+message, delivered as a session's is; its process starts in its own folder. Its `quotes` are
+`agent.send`'s, read, kept and drawn the same way (#2428). The window and the phone send the
+passages in the words, each a block quote where its marker stood, to a machine that refuses the
+message for `quotes` alone. The result has
+`waits_for`, `"memory"`, only when the bot reads it once it has tidied its memory (`tidying` of
+`agent.tree`), as that of `agent.answer` for a bot does: any other message or answer is taken at once, the step under way cut.
 
 #### `bot.set`
 
@@ -4374,7 +4453,12 @@ Every change emits `routine.changed`, each run's outcome `routine.ran`, each res
 
 ### The document methods
 
-The documents bots and sessions hand their user (`docs/documents.md`), on this machine. A
+The documents bots and sessions hand their user (`docs/documents.md`). `document.list` and
+`document.show` give those of the user's other machines too, from their last copy here, with
+`machine`, its name, and `waiting`, how many of the user's writes wait for it; any other method is
+asked of the document's machine, and refused here naming it. `document.edit` with its `from`,
+`document.choose` and `document.restore` sent to a machine that is off wait here and are answered
+`{"waits": why}`; a choice its last copy here does not have is `not-found` at once. A
 **document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
 "created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
 null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
@@ -4383,7 +4467,8 @@ document or a version that is not there.
 
 #### `document.list`
 
-`{"agent"?, "project"?}`: `{"documents": [...]}`, the last changed first.
+`{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?}`, the last changed
+first; by creation, page by page, when one answer does not hold them all ("What one answer holds").
 
 #### `document.show`
 
@@ -4417,7 +4502,8 @@ written from: when the document says something else by now, the two are merged a
 is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
 "masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text
 looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
-when the user's own words are past the bounds of `docs/documents.md`.
+when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
+machine is always `apart`.
 
 #### `document.choose`
 
@@ -4856,7 +4942,7 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 
 #### `approval.list`
 
-`{"tree"?}`. `{"requests": [...], "waiting", "more"}`, `waiting` how many wait in all, those left out
+`{"tree"?, "cursor"?}`. `{"requests": [...], "waiting", "more", "cursor"?}`, `waiting` how many wait in all, those left out
 included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its

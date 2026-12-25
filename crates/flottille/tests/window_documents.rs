@@ -728,7 +728,7 @@ fn a_version_that_changes_above_and_below_keeps_the_line_being_read(cx: &mut Tes
         page.documents().read(cx).list_state().unwrap().clone()
     });
     let text = found(cx, page::TEXT).unwrap();
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: text.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1500.))),
         ..Default::default()

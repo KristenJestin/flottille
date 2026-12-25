@@ -692,6 +692,43 @@ fn the_form_offers_the_efforts_of_the_model(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_routine_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = open_form(&user, cx);
+    let form = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).project_page().unwrap().read(cx);
+        page.routines().read(cx).form().clone()
+    });
+    let (name, prompt) = form.read_with(cx, |form, _| {
+        (form.name_field().clone(), form.prompt_field().clone())
+    });
+    cx.update(|window, cx| {
+        name.update(cx, |field, cx| field.set_value("Morning", window, cx));
+        prompt.update(cx, |field, cx| {
+            field.set_value("List the tickets", window, cx)
+        });
+    });
+    settle(cx);
+    // The window reads the answer only as it is polled: the form is opened again before.
+    click(cx, "routine-save");
+    form.update_in(cx, |form, window, cx| {
+        assert!(form.is_open(), "the answer waits");
+        form.open_new(window, cx);
+    });
+    cx.update(|window, cx| name.update(cx, |field, cx| field.set_value("Evening", window, cx)));
+    until(&shell, cx, "the save said", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let mut toasts = s.toasts().read(cx).toasts();
+            toasts.any(|toast| toast.title() == "Morning is kept")
+        })
+    });
+    let held = form.read_with(cx, |form, cx| {
+        (form.is_open(), name.read(cx).value().to_string())
+    });
+    assert_eq!(held, (true, "Evening".to_owned()));
+}
+
 /// The hour field of the form of `app`'s Routines tab.
 fn hour_field(
     shell: &Entity<Shell>,

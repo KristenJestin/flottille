@@ -2,7 +2,7 @@
 
 // Moved to the protocol crate, which the phone's core reads too and which holds no store: the
 // path stays for the daemon and the window.
-pub use flottille_protocol::address;
+pub use flottille_protocol::{address, quote};
 pub mod agent;
 pub mod all_machines;
 pub mod ansi;
@@ -35,7 +35,6 @@ pub mod prompt;
 pub mod protocol;
 pub mod provider;
 pub mod question;
-pub mod quote;
 pub mod registry;
 pub mod remote_key;
 pub mod routine;

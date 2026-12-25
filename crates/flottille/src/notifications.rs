@@ -57,6 +57,8 @@ const EVENTS: &[&str] = &[
     "incident.resolved",
     "forge.limited",
     "forge.limit_over",
+    "provider.limited",
+    "provider.limit_over",
     "workspace.removal_failed",
     "project.folder_kept",
 ];
@@ -68,6 +70,8 @@ struct List {
     limit: Option<usize>,
     #[serde(default)]
     unread: bool,
+    /// Without `after`: of the last `limit`, those before this one.
+    cursor: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -128,12 +132,16 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (rows, (needs_you, new)) = daemon.read(|store| {
+    let (mut rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
+    if let Some(cursor) = &asked.cursor {
+        let before: u64 = cursor.parse().map_err(|_| crate::fits::no_page(cursor))?;
+        rows.retain(|row| row.id < before);
+    }
     // The bots' names, masked once for all their messages.
     let bots: std::collections::HashMap<String, String> =
         match rows.iter().any(|row| row.kind == "told") {
@@ -155,6 +163,10 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             {
                 said["words"] = request.words().into();
             }
+            // The hour in its title is this machine's: a client says it in its user's zone.
+            if row.kind == "usage_limit" {
+                said["resets_at"] = crate::quota::reset_told(daemon, row.id).into();
+            }
             let bot = row.session.as_ref().and_then(|id| bots.get(id));
             let (offers, whole) = crate::rings::offered(daemon, row, bot.map(String::as_str));
             said["offers"] = json!(offers);
@@ -170,10 +182,16 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         None => crate::fits::Keep::Last,
     };
     let more = crate::fits::fit(&mut rows, 0, keep);
-    Ok(
-        json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new},
-        "more": more}),
-    )
+    let next = rows
+        .first()
+        .filter(|_| more && asked.after.is_none())
+        .map(|row| row["id"].to_string());
+    let mut answer = json!({"notifications": rows,
+        "unread": {"needs_you": needs_you, "new": new}, "more": more});
+    if let Some(next) = next {
+        answer["cursor"] = next.into();
+    }
+    Ok(answer)
 }
 
 fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {
@@ -434,6 +452,13 @@ fn session_at(daemon: &Daemon, root: String) -> (Option<String>, Option<String>,
         }) => (Some(id), Some(project), workspace),
         None => (Some(root), None, None),
     }
+}
+
+/// What the row of an account's usage limit is about: the limit, since it was first said.
+fn usage_limit_source(data: &Value) -> String {
+    let of = |key: &str| data[key].as_str().unwrap_or_default();
+    let since = data["since"].as_u64().unwrap_or_default();
+    crate::quota::source(of("provider"), of("account"), of("model"), since)
 }
 
 /// Keeps one row: its number when it is new.
@@ -782,6 +807,22 @@ fn note(
                 data["folder"].as_str().unwrap_or_default()
             )),
         )?,
+        // The document in the title and the file whole: a line cut short would lose its name.
+        "remote.delivery_dropped" if data["file"].is_string() => add(
+            daemon,
+            event,
+            "dropped",
+            format!("event:{}", event.seq),
+            None,
+            notification::excerpt(&format!(
+                "Your correction of \"{}\" was dropped",
+                data["title"].as_str().unwrap_or_default()
+            )),
+            format!(
+                "Your text is in {}",
+                data["file"].as_str().unwrap_or_default()
+            ),
+        )?,
         "remote.delivery_dropped" => add(
             daemon,
             event,
@@ -791,22 +832,29 @@ fn note(
             "A message for another machine was dropped",
             notification::first_line(&crate::across::dropped_text(data)),
         )?,
-        "project.folder_kept" => add(
-            daemon,
-            event,
-            "failure",
-            format!("event:{}", event.seq),
-            None,
-            format!(
-                "The folder of {} is kept, its launch did not start",
-                data["project"].as_str().unwrap_or_default()
-            ),
-            notification::first_line(&format!(
-                "{} is in {}",
-                data["found"].as_str().unwrap_or_default(),
-                data["folder"].as_str().unwrap_or_default()
-            )),
-        )?,
+        "project.folder_kept" => {
+            let project = data["project"].as_str().unwrap_or_default();
+            let (what, text) = match data["why"].as_str() {
+                Some(why) => ("is not deleted yet", why.to_owned()),
+                None => (
+                    "is kept",
+                    format!(
+                        "{} is in {}",
+                        data["found"].as_str().unwrap_or_default(),
+                        data["folder"].as_str().unwrap_or_default()
+                    ),
+                ),
+            };
+            add(
+                daemon,
+                event,
+                "failure",
+                format!("event:{}", event.seq),
+                None,
+                format!("The folder of {project} {what}, its launch did not start"),
+                notification::first_line(&text),
+            )?
+        }
         // The agent that asked for it is told by a delivery.
         "workspace.removal_failed" if agent.is_none() => add(
             daemon,
@@ -935,6 +983,24 @@ fn note(
             &format!("{}{}", crate::forge::budget::SOURCE, data["since"]),
             event.at,
         )?,
+        // An account's usage limit: told once for all that waits on it, resolved when it is over.
+        "provider.limited" => {
+            let source = usage_limit_source(data);
+            let title = data["title"].as_str().unwrap_or_default();
+            match daemon.read(|store| store.renew_notification(&source, title))? {
+                Some(id) => vec![id],
+                None => add(
+                    daemon,
+                    event,
+                    "usage_limit",
+                    source,
+                    None,
+                    title,
+                    data["says"].as_str().unwrap_or_default(),
+                )?,
+            }
+        }
+        "provider.limit_over" => resolve(daemon, &usage_limit_source(data), event.at)?,
         "incident.resolved" => resolve(
             daemon,
             &format!(

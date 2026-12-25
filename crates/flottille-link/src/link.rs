@@ -145,11 +145,22 @@ pub enum MachineMessage {
     /// with its own and says them `offline` while the sender is off. A message of its own for the
     /// reason of `projects`. Answered `{}`, or refused.
     Bots(crate::BotList),
+    /// What the face of each of the sender's bots has beside its head, its colour and its mouth
+    /// (`docs/bots.md`, "Its look"): sent by a runner after its bots and again when one changes,
+    /// kept by the receiver beside them. A message of its own for the reason of `projects`: a
+    /// machine of before refuses it alone, and draws the head and the colour. Answered `{}`, or
+    /// refused.
+    Looks(crate::LookList),
     /// What the face of each of the sender's bots shows now, as its daemon says it (`docs/bots.md`,
     /// "Its face"): sent by a runner after its bots and again when one changes, kept by the
     /// receiver beside them. A message of its own for the reason of `projects`: a machine of
     /// before refuses it alone and still takes the bots. Answered `{}`, or refused.
     Faces(crate::FaceList),
+    /// What a bot's face plays once, now (`docs/bots.md`, "Its face"): of a bot of the sender's,
+    /// for the receiver's clients, or of the receiver's, whose session or pull request is on the
+    /// sender. Sent once and never kept: a machine that is off, or one of before, which refuses it
+    /// as a kind it does not know, plays nothing. Answered `{}`, or refused.
+    Reaction(crate::BotReaction),
     /// What each of the sender's bots is to the user's other bots (`docs/bots.md`, "Bots between
     /// them"): its role in one sentence, the projects it covers, whether it is set apart. Sent by a
     /// runner after its bots and again when one changes, kept by the receiver beside them and given
@@ -198,6 +209,11 @@ pub enum MachineMessage {
     /// the receiver renames the copy the sender shared with it, if it holds one, as the user would
     /// there. Kept by the sender until it is answered. Answered `{}`, or refused.
     VaultRenamed(VaultRenamed),
+    /// The documents the receiver's bots and sessions handed, asked once a link by a machine that
+    /// keeps their last copy (`docs/documents.md`, "Machines are one"). Answered `{}`, then, on the
+    /// same stream, a [`crate::DocumentNews`] a frame for as long as the link lasts, or refused. A
+    /// machine of before refuses it as a kind it does not know: it has none.
+    Documents(crate::DocumentsAsk),
 }
 
 /// The names of a vault entry before and after the user renamed it.

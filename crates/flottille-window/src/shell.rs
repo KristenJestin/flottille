@@ -16,18 +16,17 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
     Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
-    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon,
-    keys_held, open_overlay, palette, presence, presence_of, pressable, space, toast,
+    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, icon, keys_held, open_overlay,
+    palette, presence, presence_of, pressable, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, NavigationDirection,
-    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton,
+    NavigationDirection, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px,
 };
-use lyon_tessellation::{LineCap, LineJoin};
 
 use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
@@ -1073,6 +1072,11 @@ impl Shell {
                     }) else {
                         return;
                     };
+                    // One that went with its page: there is no closing of its own to give the
+                    // focus back after.
+                    if change.view.upgrade().is_none() {
+                        return;
+                    }
                     handle
                         .update(cx, |_, window, cx| {
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -1210,12 +1214,6 @@ impl Shell {
         modals.update(cx, |modals, _| {
             modals.fallback(focus.clone(), window.window_handle())
         });
-        // A dialog opened or closed draws the shell again: the overlays open are said as it is
-        // drawn, and Escape must never reach one that closed from its own field (#1145).
-        cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
-            cx.notify()
-        })
-        .detach();
         let switcher = {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
@@ -1276,6 +1274,7 @@ impl Shell {
         // The daemon sends the desktop a notification only while nobody looks, and tells the
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
+        crate::text_scope::begin(window, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
@@ -1565,6 +1564,8 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            // All that is left of one removed while it was off.
+            .chain(self.heard_there.keys())
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
@@ -1882,12 +1883,17 @@ impl Shell {
                     .machines()
                     .and_then(|read| read.members.iter().find(|m| m.name == machine))
                     .map(crate::machines::Member::look_words);
+                let missing = read.not_read.first().cloned();
                 self.ended_there
                     .insert(machine.clone(), read.ended_of(&machine, look));
-                self.unlisted.remove(&machine);
+                match missing {
+                    Some(why) => self
+                        .unlisted
+                        .insert(machine.clone(), format!("{machine}: {why}")),
+                    None => self.unlisted.remove(&machine),
+                };
             }
             Err(why) => {
-                self.ended_there.remove(&machine);
                 let off = self
                     .machines
                     .read(cx)
@@ -1895,6 +1901,10 @@ impl Shell {
                     .and_then(|read| read.machine(&machine))
                     .filter(|found| !found.online())
                     .map(|found| found.state_words());
+                // Off, it shows none; refused a page, it keeps those known.
+                if off.is_some() {
+                    self.ended_there.remove(&machine);
+                }
                 let said = match off {
                     Some(state) => off_words(&machine, &state),
                     None => format!("{machine}'s ended sessions are not listed: {why}"),
@@ -1966,6 +1976,11 @@ impl Shell {
             .get(machine)
             .is_some_and(|bell| bell.read.is_some())
             && (self.ended_there.contains_key(machine) || self.unlisted.contains_key(machine))
+    }
+
+    /// Whether the window keeps what it heard of `machine` (its last event's number).
+    pub fn has_heard_of(&self, machine: &str) -> bool {
+        self.heard_there.contains_key(machine)
     }
 
     /// How many connections the bell links of `machine` made.
@@ -2841,6 +2856,10 @@ impl Shell {
     pub fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(Ok(update)) = self.updates.as_mut().map(|u| u.try_recv()) {
             self.apply(update, window, cx);
+        }
+        // Nothing turns the clock between two polls: what an agent wrote does not wait for a tick.
+        for page in self.session_page.iter().chain(self.kept_pages.values()) {
+            page.update(cx, |page, cx| page.take_pieces(cx));
         }
     }
 
@@ -4763,7 +4782,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
             Outcome::LineStarted { ask, started, .. } => {
-                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                page.update(cx, |page, cx| page.line_started(ask, started, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5062,20 +5081,26 @@ impl Shell {
                 let its = |bot: &&mut crate::model::Bot| {
                     bot.id == face.bot
                         && bot.machine == face.machine
-                        && bot.expression.as_deref() != Some(face.expression.as_str())
+                        && (bot.expression.as_deref(), bot.unread_since)
+                            != (Some(face.expression.as_str()), face.unread_since)
+                };
+                let set = |bot: &mut crate::model::Bot| {
+                    bot.expression = Some(face.expression.clone());
+                    bot.unread_since = face.unread_since;
                 };
                 // In the last read too, which the next news of the machines shows again: it would
                 // else put back the face of before, for a page opened then to show (#2317).
                 if let Some(bot) = (self.read.as_mut()).and_then(|r| r.bots.iter_mut().find(its)) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                 }
                 if let Some(bot) = self.snapshot.bots.iter_mut().find(its) {
-                    bot.expression = Some(face.expression.clone());
+                    set(bot);
                     self.sync_bots(window, cx);
                     // The bell's groups draw their bots' faces.
                     self.ring(cx);
                 }
             }
+            Update::BotReaction(reaction) => crate::bots::say_reaction(reaction, cx),
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
@@ -5642,7 +5667,7 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.
@@ -6703,9 +6728,17 @@ impl Shell {
                 project,
                 name,
                 warned,
-            } => self.workspace_answered(&project, &name, None, warned.as_deref(), window, cx),
+                left,
+            } => {
+                let done = crate::session::Removed {
+                    warned: warned.as_deref(),
+                    left: left.as_deref(),
+                };
+                self.workspace_answered(&project, &name, None, done, window, cx)
+            }
             Outcome::WorkspaceRefused { project, name, why } => {
-                self.workspace_answered(&project, &name, Some(&why), None, window, cx)
+                let done = crate::session::Removed::default();
+                self.workspace_answered(&project, &name, Some(&why), done, window, cx)
             }
         }
     }
@@ -6889,7 +6922,7 @@ impl Shell {
         project: &str,
         name: &str,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6906,11 +6939,11 @@ impl Shell {
             && page.read(cx).name() == project
             && let Some(block) = page.read(cx).block(&Some(name.to_owned()), cx)
         {
-            block.update(cx, |block, cx| block.answered(refused, warned, cx));
+            block.update(cx, |block, cx| block.answered(refused, done, cx));
         } else if let Some(page) = self.session_page.clone() {
             // A removal asked from the session's rail.
             page.update(cx, |page, cx| {
-                page.removal_answered(project, name, refused, warned, cx)
+                page.removal_answered(project, name, refused, done, cx)
             });
         }
     }
@@ -7005,6 +7038,7 @@ impl Shell {
             made: Vec::new(),
             preparation: Preparation::Ready,
             teardown: Vec::new(),
+            waits_for_disk: false,
             sessions: read
                 .sessions_in(&name, &None)
                 .filter(|s| !s.ended)
@@ -7036,6 +7070,7 @@ impl Shell {
                 made: workspace.made.clone(),
                 preparation: workspace.preparation.clone(),
                 teardown: workspace.teardown.clone(),
+                waits_for_disk: workspace.waits_for_disk,
                 sessions: read
                     .sessions_in(&name, &place)
                     .filter(|s| !s.ended)
@@ -8591,6 +8626,9 @@ impl Shell {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(timings) = crate::timings::of(cx) {
+            timings.frames();
+        }
         let now = now_ms();
         for row in self.sessions.values() {
             if row.read(cx).ago_changes(now) {
@@ -10094,9 +10132,9 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
-        // A hold whose connection was lost while its dialog stays open is taken again; one whose
-        // dialog went with its page (a project removed, a machine gone) is let go.
+        // A hold whose connection was lost while its dialog stays open is taken again.
         self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
@@ -10142,8 +10180,6 @@ impl Render for Shell {
             .child(div().flex_1().min_w_0().h_full().child(self.main.clone()))
             .when(side.is_none(), |d| d.child(self.left.clone()));
         let shell = cx.entity().downgrade();
-        // The overlays drawn from here on say they are open: Alt+Left closes the topmost.
-        forget_overlays(cx);
         if self.bell_open {
             let shell = shell.clone();
             open_overlay(
@@ -10155,12 +10191,15 @@ impl Render for Shell {
                         shell.update(cx, |this, cx| this.set_bell(false, cx)).ok();
                     });
                 },
+                window,
                 cx,
             );
         }
         div()
             .id("shell")
             .track_focus(&self.focus)
+            // Wherever a text selection ends (`text_scope.rs`).
+            .capture_any_mouse_up(|_, _, cx| crate::text_scope::release(cx))
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);
@@ -10175,11 +10214,10 @@ impl Render for Shell {
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
-            .on_scroll_wheel(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
+            .on_scroll(cx.listener(|this, _, window, cx| {
+                crate::sight::scrolled(cx);
+                this.tell_presence(window.is_window_active(), true)
+            }))
             .size_full()
             .relative()
             .bg(p.bg)
@@ -10244,9 +10282,6 @@ impl Render for Shell {
                     if dismiss_top_overlay(window, cx) {
                         // Whatever held the focus in it is going: the next key must still arrive.
                         window.focus(&this.focus, cx);
-                        // The overlays say again which are open as the shell is drawn: one that
-                        // closed must not be dismissed again by the next key.
-                        cx.notify();
                     } else {
                         this.go(way, window, cx);
                     }
@@ -10896,6 +10931,10 @@ fn label_of(item: &BellItem) -> String {
             None => "Incident resolved".to_owned(),
         },
         "limit" => "GitHub's limit is over".to_owned(),
+        "usage_limit" => match item.label.split_once(" is reached") {
+            Some((limit, _)) => format!("{limit} is over"),
+            None => "The usage limit is over".to_owned(),
+        },
         _ => item.label.clone(),
     }
 }
@@ -10907,7 +10946,9 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" | "usage_limit" => {
+            Icon::Warning
+        }
         _ => Icon::Text,
     }
 }
@@ -11256,12 +11297,12 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
                 )
             };
             let stroke = |width: f32| {
-                PathBuilder::fill().with_style(PathStyle::Stroke(
-                    StrokeOptions::default()
-                        .with_line_width(width * unit)
-                        .with_line_join(LineJoin::Round)
-                        .with_line_cap(LineCap::Round),
-                ))
+                PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: width * unit,
+                    line_join: LineJoin::Round,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                }))
             };
             for sail in MARK_SAILS {
                 let mut fill = PathBuilder::fill();
@@ -12164,7 +12205,7 @@ impl Shell {
         self.ask_bot(
             "bot.set",
             serde_json::json!({"bot": id, "default": true}),
-            crate::bots::Then::Set(id.to_owned()),
+            crate::bots::Then::Set(id.to_owned(), serde_json::Value::Null, None),
             machine,
             cx,
         );
@@ -12172,7 +12213,13 @@ impl Shell {
 
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
     /// the one before it for the last) are taken now; with no other bot, the first project's opens.
-    pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
+    /// `opening`: that of the confirmation it is asked from, if any.
+    pub fn remove_bot(
+        &mut self,
+        bot: &crate::model::Bot,
+        opening: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         // Never a bot this machine hides: its page would open with no row in the sidebar.
         let then = self.next_shown_bot(&bot.id).map(Selection::Bot);
         self.bot_removals
@@ -12180,7 +12227,7 @@ impl Shell {
         self.ask_bot(
             "bot.remove",
             serde_json::json!({"bot": bot.id}),
-            crate::bots::Then::Removed(bot.id.clone()),
+            crate::bots::Then::Removed(bot.id.clone(), opening),
             bot.machine.clone(),
             cx,
         );
@@ -12243,15 +12290,27 @@ impl Shell {
         use gpui_design_system::{Toast, toast};
         let refused = answer.as_ref().err().cloned();
         match then {
-            crate::bots::Then::Created => {
-                self.new_bot
-                    .update(cx, |dialog, cx| dialog.answered(refused.clone(), cx));
+            crate::bots::Then::Created {
+                sent,
+                machine,
+                opening,
+            } => {
+                let open = self.new_bot.update(cx, |dialog, cx| {
+                    dialog.answered(opening, refused.clone(), cx)
+                });
+                if let Some(why) = refused.filter(|_| !open) {
+                    toast(Toast::failure("The bot was not created").detail(why), cx);
+                }
                 if let Ok(made) = &answer
                     && let Some(id) = made["bot"]["id"].as_str()
                 {
-                    self.bot_to_open = Some(id.to_owned());
+                    // Its page does not open under a New bot being filled in.
+                    if !self.new_bot.read(cx).is_open() {
+                        self.bot_to_open = Some(id.to_owned());
+                    }
                     let name = made["bot"]["name"].as_str().unwrap_or("The bot");
                     toast(Toast::success(format!("{name} created.")), cx);
+                    crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
                     self.sync_bots(window, cx);
                 }
             }
@@ -12266,8 +12325,7 @@ impl Shell {
                     );
                 }
             }
-            crate::bots::Then::Set(id) => {
-                let open = self.bot_settings.read(cx).is_open();
+            crate::bots::Then::Set(id, sent, asked) => {
                 // Its name as it was saved: a rename says the new one.
                 let name = answer
                     .as_ref()
@@ -12275,19 +12333,31 @@ impl Shell {
                     .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
                     .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "The bot".to_owned());
-                self.bot_settings
-                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                let open = self.bot_settings.update(cx, |settings, cx| {
+                    settings.answered(asked, refused.clone(), cx)
+                });
                 match refused {
                     Some(why) if !open => {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
                     }
                     Some(_) => {}
-                    None => toast(Toast::success(format!("{name} saved.")), cx),
+                    None => {
+                        toast(Toast::success(format!("{name} saved.")), cx);
+                        let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
+                        // Whether its settings are still open or not.
+                        if let Ok(set) = &answer {
+                            crate::bots::say_left_out(&sent, set, machine.as_deref(), cx);
+                        }
+                    }
                 }
             }
-            crate::bots::Then::Removed(id) => {
-                self.bot_settings
-                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+            crate::bots::Then::Removed(id, asked) => {
+                let open = self.bot_settings.update(cx, |settings, cx| {
+                    settings.answered(asked, refused.clone(), cx)
+                });
+                if let Some(why) = refused.clone().filter(|_| !open) {
+                    toast(Toast::failure("The bot was not removed").detail(why), cx);
+                }
                 let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
                     self.forget_bot_rail(&id);

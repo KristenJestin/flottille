@@ -1152,7 +1152,8 @@ pub fn limited(
         .provider_limits
         .lock()
         .unwrap()
-        .insert((provider.name, account), limits.clone());
+        .insert((provider.name, account.clone()), limits.clone());
+    crate::quota::limits_read(daemon, provider.name, &account, limits);
     if before.unwrap_or_else(|| json!([])) != *limits {
         let _ = daemon.emit("provider.limits_read", json!({"name": provider.name}));
     }

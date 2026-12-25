@@ -73,6 +73,10 @@ where it is: it holds more than what the launch sent (`docs/remote.md`, "Which p
 its name (the folder's, for one a version before 0.7.4 left), `folder` its path, and `found` the first thing found, by its place in that folder. The user
 is told by a notification.
 
+Emitted too, once, when that folder waits to be deleted: `why`, one line in words, takes the place of
+`found`. Its disk is not mounted (its parent folder is not there, or is on another disk), or it could not be looked at; it is deleted once it can be, with nothing
+to do, and the project may still be listed until then.
+
 ### `project.removed`
 
 The project was removed (`project.remove`), or its file is gone. Never its folder: a removal
@@ -128,6 +132,22 @@ before, or the user signed the provider in or out, or removed the account, and t
 | Field | |
 |---|---|
 | `name` | The provider's name. |
+
+### `provider.limited`, `provider.limit_over`
+
+An account reached its usage limit, or its reset is another one than was said, and the limit is over
+(`docs/design.md` §5.9). Said once for all the sessions of the account; the notification centre makes
+one row of kind `usage_limit` of the first and resolves it with the second.
+
+| Field | |
+|---|---|
+| `provider` | The provider's name. |
+| `account` | The account's name, empty for a provider that has one. |
+| `model` | The model the limit is of (`opus`), empty for the whole account's. |
+| `since` | When it was first said, ms: the same in both events. |
+| `reset_at` | `provider.limited`: when it resets, ms; `null` when it is not known. |
+| `title`, `says` | `provider.limited`: what the notification says. |
+| `why` | `provider.limit_over`: `the quota reset`, `a session ran`, `its limits were read again`, `signed in again` or `the account was removed`. |
 
 ### `provider.checking`
 
@@ -696,14 +716,29 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 ### `bot.state`
 
-`{"bot", "state", "expression"}`, and `machine` for a bot of another machine: `working`,
-`at_rest` or `offline`, and the expression its face shows (`docs/protocol.md`, "The bot
-methods"). Said when either changes: something of the bot's that waits for the user (a question,
-a request held for them, a vault entry asked) that comes or is settled, a thought
-that starts or ends in its turn (held about a second, the last change winning), a session it
-launched that starts or stops working, changes the expression alone. A client that holds the bot
+`{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine:
+`working`, `at_rest` or `offline`, the expression its face shows and, for `unread`, when the
+newest message not seen came, else `null` (`docs/protocol.md`, "The bot methods"). Said when one
+changes: something of the bot's that waits for the user (a question, a request held for them, a
+vault entry asked) that comes or is settled, a message of it that comes or is seen, a session it
+launched that starts or stops working, ten minutes at rest, change the expression alone. A client that holds the bot
 in the same state changes its face alone. Its conversation's events are an agent's
 (`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
+
+### `bot.reaction`
+
+`{"bot", "reaction"}`, and `machine` for a bot of another machine: something of the bot's went well
+(`done`) or wrong (`error`), just now (`docs/bots.md`, "Its face"). Its face plays it once, over its
+state, for a few seconds (3.4 s and 3.8 s in the window). Two of one bot are thirty seconds apart.
+It is a moment and not a state: no answer says it, and a client that reads it late (its `at`) plays
+nothing.
+
+### `bot.tidying`
+
+`{"bot", "agent", "tidying", "holds"}` (`agent` the bot's id): the bot starts to tidy its memory, or
+no longer does (`docs/bots.md`, "Its compaction"), and `holds`, whether what the user writes waits
+for it. Said when one changes, by the bot's machine alone. Its composer says it; its state and its
+face do not change. `tidying` of `agent.tree` says the same.
 
 ### `bot_task.changed`
 
@@ -833,6 +868,12 @@ chosen, or the document removed.
 | `document` | The document, as `document.list` gives it. |
 | `removed` | `true` when the user removed it; not there otherwise. |
 
+The copy of one of another machine says it too when it reads otherwise, a correction that starts to
+wait or no longer does included: its `document` as `document.list` gives it, with `machine` and
+`waiting`; removed, `id` and `machine` alone. When several of a machine's change at once (it is back,
+or it is no longer the user's), one event says it, with `machine` (its name) and no `document`: the
+list is read again.
+
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
 The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and
@@ -883,7 +924,10 @@ machines"): that machine did not link for 30 days, or it refused the message, or
 not keep it. `machine` (its name), `launch`, `kind` (the delivery's kind, or the tool of a call),
 `agent` (the agent there it was for), `kept_at`, `refused` (that machine's reason, or `null`) and
 `unkept` (why this machine did not keep it: as many messages wait for that machine as may, or the
-delivery is too long; `null` otherwise). The inbox lists it, of kind `dropped`.
+delivery is too long; `null` otherwise). What the user wrote in a document of that machine has
+`kind` `correction`, `choice` or `restored version`, `document` (its id) and `title`, and a
+correction `file`: where the user's text was left on this machine (`docs/documents.md`, "Machines
+are one"). The inbox lists it, of kind `dropped`.
 
 ### `remote.mode_waiting`, `remote.mode_settled`
 
@@ -1034,7 +1078,8 @@ the project's base branch ([`forges.md`](forges.md), "A workspace's base").
 ### `workspace.removed`
 
 The workspace's worktrees, folder and record are gone. Its local branches whose work landed are
-deleted after it, which the answer to `workspace.remove` says, not an event.
+deleted after it, which the answer to `workspace.remove` says, not an event. With `left`, its folder, it was
+forgotten without its disk, which is not mounted: its files stay there.
 
 | Field | |
 |---|---|
@@ -1045,8 +1090,9 @@ deleted after it, which the answer to `workspace.remove` says, not an event.
 
 The removal of a workspace that went on after its answer, or after a restart of the daemon, did not
 finish: the workspace is still listed, and its removal may be asked again. Emitted too when a removal
-finished after a restart is still deleting its folder after 30 min: `why` then says that it goes on,
-and nothing is to be asked.
+finished after a restart is still deleting its folder after 30 min, or waits for the disk of its folder,
+which is not mounted (`agent` is then `null`: the user is told, the agent that asked by a delivery too): `why`
+then says that it goes on, and nothing has to be asked.
 
 | Field | |
 |---|---|
@@ -1161,7 +1207,8 @@ An agent was written, before its process starts.
 
 The agent removed its own workspace and works in the project folder (`main`) now: the same
 session, written with `workspace.removed` in one transaction, just after it
-([`tools.md`](tools.md), "The workspace").
+([`tools.md`](tools.md), "The workspace"); alone, before it, when that removal waits for a disk that is not
+mounted.
 
 | Field | |
 |---|---|
@@ -1191,8 +1238,10 @@ A turn starts with this message.
 |---|---|
 | `agent` | |
 | `text` | The message. |
-| `images` | The names of the images that went with it, when some did (`agent.image` gives each back), in the order of their markers in `text` (`[Image N: <name>]`, `docs/protocol.md` `agent.send`): the agent read each one right after its marker. An image that did not go is said in `text` instead. A long pasted text is a marker too (`[Pasted text N: <name> · <bytes> bytes · read it at <path>]`): the file is in the agent's folder, and `agent.image` gives it back by the name the path ends in. |
+| `images` | The names of the images that went with it, when some did (`agent.image` gives each back), in the order of their markers in `text` (`[Image N: <name>]`, `docs/protocol.md` `agent.send`): the agent read each one right after its marker. An image that did not go is said in `text` instead. A long pasted text is a marker too (`[Pasted text N: <name> · <bytes> bytes · read it at <path>]`): the file is in the agent's folder, and `agent.image` gives it back by the name the path ends in. Those of what is only given again (a brief after a compaction, a turn that was cut) are left out: the message they were sent with named them. |
+| `delivery_images` | Beside `images`: which delivery each image came with, one list of names per delivery of `text`, in order (empty for one that has none). An event written before it was kept has none: the markers of each delivery say how many of `images`, in order, are its own. A message given again under the id it had (its turn failed), or a first message given again as `brief-<agent>-<epoch>`, is the same message: a conversation shows it once. |
 | `deliveries` | The ids of the deliveries the message is made of, in order: one per delivery of `text` (the id `agent.send` answered for a message of the user). An event written before it was kept has none. A delivery that only gives a new session the conversation again after a compaction (its brief, the summary, the latest messages, or the handoff) has an id ending in `-replay` (`brief-<agent>-<epoch>-replay`): it is part of the compaction, not something anyone said, and a reader that shows what was sent leaves its section of `text` out. |
+| `shown_title` | The title its session is shown with from this turn on (`docs/tools.md`, "The session's title"), masked: for a session that was given none, once one of its messages says its work. Left out otherwise, and by a daemon of before #2502. |
 | `typed` | When a delivery of the message used commands (`docs/commands.md`) or quoted passages (`docs/protocol.md`, `agent.send`): one entry per delivery of `text`, in order, `{"text", "commands", "quotes"?}` for one that did (what was typed, masked, the names of the commands in the order of their first use, empty when it used none, and the passages it quoted, each `{"text", "answer"?, "from"?}`, masked, which `text` of the event holds as block quotes before the typed text), `null` for the others. Left out when none did; an event written before it was kept has none. |
 
 #### `agent.user_message`, `agent.message`, `agent.thought`
@@ -1260,16 +1309,16 @@ control is enabled until the agent's next turn or compaction. Said once per expi
 
 #### `agent.quota`
 
-A root's wait for its quota's reset began, changed or ended (`docs/design.md` §5.9).
+An agent's wait for its account's usage limit began, changed or ended (`docs/design.md` §5.9).
 
 | Field | |
 |---|---|
 | `agent` | |
 | `limited` | `true` while it waits; `false` once the wait ended. |
-| `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when the provider's words could not be read. |
+| `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when it is not known. |
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
-| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` or `the quota reset`. |
+| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused) or `the quota reset`. |
 
 #### `agent.compaction_failed`
 
@@ -1284,6 +1333,18 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 | `used` | The tokens of the context in use when it started, as the last `agent.usage` said: Flottille compacts by itself again only past this size plus a tenth of the window. |
 | `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces; a bot's memory-first turn ended otherwise than well, wrote no checkpoint, or its process died. |
 | `source` | `bot` for a bot's compaction (`quiet`, never shown); `agent` for a handoff; absent for the compactor's. |
+
+#### `agent.compaction_cut`
+
+What the user wrote to a bot cut its memory-first turn (`docs/bots.md`, "Its compaction"): it starts
+again once they are quiet. `quiet`, never shown.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `delivery` | The message that asked for the turn. |
+| `used` | The tokens of the context in use when it started. |
+| `source` | `bot`. |
 
 #### `agent.plan`, `agent.usage`, `agent.mode_changed`, `agent.options_changed`
 
@@ -1325,7 +1386,7 @@ activity.
 | `agent` | |
 | `tool` | The tool's name, without the `mcp__flottille__` prefix. |
 | `call_key` | The call's key (`claudecode/toolUseId`), `null` when the call had none. |
-| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. |
+| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. The `brief` of an `agent_launch` that makes its agent's workspace (`new_workspace`, `machine`) is left out, its length said as a cut says it (`‹+N chars›`; `docs/tools.md`, "The gate"). |
 | `gate` | The gate's verdict on the call: `allow` (harmless, or allowed by the user), `judged` (to judge, allowed by the judge in Auto), `full` (to judge or base, allowed by Full mode), `deny` or `ask`; `null` for a call refused before it, because the agent has no such tool. |
 | `judgement` | The judge's verdict when one was asked, `{"by", "verdict", "reason"}` (`docs/protocol.md`, `approval.list`); else `null`. |
 | `outcome` | `ok`, `refused`, `failed`, or `held` for a call the gate held (`docs/tools.md`, "The gate"). |
@@ -1455,7 +1516,7 @@ then: nothing was done, and it waits for them again as this event says it.
 | `agent` | The agent that asked. |
 | `call_key` | The call's key, `null` when it had none. |
 | `tool` | |
-| `call` | The arguments, every text cut at 500 characters and masked. |
+| `call` | The arguments, every text cut at 500 characters and masked. The brief of a launch that makes its agent's workspace is left out here and in `says`, its length said as a cut says it (`‹+N chars›`) and counted in `cut`: `approval.list` and `approval.show` give it. |
 | `reasons` | Why it was held, one sentence each, masked. |
 | `class` | `judge` or `base` (`docs/tools.md`, "The gate"). |
 | `kind` | `call`, or `action` (a change of the project an agent asked for) (`docs/protocol.md`). |
@@ -1922,6 +1983,16 @@ its id.
 | `folder` | Where it runs. |
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |
+
+#### `run.step`
+
+The next command of a block the user runs (`run.start`) starts, or fails to, the one before it having
+ended well.
+
+| Field | |
+|---|---|
+| `agent`, `project`, `run` | |
+| `begun` | How many of its commands were started, this one included. |
 
 #### `run.ready`
 

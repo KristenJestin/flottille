@@ -8,11 +8,13 @@
 //! - the control session to the hub (presence), a link to each runner, requests signed with the
 //!   device key, and each runner's events resumed after the last one seen;
 //! - a view state computed here (`ViewState`), handed with each batch of events (`Listener`);
+//! - the bots' faces, as the outlines their one model gives (`FaceLife`);
 //! - a panic hook that keeps the message for the app's next start (`keep_panics`).
 
 uniffi::setup_scaffolding!();
 
 mod bot;
+mod face;
 mod join;
 mod keys;
 mod link;
@@ -23,6 +25,7 @@ mod tunnel;
 mod view;
 
 pub use bot::{BotChanges, BotSettings, MemoryEntry};
+pub use face::{FaceLife, FaceLook};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
@@ -30,10 +33,10 @@ pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
-    ArgumentView, AskOption, AskQuestion, AskView, BotView, ChildView, ConversationView,
-    DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView, MachineView,
-    MemberView, NoticeView, ProjectView, RequestView, RunView, SessionView, SubjectView,
-    TaskSessionView, TaskView, ViewState, WorkspaceView,
+    ArgumentView, AskOption, AskQuestion, AskView, BotReactionView, BotView, ChildView,
+    ConversationView, DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView,
+    MachineView, MemberView, NoticeView, Part, ProjectView, RequestView, RunView, SessionView,
+    SubjectView, TaskSessionView, TaskView, ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.

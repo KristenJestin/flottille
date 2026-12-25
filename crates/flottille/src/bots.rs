@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
-use flottille_core::bot::{self, Bot, BotState, Look, Models, Scope};
+use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, now_ms};
 
@@ -88,8 +88,7 @@ struct Set {
     name: Option<String>,
     #[serde(default)]
     role: Option<String>,
-    #[serde(default)]
-    look: Option<Look>,
+    look: Option<Value>,
     #[serde(default)]
     picture: Option<String>,
     #[serde(default)]
@@ -110,9 +109,21 @@ struct Set {
     default: Option<bool>,
 }
 
+/// Whether a test build answers as one of before, which knows nothing of what a face wears.
+fn of_before() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_PLAIN_FACES").is_some()
+}
+
 /// Answers a `bot.*` request.
-pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
+pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answer {
     let daemon = &daemon;
+    if of_before()
+        && let Some(face) = params
+            .pointer_mut("/look/face")
+            .and_then(Value::as_object_mut)
+    {
+        face.retain(|key, _| ["head", "colour", "mouth"].contains(&key.as_str()));
+    }
     match method {
         "bot.create" => {
             let made = create(daemon, serde_json::from_value(params)?)?;
@@ -123,6 +134,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(made)
         }
         "bot.list" => {
+            let cursor: Option<String> = serde_json::from_value(params["cursor"].clone())?;
+            crate::fits::named_place(cursor.as_deref())?;
             // Every machine's bots, as a session of another machine is shown (`docs/bots.md`).
             let mut bots = list(daemon)?;
             let elsewhere = {
@@ -137,8 +150,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 bot["hidden"] = hidden.iter().any(|id| bot["id"] == id.as_str()).into();
             }
             // This machine's first, as many as fit in one answer (`fits`).
-            let more = crate::fits::fit(&mut bots, 0, crate::fits::Keep::First);
-            Ok(json!({"bots": bots, "more": more}))
+            let page = crate::fits::page(
+                bots,
+                cursor.as_deref(),
+                |bot| {
+                    let text = |key: &str| bot[key].as_str().unwrap_or_default();
+                    crate::fits::named(text("machine"), text("id"))
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("bots", page))
         }
         "bot.show" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -156,6 +177,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 shown["picture"] = base64::engine::general_purpose::STANDARD
                     .encode(picture)
                     .into();
+            }
+            // What its face wears or wore, for a form that gives it one again. That it is said, null
+            // or not, tells that a part of a face can be set here.
+            if !of_before() {
+                shown["worn"] = json!(daemon.read(|store| store.bot_worn(&bot.id))?);
             }
             Ok(json!({"bot": shown}))
         }
@@ -263,32 +289,41 @@ fn list(daemon: &Daemon) -> Result<Vec<Value>, Failure> {
     Ok(bots
         .iter()
         .zip(expressions(daemon, &ids))
-        .map(|(bot, (state, expression))| shown_as(bot, state, expression))
+        .map(|(bot, face)| shown_as(bot, face))
         .collect())
 }
 
 /// The bot as the protocol shows it: its settings, its state, its look as a client draws it, and
 /// the expression the window draws its face with.
 pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
-    let (state, expression) = expressions(daemon, std::slice::from_ref(&bot.id))[0];
-    shown_as(bot, state, expression)
+    shown_as(bot, expressions(daemon, std::slice::from_ref(&bot.id))[0])
 }
 
-fn shown_as(bot: &Bot, state: BotState, expression: &'static str) -> Value {
+fn shown_as(bot: &Bot, face: Shows) -> Value {
     let mut shown = bot.to_json();
-    shown["state"] = state.as_str().into();
-    shown["expression"] = expression.into();
+    shown["state"] = face.state.as_str().into();
+    shown["expression"] = face.expression.into();
+    shown["unread_since"] = face.unread_since.into();
     shown["appearance"] = bot.look.appearance();
     shown
 }
 
+/// What a bot is said to be: its state, what its face shows, and, for a message the user has not
+/// seen, when the newest one came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shows {
+    pub state: BotState,
+    pub expression: &'static str,
+    pub unread_since: Option<u64>,
+}
+
 /// What the face of the bot `id` of this machine shows now (`expression` of a bot).
 pub fn expression(daemon: &Daemon, id: &str) -> &'static str {
-    expressions(daemon, &[id.to_owned()])[0].1
+    expressions(daemon, &[id.to_owned()])[0].expression
 }
 
 /// Each bot of this machine with what its face shows now (`expression` of a bot).
-pub fn faces(daemon: &Daemon) -> Vec<(String, &'static str)> {
+pub fn faces(daemon: &Daemon) -> Vec<(String, Shows)> {
     let ids: Vec<String> = daemon
         .read(|store| store.bots())
         .unwrap_or_default()
@@ -296,41 +331,135 @@ pub fn faces(daemon: &Daemon) -> Vec<(String, &'static str)> {
         .map(|bot| bot.id)
         .collect();
     let said = expressions(daemon, &ids);
-    ids.into_iter()
-        .zip(said)
-        .map(|(id, (_, expression))| (id, expression))
-        .collect()
+    ids.into_iter().zip(said).collect()
 }
 
 /// The state of each of the bots `ids` and what its face shows, the one answer every client
-/// shows, by the core's mapping: asking while anything of its tree waits for the user (a question,
-/// a request held for them, a vault entry asked), thinking while its turn streams a thought, busy
-/// in its turn or, at rest, while a session it launched works on any machine. What decides them is
-/// read once for them all, and the sessions it launched only for a bot at rest that waits for
-/// nothing.
-fn expressions(daemon: &Daemon, ids: &[String]) -> Vec<(BotState, &'static str)> {
+/// shows: the first that holds of what is true of it now ([`bot::FaceMoment`]). What decides them
+/// is read once for them all, and the sessions they launched only for a bot at rest.
+fn expressions(daemon: &Daemon, ids: &[String]) -> Vec<Shows> {
+    let agents: Vec<Option<Agent>> = ids
+        .iter()
+        .map(|id| daemon.read(|store| store.agent(id)).ok().flatten())
+        .collect();
     let states: Vec<BotState> = ids.iter().map(|id| state(daemon, id)).collect();
     let waiting = waiting_for_user(daemon, ids);
-    let at_rest = ids
-        .iter()
-        .zip(&states)
-        .any(|(id, state)| *state == BotState::AtRest && !waiting.contains(id));
-    let launched = match at_rest {
+    let unread = daemon.read(|store| store.unread_told()).unwrap_or_default();
+    let launched = match states.contains(&BotState::AtRest) {
         true => working_launches(daemon),
         false => HashSet::new(),
     };
+    let now = now_ms();
     ids.iter()
+        .zip(agents)
         .zip(states)
-        .map(|(id, state)| {
-            let expression = flottille_core::bot::face_expression(
-                state.as_str(),
-                waiting.contains(id),
-                thinking(daemon, id, state),
-                launched.contains(id),
-            );
-            (state, expression)
+        .map(|((id, agent), state)| {
+            let failed = agent.as_ref().is_some_and(|agent| failed(daemon, agent));
+            let mut moment = bot::FaceMoment {
+                // Its machine is this one, which is on.
+                off: false,
+                starting: agent.as_ref().is_some_and(|agent| starts(daemon, agent)),
+                asks: waiting.contains(id),
+                failed,
+                limited: agent.as_ref().is_some_and(|agent| limited(daemon, agent)),
+                works: state == BotState::Working,
+                unread: unread.contains_key(id),
+                launched: launched.contains(id),
+                dozes: false,
+            };
+            moment.dozes = rested(daemon, id, moment, agent.as_ref(), now);
+            let expression = moment.expression();
+            Shows {
+                state,
+                expression,
+                unread_since: match expression {
+                    "unread" => unread.get(id).copied(),
+                    _ => None,
+                },
+            }
         })
         .collect()
+}
+
+/// Whether nothing of the bot `id` changed for so long that it dozes: since it was last seen
+/// otherwise than at rest, or since its last turn for one not looked at yet.
+fn rested(
+    daemon: &Daemon,
+    id: &str,
+    moment: bot::FaceMoment,
+    agent: Option<&Agent>,
+    now: u64,
+) -> bool {
+    let mut resting = daemon.bots.resting.lock().unwrap();
+    if moment != bot::FaceMoment::default() {
+        resting.insert(id.to_owned(), None);
+        return false;
+    }
+    let since = resting
+        .entry(id.to_owned())
+        .or_insert_with(|| agent.map(|agent| agent.updated_at.min(now)))
+        .get_or_insert(now);
+    now.saturating_sub(*since) >= bot::DOZES_AFTER_MS
+}
+
+/// Whether the bot's process starts, or its context is compacted: a turn of the compaction's is
+/// nobody's to see.
+fn starts(daemon: &Daemon, agent: &Agent) -> bool {
+    match agent.state {
+        AgentState::Starting => true,
+        AgentState::Working => crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id),
+        AgentState::Idle => crate::compaction::bot::compacts(daemon, &agent.id),
+        AgentState::Ended | AgentState::Failed => false,
+    }
+}
+
+/// Whether the bot's last turn failed, its process died by itself (one released at rest did not),
+/// or its account is signed out: until it works again, or its process is back.
+fn failed(daemon: &Daemon, agent: &Agent) -> bool {
+    if died_last(daemon, &agent.id) {
+        return true;
+    }
+    match agent.state {
+        AgentState::Failed => true,
+        AgentState::Idle => {
+            let signed_out = agent
+                .state_reason
+                .as_deref()
+                .is_some_and(crate::turn_failures::is_login);
+            signed_out
+                || last_event(daemon, &agent.id, "agent.turn_ended").is_some_and(|event| {
+                    ["failed", "interrupted"]
+                        .contains(&event.data["stop_reason"].as_str().unwrap_or_default())
+                })
+                || cut_last(daemon, &agent.id, "agent.provider_error")
+        }
+        _ => false,
+    }
+}
+
+/// Whether the bot waits for a usage limit to be over (`quota::waits`, the one reading of it); on a
+/// provider whose limits are not read, whether its last turn ended on one, until it works again.
+fn limited(daemon: &Daemon, agent: &Agent) -> bool {
+    agent.state == AgentState::Idle
+        && match crate::quota::reads(&agent.provider) {
+            true => crate::quota::waits(daemon, &agent.id),
+            false => cut_last(daemon, &agent.id, "agent.provider_limit"),
+        }
+}
+
+fn last_event(daemon: &Daemon, id: &str, name: &str) -> Option<flottille_core::protocol::Event> {
+    daemon
+        .read(|store| store.last_agent_events(id, name, 1))
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// Whether the event `name` came in the last turn of the agent `id`.
+fn cut_last(daemon: &Daemon, id: &str, name: &str) -> bool {
+    last_event(daemon, id, name).is_some_and(|cut| {
+        last_event(daemon, id, "agent.prompted").is_none_or(|began| cut.seq > began.seq)
+    })
 }
 
 /// The bots among `ids` whose tree has something waiting for the user, as the bell counts it: a
@@ -383,73 +512,34 @@ fn working_launches(daemon: &Daemon) -> HashSet<String> {
     working
 }
 
-/// How long a change between thinking and busy holds before it is said: a turn that thinks and
-/// acts many times a second says its face about once a second, the last change winning.
-const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+/// The process of the agent `id` starts, which no event says: a bot's face.
+pub fn starting(daemon: &Daemon, id: &str) {
+    if is_bot(daemon, id) {
+        say_state(daemon, id);
+    }
+}
 
-/// What the agent `agent` streams, as its process says it, before what records it holds a piece
-/// back (a short thought is recorded only once it ends): a thought starts the bot's thinking, a
-/// message, a tool call or a plan ends it. Any agent is followed, so that a piece costs no read of
-/// the store; a bot's change is said once it held for [`SETTLE`].
-pub fn heard(daemon: &Arc<Daemon>, agent: &str, name: &str) {
-    let changed = match name {
-        "agent.thought" => daemon
-            .bots
-            .thinking
-            .lock()
-            .unwrap()
-            .insert(agent.to_owned()),
-        "agent.message" | "agent.tool_call" | "agent.plan" => {
-            daemon.bots.thinking.lock().unwrap().remove(agent)
-        }
-        _ => false,
+/// Says the bots that doze since the last sweep, and those whose limit is over: nothing else tells
+/// that time passed.
+fn time_passed(daemon: &Daemon) {
+    let now = now_ms();
+    let due: Vec<String> = {
+        let said = daemon.bots.said.lock().unwrap();
+        let resting = daemon.bots.resting.lock().unwrap();
+        let shows = |id: &String| said.get(id).map(|said| said.expression);
+        let dozes = |since: u64| now.saturating_sub(since) >= bot::DOZES_AFTER_MS;
+        resting
+            .iter()
+            .filter(|(id, since)| {
+                (since.is_some_and(dozes) && shows(id) != Some("asleep"))
+                    || shows(id) == Some("blocked")
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     };
-    if changed && is_bot(daemon, agent) {
-        settle_thinking(daemon, agent);
+    for id in due.iter().filter(|id| is_bot(daemon, id)) {
+        say_state(daemon, id);
     }
-}
-
-/// Says the bot `id`'s thinking once it held for [`SETTLE`]: one wait at a time, which says what
-/// the bot does at its end, and nothing when it came back to what was said.
-fn settle_thinking(daemon: &Arc<Daemon>, id: &str) {
-    if !daemon.bots.settling.lock().unwrap().insert(id.to_owned()) {
-        return;
-    }
-    let settled = {
-        let (daemon, id) = (daemon.clone(), id.to_owned());
-        move || {
-            daemon.bots.settling.lock().unwrap().remove(&id);
-            let thinks = daemon.bots.thinking.lock().unwrap().contains(&id);
-            let mut said = daemon.bots.thought.lock().unwrap();
-            match thinks {
-                true => said.insert(id.clone()),
-                false => said.remove(&id),
-            };
-            drop(said);
-            say_state(&daemon, &id);
-        }
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => {
-            runtime.spawn(async move {
-                tokio::time::sleep(SETTLE).await;
-                settled();
-            });
-        }
-        Err(_) => settled(),
-    }
-}
-
-/// A turn of the agent `id` starts or ends: what it thought is behind it, said with its state.
-pub fn turn_bound(daemon: &Daemon, id: &str) {
-    daemon.bots.thinking.lock().unwrap().remove(id);
-    daemon.bots.thought.lock().unwrap().remove(id);
-}
-
-/// Whether the bot streams a thought in its own turn, as it was last settled: from its last
-/// thought until it acts again.
-fn thinking(daemon: &Daemon, id: &str, state: BotState) -> bool {
-    state == BotState::Working && daemon.bots.thought.lock().unwrap().contains(id)
 }
 
 /// Says the state of each bot of this machine that changed: a session one leads on another
@@ -610,6 +700,71 @@ pub fn settle(daemon: &Arc<Daemon>) {
     }
 }
 
+/// Gives each bot of before whose look is a face its eyes, its temper and the hat of its role, once
+/// (`docs/bots.md`, "Its look"): the store keeps that it was. A face whose look lost what it wore (a
+/// former build ran meanwhile) gets that back instead.
+pub fn give_own_faces(daemon: &Daemon) {
+    // Read and written at once: a change that comes meanwhile is not written over.
+    let given = daemon.write(|store| {
+        let mut given = Vec::new();
+        for mut bot in store.bots()? {
+            if bot.look.style() != FaceStyle::default() {
+                continue;
+            }
+            let look = match store.bot_worn(&bot.id)? {
+                Some(worn) => bot.look.clone().with_style(worn),
+                None => match crate::looks::of_its_own(&bot) {
+                    Some(look) => look,
+                    None => continue,
+                },
+            };
+            if look != bot.look {
+                bot.look = look;
+                store.update_bot(&bot, None)?;
+                given.push(bot);
+            }
+        }
+        Ok((given, None::<flottille_core::protocol::Event>))
+    });
+    match given {
+        Ok(given) => given.iter().for_each(|bot| updated(daemon, Some(bot))),
+        Err(error) => eprintln!("flottille daemon: the bots' own faces: {error}"),
+    }
+}
+
+/// The look asked of `bot`, which may say a part of a face alone: with its head and its colour both
+/// it is a whole one (no mouth said is none), else what is missing is as the bot has it, and so is
+/// a mouth said null.
+fn look_asked(mut look: Value, bot: &Bot) -> Result<Look, Failure> {
+    if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+        && !(face.contains_key("head")
+            && face.contains_key("colour")
+            && face.get("mouth") != Some(&Value::Null))
+    {
+        let Look::Face {
+            head,
+            colour,
+            mouth,
+            ..
+        } = &bot.look
+        else {
+            return Err(Failure::new(
+                "invalid-params",
+                "it has no face to change a part of: say its head and its colour too",
+            ));
+        };
+        face.retain(|_, said| !said.is_null());
+        for (key, had) in [
+            ("head", json!(head)),
+            ("colour", json!(colour)),
+            ("mouth", json!(mouth)),
+        ] {
+            face.entry(key).or_insert(had);
+        }
+    }
+    Ok(serde_json::from_value(look)?)
+}
+
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
     match asked {
         Some(text) => GateMode::parse(text).ok_or_else(|| {
@@ -633,8 +788,14 @@ fn picture_of(data: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|_| Failure::refused("the picture cannot be read"))
 }
 
-fn look_checked(look: &Look, picture: Option<&str>) -> Result<Option<Vec<u8>>, Failure> {
-    if let Some(why) = look.refusal() {
+/// The picture `look` comes with, once the look is checked: a face's names are those that exist, or
+/// what the bot `had` already.
+fn look_checked(
+    look: &Look,
+    had: &FaceStyle,
+    picture: Option<&str>,
+) -> Result<Option<Vec<u8>>, Failure> {
+    if let Some(why) = look.refusal_over(had) {
         return Err(Failure::new("invalid-params", why));
     }
     match (look, picture) {
@@ -674,6 +835,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched: None,
             account: None,
         },
+        Vec::new(),
     )?;
     agent.state = AgentState::Idle;
     agent.instructions = instructions(daemon, bot, project);
@@ -1636,7 +1798,8 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
     if let Some(why) = bot::name_refusal(&asked.name) {
         return Err(Failure::new("invalid-params", why));
     }
-    let picture = look_checked(&asked.look, asked.picture.as_deref())?;
+    let none = FaceStyle::default();
+    let picture = look_checked(&asked.look, &none, asked.picture.as_deref())?;
     let scope = scope_checked(daemon, asked.scope)?;
     let now = now_ms();
     let id =
@@ -1649,7 +1812,10 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         role: asked.role,
         look: match asked.look {
             Look::Picture(_) => Look::Picture(true),
-            look => look,
+            look => {
+                let style = look.style().over(&none);
+                look.with_style(style)
+            }
         },
         mode: mode_of(daemon, asked.mode.as_deref())?,
         models: asked.models.unwrap_or_default(),
@@ -1696,10 +1862,23 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     }
     let picture = match asked.look {
         Some(look) => {
-            let picture = look_checked(&look, asked.picture.as_deref())?;
+            // What it does not say of a face is kept: a client of before says a head, a colour and
+            // a mouth alone. A bot that had another look wears again what its face wore.
+            let look = look_asked(look, &bot)?;
+            let had = match bot.look.style() {
+                none if none == FaceStyle::default() => {
+                    let worn = daemon.read(|store| store.bot_worn(&bot.id))?;
+                    worn.unwrap_or_default()
+                }
+                had => had,
+            };
+            let picture = look_checked(&look, &had, asked.picture.as_deref())?;
             bot.look = match look {
                 Look::Picture(_) => Look::Picture(true),
-                look => look,
+                look => {
+                    let style = look.style().over(&had);
+                    look.with_style(style)
+                }
             };
             Some(picture)
         }
@@ -1864,6 +2043,8 @@ struct NotebookCall {
     action: NotebookAction,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    edits: Option<Vec<crate::files::Change>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1871,11 +2052,13 @@ struct NotebookCall {
 enum NotebookAction {
     Read,
     Write,
+    Edit,
 }
 
-/// `notebook`: the bot reads its notebook, or replaces it. A write goes to the store only: the
-/// bot's context keeps the copy it was given when its process started, so that its cache holds.
-pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+/// `notebook`: the bot reads its notebook, replaces it, or corrects it where it changed. A write
+/// goes to the store only: the bot's context keeps the copy it was given when its process started,
+/// so that its cache holds.
+pub async fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let asked: NotebookCall = match crate::mcp::arguments(NOTEBOOK, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -1885,42 +2068,80 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         Ok(None) => return Outcome::Refused("refused: only a bot has a notebook".into()),
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    match (asked.action, asked.text) {
-        (NotebookAction::Read, None) if kept.is_empty() => {
+    match (asked.action, asked.text, asked.edits) {
+        (NotebookAction::Read, None, None) if kept.is_empty() => {
             Outcome::Done("Your notebook is empty.".into())
         }
-        (NotebookAction::Read, None) => Outcome::Done(format!(
+        (NotebookAction::Read, None, None) => Outcome::Done(format!(
             "Your notebook, {} of {NOTEBOOK_CHARS} characters:\n\n{kept}",
             kept.chars().count()
         )),
-        (NotebookAction::Read, Some(_)) => {
-            Outcome::Invalid("refused: read takes no text; write replaces the notebook".into())
-        }
-        (NotebookAction::Write, None) => Outcome::Invalid(
-            "refused: write takes the whole text the notebook holds from now on".into(),
+        (NotebookAction::Read, ..) => Outcome::Invalid(
+            "refused: read takes nothing; edit corrects the notebook, write replaces it".into(),
         ),
-        (NotebookAction::Write, Some(text)) => {
+        (NotebookAction::Write, Some(text), None) => {
+            keep_notebook(daemon, grant, |_| Ok(text)).await
+        }
+        (NotebookAction::Write, ..) => Outcome::Invalid(
+            "refused: write takes text alone, the whole text the notebook holds from now on".into(),
+        ),
+        (NotebookAction::Edit, None, Some(edits)) => {
+            if let Some(refused) = crate::files::edits_refusal("an edit of the notebook", &edits) {
+                return Outcome::Invalid(refused);
+            }
+            keep_notebook(daemon, grant, |kept| {
+                crate::files::edited(kept, &edits, "your notebook")
+                    .map_err(|refused| format!("{refused}: read gives it as it is now"))
+            })
+            .await
+        }
+        (NotebookAction::Edit, ..) => Outcome::Invalid(
+            "refused: edit takes edits alone, each the old text and the new one".into(),
+        ),
+    }
+}
+
+/// Keeps what `change` makes of the notebook as it is now, unless it refuses or the text is over
+/// the cap. Read and written at once: of two edits made together, none is lost.
+async fn keep_notebook(
+    daemon: &Daemon,
+    grant: &Grant,
+    change: impl FnOnce(String) -> Result<String, String>,
+) -> Outcome {
+    // Read before the store is held: they come from files.
+    let secrets = match grant.place.secrets().await {
+        Ok(secrets) => secrets,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let env = std::env::vars_os().collect();
+    let kept = daemon.write(|store| {
+        let now = store.bot_notebook(&grant.agent)?.unwrap_or_default();
+        let text = match change(now) {
             // Counted as it is kept: masked, a secret's place is not its length.
-            let text = crate::mcp::masked(&text, &grant.place);
-            let count = text.chars().count();
-            if count > NOTEBOOK_CHARS {
-                return Outcome::Invalid(format!(
+            Ok(text) => flottille_core::secrets::mask_also(&text, &env, &secrets),
+            Err(refused) => return Ok((Err(refused), None::<flottille_core::protocol::Event>)),
+        };
+        let count = text.chars().count();
+        if count > NOTEBOOK_CHARS {
+            return Ok((
+                Err(format!(
                     "refused: this text is {count} characters and your notebook holds \
                      {NOTEBOOK_CHARS} at most: prune it to what you still need and write it \
                      again. Your notebook is unchanged."
-                ));
-            }
-            match daemon.write(|store| {
-                store.set_bot_notebook(&grant.agent, &text)?;
-                Ok(((), None::<flottille_core::protocol::Event>))
-            }) {
-                Ok(()) => Outcome::Done(format!(
-                    "Your notebook is kept, {count} of {NOTEBOOK_CHARS} characters. It is given \
-                     back to you when your context starts again; this one keeps what it had."
                 )),
-                Err(error) => Outcome::Failed(error.to_string()),
-            }
+                None,
+            ));
         }
+        store.set_bot_notebook(&grant.agent, &text)?;
+        Ok((Ok(count), None))
+    });
+    match kept {
+        Ok(Ok(count)) => Outcome::Done(format!(
+            "Your notebook is kept, {count} of {NOTEBOOK_CHARS} characters. It is given \
+             back to you when your context starts again; this one keeps what it had."
+        )),
+        Ok(Err(refused)) => Outcome::Invalid(refused),
+        Err(error) => Outcome::Failed(error.to_string()),
     }
 }
 
@@ -2029,15 +2250,10 @@ fn updated(daemon: &Daemon, bot: Option<&Bot>) {
 pub struct Bots {
     /// The bots whose process died and has not started again, with when.
     dead: std::sync::Mutex<HashMap<String, u64>>,
-    /// The state and the expression each bot was last said to be in.
-    said: std::sync::Mutex<HashMap<String, (BotState, &'static str)>>,
-    /// The agents whose turn streams a thought, as their process says it: since its last thought,
-    /// until it acts again.
-    thinking: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// The bots whose thinking is said: [`Bots::thinking`] once it held for [`SETTLE`].
-    thought: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// The bots whose change of thinking waits for [`SETTLE`].
-    settling: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// What each bot was last said to be.
+    said: std::sync::Mutex<HashMap<String, Shows>>,
+    /// Since when each bot looked at is at rest with nothing that changes: none while it is not.
+    resting: std::sync::Mutex<HashMap<String, Option<u64>>>,
     /// The stand-ins of the bots of other machines that called here, with the scope their last
     /// call carried (`stood_in`).
     stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
@@ -2062,6 +2278,9 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
             .as_ref()
             .and_then(|event| event.data["agent"].as_str().map(str::to_owned));
         let name = event.as_ref().map(|event| event.name.as_str());
+        if let Some(event) = &event {
+            crate::reactions::heard(&daemon, event);
+        }
         // A request held for the user, or a vault entry asked, that comes or is settled: the face
         // of the bot whose tree it is in asks, or no longer does.
         if matches!(
@@ -2075,6 +2294,8 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
                     | "vault.asked"
                     | "vault.ask_joined"
                     | "vault.ask_answered"
+                    // A message of a bot came, or was seen, on any machine.
+                    | "notifications.changed"
             )
         ) {
             say_states(&daemon);
@@ -2133,7 +2354,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
 }
 
 /// Says the bot's state when it or its face's expression changed: a question that comes or is
-/// answered, a thought, a session it leads that works, changes the face alone. Read before the
+/// answered, a message seen, a session it leads that works, changes the face alone. Read before the
 /// lock of what was said, and said under it.
 fn say_state(daemon: &Daemon, id: &str) {
     let id = id.to_owned();
@@ -2142,13 +2363,14 @@ fn say_state(daemon: &Daemon, id: &str) {
 }
 
 /// Says each bot's state and expression that differs from what was last said of it.
-fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, (BotState, &'static str))>) {
+fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, Shows)>) {
     let mut said = daemon.bots.said.lock().unwrap();
     for (id, now) in now {
         if said.insert(id.clone(), now) != Some(now) {
             let _ = daemon.emit(
                 "bot.state",
-                json!({"bot": id, "state": now.0.as_str(), "expression": now.1}),
+                json!({"bot": id, "state": now.state.as_str(), "expression": now.expression,
+                    "unread_since": now.unread_since}),
             );
         }
     }
@@ -2158,6 +2380,7 @@ fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, (BotState
 /// comes back by itself after a while, on its own conversation. Looked at by the sweep, which
 /// already runs: no timer of its own wakes the daemon.
 pub fn bring_back(daemon: &Arc<Daemon>) {
+    time_passed(daemon);
     let now = now_ms();
     let wait = back_after();
     for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
@@ -2380,6 +2603,9 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
                 .into(),
         );
     }
+    // A whole face: only a bot of before has no temper.
+    let style = look.style().over(&FaceStyle::plain());
+    let look = look.with_style(style);
     let params = json!({
         "name": asked.name,
         "look": look,
@@ -2454,10 +2680,12 @@ mod tests {
         // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
         // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
         // `routine`, `notebook` and `bot_create` read on demand, made the
-        // room. With `document` (#2387, 62,836), `fs_read` and `search` read on demand made it. A
-        // change that grows them past the bound is seen here: weigh what it adds against
+        // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
+        // notebook of up to 8,000 characters no longer written whole at each compaction. With
+        // `document` (#2387), `fs_read` and `search` read on demand made the room. A change
+        // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 62_000;
+        const BOUND: usize = 62_200;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

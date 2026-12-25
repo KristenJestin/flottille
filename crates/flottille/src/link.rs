@@ -208,6 +208,9 @@ pub struct Remote {
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
     /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
     bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
+    /// What the faces of this machine's bots have beside their head, their colour and their mouth,
+    /// while its member is a runner: a message of its own (`docs/bots.md`, "Its look").
+    looks: tokio::sync::watch::Sender<Option<flottille_link::LookList>>,
     /// What the face of each of this machine's bots shows, while its member is a runner: a message
     /// of its own, which changes in a turn where the bots do not (`docs/bots.md`, "Its face").
     faces: tokio::sync::watch::Sender<Option<flottille_link::FaceList>>,
@@ -372,6 +375,53 @@ fn behind(theirs: &str, ours: &str) -> Option<bool> {
     (theirs != ours).then(|| theirs < ours)
 }
 
+/// Whether a machine of build `theirs` has every face of this version: from 0.7.4, its first
+/// betas included, or one built from the sources, which says their number.
+fn knows_every_face(theirs: &str) -> bool {
+    semver::Version::parse(number(theirs)).is_ok_and(|theirs| {
+        let theirs = (theirs.major, theirs.minor, theirs.patch);
+        theirs >= (0, 7, 4) || theirs == (0, 1, 0)
+    })
+}
+
+/// `list` as a build before 0.7.4 takes it.
+fn before(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+    for face in &mut list.faces {
+        face.expression = flottille_core::bot::face_expression_before(&face.expression).to_owned();
+        face.unread_since = None;
+    }
+    list
+}
+
+/// A line of what is served to a client of a build before 0.7.4 (a phone, another machine's
+/// window): each bot it says, in an answer or an event, has a face that client knows. A bot is
+/// what says `unread_since`.
+fn with_faces_of_before(line: String) -> String {
+    fn change(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(change),
+            Value::Object(fields) => {
+                if fields.remove("unread_since").is_some()
+                    && let Some(Value::String(said)) = fields.get_mut("expression")
+                {
+                    *said = flottille_core::bot::face_expression_before(said).to_owned();
+                }
+                fields.values_mut().for_each(change);
+            }
+            _ => {}
+        }
+    }
+    // Its quotes are escaped in a text: this is a field.
+    if !line.contains("\"unread_since\":") {
+        return line;
+    }
+    let Ok(mut said) = serde_json::from_str(&line) else {
+        return line;
+    };
+    change(&mut said);
+    said.to_string()
+}
+
 /// This build's hello; a test build may make it another's.
 /// The wall clock; in a test build, as far ahead as the file a test names says, in seconds, to
 /// play a suspend.
@@ -434,6 +484,7 @@ impl Remote {
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
+            looks: tokio::sync::watch::Sender::new(None),
             faces: tokio::sync::watch::Sender::new(None),
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
@@ -815,8 +866,23 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.looks.subscribe(),
+            MachineMessage::Looks,
+            Some((
+                name.to_owned(),
+                "what the faces of this machine's bots wear: they are drawn there by their head \
+                 and their colour",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.faces.subscribe(),
-            MachineMessage::Faces,
+            // A build before 0.7.4 has no face for what is new since, and refuses a list whose
+            // faces say since when.
+            match knows_every_face(&link.theirs().flottille) {
+                true => MachineMessage::Faces,
+                false => |list: flottille_link::FaceList| MachineMessage::Faces(before(list)),
+            },
             Some((
                 name.to_owned(),
                 "the faces of this machine's bots: its bots are listed there, their faces as their \
@@ -879,6 +945,13 @@ impl Remote {
         tokio::spawn(crate::rings_across::keep_told(self.clone(), link.clone()));
         // The ghosts of its sessions, kept current while this link is the machine's.
         tokio::spawn(crate::ghost::follow(
+            self.clone(),
+            link.clone(),
+            name.to_owned(),
+            generation,
+        ));
+        // The last copy of its documents, kept the same way.
+        tokio::spawn(crate::documents_away::follow(
             self.clone(),
             link.clone(),
             name.to_owned(),
@@ -1090,7 +1163,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, faces, cards)) =
+        let (offers, sessions, projects, pilots, routines, words, (bots, looks, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1123,7 +1196,14 @@ impl Remote {
                     remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
-                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon), cards_of(&daemon)))
+                        .map(|daemon| {
+                            (
+                                bots_of(&daemon),
+                                looks_of(&daemon),
+                                faces_of(&daemon),
+                                cards_of(&daemon),
+                            )
+                        })
                         .unwrap_or_default(),
                 )
             })
@@ -1169,6 +1249,13 @@ impl Remote {
             self.bots.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&bots);
                 *current = Some(bots);
+                changed
+            });
+        }
+        if let Some(looks) = looks.filter(|_| !holding_bots_offer()) {
+            self.looks.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&looks);
+                *current = Some(looks);
                 changed
             });
         }
@@ -1265,6 +1352,53 @@ impl Remote {
         Ok(json!({}))
     }
 
+    /// What the faces of the bots of the machine of key `key` wear, said over its link: kept beside
+    /// its bots under the same conditions as them (`took_bots`).
+    fn took_looks(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::LookList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists looks",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let looks = serde_json::to_value(&list.looks).map_err(|error| error.to_string())?;
+        let same = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default()
+            .iter()
+            .any(|(kept, _, list, _)| *kept == machine && list["looks"] == looks);
+        // Said again at each link: nothing changed for a client then.
+        if same {
+            return Ok(json!({}));
+        }
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&machine, &member.name, "looks", &looks, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        Ok(json!({}))
+    }
+
     /// The cards of the bots of the machine of key `key`, said over its link: kept beside its bots
     /// under the same conditions as them (`took_bots`), for this machine's bots alone.
     fn took_cards(
@@ -1355,10 +1489,41 @@ impl Remote {
             let _ = daemon.emit(
                 "bot.state",
                 json!({"bot": face.bot, "machine": member.name, "state": state,
-                    "expression": face.expression}),
+                    "expression": face.expression, "unread_since": face.unread_since}),
             );
         }
         Ok(json!({}))
+    }
+
+    /// What a bot's face plays, said by the machine of key `key`: of its own bot, or of one of this
+    /// machine's (`reactions.rs`).
+    fn took_reaction(
+        &self,
+        key: &PublicKey,
+        said: &flottille_link::BotReaction,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .filter(|member| member.role == Role::Runner)
+            .ok_or_else(|| "only a runner has bots".to_owned())?;
+        said.check()?;
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        crate::reactions::told(&daemon, &member.name, said)?;
+        Ok(json!({}))
+    }
+
+    /// The links there are now to the machine of key `machine` (hexadecimal), or to every machine.
+    pub(crate) fn links_to(&self, machine: Option<&str>) -> Vec<Link> {
+        let peers = self.peers().machines;
+        let seen = self.seen.lock().unwrap();
+        peers
+            .iter()
+            .filter(|peer| machine.is_none_or(|machine| hex_of(&peer.key) == machine))
+            .filter_map(|peer| Some(seen.get(peer.key.as_bytes())?.link.as_ref()?.1.clone()))
+            .collect()
     }
 
     /// What the machine of `key` offers, said over its link of `generation`: kept when its member
@@ -1610,16 +1775,16 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
 pub(crate) fn try_sessions_of(
     daemon: &Daemon,
 ) -> flottille_core::Result<flottille_link::SessionList> {
-    sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())
+    Ok(sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())?.0)
 }
 
 /// [`try_sessions_of`], of the projects `projects` (all of them when the files could not be read).
 /// The live agents are read, the whole history only when a live agent's parent or pilot ended,
-/// and the launches of the sessions in one query.
+/// and the launches of the sessions in one query. With the title each is shown with here.
 fn sessions_among(
     daemon: &Daemon,
     projects: Option<&HashSet<String>>,
-) -> flottille_core::Result<flottille_link::SessionList> {
+) -> flottille_core::Result<(flottille_link::SessionList, HashMap<String, String>)> {
     use flottille_core::agent::AgentState;
     let mut live = daemon.read(|store| store.live_agents())?;
     // A bot's helpers are no session: no machine lists them.
@@ -1690,21 +1855,16 @@ fn sessions_among(
         .collect();
     // A child an agent of another machine launched here is that agent's, no session to list.
     let children = remote_children(daemon, &roots)?;
+    let titles = crate::titles::shown(daemon, roots.iter().copied())?;
     let mut sessions: Vec<flottille_link::LightSession> = roots
         .into_iter()
         .filter(|agent| !children.contains(&agent.id))
         .map(|agent| {
             let title = agent
                 .title
-                .clone()
-                .or_else(|| {
-                    agent
-                        .brief
-                        .as_deref()
-                        .and_then(|brief| brief.lines().find(|line| !line.trim().is_empty()))
-                        .map(|line| line.trim().to_owned())
-                })
-                .unwrap_or_default();
+                .as_ref()
+                .or_else(|| titles.get(&agent.id))
+                .map_or("", String::as_str);
             let busy = busy.contains(&agent.id);
             // A question to its pilot is the pilot's to answer, not the user's.
             let state = if crate::tree::asks_the_user(daemon, agent) || held.contains(&agent.id) {
@@ -1716,7 +1876,9 @@ fn sessions_among(
             };
             flottille_link::LightSession {
                 id: agent.id.clone(),
-                title: shown_text(&title, flottille_link::TITLE_LIMIT),
+                // The title it was launched with too, by which the agents of another machine name
+                // it: how it is shown there, its ghost says (`with_ghosts`).
+                title: shown_text(title, flottille_link::TITLE_LIMIT),
                 project: agent.project.clone(),
                 state: state.to_owned(),
                 exchanged_at: agent.exchanged_at.unwrap_or(agent.created_at),
@@ -1734,7 +1896,7 @@ fn sessions_among(
         .collect();
     sessions.sort_by(|a, b| b.exchanged_at.cmp(&a.exchanged_at).then(a.id.cmp(&b.id)));
     sessions.truncate(flottille_link::MOST_SESSIONS);
-    Ok(flottille_link::SessionList { sessions })
+    Ok((flottille_link::SessionList { sessions }, titles))
 }
 
 /// Those of `roots` an agent of another machine launched here as its child, as
@@ -1788,8 +1950,8 @@ const MOST_FOLLOWED: usize = 100;
 /// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
-/// between them and it, so that the window finds whose each subscription is. One with no ghost
-/// yet has none of the three.
+/// between them and it, so that the window finds whose each subscription is. `shown_title` is the
+/// title its machine shows it with, when it is not the one listed. One with no ghost yet has none.
 fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
     for session in sessions {
         let Some(id) = session["id"].as_str().map(str::to_owned) else {
@@ -1850,11 +2012,27 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "pinned",
             ],
         );
+        // How its machine titles it, unless it was named since the ghost was read.
+        if line["title"] == session["title"] {
+            shown_as(session, line["shown_title"].as_str());
+        }
         session["sub_agents"] = sub_agents
             .into_iter()
             .map(|(id, parent)| json!({"id": id, "parent": parent}))
             .collect();
         session["subscriptions"] = subscriptions.into();
+    }
+}
+
+/// Says beside the title a session is listed with the one its machine shows it with, when it is
+/// another: a session an agent there launched is listed with its launch's.
+fn shown_as(session: &mut Value, shown: Option<&str>) {
+    let Some(shown) = shown.filter(|shown| !shown.is_empty()) else {
+        return;
+    };
+    let shown = shown_text(shown, flottille_link::TITLE_LIMIT);
+    if session["title"] != shown.as_str() {
+        session["shown_title"] = shown.into();
     }
 }
 
@@ -1908,7 +2086,12 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
             .map(|bot| flottille_link::LightBot {
                 id: bot.id.clone(),
                 name: bot.name.clone(),
-                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                look: serde_json::to_string(
+                    &bot.look
+                        .clone()
+                        .with_style(flottille_core::bot::FaceStyle::default()),
+                )
+                .unwrap_or_default(),
                 state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
                 home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
                 mode: bot.mode.as_str().to_owned(),
@@ -1920,6 +2103,24 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
     })
 }
 
+/// What the faces of this machine's bots have beside what `bots_of` says of their look; `None` when
+/// the store cannot be read.
+fn looks_of(daemon: &Daemon) -> Option<flottille_link::LookList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::LookList {
+        looks: bots
+            .iter()
+            .take(flottille_link::MOST_BOTS)
+            .map(|bot| (bot, bot.look.style()))
+            .filter(|(_, style)| *style != flottille_core::bot::FaceStyle::default())
+            .map(|(bot, style)| flottille_link::LightLook {
+                bot: bot.id.clone(),
+                wears: serde_json::to_string(&style).unwrap_or_default(),
+            })
+            .collect(),
+    })
+}
+
 /// What the face of each of this machine's bots shows, as its daemon says it (`bot.list`'s
 /// `expression`); `None` when the store cannot be read.
 pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
@@ -1927,9 +2128,10 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
     Some(flottille_link::FaceList {
         faces: crate::bots::faces(daemon)
             .into_iter()
-            .map(|(bot, expression)| flottille_link::LightFace {
+            .map(|(bot, face)| flottille_link::LightFace {
                 bot,
-                expression: expression.to_owned(),
+                expression: face.expression.to_owned(),
+                unread_since: face.unread_since,
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
@@ -2095,10 +2297,21 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             serde_json::from_value(list["bots"].clone()).unwrap_or_default();
         let faces: Vec<flottille_link::LightFace> =
             serde_json::from_value(list["faces"].clone()).unwrap_or_default();
+        let looks: Vec<flottille_link::LightLook> =
+            serde_json::from_value(list["looks"].clone()).unwrap_or_default();
         for bot in listed {
-            let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            let mut look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            // What its face wears came apart, but for a machine of before, whose faces wear nothing.
+            if let Some(face) = look.get_mut("face").and_then(Value::as_object_mut)
+                && let Some(worn) = looks.iter().find(|look| look.bot == bot.id)
+                && let Ok(Value::Object(wears)) = serde_json::from_str(&worn.wears)
+            {
+                for (key, value) in wears {
+                    face.entry(key).or_insert(value);
+                }
+            }
             // Null for a look of a machine of after, which this one does not know.
-            let appearance = serde_json::from_str::<flottille_core::bot::Look>(&bot.look)
+            let appearance = serde_json::from_value::<flottille_core::bot::Look>(look.clone())
                 .map_or(Value::Null, |look| look.appearance());
             let state = if linked {
                 bot.state.as_str()
@@ -2107,12 +2320,9 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             };
             // What its machine says its face shows; offline while it is off. A machine of before
             // says none: a client gives its face by its state and what its bell counts of it.
+            let face = faces.iter().find(|face| linked && face.bot == bot.id);
             let expression = match linked {
-                true => faces
-                    .iter()
-                    .find(|face| face.bot == bot.id)
-                    .map(|face| Value::from(face.expression.as_str()))
-                    .unwrap_or(Value::Null),
+                true => face.map_or(Value::Null, |face| face.expression.as_str().into()),
                 false => "offline".into(),
             };
             bots.push(json!({
@@ -2122,6 +2332,7 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "appearance": appearance,
                 "state": state,
                 "expression": expression,
+                "unread_since": face.and_then(|face| face.unread_since),
                 "mode": bot.mode,
                 "machine": name,
                 "default": bot.default,
@@ -2581,6 +2792,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Looks(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_looks(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the looks could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the looks {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Faces(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -2591,6 +2814,17 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 if let Err(why) = &answer {
                     eprintln!("flottille daemon: the faces {name} lists were not kept: {why}");
                 }
+                received.answer(answer);
+            }
+            Message::Machine(MachineMessage::Reaction(said)) => {
+                let (taking, key, said) = (remote.clone(), link.peer(), said.clone());
+                let runtime = tokio::runtime::Handle::current();
+                let answer = crate::timings::spawn_blocking(move || {
+                    let _runtime = runtime.enter();
+                    taking.took_reaction(&key, &said)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the reaction could not be taken".to_owned()));
                 received.answer(answer);
             }
             Message::Machine(MachineMessage::Cards(list)) => {
@@ -2722,6 +2956,15 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     remote.clone(),
                     name.clone(),
                     link.peer(),
+                    received,
+                    ask,
+                ));
+            }
+            Message::Machine(MachineMessage::Documents(ask)) => {
+                let ask = ask.clone();
+                tokio::spawn(crate::documents_away::serve(
+                    remote.clone(),
+                    name.clone(),
                     received,
                     ask,
                 ));
@@ -3269,26 +3512,49 @@ impl Remote {
         })
         .await
         .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
+        let mut params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
+        let document = crate::documents_away::is_document_s(&request)
+            .then(|| params["document"].as_str().map(str::to_owned))
+            .flatten();
+        // Until which copy of the document its sender shows what it wrote as its own.
+        let taken = || {
+            let mark = document.as_deref().and_then(|id| {
+                let daemon = self.daemon()?;
+                daemon.read(|store| store.document_revision(id)).ok()?
+            });
+            Ok(mark.map_or_else(|| json!({}), |mark| json!({"mark": mark})))
+        };
+        // Sent again: what the user wrote in a document is merged, and theirs to lose otherwise.
+        let not_now = |why: String| {
+            self.writes.lock().unwrap().release(&request);
+            Err(Refused::Now(why))
+        };
         if !self.writes.lock().unwrap().serve(&request, wall_now()) {
-            return Ok(json!({}));
+            return taken();
+        }
+        // It waited: whatever its client asked, the words before it stay in a version.
+        if request.signed.method == "document.edit" {
+            params["apart"] = json!(true);
         }
         let from = self.name_of(from).unwrap_or_default();
         let accepted = flottille_link::Accepted {
             device: member,
             id: request.id.clone(),
             method: request.signed.method.clone(),
-            params: serde_json::from_str(&request.signed.params).unwrap_or_default(),
+            params,
         };
         let signed = serde_json::to_string(&request).unwrap_or_default();
         let mut serving = match self.start(accepted, signed, &from).await {
             Ok(serving) => serving,
             Err(refused) => {
-                return Err(Refused::Never(
-                    serde_json::to_value(&*refused)
-                        .ok()
-                        .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
-                        .unwrap_or_else(|| "the message could not be served".to_owned()),
-                ));
+                let why = serde_json::to_value(&*refused)
+                    .ok()
+                    .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "the message could not be served".to_owned());
+                return match document {
+                    Some(_) => not_now(why),
+                    None => Err(Refused::Never(why)),
+                };
             }
         };
         let line = serving.lines.next_line().await.ok().flatten();
@@ -3297,31 +3563,57 @@ impl Remote {
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or_default();
         if answer["error"].is_null() && line.is_some() {
-            return Ok(json!({}));
+            return taken();
         }
-        Err(Refused::Never(
-            answer["error"]["message"]
-                .as_str()
-                .map_or_else(|| "the message was not answered".to_owned(), str::to_owned),
-        ))
+        let why = answer["error"]["message"]
+            .as_str()
+            .map_or_else(|| "the message was not answered".to_owned(), str::to_owned);
+        // This daemon stopped as it served it, or was too busy: no refusal of the document's.
+        let refused = line.is_some() && answer["error"]["code"] != "unavailable";
+        match document {
+            Some(_) if !refused => not_now(why),
+            _ => Err(Refused::Never(why)),
+        }
     }
 }
 
 impl Remote {
-    /// Forgets the list of each machine that is no runner among the members any more (removed, or
-    /// added again as another role): what it told before is no one's to show. Left as it is when
-    /// the member list cannot be read now.
-    fn unlist(&self, daemon: &Arc<Daemon>) {
-        let Ok((members, _)) = self.listed() else {
+    /// Forgets the last copies of the documents of each machine that is no runner among the members
+    /// any more; of every one once this machine `left` the hub.
+    pub(crate) fn cut_documents(self: &Arc<Self>, left: bool) {
+        let Some(daemon) = self.daemon() else {
             return;
         };
-        let runners: Vec<String> = members
+        let remote = self.clone();
+        crate::timings::spawn_blocking(move || {
+            let runners = match (left, remote.runner_keys()) {
+                (true, _) => Vec::new(),
+                (false, Some(runners)) => runners,
+                (false, None) => return,
+            };
+            crate::documents_away::forget_but(&daemon, &runners);
+        });
+    }
+
+    /// The key of each runner of the member list; none while it cannot be read.
+    fn runner_keys(&self) -> Option<Vec<String>> {
+        let (members, _) = self.listed().ok()?;
+        let runners = members
             .members()
             .iter()
             .filter(|member| member.role == Role::Runner)
             .filter_map(|member| member.machine.as_ref().map(hex_of))
             .collect();
-        self.unlist_but(daemon, runners);
+        Some(runners)
+    }
+
+    /// Forgets the list of each machine that is no runner among the members any more (removed, or
+    /// added again as another role): what it told before is no one's to show. Left as it is when
+    /// the member list cannot be read now.
+    fn unlist(&self, daemon: &Arc<Daemon>) {
+        if let Some(runners) = self.runner_keys() {
+            self.unlist_but(daemon, runners);
+        }
     }
 
     /// After a list or a ghost of the machine of key `key` was kept: when it is no runner by the
@@ -3508,7 +3800,7 @@ impl Remote {
                 .map(|project| project.name.clone())
                 .collect()
         });
-        let listed = sessions_among(daemon, names.as_ref()).unwrap_or_default();
+        let (listed, titles) = sessions_among(daemon, names.as_ref()).unwrap_or_default();
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
         let routines = routines_of(daemon, &listed);
         if let Some(sessions) = this.as_array_mut() {
@@ -3516,6 +3808,13 @@ impl Remote {
                 with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
             }
             with_runs(sessions, &routines.sessions);
+            for session in sessions {
+                let shown = session["id"]
+                    .as_str()
+                    .and_then(|id| titles.get(id))
+                    .cloned();
+                shown_as(session, shown.as_deref());
+            }
         }
         let projects =
             serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
@@ -3616,6 +3915,7 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
             continue;
         };
         let (remote, from, link) = (remote.clone(), from.clone(), link.clone());
+        let every_face = knows_every_face(&link.theirs().flottille);
         tokio::spawn(async move {
             let mut answer = received.stream();
             let mut lists = remote.lists.subscribe();
@@ -3653,6 +3953,10 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                         }
                     };
                     let Ok(Some(line)) = line else { break };
+                    let line = match every_face {
+                        true => line,
+                        false => with_faces_of_before(line),
+                    };
                     let Some(line) = fitting(line, &method) else {
                         continue;
                     };
@@ -4343,9 +4647,13 @@ fn time_of_day(since: u64) -> String {
 fn kept_write(request: &Value) -> Option<flottille_link::Request> {
     let request: flottille_link::Request = serde_json::from_value(request.clone()).ok()?;
     let params: Value = serde_json::from_str(&request.signed.params).ok()?;
+    // A correction is merged with what its document says by then: only one that says what it was
+    // written from can wait.
+    let merges = request.signed.method != "document.edit" || params["from"].is_string();
     (flottille_link::KEPT_WRITES.contains(&request.signed.method.as_str())
-        && params["upload"].is_null())
-    .then_some(request)
+        && params["upload"].is_null()
+        && merges)
+        .then_some(request)
 }
 
 /// A request a client of this machine signed for the machine it names (`docs/remote.md`,
@@ -4437,13 +4745,21 @@ pub(crate) async fn forward(
         // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
         // cannot now: one that names an upload is refused, as before.
         if let Some(kept) = kept_write(&request) {
-            let waits =
-                match crate::across::keep_write(&daemon, &hex_of(&peer.key), &peer.name, kept) {
-                    Ok(()) => {
-                        Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
-                    }
-                    Err(why) => error("unavailable", format!("{offline}: {why}")),
-                };
+            let (key, name) = (hex_of(&peer.key), peer.name.clone());
+            let keeping = daemon.clone();
+            let kept = crate::timings::spawn_blocking(move || {
+                crate::documents_away::may_wait(&keeping, &key, &name, &kept)
+                    .map_err(|why| (flottille_protocol::code::NOT_FOUND, why))?;
+                crate::across::keep_write(&keeping, &key, &name, kept)
+                    .map_err(|why| ("unavailable", why))
+            });
+            let waits = match kept.await {
+                Ok(Ok(())) => {
+                    Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
+                }
+                Ok(Err((code, why))) => error(code, format!("{offline}: {why}")),
+                Err(_) => error("unavailable", offline),
+            };
             send(waits).await;
             return false;
         }
@@ -4904,6 +5220,25 @@ mod tests {
                 "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
                 "paused": false})
         );
+    }
+
+    #[test]
+    fn a_listed_session_says_the_title_its_machine_shows_it_with() {
+        let said = |listed: &str, line: Value| {
+            let view = json!({"tree": [{"agent": line}], "subscriptions": []});
+            let mut sessions = vec![json!({"id": "a1", "title": listed})];
+            with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+            sessions[0]["shown_title"].clone()
+        };
+        let line = json!({"id": "a1", "title": "Docs", "shown_title": "Write the guide"});
+        assert_eq!(said("Docs", line.clone()), "Write the guide");
+        // Named since its ghost was read: the list is the newer.
+        assert_eq!(said("The guide", line), Value::Null);
+        // The same one, or a machine of before: nothing beside the title listed.
+        let same = json!({"id": "a1", "title": "Docs", "shown_title": "Docs"});
+        assert_eq!(said("Docs", same), Value::Null);
+        let before = json!({"id": "a1", "title": "Docs"});
+        assert_eq!(said("Docs", before), Value::Null);
     }
 
     #[test]

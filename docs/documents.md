@@ -5,12 +5,11 @@ as the conversation goes on. A **document** is a text it hands instead: Markdown
 and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
 2026-12-22).
 
-**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line; and in
-the window (#2418) the card, the document read beside its conversation, its versions.
-**Not yet**: the text corrected in the window, with what is left to choose; a document of a machine
-that is off (its last copy read, a correction that waits for its return); then Share, the search
-and the phone. A document of another machine is
-reached as everything there is while it is on: `flottille --machine <name> document …`.
+**Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
+the documents of the user's other machines; and in the window (#2418) the card, the document read
+beside its conversation, its versions. **Not yet**: the text corrected in the window, with what is
+left to choose; the last copy of a document of a machine that is off, read there; then Share, the
+search and the phone.
 
 ## Where it is
 
@@ -82,6 +81,33 @@ memory, never writes over the user's words. (Decided in the review of #2394.)
 
 One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
 text, is two passages, nothing saying that one is the other; quoted, it is one.
+
+## Machines are one
+
+- **A document stays on its machine**, and each of the user's other machines keeps its last copy
+  (`document_copies`): once a link to a runner is made it asks for those that changed since
+  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  only reflects, and goes when the document does, when its machine is no runner of the user's any
+  more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
+  the last changed.
+- **The list is every machine's**, each with its machine.
+- **It is read, corrected, compared and removed there**: `flottille document` asks its machine, by
+  itself. While that machine is off its last copy is read, and it is said.
+- **What the user writes waits** while its machine is off, as a message of theirs to it does
+  (`docs/remote.md`, "What the user writes to a machine that is off"), 30 days at most: a correction,
+  a passage chosen (kept or taken), a version restored. The copy reads with them meanwhile, and until
+  the text that has them is back from that machine.
+  - A correction carries the text it was written from, so it is merged there with what was written
+    since, by the very code of one machine, always as a version of its own.
+  - A version restored is on its machine alone (a copy is of the last one): the copy says that
+    something waits, and reads as before until then. The passages the waiting corrections leave to
+    choose are numbered there: they are chosen once they are merged.
+  - Its removal, and the older versions, are asked there: refused until that machine is back.
+- **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
+  not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
+  (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
+  the file.
+- A machine of before (0.7.x) has no document and refuses the question: nothing is asked again.
 
 ## What the agent reads
 

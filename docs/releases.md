@@ -109,10 +109,13 @@ for HEAD and its branch by default):
 - **`Release-As: X.Y.Z` moves the version by hand.** A footer of that form in the message of a
   commit of dev's own line since the last release (a squash's body) sets the next stable version,
   and the betas and alphas that follow it (`0.2.0-beta.N`). It applies when it is above the
-  computed one (equal changes nothing; with several, the highest wins), and it is forgotten once
-  released, the next release counting from its tag. A value below the computed version, or not
-  `X.Y.Z`, is refused: `tools/version.sh` exits 1 naming the commit, and so fails the build until
-  the commit is fixed. Example: the Specs pull request is developed on `feat/specs` and reaches
+  computed one (equal changes nothing), and it is forgotten once
+  released, the next release counting from its tag. **With several, the newest applies** (in one
+  message, the last), so a later commit corrects an earlier one, whose message stays for ever: after
+  `Release-As: 1.0.0` by mistake, a squash whose body ends with `Release-As: 0.10.0` gives `0.10.0`.
+  A newest value below the computed version, or not `X.Y.Z`, is refused: `tools/version.sh` exits 1
+  naming the commit, and so fails the build until the next squash corrects it. An older one that is
+  wrong so is ignored, with a warning in the build's log. Example: the Specs pull request is developed on `feat/specs` and reaches
   `dev` as one squash whose body ends with `Release-As: 0.2.0`; the next stable is `0.2.0`
   instead of `0.1.x`, the betas after it `0.2.0-beta.N`, and the release after that `0.2.1`.
 - **Dev's betas number above the ones a rewrite replaced.** A published release's tag stays
@@ -147,8 +150,10 @@ for HEAD and its branch by default):
   0.1.2.
 - **An alpha names its branch**: each byte of the name but ASCII letters, digits and dashes is a
   dash, `feat/46-packages` giving `alpha.feat-46-packages.<n>` (the branch's slug). CI, its
-  cleanup, `install.sh` and `flottille update` follow that one rule. Two names that give the same
-  one (`feat/a_b` and `feat/a-b`) share their alphas, both counting in the one series.
+  cleanup, `install.sh` and `flottille update` follow that one rule. **Only a branch named
+  `feat/` or `fix/` then ASCII letters, digits and dashes has alphas**, so that no two share a slug:
+  `feat/a_b` or `feat/a/b`, whose slug would be `feat/a-b`'s, gets its checks and no alpha, and its
+  run says why.
 - **An alpha's number can go down**: it counts the branch's commits, so a force-push with fewer
   of them gives a lower `N`: a new release, but the highest alpha of the branch (the one
   `install.sh` and `flottille update` take) stays the former one. A force-push with as many
@@ -167,7 +172,9 @@ app"): CI gives each build's version (`tools/version.sh`, whatever the channel: 
 alpha) to Gradle as the APK's `versionName` (`-Pflottille.version`), and its `versionCode` derives
 from it, always rising (`apps/android/version-code.sh`: `(X*10000 + Y*100 + Z) * 10000 + slot`, the
 slot ordering an alpha, a beta, a release candidate and the release of one `X.Y.Z`; a minor or a patch
-of 100 or more, or a major of 21, is refused and fails the build). The APK is built by CI, never by
+of 100 or more, or a major of 21, is refused and fails the build; so is a beta, a candidate or a next
+version past the 2999th of one `X.Y.Z`: two would share a code, and a phone that has the first would
+refuse the second). The APK is built by CI, never by
 hand and never with the SDK of a computer: the `android` job installs what the project names, builds
 it on every pull request that touches the app (and every push), reads the version back out of it,
 and keeps it as the artefact `android-apk` (14 days), so a test on a phone installs the CI's build.
@@ -181,10 +188,20 @@ run, nor on a run started by hand on any other ref (a stable line's tag included
 no APK yet), in the environment `android-release`. It runs no third-party action and no script of the repository:
 it downloads the unsigned APK of the build job (`android-unsigned`), signs it with the runner's own
 `apksigner` in one step, the only one that holds the secrets (`--ks-pass env:…`, `--key-pass env:…`),
-and uploads `android-signed`. `publish` attaches that artefact to the GitHub release of its version,
+and uploads `android-signed`. It compares the print of the certificate with the release key's, which
+every published APK carries: no phone could install an update of another key, so such an APK is not
+kept, the release goes out without it (the desktop's and the hub's files are whole), and the job
+`android-key` fails the run to say it. **The day the key changes**, on purpose, the signing gives the history too, or no installed app takes the
+update: `apksigner rotate --out lineage --old-signer … --new-signer …` once, with both keys, then each
+signing names the old key, `--next-signer` the new one, `--lineage` that file and
+`--rotation-min-sdk-version 31` (the app's oldest Android), and every one after it does so for ever.
+The print in `ci.yml` becomes the new key's, and the same step checks that the history holds the first
+one (`apksigner lineage --in <apk> --print-certs`): `android_apk` fails a new print without both.
+`publish` attaches that artefact to the GitHub release of its version,
 with the other artefacts, and only that one, and only in the runs that signed (a push, the release
 build of `main`): never an APK of a pull request's run, whatever its file is called. A phone that holds a debug-signed build uninstalls it
-before the release's.
+before the release's. **The app updates itself from these releases** (`docs/remote.md`, "The app's
+update"): the tag, the name of the APK and the key never change, since the apps installed look for them.
 
 **What the maintainer sets once** (repository settings, never in the repository; until then the
 job signs nothing and says so in a notice, and the release carries no APK):
@@ -292,8 +309,8 @@ The jobs of the whole suite's run:
   `test-selected`, and its pull request says how long it took.
 - **`android`** (`apps/android/ci.sh`) builds the mobile core and runs the app's unit tests and
   its instrumentation tests. A pull request runs it only when it changes the phone's own code:
-  `apps/android/`, `crates/flottille-mobile/`, the window's face
-  (`crates/flottille-window/src/face/`, which the phone's is held to) or `ci.yml`; not for
+  `apps/android/`, `crates/flottille-mobile/`, the face's model
+  (`crates/flottille-face/`, which the phone's is held to) or `ci.yml`; not for
   `crates/flottille-link/` nor `Cargo.lock` alone, which the core is built from too. A push always
   runs it, and a red one keeps that push's build (dev's beta) from being published: a change of
   those that breaks the phone is seen there, and fixed by a pull request of its own. **The unit tests never fetch**:
@@ -325,7 +342,8 @@ warning: those tests are fixed, not absorbed. A test that fails every attempt fa
 On a push to `dev`, `stable/*` or `next/*`, on `main` or a stable line's release tag when the
 `Release` workflow starts it, and on `next/X.Y` when `forward.yml` merged `dev` into it,
 `.github/workflows/ci.yml` runs two jobs beside its checks. A pull request from a branch of the
-repository named `feat/…` or `fix/…` **that holds the label `alpha`** runs them too, for its alpha,
+repository named `feat/…` or `fix/…` (letters, digits and dashes after it, see "The version")
+**that holds the label `alpha`** runs them too, for its alpha,
 on the **head** commit of the branch, not on the merge commit GitHub makes for the tests (`changes`
 decides it: a fork's token cannot write, and a branch of another name never had an alpha).
 
@@ -348,7 +366,7 @@ The two jobs:
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.
   - **The face's fixture**: `face-fixture-<version>.txt`, the very
-    `crates/flottille-window/src/face/phone.txt` the window is held to, which a program that
+    `crates/flottille-face/src/phone.txt` the face's model is held to, which a program that
     ports the living face checks itself against (`docs/reference/face.md`).
   - **The notes**: the version, the channel and the commit, how to install it with the
     `install.sh` of that very commit, the system libraries the window needs (fontconfig, freetype,
@@ -363,7 +381,16 @@ The two jobs:
   takes what `build` made and alone holds the right to write releases and tags. It runs no git
   and never works inside the artifact's folder, whose files the branch's code made (a
   repository's layout left there would hand git its configuration): only `gh`, naming the files
-  it uploads. Right before writing, it reads the branch's tip again through GitHub's API: a
+  it uploads. **First of all, it checks what `build` says**: the branch's own `tools/version.sh`
+  computed it, and a broken one could name a stable tag, which every later version would count from.
+  The tag must have the one shape its event allows, read from the event alone, and the channel and
+  the version be that tag's; anything else fails the job, saying why, with nothing written:
+  - `main`: `vX.Y.Z`; a stable line's release tag: that very tag;
+  - a push to `dev`: `vX.Y.Z-beta.N`; to `stable/X.Y`: `vX.Y.Z-rc.N` of that `X.Y`; `next/X.Y`:
+    `vX.Y.0-next.N` of that `X.Y`;
+  - a pull request: `vX.Y.Z-alpha.<slug>.N`, the slug its own branch's.
+
+  Right before writing, it reads the branch's tip again through GitHub's API: a
   deleted branch publishes nothing. **A green run of `dev`, `stable/X.Y` or `next/X.Y` publishes
   its pre-release though the branch moved on** (the suite takes longer than the next merge),
   unless:
@@ -479,11 +506,15 @@ check, fails when `hub` ran and failed (skipped is fine), so that a red hub is n
 not stop every release afterwards: `publish` waits for it and puts the archives in the same
 `gh release create`: a release is whole or is not made.
 
-`.github/workflows/alpha-cleanup.yml` deletes **every** alpha of a branch, with their tags, when
+`.github/workflows/alpha-cleanup.yml` deletes the alphas of a branch, with their tags, when
 the branch is deleted (an immutable release may be deleted), and the rolling `alpha-<branch>`
 release of the former design when one is still there. Its job runs for a `feat/*` or `fix/*` branch
 only: no other has alphas (a `try/*` branch, deleted after each try, takes no runner). It shares the branch's `publish` concurrency group, so it waits for one still running,
-which then finds the branch gone, or publishes what the cleanup then deletes.
+which then finds the branch gone, or publishes what the cleanup then deletes. As for the betas, a run
+**deletes at most thirty, two seconds apart**. **A sweep finishes what is left** (more than thirty, or a run
+that failed half-way), every six hours and by hand, with the same cap: it deletes the alphas whose
+slug is no living branch's, and nothing when GitHub does not say which branches live. A branch
+whose name has no alpha (`feat/a_b`) deletes none when it goes: its slug may be another's.
 
 Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS) come later. The hub's
 are both Linux architectures ("The hub").
