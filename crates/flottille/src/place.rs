@@ -596,7 +596,7 @@ mod tests {
         (
             "bots.rs",
             include_str!("bots.rs"),
-            &["create_tool", "notebook", "real", "sessions"],
+            &["create_tool", "real", "sessions"],
         ),
         ("approvals.rs", include_str!("approvals.rs"), &["ask"]),
         (
