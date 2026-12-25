@@ -426,12 +426,18 @@ pub(crate) async fn recognise(
     }
     // The others together first, so that several disks that are gone are waited for at once.
     let others = candidates.iter().filter(|p| p.name != asked.project);
-    let silent = silent(others.clone(), asked).await;
+    let mut silent = silent(others.clone(), asked).await;
     for project in others {
         if silent.iter().any(|(name, _)| *name == project.name) {
             continue;
         }
-        if is_the_launch_s(project, asked, true).await? {
+        // One that stops answering meanwhile is as those that did not, and fails no launch that is
+        // another's.
+        let Ok(is) = is_the_launch_s(project, asked, true).await else {
+            silent.push((project.name.clone(), project.folder.clone()));
+            continue;
+        };
+        if is {
             whole(asked, Some(project), here).await?;
             return Ok(Found::Here(Box::new(project.clone())));
         }

@@ -5,8 +5,8 @@
 //! HOME and XDG folders and fake agents, the fake `gh` on the server.
 
 use crate::remote_asks::offline;
-use crate::remote_bot_reads::{machines, played, site};
-use crate::remote_bot_scope::{DOCS, bot, machines_with, no_request, passed};
+use crate::remote_bot_reads::{machines, played, png, site};
+use crate::remote_bot_scope::{DOCS, bot, machines_of, machines_with, no_request, passed};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::{off, on, prompts_with, script};
 use crate::remote_launch::{
@@ -618,4 +618,59 @@ fn a_bot_of_several_projects_removes_the_workspace_of_its_session_by_its_machine
         assert_eq!(requests[0]["call"]["name"], workspace.as_str());
     }
     assert_eq!(played(&server, "workspace"), 1, "{}", server.log());
+}
+
+#[test]
+fn an_approval_whose_call_was_cut_comes_whole_once_its_caller_s_folder_answers() {
+    use base64::Engine as _;
+    let pc = runner_user();
+    let bots = pc.path("data/flottille/bots");
+    let pc = pc
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", bots.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000")
+        .with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    sign_in(&pc);
+    let (_hub, pc, server, _, _) = machines_of(pc, server_user(allowing()).with_fake_gh());
+    let picture = png(24);
+    let outside = server.user.path("Pictures/login.png");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, &picture).unwrap();
+    pc.user
+        .fake_script(json!({"images": true, "turns": [{"when": "", "do": [{"say": "Seen."}]}]}));
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    done(&mcp.call(
+        "fs_read",
+        json!({"project": "site", "path": outside.to_str().unwrap()}),
+    ));
+    eventually("the call under way", || is_held(&server));
+    let hangs = bots.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+    release(&server);
+
+    // Its call's own answer cannot be shown yet: what it is held for there is awaited all the same.
+    prompted(&pc, "its answer cannot be shown yet");
+    let number = server.requests()[0]["number"].clone();
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    prompted(&pc, "Words came for you from another machine");
+    assert_eq!(prompts_with(&pc, "Flottille has now done it"), 0);
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+
+    prompted(&pc, "Flottille has now done it");
+    prompted(
+        &pc,
+        &base64::engine::general_purpose::STANDARD.encode(&picture),
+    );
+    prompted(&pc, "Waiting for the user's approval");
+    eventually("the call's answer handed", || asked(&pc) == 0);
+    a_while();
+    assert_eq!(prompts_with(&pc, "Flottille has now done it"), 1);
 }

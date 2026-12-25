@@ -1691,6 +1691,7 @@ async fn tell_answer(
         body,
         cut_end: false,
         urgency: approval::URGENT.to_owned(),
+        pictures: Vec::new(),
         source: format!("read the one you wrote to on {name} before you write to it again"),
     };
     giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
@@ -1759,6 +1760,7 @@ async fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reas
         body,
         cut_end: false,
         urgency: approval::URGENT.to_owned(),
+        pictures: Vec::new(),
         source: format!("read the one you wrote to on {name} before you write to it again"),
     };
     giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
@@ -5553,7 +5555,7 @@ pub(crate) const ANSWERED_LATE: &str = "call-answered";
 
 /// What became of `call` on `name`, given to its caller: to its call when it still waits, as a
 /// message otherwise, once. False when it waits for the caller's place to answer.
-async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Became) -> bool {
+async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, mut became: Became) -> bool {
     {
         let mut mine = MINE.lock().unwrap();
         match mine.remove(&call.id) {
@@ -5590,8 +5592,40 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     let place = place_known(daemon, &caller);
     let read = crate::mcp::read_of(&place).await;
     if let (_, Err(why)) = &read {
+        // What it is held for there may be answered before its caller is given this answer: awaited
+        // from now on (`delivered_answer`), as `taken` does.
+        if let Became::Answered(answer) = &became {
+            if call.tool == LAUNCHES {
+                launch_answered(daemon, name, &call.machine, &call.id, answer);
+            }
+            let first = {
+                let mut awaited = AWAITED.lock().unwrap();
+                let first = !awaited.contains(&call.id);
+                if first && answer["request"].is_u64() {
+                    awaited.push(call.id.clone());
+                }
+                first
+            };
+            if first && let Some(number) = answer["request"].as_u64() {
+                let _ = daemon.write(|store| {
+                    store
+                        .await_answer(&call.machine, number, &call.agent)
+                        .map(|()| ((), None))
+                });
+            }
+        }
         told_later(daemon, name, call, why);
         return false;
+    }
+    // Awaited already, and maybe answered since: not once more.
+    let awaited = {
+        let mut awaited = AWAITED.lock().unwrap();
+        let before = awaited.len();
+        awaited.retain(|id| *id != call.id);
+        awaited.len() != before
+    };
+    if awaited && let Became::Answered(answer) = &mut became {
+        answer["request"] = Value::Null;
     }
     let said = said(daemon, &aim, call, became, &place);
     let (outcome, pictures) = crate::mcp::within_read(read, crate::mcp::with_pictures(said)).await;
@@ -5618,6 +5652,9 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
 
 /// The calls whose answer waits for the place of its caller to answer ([`told_later`]).
 static LATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Those of them held for a request there, whose answer is awaited since.
+static AWAITED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The caller of `call` is told once that its answer cannot be shown yet, for `why`. `name` keeps it,
 /// and is asked again once the caller's place answers, or once it links to a daemon started since:
@@ -7610,17 +7647,35 @@ struct Words {
     /// Its end is taken for a cut ([`cuts_masked`]).
     cut_end: bool,
     urgency: String,
+    /// The pictures that came with them, files of the agent's folder of images.
+    pictures: Vec<String>,
     /// Where they are to be read once this daemon no longer holds them.
     source: String,
 }
 
 impl Words {
-    /// Stored under `id` for `agent` as `body`, and rung as a delivery made here would be.
-    fn put(&self, daemon: &Arc<Daemon>, agent: &str, id: String, body: &str) -> Option<String> {
+    /// Stored under `id` for `agent` as `body`, with `pictures`, and rung as a delivery made here
+    /// would be.
+    fn put(
+        &self,
+        daemon: &Arc<Daemon>,
+        agent: &str,
+        id: String,
+        body: &str,
+        pictures: &[String],
+    ) -> Option<String> {
         // The user's answer there rings no one, as here: it is read with what wakes the lead next.
         match self.kind == crate::subscriptions::REQUEST_ANSWERED {
             true => deliveries::queue(daemon, agent, &self.kind, Some(id), body),
-            false => deliveries::deliver(daemon, agent, &self.kind, Some(id), body, &self.urgency),
+            false => deliveries::deliver_message(
+                daemon,
+                agent,
+                &self.kind,
+                Some(id),
+                &crate::commands::Message::plain(body),
+                &self.urgency,
+                pictures.to_vec(),
+            ),
         }
     }
 }
@@ -7634,7 +7689,7 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
     let why = match known_for(daemon, agent) {
         Ok(known) => {
             let body = cuts_masked(&words.body, &known, words.cut_end);
-            return words.put(daemon, &agent.id, words.id.clone(), &body);
+            return words.put(daemon, &agent.id, words.id.clone(), &body, &words.pictures);
         }
         Err(why) => why,
     };
@@ -7647,6 +7702,7 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
              themselves once it answers. Should Flottille stop before, {}.",
             words.source
         ),
+        &[],
     )?;
     let (daemon, id) = (daemon.clone(), agent.id.clone());
     tokio::spawn(async move {
@@ -7657,7 +7713,8 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
             "What came for you from another machine and could not be shown:\n\n{}",
             cuts_masked(&words.body, &known, words.cut_end)
         );
-        words.put(&daemon, &id, format!("{}-words", words.id), &body);
+        let its = format!("{}-words", words.id);
+        words.put(&daemon, &id, its, &body, &words.pictures);
     });
     Some(told)
 }
@@ -7715,6 +7772,7 @@ fn words_of(deliver: &Deliver, id: String, source: String) -> Words {
         body: deliver.body.clone(),
         cut_end: deliver.body.chars().count() == LONGEST,
         urgency: deliver.urgency.clone(),
+        pictures: Vec::new(),
         source,
     }
 }
@@ -8039,25 +8097,15 @@ fn delivered_answer(
     }
     let words = Words {
         urgency: approval::URGENT.to_owned(),
+        pictures,
         ..words_of(
             deliver,
             id,
             format!("the user was shown them on {name}, with request #{number}"),
         )
     };
-    match known_for(daemon, &agent) {
-        Ok(known) => deliveries::deliver_message(
-            daemon,
-            &deliver.agent,
-            "approval",
-            Some(words.id),
-            &crate::commands::Message::plain(&cuts_masked(&words.body, &known, words.cut_end)),
-            approval::URGENT,
-            pictures,
-        ),
-        Err(_) => give(daemon, &agent, words),
-    }
-    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    give(daemon, &agent, words)
+        .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
     crate::agents::wake_the_signed_out(daemon, &deliver.agent);
     Ok(json!({}))
 }
