@@ -31,6 +31,7 @@ use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
 use crate::opening::{For, OPENING, forget_edit};
+use crate::providers::next_read;
 use crate::session::{MarkdownText, said_at};
 use crate::shell::Selection;
 
@@ -212,7 +213,7 @@ impl RoutinesTab {
 
     /// Asks the daemon for the routines, and for the history of the one whose page is shown.
     pub fn read(&mut self, cx: &mut App) {
-        self.asked += 1;
+        self.asked = next_read();
         let then = Extension::Routines(Then::Listed {
             project: self.project.clone(),
             asked: self.asked,
@@ -319,27 +320,16 @@ impl RoutinesTab {
                     toast(Toast::failure(title).detail(why), cx);
                 }
             }
-            Then::Saved {
-                name,
-                editing,
-                asked,
-                ..
-            } => {
-                if let Some(id) = &editing {
-                    let read = self.asked;
-                    self.form
-                        .update(cx, |form, _| form.unread.answered(id, read));
-                }
+            Then::Saved { name, asked, .. } => {
+                let done = answer.is_ok();
+                self.form
+                    .update(cx, |form, cx| form.answered(&asked, done, cx));
                 self.read(cx);
                 match answer {
                     Ok(_) => {
-                        self.form
-                            .update(cx, |form, cx| form.answered(&asked, true, cx));
                         toast(Toast::success(format!("{name} is kept")), cx);
                     }
                     Err(why) => {
-                        self.form
-                            .update(cx, |form, cx| form.answered(&asked, false, cx));
                         toast(
                             Toast::failure(format!("{name} was not kept")).detail(why),
                             cx,

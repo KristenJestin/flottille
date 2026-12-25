@@ -31,7 +31,7 @@ use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
 use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
-use crate::providers::Providers;
+use crate::providers::{Providers, next_read};
 
 /// The ids of its dialogs in the window's host.
 pub const KEEP_MODAL: &str = "memory-keep-form";
@@ -163,6 +163,8 @@ const SCOPES: [(&str, &str, &str); 3] = [
 
 impl MemorySettings {
     pub fn new(shell: ShellOf, modals: Entity<Modals>) -> Self {
+        let unread = Unread::of(&shell, "memory/settings");
+        let unread_types = Unread::of(&shell, "memory/types");
         Self {
             shell,
             modals,
@@ -185,8 +187,8 @@ impl MemorySettings {
             global_loading: false,
             global: None,
             global_rows: Listing::default(),
-            unread: Unread::default(),
-            unread_types: Unread::default(),
+            unread,
+            unread_types,
             keep_form: Opened::default(),
             keep_fields: None,
             keep_problem: None,
@@ -249,7 +251,7 @@ impl MemorySettings {
     }
 
     fn read_settings(&mut self, cx: &mut App) {
-        self.asked += 1;
+        self.asked = next_read();
         let asked = self.asked;
         self.ask("memory.settings", json!({}), Then::Settings { asked }, cx);
     }
@@ -261,7 +263,7 @@ impl MemorySettings {
     }
 
     fn read_types(&mut self, cx: &mut App) {
-        self.types_asked += 1;
+        self.types_asked = next_read();
         let asked = self.types_asked;
         self.ask("memory.types", json!({}), Then::Types { asked }, cx);
     }
@@ -404,7 +406,6 @@ impl MemorySettings {
                         toast(Toast::failure(said).detail(why), cx)
                     }
                 }
-                self.unread.answered(asked.what, self.asked);
                 self.read_settings(cx);
                 // What the daemon answers a save it kept is what it has now.
                 if kept {
@@ -423,7 +424,6 @@ impl MemorySettings {
             Then::TypeSaved { asked, added } => {
                 let its = self.type_form.answered(&asked, answer.is_ok());
                 let name = asked.what;
-                self.unread_types.answered(&name, self.types_asked);
                 self.read_types(cx);
                 match answer {
                     Ok(_) => {
@@ -673,8 +673,8 @@ impl MemorySettings {
                 }
             }
         }
-        self.unread.saving("keep", "keep");
         let asked = self.keep_form.ask("keep");
+        self.unread.saving("keep", "keep", &asked, cx);
         self.ask("memory.set", json!({"keep": keep}), Then::Set(asked), cx);
         cx.notify();
     }
@@ -714,8 +714,8 @@ impl MemorySettings {
             cx.notify();
             return;
         };
-        self.unread.saving("digest", "digest");
         let asked = self.given_form.ask("digest");
+        self.unread.saving("digest", "digest", &asked, cx);
         self.ask(
             "memory.set",
             json!({"digest": tokens}),
@@ -822,10 +822,11 @@ impl MemorySettings {
             params["fields"] = json!(named);
         }
         let added = self.type_editing.is_none();
-        if !added {
-            self.unread_types.saving(&name, &name);
-        }
         let asked = self.type_form.ask(name);
+        if !added {
+            let name = &asked.what;
+            self.unread_types.saving(name, name, &asked, cx);
+        }
         self.ask(
             "memory.type_set",
             params,

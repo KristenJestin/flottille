@@ -533,3 +533,58 @@ fn the_forge_row_of_another_machine_says_its_gh_account(cx: &mut TestAppContext)
         "{said}"
     );
 }
+
+#[gpui_kit::test]
+fn a_save_answered_while_another_machine_is_shown_is_shown_once_back(cx: &mut TestAppContext) {
+    let relay = Relay::default();
+    let ((_hub, _pc, server), shell, cx) = on_app_s_settings(&relay, cx);
+    let checks = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
+        settle(shell, cx);
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).project_settings_page().unwrap();
+            page.read(cx).message_checks().clone()
+        })
+    };
+    choose_the_server(&shell, cx);
+    until(&shell, cx, "the server's settings of app", |cx| {
+        on_the_server_s_settings(&shell, cx)
+    });
+    let section = checks(&shell, cx);
+    relay.hold(&["project.set_message_checks"]);
+    cx.update(|window, cx| window.click("message-checks-edit-app", cx));
+    section.update_in(cx, |s, window, cx| {
+        let field = s.field().unwrap().clone();
+        field.update(cx, |f, cx| f.set_value("lint-a {message}", window, cx));
+        s.save(cx);
+        s.close(cx);
+    });
+    settle(&shell, cx);
+
+    shell.update_in(cx, |s, window, cx| s.choose_machine(None, window, cx));
+    until(&shell, cx, "this machine's settings of app", |cx| {
+        shown(&shell, cx).is_none() && settings_loaded(&shell, cx)
+    });
+    relay.release();
+    until(&shell, cx, "the server keeps it", |_| {
+        let settings = server
+            .user
+            .call("project.settings", json!({"name": "app"}))
+            .unwrap();
+        settings["message_checks"] == json!(["lint-a {message}"])
+    });
+    // The answer comes here, while the server's page is not in front.
+    for _ in 0..50 {
+        step(&shell, Duration::from_millis(16), cx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    choose_the_server(&shell, cx);
+    until(&shell, cx, "the server's settings again", |cx| {
+        on_the_server_s_settings(&shell, cx)
+    });
+    let section = checks(&shell, cx);
+    cx.update(|window, cx| window.click("message-checks-edit-app", cx));
+    let typed = section.read_with(cx, |s, cx| s.typed(cx).filter(|_| s.is_open()));
+    assert_eq!(typed.as_deref(), Some("lint-a {message}"));
+}

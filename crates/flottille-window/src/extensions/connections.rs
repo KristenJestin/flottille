@@ -35,6 +35,7 @@ use crate::commands::{
 };
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
+use crate::providers::next_read;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -1023,6 +1024,7 @@ impl ConnectionsSection {
         vault: Entity<VaultSection>,
         modals: Entity<Modals>,
     ) -> Self {
+        let unread = Unread::of(&shell, "connections");
         Self {
             shell,
             modals,
@@ -1034,7 +1036,7 @@ impl ConnectionsSection {
             asked: 0,
             listed_at: 0,
             form: Opened::default(),
-            unread: Unread::default(),
+            unread,
             fields: None,
             reach: Reach::Command,
             variables: Vec::new(),
@@ -1331,7 +1333,7 @@ impl ConnectionsSection {
 
     /// Asks the daemon for the list.
     pub fn read(&mut self, cx: &mut Context<Self>) {
-        self.asked += 1;
+        self.asked = next_read();
         self.ask(
             "connection.list",
             json!({}),
@@ -1550,9 +1552,6 @@ impl ConnectionsSection {
     ) {
         let its = self.form.answered(&asked, answer.is_ok());
         let writing = asked.what;
-        if let Writing::Edited(name) = &writing {
-            self.unread.answered(name, self.asked);
-        }
         self.read(cx);
         match answer {
             Ok(saved) => {
@@ -1989,10 +1988,10 @@ impl ConnectionsSection {
                     Some(_) => "connection.edit",
                     None => "connection.add",
                 };
-                if let Writing::Edited(name) = &writing {
-                    self.unread.saving(name, name);
-                }
                 let asked = self.form.ask(writing);
+                if let Writing::Edited(name) = &asked.what {
+                    self.unread.saving(name, name, &asked, cx);
+                }
                 self.form_error = None;
                 self.ask(method, params, Then::Written(asked), cx);
             }

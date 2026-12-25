@@ -109,6 +109,7 @@ pub struct RoutineForm {
 
 impl RoutineForm {
     pub fn new(shell: ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/routines"));
         Self {
             shell,
             project,
@@ -116,7 +117,7 @@ impl RoutineForm {
             machine_zone: None,
             form: Opened::default(),
             editing: None,
-            unread: Unread::default(),
+            unread,
             fields: None,
             model: Chosen::First,
             effort: None,
@@ -436,10 +437,10 @@ impl RoutineForm {
             }
         };
         let editing = self.editing.clone();
-        if let Some(id) = &editing {
-            self.unread.saving(id, id);
-        }
         let asked = self.form.ask(());
+        if let Some(id) = &editing {
+            self.unread.saving(id, id, &asked, cx);
+        }
         cx.notify();
         perform_later(
             &self.shell,

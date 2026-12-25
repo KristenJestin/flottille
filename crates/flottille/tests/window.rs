@@ -19,11 +19,12 @@ use flottille_window::composer::{Choice, Composer, PlaceChoice};
 use flottille_window::conversation::Block;
 use flottille_window::link::{self, Connect};
 use flottille_window::model::{Place, Preparation};
-use flottille_window::opening::{Unread, forget_edit};
+use flottille_window::opening::{For, Opened, Unread, forget_edit};
 use flottille_window::project::{NewWorkspace, PlaceBlock, ProjectPage};
 use flottille_window::project_settings::{
     Dialog, ForgeKind, ProjectSettingsPage, Reveal, SECTIONS, TrackerKind,
 };
+use flottille_window::providers::next_read;
 use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
@@ -15365,70 +15366,6 @@ fn a_late_save_does_not_close_a_setup_step_opened_since(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_late_save_does_not_close_the_private_words_opened_since(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    project(&user, "beacon");
-    user.call("memory.set", json!({"on": true})).unwrap();
-    let (connect, held) = holding_answers(&user, &["memory.set"]);
-    let (shell, cx) = window(&user, connect, 1280., cx);
-    let edit = |cx: &mut VisualTestContext| {
-        for project in ["beacon", "atlas"] {
-            // Another project's settings, then these again: the form is made again.
-            shell.update_in(cx, |s, window, cx| {
-                s.open(Selection::ProjectSettings(project.into()), window, cx)
-            });
-            until(&shell, cx, "the settings are read", |cx| {
-                settings_of(&shell, cx).is_some_and(|page| {
-                    page.read_with(cx, |page, _| page.name() == project && page.is_loaded())
-                })
-            });
-        }
-        cx.simulate_resize(size(px(1280.), px(3200.)));
-        settle(cx);
-        choose_tab("instructions", cx);
-        until(&shell, cx, "the words are read", |cx| {
-            text_of("project-memory-private-value", cx).is_some()
-        });
-        settle(cx);
-        cx.update(|window, cx| window.click("project-memory-private-edit", cx));
-        settle(cx);
-        cx.update(|window, cx| window.click("project-memory-private-words-box", cx));
-        cx.simulate_keystrokes("ctrl-a");
-    };
-    let long = "w".repeat(101);
-    // One saved, then one refused: a word too long.
-    for (typed, refused) in [("Acme", false), (long.as_str(), true)] {
-        held.lock().unwrap().insert("memory.set");
-        edit(cx);
-        cx.simulate_input(typed);
-        cx.update(|window, cx| window.click("project-memory-private-save", cx));
-        settle(cx);
-        assert!(drawn("project-memory-private-form", cx), "the answer waits");
-        cx.simulate_keystrokes("escape");
-        settle(cx);
-        edit(cx);
-        cx.simulate_input("Orbit");
-        held.lock().unwrap().clear();
-        if refused {
-            toast_said(&shell, "The private words of atlas were not saved", cx);
-        } else {
-            // The page made again may have read the words already: only time says the answer came.
-            let since = Instant::now();
-            until(&shell, cx, "the words are said", |cx| {
-                since.elapsed() > Duration::from_millis(500)
-                    && text_of("project-memory-private-value", cx).as_deref() == Some("Acme")
-            });
-        }
-        settle(cx);
-        assert!(drawn("project-memory-private-form", cx), "{typed}: closed");
-        assert!(!drawn("project-memory-private-field-error", cx), "{typed}");
-        cx.simulate_keystrokes("escape");
-        settle(cx);
-    }
-}
-
-#[gpui_kit::test]
 fn a_late_save_does_not_close_the_workspaces_folder_opened_since(cx: &mut TestAppContext) {
     use flottille_window::workspaces_folder::Place;
 
@@ -15803,57 +15740,92 @@ fn a_command_being_read_to_be_edited_says_it_waits(cx: &mut TestAppContext) {
     assert!(!drawn("command-close-tag-0", cx));
 }
 
+/// What a page read of `what`, the page made now: of this machine, in no window.
+fn unread_of(what: &str) -> Unread {
+    Unread::of(&gpui_kit::WeakEntity::new_invalid().into(), what)
+}
+
+/// The answer of `asked` comes.
+fn answered(asked: &For) {
+    Opened::<()>::default().answered(asked, true);
+}
+
 #[gpui_kit::test]
 fn edit_on_a_thing_saved_waits_for_a_read_asked_after_the_answer(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let mut unread = Unread::default();
+        let mut unread = unread_of("vault");
         assert!(!unread.waits("tracker", cx));
-        unread.saving("tracker", "tickets");
+        let asked = For::no_form(());
+        unread.saving("tracker", "tickets", &asked, cx);
         assert!(unread.waits("tracker", cx) && !unread.waits("wiki", cx));
         assert!(unread.waits("tracker", cx));
-        assert_eq!(unread.read(1, cx), None, "not answered yet");
-        unread.answered("tracker", 2);
-        assert_eq!(unread.read(2, cx), None, "asked before the answer");
+        assert_eq!(unread.read(next_read(), cx), None, "not answered yet");
+        let before = next_read();
+        answered(&asked);
+        assert_eq!(unread.read(before, cx), None, "asked before the answer");
+        assert!(unread.waits("tracker", cx));
         assert_eq!(
-            unread.read(3, cx),
+            unread.read(next_read(), cx),
             Some(["tickets".to_owned(), "tracker".to_owned()])
         );
         assert!(!unread.waits("tracker", cx));
-        assert_eq!(unread.read(4, cx), None);
+        assert!(unread.is_old(before), "a read overtaken is not taken");
+        assert_eq!(unread.read(next_read(), cx), None);
     });
 }
 
 #[gpui_kit::test]
 fn edit_waiting_does_not_open_over_another_form(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let mut unread = Unread::default();
-        unread.saving("tracker", "tracker");
+        let mut unread = unread_of("vault");
+        let asked = For::no_form(());
+        unread.saving("tracker", "tracker", &asked, cx);
         assert!(unread.waits("tracker", cx));
         unread.forget(cx);
-        unread.answered("tracker", 1);
-        assert_eq!(unread.read(2, cx), None);
+        answered(&asked);
+        assert_eq!(unread.read(next_read(), cx), None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_page_made_again_knows_what_the_one_before_it_saved(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let asked = For::no_form(());
+        unread_of("atlas/tasks").saving("test", "test", &asked, cx);
+        let mut again = unread_of("atlas/tasks");
+        assert!(again.is_saving(cx) && again.waits("test", cx));
+        assert!(!unread_of("beacon/tasks").holds("test", cx));
+        // No page took the answer: what carried it is gone.
+        drop(asked);
+        assert!(!again.is_saving(cx));
+        assert!(again.holds("test", cx), "read before the answer");
+        assert!(again.read(next_read(), cx).is_some());
+        assert!(!again.holds("test", cx));
+        // Made since, it reads after the answer whatever it reads.
+        assert!(!unread_of("atlas/tasks").holds("test", cx));
     });
 }
 
 #[gpui_kit::test]
 fn an_edit_that_waits_is_said_until_it_opens_or_is_forgotten(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let (mut tasks, mut entries) = (Unread::default(), Unread::default());
-        tasks.saving("test", "test");
-        entries.saving("wiki", "wiki");
+        let (mut tasks, mut entries) = (unread_of("tasks"), unread_of("memory"));
+        let (task, entry) = (For::no_form(()), For::no_form(()));
+        tasks.saving("test", "test", &task, cx);
+        entries.saving("wiki", "wiki", &entry, cx);
         assert!(tasks.waits("test", cx));
         assert!(tasks.is_awaited("test", cx) && !tasks.is_awaited("lint", cx));
         // Another Edit takes its place, of whichever page.
         assert!(entries.waits("wiki", cx));
         assert!(!tasks.is_awaited("test", cx));
-        tasks.answered("test", 1);
-        assert_eq!(tasks.read(2, cx), None);
+        answered(&task);
+        assert_eq!(tasks.read(next_read(), cx), None);
         assert!(entries.is_awaited("wiki", cx), "left as it was");
         // The user went to another page.
         assert!(forget_edit(cx));
         assert!(!forget_edit(cx));
         assert!(!entries.is_awaited("wiki", cx));
-        entries.answered("wiki", 2);
-        assert_eq!(entries.read(3, cx), None);
+        answered(&entry);
+        assert_eq!(entries.read(next_read(), cx), None);
     });
 }

@@ -26,7 +26,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread, VALUE};
 
 /// The id of the dialog Settings' folder of one's own is typed in; a project's is
 /// `workspaces-dialog-<project>`.
@@ -122,8 +122,8 @@ pub struct WorkspacesFolder {
     /// The kind chosen, until the daemon answers: "a folder of my own" is chosen before its path
     /// is typed.
     chosen: Option<Place>,
-    /// The write that waits for the daemon, with the kind being written.
-    writing: Option<For<Place>>,
+    /// The writes not read again, on which Edit waits.
+    unread: Unread,
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
     /// The window's host, when it draws the dialog (Settings); a project's settings draw their
@@ -137,13 +137,15 @@ pub struct WorkspacesFolder {
 
 impl WorkspacesFolder {
     pub fn new(shell: crate::commands::ShellOf, project: Option<String>) -> Self {
+        let of = project.as_deref().unwrap_or_default();
+        let unread = Unread::of(&shell, format!("{of}/workspaces_folder"));
         Self {
             shell,
             project,
             field: None,
             shown: None,
             chosen: None,
-            writing: None,
+            unread,
             problem: None,
             modals: None,
             form: Opened::default(),
@@ -189,7 +191,7 @@ impl WorkspacesFolder {
         }
         self.form.close();
         self.problem = None;
-        if self.writing.is_none() {
+        if !self.unread.is_saving(cx) {
             self.chosen = None;
         }
         cx.notify();
@@ -251,11 +253,11 @@ impl WorkspacesFolder {
     }
 
     fn write(&mut self, asked: For<Place>, path: Option<String>, cx: &mut Context<Self>) {
-        if self.writing.is_some() {
+        if self.unread.is_saving(cx) {
             return;
         }
         let place = asked.what;
-        self.writing = Some(asked.clone());
+        self.unread.saving(VALUE, VALUE, &asked, cx);
         self.problem = None;
         let command = match &self.project {
             // A project follows the default, or has its own folder.
@@ -279,7 +281,7 @@ impl WorkspacesFolder {
     /// A click on a kind: "a folder of my own" shows its field first (its dialog, in Settings);
     /// the others are kept at once.
     pub fn choose(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writing.is_some() || self.shown.is_none() || self.place() == place {
+        if self.unread.is_saving(cx) || self.shown.is_none() || self.place() == place {
             return;
         }
         self.problem = None;
@@ -295,7 +297,7 @@ impl WorkspacesFolder {
 
     /// Whether Save has something to write: a path typed that is not the one kept.
     pub fn savable(&self, cx: &gpui_kit::App) -> bool {
-        self.place() == Place::Own && self.writing.is_none() && self.is_edited(cx)
+        self.place() == Place::Own && !self.unread.is_saving(cx) && self.is_edited(cx)
     }
 
     /// Whether the field holds a path that is not the one kept.
@@ -314,19 +316,22 @@ impl WorkspacesFolder {
         self.write(asked, path, cx);
     }
 
-    /// The daemon's answer to a read or a write: what it keeps now, or why not. A path refused is
-    /// said under the field it was typed in, any other refusal and a save are toasts; the choice
-    /// goes back to what is kept. What is typed in a dialog opened since stays.
+    /// The daemon's answer to the read `asked_at` or to a write: what it keeps now, or why not. A
+    /// path refused is said under the field it was typed in, any other refusal and a save are
+    /// toasts; the choice goes back to what is kept. What is typed in a dialog opened since stays.
     pub fn answered(
         &mut self,
+        asked_at: u64,
         said: Result<Shown, String>,
         written: Option<For<Place>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if written.is_none() && self.unread.is_old(asked_at) {
+            return;
+        }
         let mut its = false;
         if let Some(asked) = &written {
-            self.writing.take_if(|writing| writing == asked);
             its = self.form.answered(asked, said.is_ok());
         }
         let open = self.form.is_open();
@@ -357,8 +362,14 @@ impl WorkspacesFolder {
                     field.update(cx, |field, cx| field.set_value(&path, window, cx));
                 }
                 self.shown = Some(shown);
+                match written {
+                    Some(_) => self.unread.known(cx),
+                    None => self.unread.read(asked_at, cx),
+                };
             }
             Err(why) if written.is_some() => {
+                // Read again: a machine that stopped answering may have kept it.
+                self.read(cx);
                 if its {
                     self.problem = Some(why.into());
                 } else {
@@ -537,7 +548,7 @@ impl Render for WorkspacesFolder {
         let (own_id, own_change_id) = (named("own"), named("own-change"));
         let own_line = presence_of(id("own-block"), kept_own, {
             let change = Button::secondary(id("change"), "Change")
-                .disabled(self.writing.is_some())
+                .disabled(self.unread.holds(VALUE, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
             move |folder| {
                 div()
