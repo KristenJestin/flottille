@@ -1,23 +1,26 @@
 //! [`Sheet`]: a face alive for another program, with nothing to compute (`flottille bot face
-//! --sheet`, #2431): its pictures in the grid of one PNG, and how long each stays. What it does and
-//! when is the model's (`flottille_face::told`); each picture is drawn as a [`Still`] is.
+//! --sheet`, #2431): its pictures in the grid of one PNG, and the scenes they play. What it does is the model's (`flottille_face::told`); each picture is drawn as a [`Still`] is.
 
-use flottille_face::{Expression, FaceSize, Head, Look, Rgb, Sailor, Style, TOLD, stays, told};
+use flottille_face::{
+    Expression, FaceSize, Head, Look, Rgb, Sailor, Scene, Style, TOLD, stays, told,
+};
 use resvg::tiny_skia::Pixmap;
 
 use super::still::{Still, drawn_at, expression_of, head_in};
 
-/// A face's pictures, none twice, and what to play.
+/// A face's pictures, none twice, the first at rest, and how to play them.
 pub struct Sheet {
     /// The side of a picture, in pixels of the PNG.
     pub cell: u32,
     /// How many pictures a row of the grid holds: the first is at the top left, the next to its
     /// right.
     pub columns: u32,
-    /// Which picture, and how many milliseconds it stays, from the resting one back to it.
-    pub play: Vec<(usize, u32)>,
-    /// Whether it starts again at its end, or is played once.
+    /// The bounds of the pause between two scenes, in milliseconds.
+    pub pause: [u32; 2],
+    /// Whether it goes on, or plays its first scene once and stays at rest.
     pub loops: bool,
+    /// What it does, the first as the expression comes: each picture by its place in the grid.
+    pub scenes: Vec<Scene>,
     /// The expression it tells, by its name.
     pub expression: &'static str,
     pictures: Vec<Pixmap>,
@@ -94,15 +97,20 @@ impl Sheet {
                 pictures.push(picture);
             }
         }
-        let mut play = Vec::new();
-        for (frame, ms) in told.play {
-            stays(&mut play, images[frame], ms);
+        let mut scenes = told.scenes;
+        for scene in &mut scenes {
+            let mut play = Vec::new();
+            for &(frame, ms) in &scene.play {
+                stays(&mut play, images[frame], ms);
+            }
+            scene.play = play;
         }
         Ok(Self {
             cell,
             columns: (pictures.len() as f64).sqrt().ceil() as u32,
-            play,
+            pause: told.pause,
             loops: told.loops,
+            scenes,
             expression: expression.name(),
             pictures,
         })
@@ -163,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_holds_no_frame_twice_and_its_score_says_how_long_each_stays() {
+    fn a_sheet_holds_no_frame_twice_and_its_scenes_say_how_long_each_stays() {
         for expression in TOLD.map(Expression::name) {
             let sheet = Sheet::named("dome", "teal", expression, [76, 1], true, style()).unwrap();
             let png = image::load_from_memory(&sheet.png().unwrap())
@@ -180,17 +188,20 @@ mod tests {
             let cells: Vec<_> = (0..sheet.frames()).map(cell).collect();
             for (i, picture) in cells.iter().enumerate() {
                 assert!(!cells[..i].contains(picture), "{expression}: {i} twice");
-                assert!(sheet.play.iter().any(|(image, _)| *image == i));
+                let mut plays = sheet.scenes.iter().flat_map(|scene| &scene.play);
+                assert!(plays.any(|(image, _)| *image == i), "{expression}: {i}");
             }
             assert!(sheet.frames() <= 150, "{expression}");
-            assert!(sheet.play.iter().all(|(i, ms)| *i < cells.len() && *ms > 0));
-            assert!(sheet.play.windows(2).all(|two| two[0].0 != two[1].0));
             // From the resting frame, which `bot face` draws, back to it.
             let rest = Still::named_dressed("dome", "teal", expression, 76, true, style());
             let rest = image::load_from_memory(&rest.unwrap().png().unwrap()).unwrap();
             assert!(cells[0] == rest.to_rgba8().into_raw(), "{expression}");
-            let (first, last) = (sheet.play[0], sheet.play[sheet.play.len() - 1]);
-            assert_eq!((first.0, last.0), (0, 0), "{expression}");
+            for Scene { name, play, .. } in &sheet.scenes {
+                assert!(play.iter().all(|(i, ms)| *i < cells.len() && *ms > 0));
+                assert!(play.windows(2).all(|two| two[0].0 != two[1].0));
+                let ends = [play[0].0, play[play.len() - 1].0];
+                assert_eq!(ends, [0, 0], "{expression}: {name}");
+            }
         }
     }
 
@@ -198,7 +209,7 @@ mod tests {
     fn the_same_face_gives_the_same_bytes_and_its_scale_more_pixels() {
         let sheet = |size, style| {
             let sheet = Sheet::named("egg", "#1a1a2e", "asking", size, true, style).unwrap();
-            (sheet.cell, sheet.png().unwrap(), sheet.play)
+            (sheet.cell, sheet.png().unwrap(), sheet.scenes)
         };
         let one = sheet([32, 1], style());
         assert!(one == sheet([32, 1], style()));
