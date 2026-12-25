@@ -702,12 +702,21 @@ fn a_selection_goes_from_one_block_of_a_document_to_another(cx: &mut TestAppCont
 
     let none = gpui_kit::Modifiers::default();
     let left = gpui_kit::MouseButton::Left;
-    let (first, last) = (
+    // Drawn anew before they are looked for: a list moved as a whole does not say where its rows
+    // are.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (first, last, text) = (
         found(cx, block_id(1)).unwrap(),
         found(cx, block_id(2)).unwrap(),
+        found(cx, page::TEXT).unwrap(),
     );
     let from = gpui_kit::point(first.left() + px(20.), first.center().y);
     let to = gpui_kit::point(last.left() + px(60.), last.center().y);
+    assert!(
+        text.contains(&from) && text.contains(&to),
+        "{from:?} to {to:?} in {text:?}"
+    );
     cx.simulate_mouse_move(from, None, none);
     settle(&shell, cx);
     cx.simulate_mouse_down(from, left, none);
