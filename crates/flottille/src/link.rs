@@ -5146,6 +5146,25 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_session_says_the_title_its_machine_shows_it_with() {
+        let said = |listed: &str, line: Value| {
+            let view = json!({"tree": [{"agent": line}], "subscriptions": []});
+            let mut sessions = vec![json!({"id": "a1", "title": listed})];
+            with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+            sessions[0]["shown_title"].clone()
+        };
+        let line = json!({"id": "a1", "title": "Docs", "shown_title": "Write the guide"});
+        assert_eq!(said("Docs", line.clone()), "Write the guide");
+        // Named since its ghost was read: the list is the newer.
+        assert_eq!(said("The guide", line), Value::Null);
+        // The same one, or a machine of before: nothing beside the title listed.
+        let same = json!({"id": "a1", "title": "Docs", "shown_title": "Docs"});
+        assert_eq!(said("Docs", same), Value::Null);
+        let before = json!({"id": "a1", "title": "Docs"});
+        assert_eq!(said("Docs", before), Value::Null);
+    }
+
+    #[test]
     fn a_listed_session_carries_its_blocked_as_its_line_says_it() {
         let blocked = json!({"by": ["Maya"], "why": "review of #12",
             "on": {"kind": "pull_request", "repository": "api", "number": 12}, "since": 7});
