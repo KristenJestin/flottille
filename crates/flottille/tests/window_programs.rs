@@ -822,7 +822,7 @@ fn a_first_program_read_that_fails_offers_check_again(cx: &mut TestAppContext) {
             "repositories": [{"path": "api", "remote": "origin", "base": ["main"],
                 "forge": {"kind": "github", "repository": "acme/api"}}],
         });
-        page.answered(Ok(settings), false, window, cx)
+        page.answered(Ok(settings), None, window, cx)
     });
     let serial = repositories.read_with(cx, |section, _| section.last_request());
     repositories.update_in(cx, |section, window, cx| {

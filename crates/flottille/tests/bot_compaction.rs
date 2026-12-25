@@ -2092,6 +2092,49 @@ fn a_message_as_the_process_of_a_memory_turn_starts_is_read_alone_with_the_noteb
 }
 
 #[test]
+fn a_message_cuts_a_bot_s_memory_turn_while_its_folder_is_silent() {
+    let user = User::with_fake_agent();
+    let bots = user.path("data/flottille/bots");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", bots.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "20000")
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+        .with_env("FLOTTILLE_BOT_QUIET_MS", "180000")
+        .with_env("FLOTTILLE_STOP_COMPACTION_MS", "500")
+        .with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    user.fake_script(script(json!([{"hold": "release"}, {"say": WRITTEN}])));
+    let id = bot(&user);
+    worked(&user, &id, "FULL");
+    eventually("its release", || {
+        shown(&user, &id)
+            .iter()
+            .any(|event| event["name"] == "agent.released")
+    });
+    // Its folder never answers: a FIFO no one writes.
+    let hangs = bots.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+    advance(&user, 4 * MINUTE);
+    eventually("its memory-first turn", || {
+        tidying(&user, &id) == json!({"holds": false})
+    });
+    // Its process waits for the folder.
+    std::thread::sleep(Duration::from_millis(500));
+
+    send(&user, &id, "again");
+
+    assert_eq!(tidying(&user, &id), Value::Null, "cut at once");
+    assert!(!prompts(&user).iter().any(|p| p.contains("again")));
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    assert!(!asked_to_remember(&user), "it was asked all the same");
+    assert!(compacted_at(&user, &id).is_null());
+    assert_eq!(sessions_opened(&user), 1, "in the conversation it has");
+}
+
+#[test]
 fn a_bot_on_a_large_window_compacts_at_one_and_a_half_times_its_ceiling() {
     let user = patient_with(remembers());
     let id = bot(&user);

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::tab::Then;
 use super::{Entry, Kind, Owner, field_label};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced, stack};
+use crate::opening::{For, Opened, Unread};
 
 fn ask(
     shell: &ShellOf,
@@ -46,9 +47,11 @@ pub struct EntryForm {
     /// A project's tab, or a bot's own memory, whose new entries are its own.
     owner: Owner,
     project: String,
-    open: bool,
+    form: Opened,
     /// The entry edited; none for a new one.
     editing: Option<Entry>,
+    /// The entries saved and not read again, on which Edit waits: the tab numbers its reads.
+    pub(super) unread: Unread,
     fields: Option<Fields>,
     /// The fields of each type, by their names, made as a type needs them.
     own: HashMap<String, Entity<InputState>>,
@@ -61,9 +64,6 @@ pub struct EntryForm {
     offered: Vec<(String, String)>,
     sources: Vec<SharedString>,
     problem: Option<SharedString>,
-    saving: bool,
-    /// How many times it was opened: an answer is for the opening it was asked from alone.
-    opening: u64,
 }
 
 impl EntryForm {
@@ -72,8 +72,9 @@ impl EntryForm {
             shell,
             project: owner.project().unwrap_or_default().to_owned(),
             owner,
-            open: false,
+            form: Opened::default(),
             editing: None,
+            unread: Unread::default(),
             fields: None,
             own: HashMap::new(),
             kinds: Vec::new(),
@@ -82,13 +83,11 @@ impl EntryForm {
             offered: Vec::new(),
             sources: Vec::new(),
             problem: None,
-            saving: false,
-            opening: 0,
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     /// The title's field, once the form was opened.
@@ -196,9 +195,8 @@ impl EntryForm {
         self.offered = offered;
         self.sources = Vec::new();
         self.problem = None;
-        self.saving = false;
-        self.opening += 1;
-        self.open = true;
+        self.form.open(());
+        self.unread.forget();
         cx.notify();
     }
 
@@ -220,30 +218,20 @@ impl EntryForm {
         self.offered = Vec::new();
         self.sources = Vec::new();
         self.problem = None;
-        self.saving = false;
-        self.opening += 1;
-        self.open = true;
+        self.form.open(());
+        self.unread.forget();
         cx.notify();
     }
 
-    pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>) {
-        if asked != self.opening {
-            return;
+    /// The daemon's answer: the opening it was asked from closes, or says why. Whether it was
+    /// still open.
+    pub fn answered(&mut self, asked: &For, refused: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let its = self.form.answered(asked, refused.is_none());
+        if its {
+            self.problem = refused.map(|why| why.to_owned().into());
+            cx.notify();
         }
-        self.saving = false;
-        self.open = false;
-        cx.notify();
-    }
-
-    /// The daemon refused what the opening `asked` sent. Whether it is still open.
-    pub fn refused(&mut self, asked: u64, why: String, cx: &mut Context<Self>) -> bool {
-        if !self.open || asked != self.opening {
-            return false;
-        }
-        self.saving = false;
-        self.problem = Some(why.into());
-        cx.notify();
-        true
+        its
     }
 
     fn kind(&self) -> Option<&Kind> {
@@ -265,7 +253,7 @@ impl EntryForm {
                         .is_some_and(|field| !field.read(cx).value().trim().is_empty())
                 })
         });
-        titled && required && !self.saving
+        titled && required && !self.form.is_waiting()
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -320,17 +308,17 @@ impl EntryForm {
                 ("memory.write", None)
             }
         };
-        self.saving = true;
+        if let Some(id) = &editing {
+            self.unread.saving(id, id);
+        }
+        let asked = self.form.ask(());
         self.problem = None;
         ask(
             &self.shell,
             &self.owner,
             method,
             params,
-            Then::Saved {
-                editing,
-                opening: self.opening,
-            },
+            Then::Saved { editing, asked },
             cx,
         );
         cx.notify();
@@ -346,7 +334,7 @@ impl Render for EntryForm {
             Some(entry) => format!("Edit {}", entry.id),
             None => "New entry".to_owned(),
         };
-        let modal = crate::dialogs::modal("memory-entry-form", title, self.open, cx)
+        let modal = crate::dialogs::modal("memory-entry-form", title, self.form.is_open(), cx)
             .sentence(match editing {
                 Some(_) => "Kept as you write it: the memory writer no longer updates it.",
                 None => "Kept as you write it, dated, and recalled by the sessions it concerns.",
@@ -354,7 +342,7 @@ impl Render for EntryForm {
             .wide()
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.open = false;
+                    this.form.close();
                     cx.notify();
                 })
                 .ok();
@@ -536,7 +524,7 @@ impl Render for EntryForm {
             .action(
                 Button::primary(
                     "memory-form-save",
-                    match (self.saving, new) {
+                    match (self.form.is_waiting(), new) {
                         (true, _) => "Saving…",
                         (false, true) => "Create",
                         (false, false) => "Save",
@@ -563,15 +551,12 @@ pub struct MoveForm {
     shell: ShellOf,
     owner: Owner,
     project: String,
-    open: bool,
+    form: Opened,
     entry: Option<Entry>,
     /// Where it may go.
     places: Vec<Place>,
     chosen: usize,
     problem: Option<SharedString>,
-    saving: bool,
-    /// How many times it was opened: an answer is for the opening it was asked from alone.
-    opening: u64,
 }
 
 impl MoveForm {
@@ -580,18 +565,16 @@ impl MoveForm {
             shell,
             project: owner.project().unwrap_or_default().to_owned(),
             owner,
-            open: false,
+            form: Opened::default(),
             entry: None,
             places: Vec::new(),
             chosen: 0,
             problem: None,
-            saving: false,
-            opening: 0,
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     /// Opens it on `entry`: a project's entry may go global or to another project, a global one to
@@ -623,30 +606,19 @@ impl MoveForm {
         self.chosen = 0;
         self.entry = Some(entry.clone());
         self.problem = None;
-        self.saving = false;
-        self.opening += 1;
-        self.open = true;
+        self.form.open(());
         cx.notify();
     }
 
-    pub fn moved(&mut self, asked: u64, cx: &mut Context<Self>) {
-        if asked != self.opening {
-            return;
+    /// The daemon's answer: the opening it was asked from closes, or says why. Whether it was
+    /// still open.
+    pub fn answered(&mut self, asked: &For, refused: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let its = self.form.answered(asked, refused.is_none());
+        if its {
+            self.problem = refused.map(|why| why.to_owned().into());
+            cx.notify();
         }
-        self.saving = false;
-        self.open = false;
-        cx.notify();
-    }
-
-    /// The daemon refused what the opening `asked` sent. Whether it is still open.
-    pub fn refused(&mut self, asked: u64, why: String, cx: &mut Context<Self>) -> bool {
-        if !self.open || asked != self.opening {
-            return false;
-        }
-        self.saving = false;
-        self.problem = Some(why.into());
-        cx.notify();
-        true
+        its
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -660,7 +632,7 @@ impl MoveForm {
             }
             Place::Bot(bot) => json!({"id": entry.id, "scope": "bot", "bot": bot.id}),
         };
-        self.saving = true;
+        let asked = self.form.ask(());
         self.problem = None;
         ask(
             &self.shell,
@@ -669,7 +641,7 @@ impl MoveForm {
             params,
             Then::Moved {
                 id: entry.id.clone(),
-                opening: self.opening,
+                asked,
             },
             cx,
         );
@@ -717,14 +689,14 @@ impl Render for MoveForm {
                 .ok();
             })
         };
-        crate::dialogs::modal("memory-move-form", title, self.open, cx)
+        crate::dialogs::modal("memory-move-form", title, self.form.is_open(), cx)
             .sentence(
                 "It leaves its sources, files and links, which were its place's, and takes a new \
                  id when it changes scope.",
             )
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.open = false;
+                    this.form.close();
                     cx.notify();
                 })
                 .ok();
@@ -745,9 +717,13 @@ impl Render for MoveForm {
             .action(
                 Button::primary(
                     "memory-move-save",
-                    if self.saving { "Moving…" } else { "Move" },
+                    if self.form.is_waiting() {
+                        "Moving…"
+                    } else {
+                        "Move"
+                    },
                 )
-                .disabled(self.saving || self.places.is_empty())
+                .disabled(self.form.is_waiting() || self.places.is_empty())
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
     }

@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, Type, enter, palette, presence, presence_of, space,
+    Button, Field, ListCard, ListRow, Toast, Type, enter, palette, presence, presence_of, space,
+    toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -23,6 +24,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::problem_line;
+use crate::opening::{For, Opened};
 use crate::project_settings::{field_frame, styled_input};
 use crate::shell::Shell;
 
@@ -82,7 +84,7 @@ pub enum Step {
 
 pub struct AddProject {
     shell: WeakEntity<Shell>,
-    open: bool,
+    form: Opened,
     folder: Entity<InputState>,
     name: Entity<InputState>,
     detected: Option<Detected>,
@@ -95,8 +97,6 @@ pub struct AddProject {
     detecting: bool,
     /// The pause before a typed folder is detected; replaced by the next change.
     pause: Option<Task<()>>,
-    /// Adding, while the daemon answers.
-    busy: Option<&'static str>,
     /// The folders another machine listed (`project.folders`): the machine they are of, and each
     /// one's path and how it is shown (`~/code/app`), or why they could not be read.
     folders: Option<(Option<String>, Listed)>,
@@ -129,7 +129,7 @@ impl AddProject {
             .collect();
         Self {
             shell,
-            open: false,
+            form: Opened::default(),
             folder,
             name,
             detected: None,
@@ -138,7 +138,6 @@ impl AddProject {
             generation: 0,
             detecting: false,
             pause: None,
-            busy: None,
             folders: None,
             machine: None,
             drawn_for: None,
@@ -150,7 +149,7 @@ impl AddProject {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn folder_field(&self) -> &Entity<InputState> {
@@ -184,7 +183,7 @@ impl AddProject {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open = true;
+        self.form.open(());
         self.machine = machine;
         self.error = None;
         self.asks_machine = asks_machine;
@@ -199,7 +198,7 @@ impl AddProject {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         cx.notify();
     }
 
@@ -269,7 +268,7 @@ impl AddProject {
 
     /// Enter or the main button: add what was detected; Enter before it was detects at once.
     fn next(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.form.is_waiting() {
             return;
         }
         let Some(detected) = &self.detected else {
@@ -280,8 +279,8 @@ impl AddProject {
             folder: detected.folder.clone(),
             name: Some(detected.name.clone()),
             repositories: detected.repositories.clone(),
+            asked: self.form.ask(detected.name.clone()),
         };
-        self.busy = Some("Adding…");
         self.error = None;
         self.ask(command, cx);
         cx.notify();
@@ -408,27 +407,34 @@ impl AddProject {
         self.folders_of(self.machine.as_deref())
     }
 
-    /// The project registered: its name, for the shell to open its settings; or why not.
+    /// The project registered: its name, for the shell to open its settings; or why not. With
+    /// another opening of the form since, what is typed in it stays, and its settings do not open
+    /// under it.
     pub fn add_answered(
         &mut self,
+        asked: For<String>,
         read: Result<Value, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        self.busy = None;
-        let added = match read {
-            Ok(project) => project["name"].as_str().map(str::to_owned),
-            Err(why) => {
-                self.error = Some(why.into());
-                None
+        let its = self.form.answered(&asked, read.is_ok());
+        let mut added = None;
+        match read {
+            Ok(_) if self.form.is_open() => {
+                toast(Toast::success(format!("Project {} added", asked.what)), cx);
             }
-        };
-        if added.is_some() {
-            self.open = false;
-            self.detected = None;
-            for field in [&self.folder, &self.name] {
-                field.update(cx, |field, cx| field.set_value("", window, cx));
+            Ok(project) => {
+                added = project["name"].as_str().map(str::to_owned);
+                self.detected = None;
+                for field in [&self.folder, &self.name] {
+                    field.update(cx, |field, cx| field.set_value("", window, cx));
+                }
             }
+            Err(why) if its => self.error = Some(why.into()),
+            Err(why) => toast(
+                Toast::failure(format!("The project {} was not added", asked.what)).detail(why),
+                cx,
+            ),
         }
         cx.notify();
         added
@@ -705,14 +711,14 @@ impl Render for AddProject {
                 )
                 .test_support()
         });
-        let action = match self.busy {
-            Some(busy) => enter(
+        let action = match self.form.is_waiting() {
+            true => enter(
                 "add-project-busy",
                 0,
-                div().mono(11.5).text_color(p.faint).child(busy),
+                div().mono(11.5).text_color(p.faint).child("Adding…"),
             )
             .into_any_element(),
-            None => Button::primary("add-project-next", "Add project")
+            false => Button::primary("add-project-next", "Add project")
                 .disabled(self.detected.is_none() || self.held(cx))
                 .on_click(cx.listener(|this, _, _, cx| this.next(cx)))
                 .into_any_element(),
@@ -724,7 +730,7 @@ impl Render for AddProject {
         let modal = crate::dialogs::modal(
             "add-project-modal",
             SharedString::from(title),
-            self.open,
+            self.form.is_open(),
             cx,
         )
         .on_close(move |_, cx| {

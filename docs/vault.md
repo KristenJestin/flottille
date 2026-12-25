@@ -1001,6 +1001,16 @@ The gaps, where the platform does not allow more:
   session with no runtime folder, in `~/.cache/at-spi`, which the private mount namespace empties
   too when it is there as the run starts (a run that renames `~/.cache` leaves a later one a way
   to it);
+- **what a run in Full, or a command the user ran from a message, left open may pass for the
+  user's once the daemon restarted.** While the daemon that started it runs, it is known by
+  descent; after, by what the run gave its environment, which its children inherit
+  (`docs/protocol.md`, "A client an agent started is refused"). Not told from the user's then: a
+  process that started without it and whose parents that carried it have ended, one that hides
+  its environment or runs as another user, and what a run of a version that did not give it left.
+  Before a restart as after, what the run asked of a program it did not start (`systemd-run`, an
+  editor already open) is that program's. All of it has the user's rights already: what it gains
+  is Flottille's methods. No control group tells them apart: the daemon makes none, and is in that
+  of the terminal or the window that started it;
 - **what a run in Full wrote outlives it**: `~/.ssh`, the user's git settings and every file of
   theirs are its to write, as the user's own, and a later push in Ask or Auto reads them. What
   such a push runs from them is judged at each push, never trusted by where it is: a program

@@ -459,6 +459,7 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
         .env_remove("FLOTTILLE_MACHINE")
         // Started from a run, it is no server of that run's, to be ended when the run is stopped.
         .env_remove(crate::children::MARKER)
+        .env_remove(crate::children::OWNER)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -543,6 +544,7 @@ pub fn stop(paths: &Paths, mut client: Client) -> Result<Stopped> {
                 || daemon.as_ref().is_some_and(|daemon| {
                     crate::children::descends_from(std::process::id(), daemon.0.pid)
                 })
+                || crate::children::left_by_a_run(std::process::id(), &paths.state)
             {
                 return Err(STARTED_BY_AN_AGENT.into());
             }

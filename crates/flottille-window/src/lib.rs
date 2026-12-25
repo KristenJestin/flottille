@@ -67,6 +67,7 @@ pub mod mode;
 pub mod model;
 pub mod notification_settings;
 pub mod open;
+pub mod opening;
 pub mod page;
 pub mod picture_viewer;
 pub mod presence;
