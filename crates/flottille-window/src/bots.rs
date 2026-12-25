@@ -345,8 +345,8 @@ pub enum Then {
     Set(String, Value, Option<u64>),
     /// `bot.set` of this bot's "Show its work": only a failure is said, the switch says the rest.
     ShowWork(String),
-    /// `bot.remove` of this bot, with the opening of the confirmation it was asked from.
-    Removed(String, u64),
+    /// `bot.remove` of this bot, with the opening of the confirmation it was asked from, if any.
+    Removed(String, Option<u64>),
     /// `bot.show` of this bot, read for its picture.
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
@@ -3118,7 +3118,7 @@ impl BotSettings {
         let (shell, opening) = (self.shell.clone(), self.opening);
         cx.defer(move |cx| {
             shell
-                .update(cx, |shell, cx| shell.remove_bot(&bot, opening, cx))
+                .update(cx, |shell, cx| shell.remove_bot(&bot, Some(opening), cx))
                 .ok();
         });
         cx.notify();
@@ -3128,11 +3128,11 @@ impl BotSettings {
     /// open: the answer is for no other, whose changes are not lost for it.
     pub fn answered(
         &mut self,
-        asked: u64,
+        asked: Option<u64>,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.bot.is_none() || self.opening != asked {
+        if self.bot.is_none() || asked != Some(self.opening) {
             return false;
         }
         self.asking = false;

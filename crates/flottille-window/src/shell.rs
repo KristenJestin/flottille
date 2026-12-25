@@ -12163,8 +12163,13 @@ impl Shell {
 
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
     /// the one before it for the last) are taken now; with no other bot, the first project's opens.
-    /// `opening`: that of the confirmation it is asked from.
-    pub fn remove_bot(&mut self, bot: &crate::model::Bot, opening: u64, cx: &mut Context<Self>) {
+    /// `opening`: that of the confirmation it is asked from, if any.
+    pub fn remove_bot(
+        &mut self,
+        bot: &crate::model::Bot,
+        opening: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         // Never a bot this machine hides: its page would open with no row in the sidebar.
         let then = self.next_shown_bot(&bot.id).map(Selection::Bot);
         self.bot_removals
@@ -12268,10 +12273,8 @@ impl Shell {
                     .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
                     .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "The bot".to_owned());
-                let open = asked.is_some_and(|asked| {
-                    self.bot_settings.update(cx, |settings, cx| {
-                        settings.answered(asked, refused.clone(), cx)
-                    })
+                let open = self.bot_settings.update(cx, |settings, cx| {
+                    settings.answered(asked, refused.clone(), cx)
                 });
                 match refused {
                     Some(why) if !open => {
