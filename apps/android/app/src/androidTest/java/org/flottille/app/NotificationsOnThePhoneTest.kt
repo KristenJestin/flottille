@@ -19,6 +19,7 @@ import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
 import org.flottille.core.Bot
 import org.flottille.core.Dismissed
+import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.Notice
@@ -252,7 +253,7 @@ class NotificationsOnThePhoneTest {
 
     @Test
     fun a_reply_from_the_notification_of_a_bot_is_sent_to_it_with_its_face_on_it() {
-        phone.state.value = phone.state.value.copy(bots = listOf(Bot("server", "b1", "Ada", faceHead = "dome", faceColour = "teal")))
+        phone.state.value = phone.state.value.copy(bots = listOf(Bot("server", "b1", "Ada", face = FaceLook("dome", "teal"))))
         val message = Notice("server", 14, "report", "b1", "Ada", "Merged.", written = "Reply", placeholder = "Message Ada")
         val drawn = told(message)
         assertNotNull(drawn.getLargeIcon())

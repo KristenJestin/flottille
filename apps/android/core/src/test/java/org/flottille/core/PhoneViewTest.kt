@@ -3,6 +3,7 @@ package org.flottille.core
 import org.flottille.core.ffi.ArgumentView
 import org.flottille.core.ffi.AskView
 import org.flottille.core.ffi.BlockedView
+import org.flottille.core.ffi.FaceLook as Worn
 import org.flottille.core.ffi.MachineView
 import org.flottille.core.ffi.MemberView
 import org.flottille.core.ffi.ProjectView
@@ -290,12 +291,12 @@ class PhoneViewTest {
             bots = listOf(
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
-                    state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
+                    state = "working", default = true, waiting = 2u, face = null,
                     showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL),
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
-                    state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
+                    state = "at_rest", default = false, waiting = 0u, face = Worn("dome", "teal", true, "lashes", "cat", "freckles", "shy"),
                     showWork = true, expression = "awake", unreadSince = null, reaction = null,
                 ),
             ),
@@ -326,7 +327,7 @@ class PhoneViewTest {
         assertEquals(
             listOf(
                 Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2)),
-                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
+                Bot("server", "b2", "Bea", face = FaceLook("dome", "teal", true, "lashes", "cat", "freckles", "shy"), showWork = true),
             ),
             view.bots,
         )

@@ -59,6 +59,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FlottilleTheme
@@ -197,28 +198,33 @@ fun FlottilleApp(
                     },
                 )
             } else {
-                Main(
-                    phone = phone,
-                    view = view,
-                    zone = zone,
-                    now = now,
-                    tab = tab,
-                    onTab = { tab = it },
-                    onSettings = { settings = true },
-                    onNewSession = { newSession = true },
-                    onOpenSession = { machine, agent ->
-                        onOpenSession(machine, agent)
-                        page = SessionKey(machine, agent)
-                    },
-                    sharing = carried.isNotEmpty(),
-                    onDiscard = {
-                        carried = emptyList()
-                        onSharedPlaced()
-                    },
-                    onToast = { toast = it },
-                    updates = updates,
-                    onUpdate = { updating = true },
-                )
+                // Under a page that came in whole, nothing is in sight.
+                val underPage = covered(page != null)
+                val underSettings = covered(settings || (updating && updates != null))
+                CompositionLocalProvider(LocalInSight provides !(underPage || underSettings)) {
+                    Main(
+                        phone = phone,
+                        view = view,
+                        zone = zone,
+                        now = now,
+                        tab = tab,
+                        onTab = { tab = it },
+                        onSettings = { settings = true },
+                        onNewSession = { newSession = true },
+                        onOpenSession = { machine, agent ->
+                            onOpenSession(machine, agent)
+                            page = SessionKey(machine, agent)
+                        },
+                        sharing = carried.isNotEmpty(),
+                        onDiscard = {
+                            carried = emptyList()
+                            onSharedPlaced()
+                        },
+                        onToast = { toast = it },
+                        updates = updates,
+                        onUpdate = { updating = true },
+                    )
+                }
                 NewSessionSheet(
                     visible = newSession && view.role != "viewer",
                     phone = phone,
@@ -251,27 +257,29 @@ fun FlottilleApp(
                         if (key == null) return@AnimatedContent
                         val shown = key == page
                         if (shown) stillViews[key] = view
-                        SessionPage(
-                            phone = phone,
-                            view = if (shown) view else stillViews[key] ?: view,
-                            key = key,
-                            zone = zone,
-                            pictures = pictures,
-                            carried = carried,
-                            onCarried = {
-                                carried = emptyList()
-                                onSharedPlaced()
-                            },
-                            onToast = { toast = it },
-                            onBack = { page = null },
-                            tunnels = tunnels,
-                            now = now,
-                            onOpenSession = { machine, agent ->
-                                onOpenSession(machine, agent)
-                                page = SessionKey(machine, agent)
-                            },
-                            follows = shown,
-                        )
+                        CompositionLocalProvider(LocalInSight provides !underSettings) {
+                            SessionPage(
+                                phone = phone,
+                                view = if (shown) view else stillViews[key] ?: view,
+                                key = key,
+                                zone = zone,
+                                pictures = pictures,
+                                carried = carried,
+                                onCarried = {
+                                    carried = emptyList()
+                                    onSharedPlaced()
+                                },
+                                onToast = { toast = it },
+                                onBack = { page = null },
+                                tunnels = tunnels,
+                                now = now,
+                                onOpenSession = { machine, agent ->
+                                    onOpenSession(machine, agent)
+                                    page = SessionKey(machine, agent)
+                                },
+                                follows = shown,
+                            )
+                        }
                     }
                 }
                 AnimatedVisibility(
@@ -319,6 +327,17 @@ fun FlottilleApp(
 }
 
 private const val TOAST_MILLIS = 5_000L
+
+/** Whether what is under a page is covered by it: once it came in whole, and no longer as it starts to leave. */
+@Composable
+private fun covered(open: Boolean): Boolean {
+    var whole by remember { mutableStateOf(open) }
+    LaunchedEffect(open) {
+        if (open) delay(Motion.PANEL.toLong())
+        whole = open
+    }
+    return open && whole
+}
 
 /** The app's theme, and what the screens hold the app's own update with. */
 @Composable

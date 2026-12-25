@@ -955,7 +955,7 @@ running thought's time: at most thirty frames a second whatever the screen, fift
 window has not the focus, one frame for all those that move at a tick. The acts of what
 lasts (awake, asleep, waiting, blocked, error, an unread message once it is tired) are slow, and
 drawn at every other tick, the blinks at each (`AT_EASE` in `face/mod.rs`); busy, loading, asking
-and a message just come are quick, and keep to each tick. The phone's faces keep to the same thirty.
+and a message just come are quick, and keep to each tick. The phone's faces keep to the same ticks.
 Between two acts and two blinks a face draws no frame, off it draws none at all, and one out of
 sight (scrolled past, under an edge) asks for none, nor does one in a window nobody sees, as far as
 the desktop says it (minimised, on another workspace or behind another window: Wayland's `suspended`
@@ -969,7 +969,7 @@ row it leads (14 px, the slot's own size). New bot and its settings show the fac
 chosen, large, over the grids that choose it ("Choosing a face").
 
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
-(`#rrggbb`) is drawn by one rule, the face model's `free_shade`, which the phone's follows: its
+(`#rrggbb`) is drawn by one rule, the face model's `free_shade`: its
 hue and saturation kept, its lightness (HSL's) held between 0.45 and 0.72, the band every shade
 of the palette is in (`FREE_LIGHTNESS`). Darker, the near-black eyes would sink into the head;
 lighter, the white glints would. As the palette's, the shade is one for every theme; an icon on a
@@ -1029,12 +1029,12 @@ back, chews, winks). No family lists what is theirs, no bot's look has it and no
 A face that is off lets what is behind it show: with something worn, its layers are laid first and
 dimmed as one (the window cuts them into pieces that do not overlap, `face/dim.rs`).
 
-The phone draws the same heads, colours, mouths and expressions, and nothing worn yet (`apps/android/app/src/main/java/org/flottille/app/face`, #2027,
-#2381): the window's heads, palette, eyes, expressions, timing, acts and their chance, ported number
-for number, drawn with Compose on a canvas in a layer of its own. Both are held to one fixture the
-crate makes (`crates/flottille-face/src/phone.txt`: every number of the model, the acts
-three seeds give each expression, and the frames of scenarios through each entry beat and life), the
-model by its `phone.rs`, the phone by `FaceFixtureTest`; CI runs both when either face changes.
+The phone draws from the same model, with all a face wears (#2471): it has none of its own. Its core
+(`crates/flottille-mobile/src/face.rs`) holds the life of each bot's face and gives, a call a tick,
+the outlines to fill as one block of bytes, or its times alone when nothing moved; `Face.kt`
+(`apps/android/app/src/main/java/org/flottille/app/face`) asks and paints them with Compose, on a
+canvas in a layer of its own. A face scrolled away, on a page behind another or on a screen not
+shown asks for nothing. A name this version of the phone does not know draws nothing in its place.
 Another program shows the face too, by its look and expression as data, a still the window's code
 draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
 release carries (`docs/reference/face.md`). The phone's is in the Bots section's rows (22 dp), on the

@@ -117,8 +117,7 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
 /**
  * A bot of the user's (`docs/bots.md`): someone they talk to, its own object and no session, on
  * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
- * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
- * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
+ * [picture] ([Phone.botPicture]) or a [face]. [state] is `working`, `at_rest` or `offline`; [default] marks the
  * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work";
  * [expression] is what its face shows, as its machine says it (`awake`, `busy`, `unread`…), [unreadSince]
  * when the message it says is not seen came, in ms after the epoch; [reaction] what it plays once, the last that came.
@@ -133,9 +132,7 @@ data class Bot(
     val state: String = "at_rest",
     val default: Boolean = false,
     val waiting: Int = 0,
-    val faceHead: String = "",
-    val faceColour: String = "",
-    val faceMouth: Boolean = false,
+    val face: FaceLook? = null,
     val showWork: Boolean = false,
     val expression: String = "awake",
     val unreadSince: Long? = null,

@@ -16,6 +16,7 @@ import org.flottille.app.face.FaceExpressionKey
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -40,7 +41,7 @@ class BotNoQueueTest {
 
     private val now = Instant.parse("2026-12-21T10:00:00Z").toEpochMilli()
 
-    private val ada = Bot("server", "b1", "Ada", state = "at_rest", faceHead = "dome", faceColour = "teal", default = true)
+    private val ada = Bot("server", "b1", "Ada", state = "at_rest", face = FaceLook("dome", "teal"), default = true)
 
     private fun page(entries: List<Entry>, working: Boolean) = Conversation(
         "server", "b1", "Ada", "ask", working, child = false, ended = false, more = false,
@@ -133,7 +134,7 @@ class BotNoQueueTest {
         rule.waitForIdle()
         rule.onNode(hasText("Tidying its memory…") and status).assertIsDisplayed()
         rule.onNodeWithTag("stop").assertDoesNotExist()
-        assertEquals("Awake", face())
+        assertEquals("awake", face())
 
         send("Status?")
         rule.onNode(hasText("Tidying its memory, reads this right after") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
@@ -148,10 +149,10 @@ class BotNoQueueTest {
     @Test
     fun the_bot_s_face_listens_as_soon_as_a_message_is_taken() {
         val phone = start(ada, working = false)
-        assertEquals("Awake", face())
+        assertEquals("awake", face())
 
         send("Status?")
-        assertEquals("Busy", face())
+        assertEquals("busy", face())
 
         // Read and answered, the bot at rest again: awake.
         phone.state.value = phone.state.value.copy(
@@ -161,6 +162,6 @@ class BotNoQueueTest {
             ),
         )
         rule.waitForIdle()
-        assertEquals("Awake", face())
+        assertEquals("awake", face())
     }
 }

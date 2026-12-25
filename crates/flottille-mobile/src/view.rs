@@ -20,6 +20,7 @@ use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
 use flottille_protocol::work::{self, Row};
 
+use crate::face::FaceLook;
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
 
@@ -218,15 +219,11 @@ pub struct BotView {
     pub bot: String,
     pub name: String,
     /// Its look, one of the four: a colour (`#rrggbb`), an icon of the window's set, a picture
-    /// (`Core::bot_picture` reads it), or a face, its head and its colour by their names
-    /// (`docs/bots.md`, "Its face"), empty for another look.
+    /// (`Core::bot_picture` reads it), or a face (`docs/bots.md`, "Its face").
     pub colour: String,
     pub icon: String,
     pub picture: bool,
-    pub face_head: String,
-    pub face_colour: String,
-    /// Whether the face has a mouth.
-    pub face_mouth: bool,
+    pub face: Option<FaceLook>,
     /// `working` (a turn runs), `at_rest`, or `offline` (its process down, or its machine not
     /// linked): it comes back by itself.
     pub state: String,
@@ -2186,9 +2183,7 @@ impl View {
                         None => text(&held.look["icon"]),
                     },
                     picture: held.look["picture"] == true,
-                    face_head: text(&held.look["face"]["head"]),
-                    face_colour: text(&held.look["face"]["colour"]),
-                    face_mouth: held.look["face"]["mouth"] == true,
+                    face: FaceLook::said(&held.look["face"]),
                     state: if linked {
                         held.state.clone()
                     } else {
@@ -4556,7 +4551,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_whose_look_is_a_face_gives_its_head_and_its_colour() {
+    fn a_bot_whose_look_is_a_face_gives_all_that_it_wears() {
         let mut view = linked_to(&["server"]);
         let mut ada = bot("b1", "Ada", "at_rest", 10);
         ada["look"] = serde_json::json!({"face": {"head": "dome", "colour": "teal"}});
@@ -4566,32 +4561,38 @@ mod tests {
         );
         let bots = view.state().bots;
         assert_eq!(
-            (bots[0].face_head.as_str(), bots[0].face_colour.as_str()),
-            ("dome", "teal")
+            bots[0].face,
+            Some(FaceLook {
+                head: "dome".into(),
+                colour: "teal".into(),
+                ..FaceLook::default()
+            }),
+            "nothing more than the look says"
         );
         assert_eq!(bots[0].colour, "", "a face is no colour look");
-        assert_eq!(
-            (bots[1].face_head.as_str(), bots[1].face_colour.as_str()),
-            ("", ""),
-            "a colour look has no face"
-        );
-
-        assert!(!bots[0].face_mouth, "no mouth unless the look says so");
+        assert_eq!(bots[1].face, None, "a colour look has no face");
 
         // A new look, as its machine says it.
         let mut cloud = bot("b1", "Ada", "at_rest", 10);
-        cloud["look"] =
-            serde_json::json!({"face": {"head": "cloud", "colour": "purple", "mouth": true}});
+        cloud["look"] = serde_json::json!({"face": {"head": "cloud", "colour": "purple", "mouth": true,
+                "eyes": "lashes", "top": "cat", "mark": "freckles", "temper": "shy"}});
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.updated", "at": 30, "data": {"bot": cloud}}),
         );
         let bots = view.state().bots;
         assert_eq!(
-            (bots[0].face_head.as_str(), bots[0].face_colour.as_str()),
-            ("cloud", "purple")
+            bots[0].face,
+            Some(FaceLook {
+                head: "cloud".into(),
+                colour: "purple".into(),
+                mouth: true,
+                eyes: "lashes".into(),
+                top: "cat".into(),
+                mark: "freckles".into(),
+                temper: "shy".into(),
+            })
         );
-        assert!(bots[0].face_mouth, "with its mouth");
     }
 
     #[test]
