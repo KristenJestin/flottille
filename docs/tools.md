@@ -75,7 +75,7 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
 ### Guides read on demand
 
 The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`,
-`agent_launch`, `routine` and `memory`), and `workspace`, `tasks`, `forge` and `tickets`, whose
+`agent_launch`, `routine`, `document` and `memory`), and `workspace`, `tasks`, `forge` and `tickets`, whose
 whole text is long, are listed short, so that every agent does not read their whole text at every
 request for a call it may never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is
 lost: it is read when it is needed, as a skill is read with `skill_read`. `workspace` lists its
@@ -105,8 +105,8 @@ detail and each argument's sentence.
   goes to no gate and is not recorded as a call. Asked first, the next call carries no guide.
   `agent_launch` is given its guide with its first call only.
 - **A bot reads more on demand** (`docs/bots.md`, "Its compaction"): `run`, `run_status`,
-  `fs_write` and `fs_edit`, which it uses only at the margin and a session uses all the time, and
-  `history`, `session_read`, `routine`, `notebook`, `agent_send`, `agent_stop` and `bot_create`, which it calls now and then, are listed short for it alone, and `vault` shorter than to a session, each with a short
+  `fs_write` and `fs_edit`, which it uses only at the margin and a session uses all the time,
+  `fs_read` and `search`, whose use is known without their whole text, and `history`, `session_read`, `routine`, `notebook`, `agent_send`, `agent_stop` and `bot_create`, which it calls now and then, are listed short for it alone, and `vault` shorter than to a session, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
   instructions point to rather than hold. It is not listed what it can never use (`docs/bots.md`,
@@ -1993,6 +1993,15 @@ The file is written where it stands, its comments kept.
   refused before anything is asked.
 
 ## Routines
+
+### Documents
+
+A root (a session, a bot) has the tool `document`: what it writes for its user to keep, correct or
+send is handed as a document, not said in a message (`docs/documents.md`).
+
+| Tool | |
+|---|---|
+| `document {action: hand \| change \| list \| read, document?, title?, kind?, text?, passage?, with?, changed?}` | `hand {title, text, kind?}` hands a new one: Markdown, 100,000 characters at most, `kind` a word for the user (`document` when left out); its answer gives its id. `change {document, text \| passage + with, changed, title?, kind?}` hands a new version of its own, the whole text or one passage of it, quoted exactly and found once in what the document says now, else in what it handed last (`with` empty takes it out); `changed` says in one line, for the user, what changes. It is merged with the user's corrections passage by passage, their words staying where they wrote, and the answer says so; but a passage quoted from what the document says now is changed there, the user's words included, which is how it does what they ask on what they corrected. A change that changes nothing is refused, saying why and how to go on. `list` gives its own, a line each; `read {document}` one, as it is now, with what the user corrected and what is left for them to choose. Another agent's is refused as one that is not there. Harmless in every mode, a read-only routine's run included: it writes nowhere but in Flottille. The user's corrections reach it once, beside their next message (`document-corrected`), as data. Listed short, its guide read on demand ("Guides read on demand"). |
 
 ### The memory
 

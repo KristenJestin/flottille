@@ -85,6 +85,8 @@ mod codex_bridge;
 mod codex_check;
 #[path = "../command_filters.rs"]
 mod command_filters;
+#[path = "../documents.rs"]
+mod documents;
 #[path = "../expired_login.rs"]
 mod expired_login;
 #[path = "../fs_outline.rs"]

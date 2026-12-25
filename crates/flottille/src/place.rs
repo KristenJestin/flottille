@@ -587,7 +587,7 @@ mod tests {
     /// played aside (`Place::aside`, `git::held::read_in`), of a tool's own part of a call, not off it yet
     /// (#2259), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 11] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 12] = [
         (
             "mcp.rs",
             include_str!("mcp.rs"),
@@ -616,6 +616,7 @@ mod tests {
             &["create_tool", "real", "sessions"],
         ),
         ("approvals.rs", include_str!("approvals.rs"), &["ask"]),
+        ("documents.rs", include_str!("documents.rs"), &[]),
         (
             "runs.rs",
             include_str!("runs.rs"),

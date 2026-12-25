@@ -59,7 +59,9 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod documents;
 use bots::NOT_A_BOT;
+pub use documents::{DocumentCopy, TakenWrite};
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
@@ -2143,6 +2145,63 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The agent a request's launch started (#2496), once it was played: what the request kept of
     -- its brief is masked again once that agent's workspace is ready. NULL for any other request.
     ALTER TABLE approval_requests ADD COLUMN started TEXT;
+"#,
+    ),
+    (
+        "documents",
+        r#"
+    -- What a bot or a session hands its user (`docs/documents.md`), kept once it is closed.
+    -- `author`: its name then; `project`: the session's, empty for a bot's; `known`: the text as
+    -- the agent last knew it; `choices`: the passages both wrote, as JSON; `numbered`: the last number one
+    -- was given.
+    CREATE TABLE documents (
+        id         TEXT PRIMARY KEY,
+        agent      TEXT NOT NULL,
+        author     TEXT,
+        project    TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        known      TEXT NOT NULL,
+        choices    TEXT NOT NULL DEFAULT '[]',
+        numbered   INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX documents_of_agent ON documents (agent);
+    -- Each version whole. `writer`: `agent` or `user`; `given`: what the agent handed, when the merge
+    -- made another text of it.
+    CREATE TABLE document_versions (
+        document TEXT NOT NULL,
+        number   INTEGER NOT NULL,
+        writer   TEXT NOT NULL,
+        said     TEXT NOT NULL,
+        text     TEXT NOT NULL,
+        given    TEXT,
+        at       INTEGER NOT NULL,
+        PRIMARY KEY (document, number)
+    ) STRICT;
+"#,
+    ),
+    (
+        "document_copies",
+        r#"
+    -- The last copy of each document of another machine (`docs/documents.md`, "Machines are one"),
+    -- as that machine sent it: `document` as its `document.list` gives it, `text` null when it was
+    -- too long to be sent, `handed` what its agent handed last, `choices` as JSON, `mark` how many
+    -- times it was written there. `taken`: what the user wrote that its machine took, as JSON,
+    -- until a copy with it comes.
+    CREATE TABLE document_copies (
+        machine  TEXT NOT NULL,
+        id       TEXT NOT NULL,
+        document TEXT NOT NULL,
+        text     TEXT,
+        handed   TEXT NOT NULL,
+        choices  TEXT NOT NULL,
+        mark     INTEGER NOT NULL,
+        taken    TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (machine, id)
+    ) STRICT;
+    -- How many times a document was written, its choices included.
+    ALTER TABLE documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
 ];
@@ -6550,6 +6609,10 @@ impl Store {
             "DELETE FROM ghosts WHERE machine NOT IN (SELECT value FROM json_each(?1))",
             params![serde_json::to_string(machines)?],
         )?;
+        transaction.execute(
+            "DELETE FROM document_copies WHERE machine NOT IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(machines)?],
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -6847,12 +6910,12 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the messages kept since before `before`, and gives them.
-    pub fn drop_outgoing_before(&mut self, before: u64) -> Result<Vec<Outgoing>> {
+    /// Forgets the messages kept since before `before`, those of id `but` aside, and gives them.
+    pub fn drop_outgoing_before(&mut self, before: u64, but: &[String]) -> Result<Vec<Outgoing>> {
         let old: Vec<Outgoing> = self
             .outgoing(None)?
             .into_iter()
-            .filter(|outgoing| outgoing.at < before)
+            .filter(|outgoing| outgoing.at < before && !but.contains(&outgoing.id))
             .collect();
         for outgoing in &old {
             self.forget_outgoing(&outgoing.id)?;
@@ -14786,7 +14849,9 @@ mod tests {
         assert_eq!(ids(&store, None), ["b", "a", "c"]);
         store.forget_outgoing("b").unwrap();
         assert_eq!(ids(&store, Some("m1")), ["a"]);
-        let dropped = store.drop_outgoing_before(3).unwrap();
+        let but = store.drop_outgoing_before(3, &["a".into()]).unwrap();
+        assert!(but.is_empty());
+        let dropped = store.drop_outgoing_before(3, &[]).unwrap();
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].id, "a");
         assert_eq!(ids(&store, None), ["c"]);

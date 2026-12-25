@@ -949,10 +949,12 @@ pub async fn run(
                 }
                 Err(ControlError::Reset) => {
                     control.forget("reset", ListError::Reset.to_string());
+                    remote.cut_documents(true);
                     None
                 }
                 Err(error @ ControlError::NotMember { .. }) => {
                     control.forget("refused", error.to_string());
+                    remote.cut_documents(true);
                     None
                 }
                 Err(error @ (ControlError::AnotherKey { .. } | ControlError::Refused { .. })) => {
@@ -1188,6 +1190,8 @@ async fn keep_session(
                 }
                 if let Some(members) = &members {
                     trust(remote, &control.key.public(), members);
+                    let left = members.by_machine(&control.key.public()).is_none();
+                    remote.cut_documents(left);
                     remote.heard_hub();
                 }
             }
