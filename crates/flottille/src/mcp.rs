@@ -3937,7 +3937,7 @@ async fn played_through(
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
     let shaped =
         away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
-    let recorded = record_with(&args, &masks);
+    let recorded = call_recorded(tool, &args, &masks);
     let reads_a_result = reads_a_result(tool, &args);
     // What an agent says is read by others: masked of its place's secrets too, whole.
     let args = match speaks(tool) {
@@ -5888,6 +5888,13 @@ async fn performed_once(
 /// would leave a part too short to be known as one.
 pub fn record_with(args: &Value, masks: &Masks) -> Value {
     recorded_within(args, masks, ARGUMENT_CHARS)
+}
+
+/// The arguments of a call of `tool` as its event holds them ([`record_with`]).
+pub fn call_recorded(tool: &str, args: &Value, masks: &Masks) -> Value {
+    let mut recorded = args.clone();
+    flottille_core::approval::without_brief(tool, &mut recorded, &mut Default::default());
+    record_with(&recorded, masks)
 }
 
 /// The arguments whole, every text masked: what a request keeps, for the user to read before

@@ -1630,8 +1630,12 @@ impl Inner {
                     });
                 }
                 // A request said in other words says only its number: the list is read again, so
-                // that the card says what an answer would be to (#2217).
-                if event["name"] == "approval.reworded" {
+                // that the card says what an answer would be to (#2217). So is one that asks a
+                // launch, whose event leaves its brief out (#2496).
+                let launch = event["name"] == "approval.requested"
+                    && event["data"]["tool"] == "agent_launch"
+                    && !event["data"]["cut"].is_null();
+                if event["name"] == "approval.reworded" || launch {
                     let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
                     tokio::spawn(async move {
                         if let Ok(requests) = inner

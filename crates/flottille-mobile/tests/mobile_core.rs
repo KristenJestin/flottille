@@ -2592,6 +2592,38 @@ async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_card_of_a_launch_is_read_again_with_the_brief_its_event_leaves_out() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let card = |brief: &str, cut: Value| {
+        json!({"number": 4, "agent": "a1", "tool": "agent_launch",
+            "call": {"kind": "led", "new_workspace": "export", "title": "Export", "brief": brief},
+            "reasons": [], "class": "base", "kind": "action", "judgement": null,
+            "held_by": "user", "created_at": 1, "words": "0ld0", "cut": cut,
+            "says": ["Create the workspace export", format!("Its first message: {brief}")]})
+    };
+    place.runner.answer(
+        "approval.list",
+        json!({"requests": [card("Sign the export.", Value::Null)]}),
+    );
+    place.runner.emit(
+        "approval.requested",
+        card("‹+16 chars›", json!({"chars": 16, "items": 0})),
+    );
+
+    let shown = until(&phone, "its brief", |view| {
+        view.requests.iter().any(|request| !request.cut)
+    })
+    .await;
+    let said = format!("{:?}", shown.requests[0]);
+    assert!(
+        said.contains("Its first message: Sign the export."),
+        "{said}"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_is_allowed_or_denied() {
     let place = Place::new().await;
     let (phone, _taken) = place.linked().await;

@@ -3128,7 +3128,8 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     };
     if root {
         card.says.push(format!(
-            "Its first message: {}",
+            "{}{}",
+            flottille_core::approval::FIRST_MESSAGE,
             args["brief"].as_str().unwrap_or_default()
         ));
     }
@@ -3211,7 +3212,8 @@ async fn launch_elsewhere_says(
     };
     // Both say the call's arguments, the second with the title of who asks.
     card.says.push(format!(
-        "Its first message: {}",
+        "{}{}",
+        flottille_core::approval::FIRST_MESSAGE,
         args["brief"].as_str().unwrap_or_default()
     ));
     card.says.insert(

@@ -89,7 +89,9 @@ Every text of a line is masked before it is written, as everywhere in Flottille:
 daemon's variables whose names say they are secrets, tokens of the kinds Flottille recognises,
 private keys, and the secrets of the agent's place (its `.env` files) for a call. The agents' login
 files are never read, so nothing of them can reach it. A call's arguments are those the store
-records: each text cut at 500 characters. The judge's input is its prompt, which holds the call
+records: each text cut at 500 characters, the brief of a launch in a new workspace left out. A line
+is masked as it is written and never again: a secret the setup of that workspace writes later is not
+known yet to the judge's input of its launch. The judge's input is its prompt, which holds the call
 already masked and cut as `docs/design.md` §7.1 says.
 
 ## The lines
