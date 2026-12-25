@@ -883,9 +883,16 @@ fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
     settings(&shell, "general", cx);
     settings_of(&shell, "server", cx);
     click(&shell, "settings-tabs-general", cx);
+    // That machine answers when it can: before the page is at rest, or after, and its findings then
+    // unfold. A row is there from the first frame of it, with no height yet to click.
     until(&shell, cx, "the server's finding is listed", |cx| {
-        present(cx, "finding-1")
+        cx.update(|window, _| {
+            window
+                .try_find("finding-1-more")
+                .is_some_and(|more| more.visible())
+        })
     });
+    settle(&shell, cx);
     click(&shell, "finding-1-more", cx);
     click(&shell, "finding-1-mark-filed", cx);
     until(&shell, cx, "the dialog opens", |cx| {
