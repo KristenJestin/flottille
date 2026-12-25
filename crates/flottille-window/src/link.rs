@@ -397,6 +397,13 @@ pub struct Seen {
     wanted: Mutex<HashSet<String>>,
     /// Starts a read of the shell now, once the link follows the events.
     reread: Reread,
+    /// Nothing of the window is on a screen ([`Seen::set_hidden`]).
+    hidden: AtomicBool,
+    /// When all its lists are to be read together, for a part of them was read alone since they
+    /// last were; `None` when none was.
+    whole_due: Mutex<Option<Instant>>,
+    /// [`WHOLE_EVERY`], or what a scenario set for the links it makes.
+    whole_every: Option<Duration>,
     /// Each bot, by its machine (none for this one) and its id, as the last read and the
     /// `bot.state` events since said it: one that says the same state changed a face alone.
     bot_states: Mutex<HashMap<(Option<String>, String), BotSaid>>,
@@ -515,9 +522,33 @@ impl Seen {
         if !self.wanted.lock().unwrap().insert(id.to_owned()) {
             return;
         }
-        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
-            reread();
+        self.read_now(refresh::AGENTS);
+    }
+
+    /// Whether the window is hidden: hidden, it goes without the whole read ([`WHOLE_EVERY`]),
+    /// which one that is due makes as it is shown again.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::SeqCst);
+        if self.whole_wait() == Some(Duration::ZERO) {
+            self.read_now(refresh::ALL);
         }
+    }
+
+    fn read_now(&self, lists: Lists) {
+        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
+            reread(lists);
+        }
+    }
+
+    fn whole_every(&self) -> Duration {
+        self.whole_every.unwrap_or(WHOLE_EVERY)
+    }
+
+    /// How long until all the lists are to be read together; `None` while nothing asks for it.
+    fn whole_wait(&self) -> Option<Duration> {
+        let due = *self.whole_due.lock().unwrap();
+        due.filter(|_| !self.hidden.load(Ordering::SeqCst))
+            .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     /// Whether the session `id` was asked for and the daemon still has it, as far as the link
@@ -529,7 +560,7 @@ impl Seen {
 
 /// What starts a read of the shell on the link's own thread and connection.
 #[derive(Default)]
-struct Reread(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+struct Reread(Mutex<Option<Box<dyn Fn(Lists) + Send + Sync>>>);
 
 impl std::fmt::Debug for Reread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -561,6 +592,27 @@ thread_local! {
 #[cfg(feature = "test-support")]
 pub fn not_answering_after_on_this_thread(limit: Duration) {
     NOT_ANSWERING_HERE.with(|here| here.set(Some(limit)));
+}
+
+/// What a scenario of the window set in the place of [`WHOLE_EVERY`] for the links it makes.
+fn whole_every_here() -> Option<Duration> {
+    #[cfg(feature = "test-support")]
+    return WHOLE_EVERY_HERE.with(std::cell::Cell::get);
+    #[cfg(not(feature = "test-support"))]
+    None
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static WHOLE_EVERY_HERE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// For a scenario of the window: the links made on this thread read all their lists together
+/// `every` so long, not each minute. A thread of its own, as [`not_answering_after_on_this_thread`].
+#[cfg(feature = "test-support")]
+pub fn whole_every_on_this_thread(every: Duration) {
+    WHOLE_EVERY_HERE.with(|here| here.set(Some(every)));
 }
 
 /// How long the link waits for nothing before it asks Flottille whether it still answers.
@@ -605,6 +657,7 @@ pub fn spawn_aimed_into(
     let sender: Updates = sender.into();
     let seen = Arc::new(Seen {
         aimed,
+        whole_every: whole_every_here(),
         ..Seen::default()
     });
     let shared = seen.clone();
@@ -804,9 +857,9 @@ fn follow(
     let reread = {
         let (shell, connect, updates) = (shell.clone(), connect.clone(), updates.clone());
         let seen = Arc::downgrade(seen);
-        move || {
+        move |lists| {
             if let Some(seen) = seen.upgrade() {
-                shell.start(refresh::AGENTS, &connect, &updates, &seen);
+                shell.start(lists, &connect, &updates, &seen);
             }
         }
     };
@@ -903,15 +956,26 @@ fn follow(
         // Everything that came already, then a short quiet (or a short while at most), before
         // reading the shell again.
         let since = [stale, providers].into_iter().flatten().min();
-        let wait = quiet_wait(since).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
+        let wait = quiet_wait(since).unwrap_or_else(|| {
+            // No longer than a part read meanwhile may ask for the whole.
+            let ping = PING.saturating_sub(heard.elapsed()).min(seen.whole_every());
+            seen.whole_wait().map_or(ping, |whole| ping.min(whole))
+        });
         match conn.next_event(Some(wait))? {
             Some(event) => {
                 heard = Instant::now();
                 mark(&event, &mut stale, &mut lists, &mut providers);
             }
+            // Nothing more came since a part was read: all of it once, then nothing.
+            None if since.is_none() && seen.whole_wait() == Some(Duration::ZERO) => {
+                *seen.whole_due.lock().unwrap() = None;
+                shell.start(refresh::ALL, connect, updates, seen);
+            }
             None if since.is_none() => {
-                conn.request("daemon.status", json!({}))?;
-                heard = Instant::now();
+                if heard.elapsed() >= PING {
+                    conn.request("daemon.status", json!({}))?;
+                    heard = Instant::now();
+                }
             }
             None => {
                 // Read off this connection, so that the events that come meanwhile are handled
@@ -1271,8 +1335,9 @@ struct Known {
     whole_at: Option<Instant>,
 }
 
-/// While events come, how long the shell goes at most without reading all its lists together: what
-/// no event says (a file of the user's edited by hand) shows by then.
+/// Once a part of its lists was read alone, how long after they were last read together the shell
+/// reads them all again, events or not: what no event says (a file of the user's edited by hand)
+/// shows by then. A window at rest since asks for nothing, and nor does one that is hidden.
 const WHOLE_EVERY: Duration = Duration::from_secs(60);
 
 impl Known {
@@ -1399,9 +1464,11 @@ fn read(
         };
     }
     let known = &briefs.known;
+    let every = seen.whole_every();
+    let hidden = seen.hidden.load(Ordering::SeqCst);
     let whole_at = known
         .whole_at
-        .filter(|at| due != refresh::ALL && at.elapsed() < WHOLE_EVERY);
+        .filter(|at| due != refresh::ALL && (hidden || at.elapsed() < every));
     let due = match whole_at {
         Some(_) => due.and(known.unread),
         None => refresh::ALL,
@@ -1488,6 +1555,7 @@ fn read(
     snapshot.desktop_why = desktop_why.clone();
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     snapshot.not_read = unread;
+    *seen.whole_due.lock().unwrap() = whole_at.map(|at| at + every);
     briefs.known = Known {
         aimed,
         lists: HashMap::from([

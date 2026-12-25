@@ -127,10 +127,13 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "routine.ran",
         ],
     ),
-    // What a session waits for is on its row.
+    // What a session waits for is on its row, which a message that reaches it moves up.
     (
         AGENTS.and(SUBSCRIPTIONS),
         &[
+            "delivery.given_back",
+            "delivery.sent",
+            "delivery.superseded",
             "delivery.withdrawn",
             "session.following_paused",
             "session.following_resumed",
@@ -225,6 +228,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "agent.reports_said",
             "agent.requests_said",
             "agent.shown_elsewhere",
+            "agent.stood_in",
             "agent.stuck",
             "agent.thought",
             "agent.told",
@@ -254,10 +258,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "connection.signed_out",
             "connection.tokens_unsaved",
             "connection.version_moved",
-            "delivery.given_back",
             "delivery.queued",
-            "delivery.sent",
-            "delivery.superseded",
             "developer.changed",
             "developer.reported",
             "exception.granted",

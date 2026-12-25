@@ -75,6 +75,120 @@ fn no_source_prunes_the_worktrees() {
     assert!(pruning.is_empty(), "{pruning:?}");
 }
 
+/// Literals written as a method or an event is, that are neither, nor in `docs/events.md`.
+const BESIDES: &[&str] = &[
+    // Files: the daemon's sessions, and their next version before it takes their place.
+    "daemon.sessions",
+    "sessions.next",
+    // An event, said in `docs/protocol.md` ("Rules").
+    "rules.changed",
+    // Another, said in the same place.
+    "about.changed",
+    // The values of all machines, by their names (`docs/remote.md`, "Settings for all
+    // machines").
+    "about.name",
+    "about.pronouns",
+    "about.notes",
+    "sessions.end_inactive_days",
+    "sessions.resume_at_reset",
+    "sessions.remind_unanswered_minutes",
+    "review.spec_model",
+    "review.bugs_model",
+    "review.standards_model",
+    "review.security_model",
+    "review.verifier_model",
+    // And the guidance and the rest (#1525).
+    "judge.guidance",
+    "compaction.guidance",
+    "review.guidance",
+    "review.passes",
+    "tool_results.limit",
+    "tool_results.unchanged",
+    "tool_results.outline",
+    "tool_results.filters",
+    "appearance.shade",
+    "autosubscriptions.created_pull",
+    "autosubscriptions.branch_pull",
+    "autosubscriptions.ticket",
+    // The agents' own settings file, beside the `settings.` methods.
+    "settings.json",
+    // A git setting a push the gate let through keeps of the repository's (`push_folder`).
+    "remote.pushdefault",
+];
+
+/// An event the daemon emits is written in its sources as a literal `<family>.<what>`: every such
+/// literal of a family of events is in `docs/events.md`, or is a method. An event emitted that no
+/// document names fails here, and one that a document names is in the window's table of what each
+/// event has it read again (`window_refresh`).
+#[test]
+fn every_event_the_sources_name_is_in_the_contract() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let docs = fs::read_to_string(crates.join("../docs/events.md")).unwrap();
+    let events: HashSet<&str> = docs
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|name| {
+            name.split_once('.')
+                .is_some_and(|(family, what)| is_word(family) && is_word(what))
+        })
+        .collect();
+    let files = [
+        "md", "toml", "log", "pdf", "sock", "rs", "token", "why", "sh",
+    ];
+    let mut families: HashSet<String> = events
+        .iter()
+        .filter(|name| class(name).is_none())
+        .filter_map(|name| name.split_once('.'))
+        // `tools.md` is no event of a family.
+        .filter(|(_, what)| !files.contains(what))
+        .map(|(family, _)| family.to_owned())
+        .collect();
+    // What the daemon keeps on disk, and a variable of a workspace's setup.
+    let besides = [
+        "daemon.finishing",
+        "daemon.lock",
+        "daemon.starting",
+        "daemon.updating",
+        "workspace.path",
+        // An event of a version before, which a store may still hold.
+        "agent.requested",
+    ];
+    let mut sources = Vec::new();
+    for folder in ["flottille/src", "flottille-core/src"] {
+        rust_files(&crates.join(folder), &mut sources);
+    }
+    // And the family of each one emitted, were no event of it documented.
+    for path in &sources {
+        let text = fs::read_to_string(path).unwrap();
+        let text: String = text.split_whitespace().collect();
+        for emitted in ["emit(\"", "emit(daemon,\"", "emit(&daemon,\""] {
+            let names = after(&text, emitted).into_iter();
+            families.extend(names.filter_map(|name| Some(name.split_once('.')?.0.to_owned())));
+        }
+    }
+    let mut unsaid = Vec::new();
+    for path in &sources {
+        let source = fs::read_to_string(path).unwrap();
+        for literal in quoted(&source) {
+            let Some((family, what)) = literal.split_once('.') else {
+                continue;
+            };
+            if families.contains(family)
+                && is_word(what)
+                && class(literal).is_none()
+                && !events.contains(literal)
+                && !BESIDES.contains(&literal)
+                && !besides.contains(&literal)
+                && !files.contains(&what)
+            {
+                unsaid.push(format!("{literal} ({})", path.display()));
+            }
+        }
+    }
+    assert!(unsaid.is_empty(), "not in docs/events.md: {unsaid:?}");
+}
+
 /// A method the daemon routes, the window or the command line sends, or an extension's `call`
 /// answers is written in the sources as a literal `<family>.<verb>`: every such literal is
 /// catalogued or an event (`docs/events.md`), so that a method added without the catalogue fails
@@ -103,46 +217,6 @@ fn every_method_the_sources_name_is_catalogued() {
             .filter(|(family, verb)| is_word(family) && (verb.is_empty() || is_word(verb)))
             .map(|(family, _)| family.to_owned()),
     );
-    // Not methods, and not in `docs/events.md`.
-    let besides = [
-        // Files: the daemon's sessions, and their next version before it takes their place.
-        "daemon.sessions",
-        "sessions.next",
-        // An event, said in `docs/protocol.md` ("Rules").
-        "rules.changed",
-        // Another, said in the same place.
-        "about.changed",
-        // The values of all machines, by their names (`docs/remote.md`, "Settings for all
-        // machines").
-        "about.name",
-        "about.pronouns",
-        "about.notes",
-        "sessions.end_inactive_days",
-        "sessions.resume_at_reset",
-        "sessions.remind_unanswered_minutes",
-        "review.spec_model",
-        "review.bugs_model",
-        "review.standards_model",
-        "review.security_model",
-        "review.verifier_model",
-        // And the guidance and the rest (#1525).
-        "judge.guidance",
-        "compaction.guidance",
-        "review.guidance",
-        "review.passes",
-        "tool_results.limit",
-        "tool_results.unchanged",
-        "tool_results.outline",
-        "tool_results.filters",
-        "appearance.shade",
-        "autosubscriptions.created_pull",
-        "autosubscriptions.branch_pull",
-        "autosubscriptions.ticket",
-        // The agents' own settings file, beside the `settings.` methods.
-        "settings.json",
-        // A git setting a push the gate let through keeps of the repository's (`push_folder`).
-        "remote.pushdefault",
-    ];
     // `remote.git` is a bare repository's folder, beside the `remote.` methods; `update.rs` a
     // source file, beside the `update.` ones; `vault.token` and `vault.why` a login's files
     // beside its `vault.sock`, beside the `vault.` methods.
@@ -169,7 +243,7 @@ fn every_method_the_sources_name_is_catalogued() {
                 && is_word(verb)
                 && class(literal).is_none()
                 && !events.contains(literal)
-                && !besides.contains(&literal)
+                && !BESIDES.contains(&literal)
                 && !files.contains(&verb)
             {
                 unknown.push(format!("{literal} ({})", path.display()));

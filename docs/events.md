@@ -1856,6 +1856,12 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
 
+#### `agent.stood_in`
+
+An agent of another machine called a session of this one for the first time: it is kept here as
+`<its id>@<its machine's key>`, shown nowhere but on the requests and in the leaves it makes. Its
+`data` is empty. It is stored, and not sent to the subscribers as it comes.
+
 #### `agent.claimed`
 
 The user wrote to a routine's run (`agent.send`): the session is theirs from now on, a row of their

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::link::{self, Connect, Seen, Update};
 use flottille_window::model::Snapshot;
 use flottille_window::session_link::{self, SessionUpdate, TreeAgent, Where};
@@ -32,6 +33,9 @@ struct Tap {
     bytes: AtomicU64,
     /// The connections that follow the events, to say some to.
     following: Mutex<Vec<Arc<Mutex<UnixStream>>>>,
+    /// The method whose requests wait here, and the one they refuse.
+    held: Mutex<Option<&'static str>>,
+    refused: Mutex<Option<&'static str>>,
 }
 
 impl Tap {
@@ -62,7 +66,23 @@ impl Tap {
                     if method == "events.watch" {
                         tap.following.lock().unwrap().push(to.clone());
                     }
-                    tap.asked.lock().unwrap().push(method);
+                    let is = |of: &Mutex<Option<&'static str>>| {
+                        *of.lock().unwrap() == Some(method.as_str())
+                    };
+                    let refuse = is(&tap.refused);
+                    // A link that hears nothing asks whether the daemon is there: no read.
+                    if method != "daemon.status" {
+                        tap.asked.lock().unwrap().push(method.clone());
+                    }
+                    while is(&tap.held) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    if refuse {
+                        let why = json!({"code": "unavailable", "message": "the store is busy"});
+                        let refusal = json!({"id": asked["id"], "error": why});
+                        let _ = writeln!(to.lock().unwrap(), "{refusal}");
+                        continue;
+                    }
                     if writeln!(&daemon, "{line}").is_err() {
                         break;
                     }
@@ -90,6 +110,22 @@ impl Tap {
         }
     }
 
+    /// Waits until `method` is asked.
+    fn until_asked(&self, method: &str) {
+        let deadline = Instant::now() + WAIT;
+        while !self.asked.lock().unwrap().iter().any(|a| a == method) {
+            assert!(Instant::now() < deadline, "{method} is never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Cuts the connections that follow the events.
+    fn cut(&self) {
+        for window in self.following.lock().unwrap().drain(..) {
+            let _ = window.lock().unwrap().shutdown(Shutdown::Both);
+        }
+    }
+
     /// Says `events` at once to every connection that follows them.
     fn say(&self, events: &[Value]) {
         let lines: String = events
@@ -108,6 +144,8 @@ struct Followed {
     seen: Arc<Seen>,
     tap: Arc<Tap>,
     first: BTreeSet<String>,
+    /// The last snapshot sent, with the faces said since.
+    last: Option<Snapshot>,
 }
 
 impl Followed {
@@ -125,6 +163,7 @@ impl Followed {
             seen,
             tap,
             first,
+            last: None,
         }
     }
 
@@ -142,16 +181,73 @@ impl Followed {
         self.tap.quiet()
     }
 
-    /// The last snapshot sent.
-    fn shown(&mut self) -> Snapshot {
-        let mut shown = None;
+    /// What the window shows: the last snapshot sent, with the faces said since.
+    fn shown(&mut self) -> &Snapshot {
         while let Ok(update) = self.updates.try_recv() {
-            if let Update::Snapshot(snapshot, _) = update {
-                shown = Some(snapshot);
+            match (update, &mut self.last) {
+                (Update::Snapshot(snapshot, _), last) => *last = Some(snapshot),
+                (Update::BotFace(face), Some(last)) => {
+                    for bot in last.bots.iter_mut().filter(|bot| bot.id == face.bot) {
+                        bot.expression = Some(face.expression.clone());
+                        bot.unread_since = face.unread_since;
+                    }
+                }
+                _ => {}
             }
         }
-        shown.expect("a read of the shell")
+        self.last.as_ref().expect("a read of the shell")
     }
+
+    /// Waits until the window shows what a whole read of the daemon gives, after `what` was done:
+    /// what it asked for that.
+    fn shows_the_whole(&mut self, user: &User, what: &str) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut asked = Vec::new();
+        loop {
+            asked.extend(self.tap.quiet());
+            let whole = link::read_once(user.connector()().unwrap()).unwrap();
+            let differ = differences(self.shown(), &whole);
+            if differ.is_empty() {
+                return asked;
+            }
+            assert!(Instant::now() < deadline, "after {what}: {differ:#?}");
+        }
+    }
+}
+
+/// The fields in which `shown` is not `whole`, each with the two. A field added to a snapshot is
+/// added here, or it does not compile.
+fn differences(shown: &Snapshot, whole: &Snapshot) -> Vec<String> {
+    macro_rules! compare {
+        ([$($field:ident),*], [$($besides:ident),*]) => {{
+            let Snapshot { $($field,)* $($besides: _,)* } = shown;
+            let mut differ = Vec::new();
+            $(if *$field != whole.$field {
+                differ.push(format!("{}: {:#?}\nnot {:#?}", stringify!($field), $field, whole.$field));
+            })*
+            differ
+        }};
+    }
+    compare!(
+        [
+            projects,
+            unconfigured,
+            sessions,
+            elsewhere,
+            workspaces,
+            bell,
+            unread,
+            desktop_why,
+            not_read,
+            roots,
+            homes,
+            this_machine,
+            bots,
+            routines
+        ],
+        // How many events the link saw, which a read alone sees none of.
+        [project_changes]
+    )
 }
 
 /// The lists of the shell, each by its method.
@@ -190,6 +286,15 @@ fn an_event_reads_again_only_what_it_touches() {
         assert!(window.first.contains(list), "{list}: {:?}", window.first);
     }
 
+    // What the daemon itself says, its numbers following one another: a title.
+    user.call("agent.rename", json!({"agent": id, "title": "The notes"}))
+        .unwrap();
+    assert_eq!(sorted(window.tap.quiet()), ["agent.list", "agent.trees"]);
+    let shown = window.shown();
+    assert_eq!(shown.session(&id).unwrap().title, "The notes");
+    assert_eq!(shown.projects.len(), 1, "the project read before");
+    assert_eq!(window.seen.gaps.load(Ordering::SeqCst), 0);
+
     let every = every_list();
     let cases: [(&str, &[&str]); 12] = [
         ("run.started", &["run.list"]),
@@ -216,24 +321,6 @@ fn an_event_reads_again_only_what_it_touches() {
     for (event, lists) in cases {
         assert_eq!(sorted(window.asks_after(&[event])), lists, "{event}");
     }
-
-    // What the daemon itself says is shown, the lists not read again as they were.
-    window.shown();
-    user.call("agent.rename", json!({"agent": id, "title": "The notes"}))
-        .unwrap();
-    let deadline = Instant::now() + WAIT;
-    let shown = loop {
-        window.tap.quiet();
-        let shown = window.shown();
-        if shown.session(&id).is_some_and(|s| s.title == "The notes") {
-            break shown;
-        }
-        assert!(Instant::now() < deadline, "the new title is never shown");
-        // Numbers of the test's own were given: the daemon's next event is told apart again.
-        window.tap.say(&window.events(&["agent.titled"], 1));
-    };
-    assert_eq!(shown.projects.len(), 1, "the project read before");
-    assert!(shown.not_read.is_empty(), "{:?}", shown.not_read);
 }
 
 #[test]
@@ -264,6 +351,250 @@ fn a_gap_in_the_events_has_the_whole_list_read_again() {
     window.tap.say(&window.events(&["run.ended"], 3));
     assert_eq!(sorted(window.tap.quiet()), every_list());
     assert_eq!(window.seen.gaps.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_event_that_comes_during_a_read_has_its_lists_read_after_it() {
+    let user = User::with_fake_agent();
+    with_a_session(&user);
+    let window = Followed::of(&user);
+
+    *window.tap.held.lock().unwrap() = Some("run.list");
+    window.tap.say(&window.events(&["run.started"], 1));
+    window.tap.until_asked("run.list");
+    window.tap.say(&window.events(&["agent.updated"], 1));
+    std::thread::sleep(Duration::from_millis(500));
+    *window.tap.held.lock().unwrap() = None;
+
+    assert_eq!(
+        window.tap.quiet(),
+        ["run.list", "agent.list", "agent.trees"]
+    );
+}
+
+#[test]
+fn a_list_that_was_refused_is_read_again_at_each_refresh_until_it_is_given() {
+    let user = User::with_fake_agent();
+    with_a_session(&user);
+    let mut window = Followed::of(&user);
+    let updated = ["agent.list", "agent.trees"];
+    let with_runs = ["agent.list", "agent.trees", "run.list"];
+
+    *window.tap.refused.lock().unwrap() = Some("run.list");
+    assert_eq!(window.asks_after(&["run.started"]), ["run.list"]);
+    assert_eq!(window.shown().not_read.len(), 1);
+    assert_eq!(sorted(window.asks_after(&["agent.updated"])), with_runs);
+    assert_eq!(window.shown().not_read.len(), 1, "still said");
+    *window.tap.refused.lock().unwrap() = None;
+    assert_eq!(sorted(window.asks_after(&["agent.updated"])), with_runs);
+    assert!(window.shown().not_read.is_empty());
+    assert_eq!(sorted(window.asks_after(&["agent.updated"])), updated);
+}
+
+#[test]
+fn a_connection_made_again_has_every_list_read_again() {
+    let user = User::with_fake_agent();
+    with_a_session(&user);
+    let window = Followed::of(&user);
+
+    window.tap.cut();
+    window.tap.until_asked("events.watch");
+    let asked = window.tap.quiet();
+    for list in every_list() {
+        assert!(asked.iter().any(|a| a == list), "{list}: {asked:?}");
+    }
+}
+
+/// What no event says shows after a while, once: a window at rest then asks for nothing, and a
+/// hidden one waits until it is shown.
+#[test]
+fn a_part_read_alone_has_all_read_once_a_minute_later() {
+    let every = Duration::from_secs(5);
+    link::whole_every_on_this_thread(every);
+    let user = User::with_fake_agent();
+    with_a_session(&user);
+    let window = Followed::of(&user);
+    let after_a_while = || {
+        std::thread::sleep(every + Duration::from_secs(1));
+        sorted(window.tap.quiet())
+    };
+    assert_eq!(after_a_while(), [""; 0], "no part was read alone");
+
+    // Everything was read long ago: an event reads it all, and what follows a part alone.
+    assert_eq!(sorted(window.asks_after(&["run.started"])), every_list());
+    assert_eq!(window.asks_after(&["run.ended"]), ["run.list"]);
+    assert_eq!(after_a_while(), every_list(), "with no event");
+    assert_eq!(after_a_while(), [""; 0], "once");
+
+    assert_eq!(sorted(window.asks_after(&["run.started"])), every_list());
+    window.seen.set_hidden(true);
+    assert_eq!(window.asks_after(&["run.ended"]), ["run.list"]);
+    assert_eq!(after_a_while(), [""; 0], "hidden");
+    window.seen.set_hidden(false);
+    assert_eq!(sorted(window.tap.quiet()), every_list(), "shown again");
+    assert_eq!(after_a_while(), [""; 0]);
+}
+
+/// What the user wrote, taken by an agent that works (a note on a tool's result), is the
+/// session's last exchange: its row moves up before the turn ends.
+#[test]
+fn a_message_taken_by_an_agent_that_works_moves_its_session() {
+    let user = User::with_fake_agent();
+    let id = with_a_session(&user);
+    let mut window = Followed::of(&user);
+    let at = now() + 1_000;
+    store(&user)
+        .execute(
+            "UPDATE agents SET exchanged_at = ?1 WHERE id = ?2",
+            (at, &id),
+        )
+        .unwrap();
+
+    let last = window.seen.last_seq.load(Ordering::SeqCst);
+    window.tap.say(&[
+        json!({"seq": last + 1, "at": now(), "name": "delivery.sent",
+        "data": {"agent": id, "deliveries": ["user-1"], "how": "note"}}),
+    ]);
+
+    assert_eq!(
+        sorted(window.tap.quiet()),
+        ["agent.list", "agent.trees", "subscription.list"]
+    );
+    assert_eq!(window.shown().session(&id).unwrap().exchanged_at, at);
+}
+
+/// #2512: whatever the daemon says it did, what the window read in parts is what it would read
+/// whole, field by field.
+#[test]
+fn what_is_read_in_parts_is_what_is_read_whole() {
+    // No whole read makes up for a part that was left out.
+    link::whole_every_on_this_thread(Duration::from_secs(3_600));
+    let user = User::with_fake_agent();
+    let id = with_a_session(&user);
+    let file = user.project_file("atlas");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[tasks.wait]\nline = \"sleep 300\"\nserve = true\n");
+    std::fs::write(&file, text).unwrap();
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "atlas", "message": "Read the plan"}),
+        )
+        .unwrap();
+    let agent = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let mut window = Followed::of(&user);
+    window.shows_the_whole(&user, "the opening");
+
+    let call = |method: &str, params: Value| user.call(method, params).unwrap();
+    let in_parts = |asked: Vec<String>, what: &str| {
+        assert!(
+            !asked.contains(&"project.list".to_owned()),
+            "{what}: {asked:?}"
+        );
+    };
+
+    call("agent.rename", json!({"agent": id, "title": "The plan"}));
+    in_parts(window.shows_the_whole(&user, "a title"), "a title");
+    call("agent.pin", json!({"agent": id, "pinned": true}));
+    in_parts(window.shows_the_whole(&user, "a pin"), "a pin");
+    call("agent.mode", json!({"agent": id, "mode": "full"}));
+    in_parts(window.shows_the_whole(&user, "a mode"), "a mode");
+    call("agent.send", json!({"agent": id, "message": "Go on"}));
+    in_parts(window.shows_the_whole(&user, "a message"), "a message");
+
+    let ran = call("task.run", json!({"project": "atlas", "name": "wait"}));
+    in_parts(window.shows_the_whole(&user, "a run"), "a run");
+    assert_eq!(window.shown().projects[0].commands, 1);
+    let run = ran["run"]["run"].as_str().or(ran["run"].as_str()).unwrap();
+    call("run.stop", json!({"run": run}));
+    in_parts(window.shows_the_whole(&user, "its end"), "its end");
+    call("agent.mode", json!({"agent": agent, "mode": "full"}));
+    let ran = mcp.call("run", json!({"line": "sleep 300", "timeout": 1}));
+    assert!(!ran.error, "{}", ran.text);
+    in_parts(window.shows_the_whole(&user, "its command"), "its command");
+    call("agent.mode", json!({"agent": agent, "mode": "ask"}));
+
+    // Two requests held for the user, one allowed and one denied, and what the bell says of them.
+    for (path, decided) in [
+        (".env", "approval.approve"),
+        (".env.local", "approval.deny"),
+    ] {
+        mcp.call("fs_read", json!({"path": path}));
+        in_parts(window.shows_the_whole(&user, "a request"), "a request");
+        let listed = call("approval.list", json!({}));
+        let number = listed["requests"][0]["number"].as_u64().expect("a request");
+        assert!(window.shown().unread.0 > 0, "it needs the user");
+        call("notifications.read", json!({"session": agent}));
+        in_parts(
+            window.shows_the_whole(&user, "a notice read"),
+            "a notice read",
+        );
+        call(decided, json!({"number": number}));
+        in_parts(window.shows_the_whole(&user, decided), decided);
+    }
+    let asked = mcp.call("ask_user", json!({"question": "CSV or JSON first?"}));
+    assert!(!asked.error, "{}", asked.text);
+    in_parts(window.shows_the_whole(&user, "a question"), "a question");
+    let tree = call("agent.tree", json!({"agent": agent}));
+    let question = tree["agents"][0]["questions"][0]["seq"].as_u64().unwrap();
+    call(
+        "agent.answer",
+        json!({"agent": agent, "question": question, "answers": [{"text": "CSV."}]}),
+    );
+    in_parts(window.shows_the_whole(&user, "its answer"), "its answer");
+
+    let routine = json!({"name": "Nightly", "project": "atlas", "prompt": "List the notes.",
+        "schedule": "every day 07:00", "zone": "UTC"});
+    let routine = call("routine.add", routine)["routine"]["id"].clone();
+    in_parts(window.shows_the_whole(&user, "a routine"), "a routine");
+    call("routine.pause", json!({"routine": routine}));
+    in_parts(window.shows_the_whole(&user, "its pause"), "its pause");
+
+    let place = json!({"project": "atlas", "name": "notes", "offline": true});
+    call("workspace.create", place);
+    window.shows_the_whole(&user, "a workspace");
+    let deadline = Instant::now() + WAIT;
+    let place = json!({"project": "atlas", "name": "notes"});
+    while call("workspace.show", place.clone())["state"] == "preparing" {
+        assert!(Instant::now() < deadline, "the workspace is never ready");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    window.shows_the_whole(&user, "a workspace ready");
+    call("workspace.remove", place);
+    window.shows_the_whole(&user, "its removal");
+    call(
+        "project.set_settings",
+        json!({"name": "atlas", "branch_prefix": "notes"}),
+    );
+    window.shows_the_whole(&user, "a project's setting");
+
+    let bot = json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": "", "mode": "ask"});
+    let bot = call("bot.create", bot)["bot"]["id"].clone();
+    window.shows_the_whole(&user, "a bot");
+    call("bot.set", json!({"bot": bot, "show_work": true}));
+    window.shows_the_whole(&user, "its setting");
+    let opened = user.received_requests("session/new").len();
+    call("bot.send", json!({"bot": bot, "message": "hello"}));
+    window.shows_the_whole(&user, "a message to it");
+    let (url, authorization) = server_of(&user, opened);
+    let hers = Mcp::initialize(&url, &authorization);
+    let task = hers.call(
+        "bot_task",
+        json!({"action": "add", "title": "Sort the notes"}),
+    );
+    assert!(!task.error, "{}", task.text);
+    window.shows_the_whole(&user, "a task of its");
+
+    call("agent.stop", json!({"agent": agent}));
+    window.shows_the_whole(&user, "a session's end");
+    assert_eq!(
+        window.seen.gaps.load(Ordering::SeqCst),
+        0,
+        "no event missed"
+    );
 }
 
 /// The last tree a page's link sent, when `ready` says so of it.
