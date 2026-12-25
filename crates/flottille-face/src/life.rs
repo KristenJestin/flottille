@@ -2123,6 +2123,62 @@ mod tests {
     }
 
     #[test]
+    fn a_shut_eye_is_round_at_both_ends() {
+        // Whatever the eyes, the head they sit in and the size: the line of a shut one is as wide
+        // at its ends as in its middle, rounded there.
+        for (i, eyes) in Eyes::ALL.iter().enumerate() {
+            for (j, expression) in Expression::ALL.into_iter().enumerate() {
+                let head = Head::ALL[(i + j) % Head::ALL.len()];
+                let mut life = Life::new(3, expression, head, TEAL, SIZES[(i + j) % 6]);
+                life.set_style(
+                    Style {
+                        eyes: *eyes,
+                        ..Style::default()
+                    },
+                    0.0,
+                    true,
+                );
+                for lid in [1.0, 0.9999] {
+                    let mut sketch = life.sketch(0.0, true);
+                    sketch.blink = [lid; 2];
+                    let drawing = life.build(&sketch);
+                    for slot in 0..2 {
+                        let what =
+                            format!("{eyes:?}, {expression:?}, {head:?}, eye {slot} at {lid}");
+                        let [x0, y0, x1, y1] = worn::bounds(&drawing.visible[slot]);
+                        let ink = &drawing.eyes[slot];
+                        let [left, top, right, bottom] = worn::bounds(ink);
+                        let r = (bottom - top - (y1 - y0)) / 2.0;
+                        assert!(
+                            (x0 - r - left).abs() < 0.05,
+                            "{what}: {left}, not {}",
+                            x0 - r
+                        );
+                        assert!(
+                            (x1 + r - right).abs() < 0.05,
+                            "{what}: {right}, not {}",
+                            x1 + r
+                        );
+                        // Its corners are off, and it has no hole.
+                        let y = (y0 + y1) / 2.0;
+                        for (x, out) in [(x0, -1.0), (x1, 1.0)] {
+                            for up in [-0.85, 0.85] {
+                                assert!(!inside([x + out * r * 0.85, y + up * r], ink), "{what}");
+                            }
+                        }
+                        for step in 1..40 {
+                            let x = x0 + (x1 - x0) * f64::from(step) / 40.0;
+                            for up in [-0.7, 0.0, 0.7] {
+                                assert!(inside([x, y + up * r], ink), "{what}: a hole at {x}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn nothing_ever_leaves_the_heads_outline() {
         // Each change of each head, from a face in motion, through the change frame by frame;
         // one change in three then lives for eight seconds more, long enough for its idle
