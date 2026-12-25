@@ -1625,3 +1625,73 @@ fn the_notice_of_a_session_resumed_is_no_wait() {
         "{resumed:#}"
     );
 }
+
+#[test]
+fn a_bot_reads_the_sessions_it_launched_in_a_project_named_otherwise_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    // The user has pc's `app` on the server as `ledger`, which is not in the bot's scope.
+    let ledger = server.user.path("elsewhere/ledger");
+    let whole = pc.folder();
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            whole.to_str().unwrap(),
+            ledger.to_str().unwrap(),
+        ],
+    );
+    server
+        .user
+        .call("project.add", json!({"folder": ledger, "name": "ledger"}))
+        .unwrap();
+    let theirs = server
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "ledger", "message": "hello"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, mcp) = crate::remote_bot_scope::bot(&pc, "full", json!(["app"]));
+    eventually("server's agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    assert_eq!(server.agent(&session)["project"], "ledger");
+
+    // Listed, as of the project it named too.
+    for args in [json!({}), json!({"project": "app"})] {
+        eventually("its session listed", || {
+            let listed = mcp.call("sessions", args.clone());
+            listed.text.contains(&session) && !listed.text.contains(&theirs)
+        });
+    }
+    // Read and written to, with nothing asked.
+    let read = mcp.call("session_read", json!({"session": session}));
+    assert!(done(&read).contains("Finish the export"), "{}", read.text);
+    done(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the old columns."}),
+    ));
+    prompted(&server, "Keep the old columns.");
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
+    // The user's own session of that project stays out of its scope.
+    let read = mcp.call("session_read", json!({"session": theirs}));
+    assert!(
+        read.text.contains("ledger is not in this bot's scope"),
+        "{}",
+        read.text
+    );
+}

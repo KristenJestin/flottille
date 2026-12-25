@@ -126,8 +126,9 @@ pub fn bot_reads_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool 
     let Some(id) = other(&read, &caller) else {
         return false;
     };
-    session_of(daemon, &caller, id)
-        .is_ok_and(|session| crate::bots::covers(daemon, &caller.id, &session.project))
+    session_of(daemon, &caller, id).is_ok_and(|session| {
+        crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+    })
 }
 
 /// Whether a read of another project's session asks the user's leave: one the caller did not
@@ -149,7 +150,7 @@ pub fn needs_leave(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
             session.project != caller.project
                 && session.launched_by.as_deref() != Some(caller.id.as_str())
                 && !own_agent(daemon, &caller, &session)
-                && !crate::bots::covers(daemon, &caller.id, &session.project)
+                && !crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
                 && !daemon
                     .read(|store| store.has_leave(&caller.id, &session.id))
                     .unwrap_or(false)
