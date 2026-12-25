@@ -2472,25 +2472,7 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     if creates {
         // Only the steps the creation chooses run: those left out are not played.
         let steps: Option<Vec<String>> = serde_json::from_value(args["steps"].clone()).ok()?;
-        let chosen = crate::workspaces::chosen_setup(&project, steps.as_deref()).ok()?;
-        return Some(
-            project
-                .setup
-                .into_iter()
-                .zip(chosen)
-                .enumerate()
-                .filter(|(_, (_, chosen))| *chosen)
-                .map(|(at, (step, _))| Played {
-                    number: at + 1,
-                    task: match step.kind() {
-                        StepKind::Task(task) => Some(task.to_owned()),
-                        _ => None,
-                    },
-                    step,
-                    args: Vec::new(),
-                })
-                .collect(),
-        );
+        return plays_new(&project, steps.as_deref());
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
     // Judged where the project is now, nothing read of where it was: the card reads that.
@@ -2498,6 +2480,27 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     let checkouts = Checkouts::now(&workspace, project.as_ref());
     let redone = crate::workspaces::done_but_missing(&workspace, &checkouts);
     Some(numbered_again(&workspace, &redone))
+}
+
+/// The steps of the setup of `project` a new workspace plays: those `steps` names, or those checked
+/// by default when it names none.
+pub fn plays_new(project: &Project, steps: Option<&[String]>) -> Option<Vec<Played>> {
+    let chosen = crate::workspaces::chosen_setup(project, steps).ok()?;
+    let steps = project.setup.iter().zip(chosen).enumerate();
+    Some(
+        steps
+            .filter(|(_, (_, chosen))| *chosen)
+            .map(|(at, (step, _))| Played {
+                number: at + 1,
+                task: match step.kind() {
+                    StepKind::Task(task) => Some(task.to_owned()),
+                    _ => None,
+                },
+                step: step.clone(),
+                args: Vec::new(),
+            })
+            .collect(),
+    )
 }
 
 /// A setup step a call plays.
