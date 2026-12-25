@@ -123,14 +123,13 @@ private class Painted {
  * canvas alone: a frame of the face draws its layer again and nothing around it is composed or laid out
  * again. A tick on which nothing moved draws nothing.
  */
-private class FaceHolder(val lived: Lived, private val side: Float) {
+private class FaceHolder(val lived: Lived, private val side: Float, var ticks: ((FaceTick) -> Unit)?) {
     val life = lived.life
     val painted = Painted()
 
     /** When it was last drawn, in the time of the screen's frames. */
     var drawn: Long = 0
     var still = false
-    var ticks: ((FaceTick) -> Unit)? = null
     var version by mutableIntStateOf(0)
         private set
     private var drawings = 0
@@ -240,10 +239,12 @@ fun Face(
     since: Long? = null,
     reaction: BotReaction? = null,
 ) {
+    val ticks = LocalFaceTicks.current
+    val told = ticks?.let { { tick: FaceTick -> it(id, tick) } }
     // A first look is simply there.
     val holder = remember(id, side) {
         val lived = lives.getOrPut(id) { Lived(FaceLife(id, expression, look)).apply { reacted = reaction?.nth } }
-        FaceHolder(lived, side.value)
+        FaceHolder(lived, side.value, told)
     }
     DisposableEffect(holder) {
         val lived = holder.lived
@@ -255,8 +256,7 @@ fun Face(
             if (lived.faces == 0) lives.remove(id, lived)
         }
     }
-    val told = LocalFaceTicks.current
-    holder.ticks = told?.let { { tick -> it(id, tick) } }
+    holder.ticks = told
     var placed by remember { mutableStateOf(true) }
     val seen = placed && LocalInSight.current
     LaunchedEffect(holder, expression, look, since, reaction, seen) {
