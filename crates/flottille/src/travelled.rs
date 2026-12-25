@@ -515,15 +515,16 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk, addressed: bool) 
         let Some(identity) = asked.identities.iter().find(|i| &i.path == path) else {
             return false;
         };
-        let shared = match roots(&folder, "--all").await {
-            Some(here) if !identity.roots.is_empty() => {
-                if !identity.roots.iter().any(|root| here.contains(root)) {
-                    return false;
-                }
-                true
-            }
-            _ => false,
-        };
+        // Known on both sides, or on neither: a shallow clone says none.
+        let here = roots(&folder, "--all")
+            .await
+            .filter(|_| !identity.roots.is_empty());
+        if let Some(here) = &here
+            && !identity.roots.iter().any(|root| here.contains(root))
+        {
+            return false;
+        }
+        let shared = here.is_some();
         if shared && !addressed {
             continue;
         }
