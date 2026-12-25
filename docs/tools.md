@@ -704,7 +704,9 @@ pending requests.
     rewrites every push URL to a path that is no remote;
   - `FLOTTILLE_RUN` set to the run's id (to `address` for the line that prints a run's address),
     the marker what the run left is found by, when it is stopped or by a daemon started after a
-    crash ("Runs are records").
+    crash ("Runs are records"), and `FLOTTILLE_RUN_OF` to the state folder of the daemon that
+    started it, by which a client of what it left open is refused after a restart
+    (`docs/protocol.md`).
 - **In Full, a run is the user's own, as in their terminal, and nothing is held back from it.**
   A command an agent runs while its session is in Full (the mode read at the run's start: a
   switch reaches the next run, never one that goes on) gets none of the above: the daemon's
@@ -792,8 +794,8 @@ pending requests.
     viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
     there. A command an agent runs in Full is the user's own terminal, here as everywhere
     (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
-    the user's own command) no longer descends from the next one, which does not tell it from the
-    user's (#2469).
+    the user's own command) no longer descends from the next one, which knows it by what the run
+    gave it (`FLOTTILLE_RUN_OF`); `docs/vault.md`, "The gaps", says what it cannot tell.
   - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
     refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
     language has Copy alone.

@@ -31,7 +31,12 @@ it (`docs/design.md` §3, §11).
   (gone already, a parent's pid taken since by another process), gets every request answered
   with the error `refused`, "refused: this client was started by an agent; agents act only
   through their tools", for 10 seconds at most, and nothing it sends is done. The daemon's log
-  says it once per connection. The user's own clients (the command line, the window, the pilot
+  says it once per connection. **What a run left open is still an agent's once the daemon
+  restarted**, though it no longer descends from it: each run is given the state folder of its
+  daemon (`FLOTTILLE_RUN_OF`), and a client is refused the same way when it, or a process it
+  descends from, started with this daemon's (`/proc/<pid>/environ`). That holds for all a run
+  opened, a terminal or an editor included, as before the restart: the refusal then says to use a
+  terminal the user opened. No process id is kept, and nothing is stopped. The user's own clients (the command line, the window, the pilot
   door an outside agent starts) do not descend from the daemon and are not affected.
 - Any command but `flottille daemon` starts the daemon in the background when nobody listens on
   the socket, then talks to it. The daemon started this way writes its output to
