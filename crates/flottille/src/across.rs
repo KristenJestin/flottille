@@ -1578,11 +1578,11 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         Some(said) => {
                             let taken = bot_took(&answer);
                             if !taken {
-                                tell_unsent(daemon, &name, &outgoing, &bots_older(&name));
+                                tell_unsent(daemon, &name, &outgoing, &bots_older(&name)).await;
                             }
                             crate::bot_talk::settled(daemon, said, taken);
                         }
-                        None => answered_there(daemon, machine, &name, &outgoing, answer),
+                        None => answered_there(daemon, machine, &name, &outgoing, answer).await,
                     }
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
@@ -1600,7 +1600,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     if told_stand_ins(&outgoing) {
                         continue;
                     }
-                    tell_unsent(daemon, &name, &outgoing, &reason);
+                    tell_unsent(daemon, &name, &outgoing, &reason).await;
                     // The bot that wrote it is told: nothing of it needs the user.
                     if let Some(said) = bot_s(&outgoing) {
                         crate::bot_talk::settled(daemon, said, false);
@@ -1634,7 +1634,7 @@ fn without_answers(message: &MachineMessage) -> Option<(MachineMessage, u64)> {
 
 /// What `name` answered to a kept message of an agent here to its session or child there: given to
 /// its caller while it waits for it, else told to it when it is not what the caller was told.
-fn answered_there(
+async fn answered_there(
     daemon: &Arc<Daemon>,
     machine: &str,
     name: &str,
@@ -1657,12 +1657,12 @@ fn answered_there(
         *waits = Some(answer);
         return;
     }
-    tell_answer(daemon, name, outgoing, &call, &answer);
+    tell_answer(daemon, name, outgoing, &call, &answer).await;
 }
 
 /// Tells the caller of a message it was told was sent, or kept, what `name` answered to it when
 /// that is more: it was refused, failed or held there, or a question of the session still waits.
-fn tell_answer(
+async fn tell_answer(
     daemon: &Arc<Daemon>,
     name: &str,
     outgoing: &Outgoing,
@@ -1685,12 +1685,16 @@ fn tell_answer(
         return;
     };
     let body = format!("Your message to agent {} on {name} {said}", call.agent);
+    let body = giving(daemon, &caller.id, || {
+        masked_for(daemon, &caller, &body, false)
+    })
+    .await;
     deliveries::deliver(
         daemon,
         &caller.id,
         ANSWERED_LATE,
         Some(format!("{ANSWERED_LATE}-{}", outgoing.id)),
-        &masked_for(daemon, &caller, &body, false),
+        &body,
         approval::URGENT,
     );
 }
@@ -1723,7 +1727,7 @@ async fn kept_answer(machine: &str, id: &str) -> Option<Value> {
 /// The agent of this machine whose message to a session or child it started on `name` was kept
 /// (`outgoing`), and which was told it was sent, is told that machine refused it for `reason`: a
 /// daemon that stopped while it delivered it says so, and it is never delivered twice.
-fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &str) {
+async fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &str) {
     let Ok(MachineMessage::Call(call)) = serde_json::from_value(outgoing.message.clone()) else {
         return;
     };
@@ -1752,12 +1756,16 @@ fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &s
             call.agent
         ),
     };
+    let body = giving(daemon, &caller.id, || {
+        masked_for(daemon, &caller, &body, false)
+    })
+    .await;
     deliveries::deliver(
         daemon,
         &caller.id,
         ANSWERED_LATE,
         Some(format!("{ANSWERED_LATE}-{}", outgoing.id)),
-        &masked_for(daemon, &caller, &body, false),
+        &body,
         approval::URGENT,
     );
 }
@@ -1886,8 +1894,11 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         // A bot's message is told to the bot that wrote it.
         if let Some(said) = bot_s(outgoing) {
             let why = format!("{} did not link to this machine for 30 days", outgoing.name);
-            tell_unsent(daemon, &outgoing.name, outgoing, &why);
-            crate::bot_talk::settled(daemon, said, false);
+            let (daemon, outgoing) = (daemon.clone(), outgoing.clone());
+            tokio::spawn(async move {
+                tell_unsent(&daemon, &outgoing.name, &outgoing, &why).await;
+                crate::bot_talk::settled(&daemon, said, false);
+            });
             continue;
         }
         let _ = daemon.emit(
@@ -1948,9 +1959,14 @@ pub(crate) async fn serve_deliver(
     let answer = match serving(&remote) {
         Ok(daemon) => {
             let name = remote.name_of(&from).unwrap_or_default();
-            answer_brought(&daemon, &from, &name, &deliver)
-                .await
-                .and_then(|pictures| delivered(&daemon, &remote, &from, *deliver, pictures))
+            match answer_brought(&daemon, &from, &name, &deliver).await {
+                Ok(pictures) => {
+                    let to = deliver.agent.clone();
+                    let store = || delivered(&daemon, &remote, &from, *deliver, pictures);
+                    giving(&daemon, &to, store).await
+                }
+                Err(refused) => Err(refused),
+            }
         }
         Err(refused) => Err(refused),
     };
@@ -3031,7 +3047,8 @@ async fn written_to_bot(
             )
         })?;
     if let Some(record) = agent_here(daemon, &to.id)? {
-        said.text = masked_for(daemon, &record, &said.text, false);
+        let masked = || masked_for(daemon, &record, &said.text, false);
+        said.text = giving(daemon, &record.id, masked).await;
     }
     use crate::bot_talk::NotTaken;
     let writer = crate::bot_talk::Writer {
@@ -4012,8 +4029,12 @@ pub(crate) async fn losses_there(
         .ok()
         .flatten()
         .and_then(|pilot| crate::mcp::grant_of(daemon, &pilot).ok())
-        .map(|grant| grant.place.secret_values())
-        .unwrap_or_default();
+        .map(|grant| grant.place);
+    // One whose place does not answer is told no more than the state.
+    let secrets = match secrets {
+        Some(place) => place.secrets().await.ok()?,
+        None => Vec::new(),
+    };
     let known = Secrets::new(&std::env::vars_os().collect(), &secrets);
     let losses = answer["losses"]
         .as_array()?
@@ -4851,7 +4872,11 @@ async fn session_call(
     // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
     // every delivery from afar is.
     let args = match agent_here(daemon, &call.agent)? {
-        Some(aimed) => masked_args(&known_for(daemon, &aimed), args),
+        // Refused for good when its place does not answer: what waits behind it does not.
+        Some(aimed) => {
+            let known = giving(daemon, &aimed.id, || known_for(daemon, &aimed)).await?;
+            masked_args(&known, args)
+        }
         None => args,
     };
     // What a session or child it started here made goes back before the removal of its
@@ -5561,8 +5586,9 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     let answered = matches!(became, Became::Answered(_));
     let aim = aim_of(call, name);
     let place = place_known(daemon, &caller);
+    let said = said(daemon, &aim, call, became, &place);
     let (outcome, pictures) =
-        crate::mcp::with_pictures(said(daemon, &aim, call, became, &place)).await;
+        crate::mcp::within_secrets(&place, crate::mcp::with_pictures(said)).await;
     let (Outcome::Done(text)
     | Outcome::Held(text)
     | Outcome::Refused(text)
@@ -5576,6 +5602,10 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
         ),
         false => text,
     };
+    let body = giving(daemon, &caller.id, || {
+        masked_for(daemon, &caller, &body, false)
+    })
+    .await;
     hand(daemon, &caller, call, &body, pictures);
 }
 
@@ -5600,14 +5630,15 @@ fn aim_of<'a>(call: &'a AskedCall, name: &'a str) -> Aim<'a> {
     }
 }
 
-/// Hands `caller` what became of `call`, `body`, and forgets the call.
+/// Hands `caller` what became of `call`, `body`, masked if it is another machine's, and forgets the
+/// call.
 fn hand(daemon: &Arc<Daemon>, caller: &Agent, call: &AskedCall, body: &str, pictures: Vec<String>) {
     deliveries::deliver_message(
         daemon,
         &caller.id,
         ANSWERED_LATE,
         Some(format!("{ANSWERED_LATE}-{}", call.id)),
-        &crate::commands::Message::plain(&masked_for(daemon, caller, body, false)),
+        &crate::commands::Message::plain(body),
         approval::URGENT,
         pictures,
     );
@@ -5964,7 +5995,10 @@ async fn brought(
     answer: &Value,
 ) -> Vec<String> {
     let mut left_out = Vec::new();
-    show_from(daemon, machine, name, caller, &answer["shown"]);
+    if !answer["shown"].is_null() {
+        let show = || show_from(daemon, machine, name, caller, &answer["shown"]);
+        giving(daemon, caller, show).await;
+    }
     let pictures: Vec<String> =
         serde_json::from_value(answer["pictures"].clone()).unwrap_or_default();
     if let Some(id) = answer["result"].as_str()
@@ -5976,7 +6010,10 @@ async fn brought(
             Ok(whole) => {
                 let whole = String::from_utf8_lossy(&whole).into_owned();
                 let whole = match agent_here(daemon, caller) {
-                    Ok(Some(agent)) => masked_for(daemon, &agent, &whole, false),
+                    Ok(Some(agent)) => {
+                        let masked = || masked_for(daemon, &agent, &whole, false);
+                        giving(daemon, caller, masked).await
+                    }
                     _ => whole,
                 };
                 if let Err(error) =
@@ -7453,7 +7490,10 @@ fn answered(sent: Result<Value, LinkError>, aim: &Aim, place: &Place) -> Outcome
 /// local one is.
 fn here(outcome: Outcome, place: &Place) -> Outcome {
     let known = known_in(place);
-    let shown = |text: String, limit| masked_and_cut(&text, &known, limit);
+    let shown = |text: String, limit| match &known {
+        Ok(known) => masked_and_cut(&text, known, limit),
+        Err(why) => crate::mcp::unshown(why),
+    };
     match outcome {
         Outcome::Done(text) => Outcome::Done(shown(text, RESULT_LIMIT)),
         Outcome::Held(text) => Outcome::Held(shown(text, RESULT_LIMIT)),
@@ -7466,15 +7506,17 @@ fn here(outcome: Outcome, place: &Place) -> Outcome {
 
 /// The secrets of this machine a text of another machine is masked of for an agent in `place`:
 /// the daemon's, the vault's and those of the place's secret files (`mcp::masked`).
-fn known_in(place: &Place) -> Secrets {
-    Secrets::new(&std::env::vars_os().collect(), &place.secret_values())
+/// Read before, off the runtime's thread (`mcp::with_secrets`), or an error when it does not answer.
+fn known_in(place: &Place) -> Result<Secrets, String> {
+    let values = crate::mcp::secrets_of(place)?;
+    Ok(Secrets::new(&std::env::vars_os().collect(), &values))
 }
 
 /// The secrets of this machine a text of another machine is masked of for `agent`: those of its
 /// place (`known_in`). A place that cannot be read any more (a workspace or a project removed
 /// meanwhile) is no reason to keep the text waiting, nor to show it whole: it is the folder the
 /// agent was given, as far as it still is, and the daemon's and the vault's secrets, that mask it.
-pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Secrets {
+pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Result<Secrets, String> {
     known_in(&place_known(daemon, agent))
 }
 
@@ -7498,7 +7540,19 @@ fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
 /// place before anything stores or shows it. With `cut_end`, its end is taken for a cut
 /// (`cuts_masked`).
 pub(crate) fn masked_for(daemon: &Daemon, agent: &Agent, text: &str, cut_end: bool) -> String {
-    cuts_masked(text, &known_for(daemon, agent), cut_end)
+    match known_for(daemon, agent) {
+        Ok(known) => cuts_masked(text, &known, cut_end),
+        Err(why) => crate::mcp::unshown(&why),
+    }
+}
+
+/// `then`, which gives the agent `id` of this machine words of another one ([`masked_for`]): the
+/// secrets of its place are read first, off the runtime's thread.
+async fn giving<T>(daemon: &Daemon, id: &str, then: impl FnOnce() -> T) -> T {
+    match daemon.read(|store| store.agent(id)) {
+        Ok(Some(agent)) => crate::mcp::with_secrets(&place_known(daemon, &agent), then).await,
+        _ => then(),
+    }
 }
 
 /// Masks what is kept of the brief of `agent`, whose workspace is ready, of the secrets of its
@@ -8153,7 +8207,7 @@ mod tests {
     #[test]
     fn a_secret_cut_in_half_by_the_cut_of_a_delivery_is_masked() {
         let dir = tempfile::tempdir().unwrap();
-        let known = known_in(&place_with_secret(dir.path()));
+        let known = known_in(&place_with_secret(dir.path())).unwrap();
         let long = "x".repeat(LONGEST + 100);
         let kept = fitted(&long, "ab12", "server").find(FITTED).unwrap();
         // Of the same number of digits as `long`'s length, the body is cut at the same place.
@@ -8181,7 +8235,7 @@ mod tests {
     #[test]
     fn a_secret_inside_a_fake_or_unclosed_delivery_cut_marker_is_masked() {
         let dir = tempfile::tempdir().unwrap();
-        let known = known_in(&place_with_secret(dir.path()));
+        let known = known_in(&place_with_secret(dir.path())).unwrap();
         for text in [
             format!(
                 "a\n\n[cut: 9 more characters; session_read {{\"session\": \"{SECRET}\"}} on pc \

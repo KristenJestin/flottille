@@ -73,12 +73,9 @@ pub struct Where<'a> {
 /// A bot's line runs from its own folder (`from`), its checks where it commits (`at`); any other's
 /// runs where its checks do.
 pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
-    let gits = committing(at.place, from, words);
-    if gits.is_empty() {
-        return Ok(());
-    }
-    let checks = declared(at.daemon, at.place, Checked::Commit)?;
-    if checks.is_empty() {
+    let checks = declared(at.daemon, at.place, Checked::Commit);
+    // Nothing is read of the disk for a project with no check.
+    if checks.as_ref().is_ok_and(Vec::is_empty) {
         return Ok(());
     }
     let unknown = |why: String| {
@@ -88,12 +85,18 @@ pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<()
             Checked::Commit.nothing()
         )
     };
+    let gits = committing(at.place, from, words).await.map_err(unknown)?;
+    if gits.is_empty() {
+        return Ok(());
+    }
+    let checks = checks?;
     let env = crate::runs::environment(at.daemon, at.place, at.repository).map_err(unknown)?;
     for git in gits {
         let words = unaliased(git.words, &git.folder, &env)
             .await
             .map_err(unknown)?;
-        if let Some(message) = message_of(&words, &git.folder).map_err(unknown)? {
+        let message = in_folder(&git.folder, move |at| message_of(&words, at)).await;
+        if let Some(message) = message.map_err(unknown)? {
             run_all(at, &checks, Checked::Commit, &message).await?;
         }
     }
@@ -170,10 +173,36 @@ pub(crate) async fn commits_after_all(git: &gate::Git, env: &Env) -> bool {
 }
 
 /// Each git command the line `words`, run in `from`, runs that may make a commit.
-pub(crate) fn committing(place: &Place, from: &Path, words: &[String]) -> Vec<gate::Git> {
-    let mut gits = gate::gits(place, from, words);
+pub(crate) async fn committing(
+    place: &Place,
+    from: &Path,
+    words: &[String],
+) -> Result<Vec<gate::Git>, String> {
+    let mut gits = gits(place, from, words).await?;
     gits.retain(|git| !makes_no_commit(git));
-    gits
+    Ok(gits)
+}
+
+/// The git commands of the line `words`, run in `from` (`gate::gits`): the folders it names are
+/// looked at off the runtime's thread, as the gate looks at them.
+pub(crate) async fn gits(
+    place: &Place,
+    from: &Path,
+    words: &[String],
+) -> Result<Vec<gate::Git>, String> {
+    let line = serde_json::json!({"line": words.join(" ")});
+    let (of, from, words) = (place.clone(), from.to_owned(), words.to_vec());
+    let look = move || gate::gits(&of, &from, &words);
+    crate::mcp::looked_at(place, "run", &line, look).await
+}
+
+/// `read`, of a file a git command names from its folder `folder`, off the runtime's thread.
+pub(crate) async fn in_folder<T: Send + 'static>(
+    folder: &Path,
+    read: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let at = folder.to_owned();
+    crate::git::held::read_in(folder, crate::git::Class::Read, move || read(&at)).await?
 }
 
 /// Aliases followed at most, as git stops a loop of them.

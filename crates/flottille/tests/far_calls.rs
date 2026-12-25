@@ -199,7 +199,7 @@ fn a_call_the_gate_never_ends_looking_at_is_refused_at_the_limit() {
 
 /// How many times `file` is opened while `calls` are made, as the kernel tells it: with its closings,
 /// since it tells two openings that follow each other as one.
-fn opened(file: &Path, calls: impl FnOnce()) -> usize {
+pub fn opened(file: &Path, calls: impl FnOnce()) -> usize {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
     // SAFETY: no memory is given; the descriptor is owned here alone.

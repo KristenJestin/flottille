@@ -90,7 +90,7 @@ pub async fn call(
         "ask" | "ask_user" | "ask_parent" => ask(daemon, &caller, tool, args),
         "approval_answer" => answer(daemon, &caller, args),
         "session_send" => session_send(daemon, &caller, args),
-        "session_read" => Ok(crate::session_read::read(daemon, grant, args)),
+        "session_read" => Ok(crate::session_read::read(daemon, grant, args).await),
         other => Err(Outcome::Failed(format!("{other} is not served"))),
     };
     done.unwrap_or_else(|outcome| outcome)
@@ -1104,10 +1104,9 @@ pub const LAUNCHED: &str = " started this session for the user with this message
 pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     let brief = agent.brief.clone().unwrap_or_default();
     // Detached, it is still that agent's words.
-    // Started for an agent of another machine: that agent's words, never the user's, and masked
-    // of the secrets of the place it is given, as every text from afar is.
+    // Started for an agent of another machine: that agent's words, never the user's. What is kept
+    // of it was masked of the secrets of its place once that was ready (`brief_once_ready`).
     if let Some((caller, machine, kind)) = crate::launches::launched_from(daemon, &agent.id) {
-        let brief = crate::across::masked_for(daemon, agent, &brief, false);
         if kind == "child" {
             return ("brief", brief);
         }
@@ -3874,8 +3873,6 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
         return;
     }
     if let Some(brief) = &agent.brief {
-        // Given again as at its start: a brief from another machine is masked with this place.
-        let brief = crate::across::masked_for(daemon, &agent, brief, false);
         deliveries::deliver(
             daemon,
             id,

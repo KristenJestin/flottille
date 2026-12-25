@@ -272,14 +272,51 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
 }
 
 /// `session_read`: a page of another session's conversation, framed as that session's data.
-pub fn read(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
-    match page(daemon, grant, args) {
+pub async fn read(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+    // The secrets of the session's place are read first, off the runtime's thread; whether it may
+    // be read is decided after.
+    let tops = || place_read(daemon, grant, &args).map(|place| place.tops());
+    let had_leave = !needs_leave(daemon, grant, &args);
+    let theirs = loop {
+        let Some(place) = place_read(daemon, grant, &args) else {
+            break Vec::new();
+        };
+        let values = match place.secrets().await {
+            Ok(values) => values,
+            Err(why) => return Outcome::Failed(why),
+        };
+        if tops() == Some(place.tops()) {
+            break values;
+        }
+    };
+    if let Some(stale) = crate::mcp::stale(daemon, grant, "session_read") {
+        return stale;
+    }
+    if had_leave && needs_leave(daemon, grant, &args) {
+        return refused(crate::mcp::READ_LEAVE_WITHDRAWN);
+    }
+    match page(daemon, grant, args, theirs) {
         Ok(text) => Outcome::Done(text),
         Err(outcome) => outcome,
     }
 }
 
-fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> {
+/// The place of the session `args` names, when `grant` may read it and it still has one.
+fn place_read(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<crate::place::Place> {
+    let read: SessionRead = serde_json::from_value(args.clone()).ok()?;
+    let caller = caller_of(daemon, grant).ok()?;
+    let session = session_of(daemon, &caller, other(&read, &caller)?).ok()?;
+    let theirs = crate::mcp::grant_of(daemon, &session).ok()?;
+    Some(theirs.place)
+}
+
+/// The page `args` asks for, `theirs` the secrets of the place of the session it reads.
+fn page(
+    daemon: &Daemon,
+    grant: &Grant,
+    args: Value,
+    theirs: Vec<String>,
+) -> Result<String, Outcome> {
     let read: SessionRead = arguments("session_read", args)?;
     let caller = caller_of(daemon, grant)?;
     let Some(id) = other(&read, &caller) else {
@@ -289,10 +326,8 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
     let asked = asked(&read)?;
     // Each message is masked of the secrets of the session's place and of the reader's before it
     // is cut: masking the page afterwards would leave the start of a secret the cut went through.
-    let mut values = crate::mcp::grant_of(daemon, &session)
-        .map(|grant| grant.place.secret_values())
-        .unwrap_or_default();
-    values.extend(grant.place.secret_values());
+    let mut values = theirs;
+    values.extend(crate::mcp::secrets_of(&grant.place).map_err(Outcome::Failed)?);
     let env = std::env::vars_os().collect();
     let mask = |text: &str| secrets::mask_also(text, &env, &values);
     if let Reading::Rest { seq, from } = asked.reading {

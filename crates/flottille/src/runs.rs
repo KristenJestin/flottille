@@ -5032,7 +5032,7 @@ pub(crate) async fn service_start(
     let words = split_line(&service.line)?;
     let of = folder.clone();
     let read = crate::git::held::read_in(&folder, crate::git::Class::Read, move || {
-        let secrets = || crate::place::read_secrets_of(&[of.as_path()]);
+        let secrets = || crate::place::read_secrets_of(std::slice::from_ref(&of));
         of.is_dir().then(secrets).transpose()
     });
     let Some(secret_values) = read.await?? else {

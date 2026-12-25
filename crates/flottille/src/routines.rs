@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flottille_core::address;
-use flottille_core::agent::{AgentState, GateMode, new_id};
+use flottille_core::agent::{Agent, AgentState, GateMode, new_id};
 use flottille_core::approval;
 use flottille_core::routine::{self, Left, ResultItem, Routine, Run, Schedule};
 use flottille_core::secrets;
@@ -191,20 +191,6 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?;
             json!({"removed": routine.name})
         }
-        "routine.run" => {
-            let asked: Named = serde_json::from_value(params)?;
-            let routine = find(daemon, &asked.routine)?;
-            if let Some(last) = running(daemon, &routine) {
-                return Err(Failure::refused(format!(
-                    "the routine {} runs already, in session {}: a routine never runs twice at \
-                     once",
-                    routine.name,
-                    last.session.as_deref().unwrap_or_default()
-                )));
-            }
-            let run = start(daemon, &routine, now_ms(), None).map_err(Failure::refused)?;
-            json!({"run": run.to_json()})
-        }
         method => {
             return Err(Failure::new(
                 "unknown-method",
@@ -213,6 +199,30 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
         }
     };
     Ok(answer)
+}
+
+/// `routine.run`: a run of the routine now, answered once its session is started.
+pub(crate) async fn run(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
+    let asked: Named = serde_json::from_value(params)?;
+    let routine = find(daemon, &asked.routine)?;
+    if let Some(last) = running(daemon, &routine) {
+        return Err(Failure::refused(format!(
+            "the routine {} runs already, {}: a routine never runs twice at once",
+            routine.name,
+            in_session(&last)
+        )));
+    }
+    let run = begun(daemon, &routine, now_ms(), None).map_err(Failure::refused)?;
+    let run = started(daemon, run).await.map_err(Failure::refused)?;
+    Ok(json!({"run": run.to_json()}))
+}
+
+/// Where a run under way is: its session, which is not made yet while its folder is read.
+fn in_session(run: &Run) -> String {
+    match &run.session {
+        Some(session) => format!("in session {session}"),
+        None => "its session starting".to_owned(),
+    }
 }
 
 /// `routine.edit`: a routine changed, by the user (`edited_by` none, the last agent's edit
@@ -702,16 +712,28 @@ fn last_items(last: &Run) -> String {
     )
 }
 
-/// Starts a run of `routine` due at `due`: a new root session in its project's folder, its
-/// prompt as its first message, with what started it when an event did.
-pub(crate) fn start(
-    daemon: &Arc<Daemon>,
+/// Starts a run of `routine` due at `due`, with what started it when an event did: a new root
+/// session in its project's folder, its prompt as its first message. Its caller, the sweep or an
+/// event, waits for nothing: the run is under way at once, its session made aside.
+pub(crate) fn start(daemon: &Arc<Daemon>, routine: &Routine, due: u64, trigger: Option<&str>) {
+    if let Ok(run) = begun(daemon, routine, due, trigger) {
+        let daemon = daemon.clone();
+        tokio::spawn(async move {
+            let _ = started(&daemon, run).await;
+        });
+    }
+}
+
+/// A run of `routine` under way from now on, so that no other starts: its session comes next
+/// ([`started`]).
+fn begun(
+    daemon: &Daemon,
     routine: &Routine,
     due: u64,
     trigger: Option<&str>,
 ) -> Result<Run, String> {
     let mode = run_mode(daemon, routine);
-    let run = daemon
+    daemon
         .read(|store| {
             store.add_routine_run(&NewRun {
                 routine: &routine.id,
@@ -723,28 +745,53 @@ pub(crate) fn start(
                 trigger,
             })
         })
-        .map_err(|error| error.to_string())?;
-    match session(daemon, routine, &run, trigger) {
-        Ok(session) => {
-            let mut run = run;
-            run.session = Some(session);
+        .map_err(|error| error.to_string())
+}
+
+/// The runs whose session this daemon makes now: one with no session that is not among them never
+/// started (`reconcile`).
+static STARTING: crate::locks::Lock<Vec<u64>> =
+    crate::locks::Lock::named("routines::STARTING", Vec::new());
+
+struct Starting(u64);
+
+impl Starting {
+    fn new(run: u64) -> Starting {
+        STARTING.lock().unwrap().push(run);
+        Starting(run)
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.lock().unwrap().retain(|run| *run != self.0);
+    }
+}
+
+/// Starts the session of `run`, or fails the run.
+async fn started(daemon: &Arc<Daemon>, mut run: Run) -> Result<Run, String> {
+    let starting = Starting::new(run.id);
+    let answer = match session(daemon, &run).await {
+        Ok((agent, routine)) => {
+            run.session = Some(agent.id);
+            run.mode = run_mode(daemon, &routine);
             let _ = daemon.emit(
                 "routine.changed",
-                json!({"routine": shown(daemon, routine), "run": run.to_json(),
+                json!({"routine": shown(daemon, &routine), "run": run.to_json(),
                     "project": routine.project}),
             );
             Ok(run)
         }
         Err(why) => {
             let why = format!("its session could not start: {why}");
-            if let Ok(Some(ended)) = daemon.read(|store| {
-                store.end_routine_run(run.id, routine::FAILED, None, Some(&why), now_ms())
-            }) {
-                ran(daemon, routine, &ended);
-            }
+            end_run(daemon, &run, routine::FAILED, None, Some(&why));
             Err(why)
         }
-    }
+    };
+    drop(starting);
+    // An event that came while the session was made was held for it.
+    events::fire_held(daemon);
+    answer
 }
 
 /// The mode a run starts in: its routine's, and for a routine an agent made never above that
@@ -760,18 +807,34 @@ fn run_mode(daemon: &Daemon, routine: &Routine) -> String {
     }
 }
 
-fn session(
-    daemon: &Arc<Daemon>,
-    routine: &Routine,
-    run: &Run,
-    trigger: Option<&str>,
-) -> Result<String, String> {
-    let project = crate::projects::load_project(daemon, &routine.project).map_err(|f| f.message)?;
+/// The session of `run`, and its routine as it is once the project's folder was read: what
+/// changed meanwhile counts, and one removed, or a run ended, starts nothing.
+async fn session(daemon: &Arc<Daemon>, run: &Run) -> Result<(Agent, Routine), String> {
+    let now = || {
+        let routine = find(daemon, &run.routine).map_err(|f| f.message)?;
+        let under_way = daemon
+            .read(|store| store.routine_runs_under_way(&routine.id))
+            .is_ok_and(|runs| runs.iter().any(|under_way| under_way.id == run.id));
+        match under_way {
+            true => Ok(routine),
+            false => Err("its run ended meanwhile".to_owned()),
+        }
+    };
+    let mut routine = now()?;
+    let ready = loop {
+        let ready = agents::ready(daemon, &routine.project, None, false).await;
+        let read_in = std::mem::replace(&mut routine, now()?).project;
+        if read_in == routine.project {
+            break ready.map_err(|f| f.message)?;
+        }
+    };
+    let routine = &routine;
+    let mode = run_mode(daemon, routine);
     let role = roles::role(roles::LEAD).ok_or("there is no lead role")?;
     let last = daemon
         .read(|store| store.routine_last_result(&routine.id, run.id))
         .map_err(|error| error.to_string())?;
-    let message = told(routine, last.as_ref(), trigger);
+    let message = told(routine, last.as_ref(), run.trigger.as_deref());
     let new = agents::New {
         id: None,
         workspace: None,
@@ -783,7 +846,7 @@ fn session(
         provider: routine.provider.clone(),
         model: routine.model.clone(),
         effort: routine.effort.clone(),
-        gate_mode: Some(match run.mode.as_str() {
+        gate_mode: Some(match mode.as_str() {
             routine::ASK => GateMode::Ask,
             _ => GateMode::Auto,
         }),
@@ -792,8 +855,7 @@ fn session(
         launched: None,
         account: None,
     };
-    let files = agents::files_here(daemon, &project, &new).map_err(|f| f.message)?;
-    let mut agent = agents::made(daemon, &project, new, files).map_err(|f| f.message)?;
+    let mut agent = agents::made_of(daemon, ready, new).map_err(|f| f.message)?;
     // The routine's own until the user writes to it: no row of the user's sessions.
     agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
@@ -801,7 +863,7 @@ fn session(
     agent.tools.push(format!("{}{TOOL}", provider.tool_prefix));
     // The run knows its session before the session makes its first call: the gate reads it.
     daemon
-        .read(|store| store.set_routine_run_session(run.id, &agent.id))
+        .read(|store| store.set_routine_run_session(run.id, &agent.id, &mode))
         .map_err(|error| error.to_string())?;
     agents::write_new(daemon, &agent).map_err(|f| f.message)?;
     // The tool `routine` refuses its writes on this flag, whatever becomes of the routine.
@@ -825,7 +887,7 @@ fn session(
             approval::BETWEEN_TURNS,
         );
     });
-    Ok(agent.id)
+    Ok((agent, routine.clone()))
 }
 
 /// From the daemon's start and the sweep: each routine whose run is due runs, or is skipped or
@@ -919,13 +981,13 @@ fn due_now(daemon: &Arc<Daemon>, routine: &Routine, at: u64, now: u64) {
             routine.missed_hours
         ));
     } else if let Some(last) = running(daemon, routine) {
-        let session = last.session.as_deref().unwrap_or_default();
+        let session = in_session(&last);
         skip(match last.outcome.as_str() {
-            routine::GOES_ON => format!("the last run's work goes on, in session {session}"),
-            _ => format!("the last run still runs, in session {session}"),
+            routine::GOES_ON => format!("the last run's work goes on, {session}"),
+            _ => format!("the last run still runs, {session}"),
         });
     } else {
-        let _ = start(daemon, routine, at, None);
+        start(daemon, routine, at, None);
     }
 }
 
@@ -958,7 +1020,9 @@ fn reconcile(daemon: &Arc<Daemon>) {
     for run in runs {
         let Some(session) = &run.session else {
             // A daemon stopped between a run and its session's start: it never started.
-            if now_ms().saturating_sub(run.started_at) > 60_000 {
+            if now_ms().saturating_sub(run.started_at) > 60_000
+                && !STARTING.lock().unwrap().contains(&run.id)
+            {
                 end_run(
                     daemon,
                     &run,
