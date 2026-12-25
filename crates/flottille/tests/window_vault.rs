@@ -845,10 +845,10 @@ fn an_entry_s_use_is_a_row_with_its_name_its_line_and_a_remove_button(cx: &mut T
     click("vault-shop", cx);
     settle(cx);
     // The name the user knows, what it does with the entry, and a Remove named by its tooltip.
-    assert_eq!(
-        label_of("vault-use-connection:agent_browser", cx).as_deref(),
-        Some("Agent browser")
-    );
+    until(&shell, cx, "the servers are listed", |cx| {
+        label_of("vault-use-connection:agent_browser", cx).as_deref() == Some("Agent browser")
+    });
+    settle(cx);
     assert_eq!(
         label_of("vault-use-connection:agent_browser-line", cx).as_deref(),
         Some("Signs in with it")
@@ -963,8 +963,12 @@ fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    // Removed: its row folds away, and the entry keeps the first.
+    // Removed: its row folds away, and the entry keeps the first. Just saved, it opens once the
+    // list is read again.
     click("vault-sso", cx);
+    until(&shell, cx, "the form opens", |cx| {
+        section.read_with(cx, |s, _| s.is_open())
+    });
     settle(cx);
     let key = section.read_with(cx, |s, _| s.more_url_fields().len());
     assert_eq!(key, 1);
