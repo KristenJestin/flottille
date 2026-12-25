@@ -967,25 +967,32 @@ fn a_look_that_changes_changes_its_sheet_and_says_bot_updated() {
 }
 
 #[test]
-fn an_expression_with_no_sheet_has_an_exit_code_of_its_own() {
+fn a_bot_asleep_breathes_in_another_program() {
     let user = user();
     project(&user);
     bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let told = |expression: &str| {
+        let asks = ["Ada", "--expression", expression, "--size", "32"];
+        sheet_of(&user, &asks).0
+    };
+    let asleep = told("asleep");
+    assert_eq!(asleep["loops"], true, "{asleep}");
+    assert_eq!(asleep["scenes"][0]["name"], "breathes", "{asleep}");
+    assert!(asleep["frames"].as_u64().unwrap() > 20, "{asleep}");
+    // One that is still in the window is played as any other: its one picture, once.
+    let offline = told("offline");
+    assert_eq!(offline["frames"], 1, "{offline}");
+    assert_eq!(offline["loops"], false, "{offline}");
+    assert_eq!(offline["scenes"][0]["play"][0]["image"], 0, "{offline}");
+
+    // A name nobody knows, a folder that is not there: nothing is written.
     let file = user.path("none.png");
     let to = file.to_str().unwrap();
-    for who in [&["Ada"][..], &["--look", "dandy"]] {
-        let ends = |expression: &str, to: &str| {
-            let asks = ["--expression", expression, "--sheet", to];
-            let refused = user.run(&[&["bot", "face"], who, &asks].concat());
-            let words = String::from_utf8_lossy(&refused.stderr).into_owned();
-            (refused.status.code(), words)
-        };
-        let (code, words) = ends("asleep", to);
-        assert_eq!(code, Some(4), "{words}");
-        assert!(words.contains("asleep has no sheet"), "{words}");
-        // A real failure: a name nobody knows, a folder that is not there.
-        assert_eq!(ends("grumpy", to).0, Some(1));
-        assert_eq!(ends("asking", &format!("{to}/in/it.png")).0, Some(1));
+    let inside = format!("{to}/in/it.png");
+    for (expression, to) in [("grumpy", to), ("asking", &inside)] {
+        let asks = ["bot", "face", "Ada", "--expression", expression, "--sheet"];
+        let refused = user.run(&[&asks[..], &[to]].concat());
+        assert_eq!(refused.status.code(), Some(1), "{expression}");
     }
     assert!(!file.exists());
 }

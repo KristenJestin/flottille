@@ -7,24 +7,6 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 
-/// The expression asked has no sheet: the command ends with [`NoSheet::EXIT`], and the face at rest
-/// is what there is to show.
-#[derive(Debug)]
-pub struct NoSheet(String);
-
-impl NoSheet {
-    /// An exit code of its own (`docs/cli.md`), so that a program knows it from a failure.
-    pub const EXIT: u8 = 4;
-}
-
-impl std::fmt::Display for NoSheet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for NoSheet {}
-
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
@@ -464,19 +446,13 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     .ok_or_else(|| format!("there is no bot {bot}"))?
             };
             if let Some(file) = sheet {
-                let told = |expression: &str| match Sheet::none_for(expression) {
-                    Some(why) => Err(NoSheet(why)),
-                    None => Ok(()),
-                };
                 let drawn = match sailor {
                     Some(sailor) => {
                         let expression = asked.unwrap_or("awake");
-                        told(expression)?;
                         Sheet::sailor(sailor, expression, [size, scale])?
                     }
                     None => {
                         let face = face_of(&found, asked)?;
-                        told(face.expression)?;
                         let (head, colour) = (face.head, face.colour);
                         let sizes = [size, scale];
                         Sheet::named(head, colour, face.expression, sizes, face.mouth, face.style)?

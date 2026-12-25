@@ -1,9 +1,8 @@
 //! [`Sheet`]: a face alive for another program, with nothing to compute (`flottille bot face
-//! --sheet`, #2431): its pictures in the grid of one PNG, and the scenes they play. What it does is the model's (`flottille_face::told`); each picture is drawn as a [`Still`] is.
+//! --sheet`, #2431): its pictures in the grid of one PNG, and the scenes they play. What it
+//! does is the model's (`flottille_face::told`); each picture is drawn as a [`Still`] is.
 
-use flottille_face::{
-    Expression, FaceSize, Head, Look, Rgb, Sailor, Scene, Style, TOLD, stays, told,
-};
+use flottille_face::{FaceSize, Head, Look, Rgb, Sailor, Scene, Style, stays, told};
 use resvg::tiny_skia::Pixmap;
 
 use super::still::{Still, drawn_at, expression_of, head_in};
@@ -84,8 +83,7 @@ impl Sheet {
             ));
         }
         let size = FaceSize::of_side(side as f32);
-        let told =
-            told(head, rgb, mouth, style, expression, size).ok_or_else(|| no_sheet(expression))?;
+        let told = told(head, rgb, mouth, style, expression, size);
         // Two frames may differ by less than a pixel shows: they are one picture.
         let mut pictures: Vec<Pixmap> = Vec::new();
         let mut images = Vec::new();
@@ -116,13 +114,6 @@ impl Sheet {
         })
     }
 
-    /// Why `expression` has no sheet, when it is one that has none: its face stays still. One nobody
-    /// knows is not told of here.
-    pub fn none_for(expression: &str) -> Option<String> {
-        let expression = expression_of(expression).ok()?;
-        (!TOLD.contains(&expression)).then(|| no_sheet(expression))
-    }
-
     /// How many pictures there are.
     pub fn frames(&self) -> usize {
         self.pictures.len()
@@ -148,18 +139,10 @@ impl Sheet {
     }
 }
 
-fn no_sheet(expression: Expression) -> String {
-    format!(
-        "{} has no sheet, its face stays still: {} have one",
-        expression.name(),
-        TOLD.map(Expression::name).join(", ")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flottille_face::{Mark, Temper, Top};
+    use flottille_face::{Expression, Mark, Temper, Top};
 
     fn style() -> Style {
         Style {
@@ -172,7 +155,7 @@ mod tests {
 
     #[test]
     fn a_sheet_holds_no_frame_twice_and_its_scenes_say_how_long_each_stays() {
-        for expression in TOLD.map(Expression::name) {
+        for expression in Expression::ALL.map(Expression::name) {
             let sheet = Sheet::named("dome", "teal", expression, [76, 1], true, style()).unwrap();
             let png = image::load_from_memory(&sheet.png().unwrap())
                 .unwrap()
@@ -218,14 +201,12 @@ mod tests {
     }
 
     #[test]
-    fn what_has_no_sheet_is_refused_by_its_name() {
+    fn what_cannot_be_drawn_is_refused() {
         let refused = |expression, size| {
             Sheet::named("egg", "teal", expression, size, false, Style::default())
                 .err()
                 .unwrap()
         };
-        let said = refused("asleep", [76, 1]);
-        assert!(said.contains("asleep") && said.contains("unread"), "{said}");
         assert!(refused("grumpy", [76, 1]).contains("grumpy"));
         assert!(refused("asking", [76, 5]).contains("scale"));
         assert!(refused("asking", [300, 2]).contains("512"));
