@@ -190,23 +190,43 @@ pub fn told(
 ) -> Option<Told> {
     let score = score(expression)?;
     let (life, frames, play) = sketched(&score, head, rgb, mouth, style, expression, size);
-    // A picture cuts at its edge: a face whose hat is tall hops as high as its picture lets it.
-    let rest = life.build(&frames[0]).over_the_top();
-    let hops = |k: f64| -> Vec<Drawing> {
-        let lower = frames.iter().map(|frame| frame.lower(&frames[0], k));
-        lower.map(|frame| life.build(&frame)).collect()
+    // A picture cuts at its edges: a face hops as high, sinks as low and sways as far as its
+    // picture lets it.
+    let room = room(&life.build(&frames[0]));
+    let mut far = [1.0, 1.0];
+    let drawn = loop {
+        let nearer = frames.iter().map(|frame| frame.nearer(&frames[0], far));
+        let drawn: Vec<Drawing> = nearer.map(|frame| life.build(&frame)).collect();
+        let cut = |edges: [usize; 2]| {
+            let mut past = drawn.iter().map(Drawing::past);
+            past.any(|past| edges.iter().any(|&edge| past[edge] > room[edge]))
+        };
+        let [up, aside] = [cut([0, 1]), cut([2, 3])];
+        // Lower does not do: it is what sways that is cut above, and the other way round.
+        let less = [
+            up || (aside && far[1] <= 0.0),
+            aside || (up && far[0] <= 0.0),
+        ];
+        if !(up || aside) || far == [0.0; 2] {
+            break drawn;
+        }
+        for (far, less) in far.iter_mut().zip(less) {
+            if less {
+                *far = (*far - 0.1_f64).max(0.0);
+            }
+        }
     };
-    let fits = |frames: &Vec<Drawing>| {
-        let mut over = frames.iter().map(Drawing::over_the_top);
-        over.all(|over| over <= rest + 0.1)
-    };
-    let mut lower = (0..10).map(|tenths| hops(1.0 - f64::from(tenths) / 10.0));
-    let drawn = lower.find(fits).unwrap_or_else(|| hops(0.0));
     Some(Told {
         frames: drawn,
         play,
         loops: score.loops,
     })
+}
+
+/// How far past each edge of its picture a face may go ([`Drawing::past`]) that rests as `rest`:
+/// it keeps a quarter of a unit from it, half a pixel at 76 px, or what it keeps at rest.
+fn room(rest: &Drawing) -> [f64; 4] {
+    rest.past().map(|past| past.max(-0.25))
 }
 
 /// What `score` plays, before its frames are built, which costs.
@@ -236,7 +256,8 @@ fn sketched(
         stays(&mut play, 0, at.saturating_sub(now));
         now = now.max(at);
         // Each from its own start, so that what is played twice is the same frames.
-        for (sketch, ms) in played(&life, &quiet, cue) {
+        let each = if cue.slow { 2 * EACH_MS } else { EACH_MS };
+        for sketch in played(&life, &quiet, cue, each) {
             let known = match sketch == quiet {
                 true => Some(0),
                 false => frames.iter().position(|frame| *frame == sketch),
@@ -245,8 +266,8 @@ fn sketched(
                 frames.push(sketch);
                 frames.len() - 1
             });
-            stays(&mut play, image, ms);
-            now += ms;
+            stays(&mut play, image, each);
+            now += each;
         }
     }
     stays(
@@ -257,10 +278,10 @@ fn sketched(
     (life, frames, play)
 }
 
-/// What `cue` draws of a face at rest in `life`, until it is at rest again.
-fn played(life: &Life, quiet: &Sketch, cue: &Cue) -> Vec<(Sketch, u32)> {
+/// What `cue` draws of a face at rest in `life`, every `ms` milliseconds, until it is at rest
+/// again.
+fn played(life: &Life, quiet: &Sketch, cue: &Cue, ms: u32) -> Vec<Sketch> {
     let mut life = life.clone();
-    let ms = if cue.slow { 2 * EACH_MS } else { EACH_MS };
     let mut moves = cue.moves.iter().peekable();
     let (mut out, mut ends) = (Vec::new(), 0.0_f64);
     for k in 0.. {
@@ -274,7 +295,7 @@ fn played(life: &Life, quiet: &Sketch, cue: &Cue) -> Vec<(Sketch, u32)> {
         }
         // The first is still the resting one: it is not waited for.
         if k > 0 {
-            out.push((sketch, ms));
+            out.push(sketch);
         }
     }
     out
@@ -289,10 +310,28 @@ mod tests {
 
     type Sketched = (Vec<Sketch>, Vec<(usize, u32)>);
 
+    const SIZES: [FaceSize; 6] = [
+        FaceSize::Mini,
+        FaceSize::Tiny,
+        FaceSize::Small,
+        FaceSize::Row,
+        FaceSize::Medium,
+        FaceSize::Large,
+    ];
+
     fn at(expression: Expression, head: Head, style: Style) -> Sketched {
+        sized(expression, head, style, FaceSize::Large, true)
+    }
+
+    fn sized(
+        expression: Expression,
+        head: Head,
+        style: Style,
+        size: FaceSize,
+        mouth: bool,
+    ) -> Sketched {
         let score = score(expression).unwrap();
-        let size = FaceSize::Large;
-        let (_, frames, play) = sketched(&score, head, TEAL, true, style, expression, size);
+        let (_, frames, play) = sketched(&score, head, TEAL, mouth, style, expression, size);
         (frames, play)
     }
 
@@ -345,18 +384,74 @@ mod tests {
     fn a_face_of_a_sheet_is_still_two_thirds_of_the_time() {
         for expression in TOLD {
             let (mut most, mut least) = (0, 1.0_f64);
-            for (head, style) in looks() {
-                let (frames, play) = at(expression, head, style);
-                let (all, still) = times(&play);
-                let share = f64::from(still) / f64::from(all);
-                (most, least) = (most.max(frames.len()), least.min(share));
-                let each = play.iter().all(|(_, ms)| *ms >= EACH_MS);
-                assert!(each, "30 frames a second: {expression:?} {style:?}");
+            for (i, size) in SIZES.into_iter().enumerate() {
+                for mouth in [true, false] {
+                    // Every look at the largest size, some at each of the others.
+                    let all = size == FaceSize::Large && mouth;
+                    let looks = looks().into_iter().skip(if all { 0 } else { i });
+                    for (head, style) in looks.step_by(if all { 1 } else { 5 }) {
+                        let (frames, play) = sized(expression, head, style, size, mouth);
+                        let (all, still) = times(&play);
+                        let share = f64::from(still) / f64::from(all);
+                        (most, least) = (most.max(frames.len()), least.min(share));
+                        let each = play.iter().all(|(_, ms)| *ms >= EACH_MS);
+                        assert!(each, "30 frames a second: {expression:?} {style:?}");
+                    }
+                }
             }
             println!("{expression:?}: {most} frames at most, still {least:.3} at least");
             assert!(least >= 2.0 / 3.0, "{expression:?}: still {least}");
             assert!(most <= 150, "{expression:?}: {most} frames");
         }
+    }
+
+    /// Between two pictures a face goes only as far as its moves take it. Each score is played
+    /// again a picture every 2 ms: what moves goes then a small part of its way at a time, however
+    /// fast it is, and what jumps still goes all of it.
+    #[test]
+    fn a_score_never_jumps() {
+        const EACH: u32 = 2;
+        // The shares of its whole way the fastest may go at once: a pose (a hat falls behind it in
+        // steps of a spring), a lid, a mouth.
+        const FAST: [f64; 4] = [0.2, 0.2, 0.2, 0.45];
+        // What moves less than this in all is not seen to jump.
+        const SEEN: [f64; 4] = [0.05, 0.05, 0.05, 1.5];
+        let mut worst = [0.0_f64; 4];
+        for (head, style) in looks().into_iter().step_by(23) {
+            for expression in TOLD {
+                let size = FaceSize::Large;
+                let mut life = Life::new(seed_of("told"), expression, head, TEAL, size);
+                life.set_mouth(true, 0.0, true);
+                life.set_style(style, 0.0, true);
+                life.quieten();
+                life.sketch(0.0, true);
+                let quiet = life.sketch(0.0, false);
+                for cue in score(expression).unwrap().cues {
+                    let mut path = vec![quiet];
+                    path.extend(played(&life, &quiet, cue, EACH));
+                    path.push(quiet);
+                    let path: Vec<_> = path.iter().map(Sketch::numbers).collect();
+                    for group in 0..4 {
+                        for i in 0..path[0][group].len() {
+                            let along = || path.iter().map(|numbers| numbers[group][i]);
+                            let (lo, hi) = along()
+                                .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                            let way = (hi - lo).max(SEEN[group]);
+                            let steps = along().zip(along().skip(1));
+                            let step = steps.fold(0.0, |most: f64, (a, b)| most.max((b - a).abs()));
+                            worst[group] = worst[group].max(step / way);
+                            assert!(
+                                step <= FAST[group] * way,
+                                "{expression:?} at {}, {style:?}: number {i} of group {group} goes \
+                                 {step} of {way} at once",
+                                cue.at
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        println!("still: the largest steps, as shares of their way: {worst:.3?}");
     }
 
     #[test]
@@ -369,6 +464,17 @@ mod tests {
                 let (all, _) = times(&at(expression, head, style).1);
                 assert_eq!(all, says, "{expression:?} {style:?}");
             }
+        }
+    }
+
+    /// Where a program that plays `error` as a reaction stops (`docs/reference/face.md`).
+    #[test]
+    fn an_error_is_back_at_rest_after_its_first_sigh() {
+        for (head, style) in looks().into_iter().step_by(5) {
+            let (_, play) = at(Expression::Error, head, style);
+            let back = play.iter().skip(1).position(|(image, _)| *image == 0);
+            let ms: u32 = play[..=back.unwrap()].iter().map(|(_, ms)| ms).sum();
+            assert!((2_800..=4_000).contains(&ms), "{style:?}: {ms}");
         }
     }
 
@@ -389,21 +495,26 @@ mod tests {
     }
 
     #[test]
-    fn a_tall_hat_is_never_cut_by_the_top_of_its_picture() {
-        for expression in [Expression::Unread, Expression::Asking, Expression::Done] {
-            for (i, &top) in Top::ALL.iter().enumerate() {
-                let style = Style {
-                    top,
-                    ..Style::default()
-                };
-                let head = Head::ALL[i % Head::ALL.len()];
+    fn no_edge_of_its_picture_cuts_a_face() {
+        let mut worst = f64::NEG_INFINITY;
+        for expression in TOLD {
+            // Each thing worn, each with another head and another temper from one to the next.
+            for (head, style) in looks().into_iter().step_by(5) {
                 let told = told(head, TEAL, true, style, expression, FaceSize::Large).unwrap();
-                let over = told.frames.iter().map(Drawing::over_the_top);
-                let over = over.fold(0.0, f64::max);
-                let rest = told.frames[0].over_the_top();
-                assert!(over <= rest + 0.1, "{expression:?} {top:?}: {over}, {rest}");
+                let room = room(&told.frames[0]);
+                for frame in &told.frames {
+                    let past = frame.past();
+                    for edge in 0..4 {
+                        worst = worst.max(past[edge] - room[edge]);
+                        assert!(
+                            past[edge] <= room[edge] + 0.02,
+                            "{expression:?} {head:?} {style:?}: {past:?}, room {room:?}"
+                        );
+                    }
+                }
             }
         }
+        println!("still: {worst:.3} past its room at the most");
         // It still hops: a plain face as high as it always did.
         let hop = |top| {
             let style = Style {

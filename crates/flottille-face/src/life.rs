@@ -627,6 +627,8 @@ pub struct Life {
     said: Expression,
     said_since: f64,
     reacts_till: Option<f64>,
+    /// It does only what it is given ([`Life::quieten`]).
+    told: bool,
 }
 
 /// What a face's drawing is built from at one time: two equal sketches build the same drawing,
@@ -652,15 +654,35 @@ pub struct Sketch {
 }
 
 impl Sketch {
-    /// The same, `k` as far from `rest` up, down and in its stretch: a hop that is lower.
-    pub(crate) fn lower(&self, rest: &Self, k: f64) -> Self {
+    /// The same, `up` as far from `rest` in what lifts, sinks or stretches the face, and `aside` as
+    /// far in what sways it: a hop that is lower, a tilt that is less.
+    pub(crate) fn nearer(&self, rest: &Self, [up, aside]: [f64; 2]) -> Self {
         let mut out = *self;
-        for key in [Key::Bob, Key::Sx, Key::Sy] {
+        for (key, k) in [
+            (Key::Bob, up),
+            (Key::Sx, up),
+            (Key::Sy, up),
+            (Key::Hx, aside),
+            (Key::Roll, aside),
+        ] {
             let i = key as usize;
             out.pose[i] = lerp(rest.pose[i], self.pose[i], k);
         }
-        out.trail[1] *= k;
+        out.trail = [self.trail[0] * aside, self.trail[1] * up];
         out
+    }
+
+    /// Its numbers that move, for the tests: each group apart, a pose, the lids, the mouth and what
+    /// trails.
+    #[cfg(test)]
+    pub(crate) fn numbers(&self) -> [Vec<f64>; 4] {
+        let mouth = self.mouth.iter().flat_map(|(mouth, _)| mouth.points);
+        [
+            self.pose.to_vec(),
+            self.blink.to_vec(),
+            mouth.flatten().collect(),
+            self.trail.to_vec(),
+        ]
     }
 }
 
@@ -769,12 +791,18 @@ impl Drawing {
         out
     }
 
-    /// How far it goes over the top of its box ([`VIEW`]), in units, if it does.
-    pub(crate) fn over_the_top(&self) -> f64 {
+    /// How far past each edge of its box ([`VIEW`]) it goes, in units, less than 0 within: the
+    /// top, the bottom, the left and the right.
+    pub(crate) fn past(&self) -> [f64; 4] {
+        let [left, top, side] = VIEW;
         let layers = self.layers();
         let points = layers.iter().flat_map(|layer| &layer.outlines);
         let points = points.flat_map(|outline| outline.iter());
-        points.fold(0.0, |over, &p| over.max(VIEW[1] - self.place(p)[1]))
+        points.fold([f64::NEG_INFINITY; 4], |past, &p| {
+            let [x, y] = self.place(p);
+            let here = [top - y, y - top - side, left - x, x - left - side];
+            std::array::from_fn(|i| past[i].max(here[i]))
+        })
     }
 
     /// How far the head is tilted, in degrees.
@@ -903,6 +931,7 @@ impl Life {
             said: state,
             said_since: 0.0,
             reacts_till: None,
+            told: false,
         };
         life.begin(0.0, true);
         life
@@ -1280,6 +1309,7 @@ impl Life {
         (self.act_at, self.glance_at) = (f64::INFINITY, f64::INFINITY);
         self.blink.next = f64::INFINITY;
         self.start = None;
+        self.told = true;
     }
 
     /// It does `given` from `t`, for as many seconds as it says.
@@ -1335,9 +1365,14 @@ impl Life {
             entry[Key::Roll as usize] *= size * side;
         }
         let posture = self.posture(t);
+        // What a change eases in is there already when it begins again from itself.
+        let eased = |k: f64| if self.told { 1.0 } else { k };
         let pose = std::array::from_fn(|i| {
             let k = if i < BACK_KEYS { kb } else { ks };
-            lerp(self.from.pose[i], self.to.pose[i], k) + act[i] * ks + entry[i] + posture[i] * k
+            lerp(self.from.pose[i], self.to.pose[i], k)
+                + act[i] * eased(ks)
+                + entry[i]
+                + posture[i] * eased(k)
         });
         Now {
             pose,
