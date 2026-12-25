@@ -1808,8 +1808,8 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 ### `flottille bot looks`
 
 Lists what a face takes, a line a family: `head`, `colour`, `eyes`, `top`, `mark` and `temper`, each
-with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. For scripts, until the
-window chooses them (#2429).
+with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. The window offers them in
+New bot and in a bot's settings (`docs/bots.md`, "Choosing a face").
 
 ### `flottille bot send <bot> <message>`
 
