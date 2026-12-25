@@ -84,14 +84,11 @@ impl Log {
 
     /// A panic of the window, as its hook says it: the thread, where, and the message, masked as
     /// every line is. The window's standard error goes nowhere once a desktop started it.
-    /// The message is cut before any quoted text: a panic may quote what it worked on (a cut
-    /// that falls inside a character quotes the text), which is no business of the log.
     pub fn panicked(&self, thread: &str, at: &str, message: &str) {
-        let message = match message.find(['`', '\'', '"']) {
-            Some(at) => format!("{}…", message[..at].trim_end()),
-            None => message.to_owned(),
-        };
-        self.info(format!("panic in thread {thread} at {at}: {message}"));
+        self.info(format!(
+            "panic in thread {thread} at {at}: {}",
+            unquoted(message)
+        ));
     }
 
     /// Whether a line of `level` is written: what is costly to say is not even made.
@@ -141,6 +138,15 @@ impl Written {
             );
         }
         file.as_mut().expect("opened above").write_all(line)
+    }
+}
+
+/// A panic's message, cut before any quoted text: a panic may quote what it worked on (a cut that
+/// falls inside a character quotes the text), which is no business of the log nor of a page's line.
+pub fn unquoted(message: &str) -> String {
+    match message.find(['`', '\'', '"']) {
+        Some(at) => format!("{}…", message[..at].trim_end()),
+        None => message.to_owned(),
     }
 }
 
