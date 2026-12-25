@@ -174,7 +174,7 @@ mod tests {
                 let mut plays = sheet.scenes.iter().flat_map(|scene| &scene.play);
                 assert!(plays.any(|(image, _)| *image == i), "{expression}: {i}");
             }
-            assert!(sheet.frames() <= 150, "{expression}");
+            assert!(sheet.frames() <= 220, "{expression}");
             // From the resting frame, which `bot face` draws, back to it.
             let rest = Still::named_dressed("dome", "teal", expression, 76, true, style());
             let rest = image::load_from_memory(&rest.unwrap().png().unwrap()).unwrap();

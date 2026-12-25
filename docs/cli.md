@@ -1875,10 +1875,10 @@ unless given; a picture is 512 px at most). `columns` pictures a row, `frames` i
 counting from 0 at the top left, along the row then down. Each of `scenes` is a short thing the face
 does: `play` is what to show, in order, and for how many milliseconds, from picture 0, the face at
 rest, back to it. The first is the one to play as the expression comes; then, for as long as `loops`
-is true, one of the others by chance, `weight` its share of the chances (0: it is only the first), after a pause of `pause[0]`
-to `pause[1]` milliseconds on picture 0, its times multiplied by a number drawn from `tempo[0]` to
-`tempo[1]`. `loops` false (`done`) plays the first once. `name` is for a person. The whole player is
-in `docs/reference/face.md`, "Alive, with no port".
+is true, one of the others by chance, `weight` its share of the chances (0: it is only the first),
+after a pause of `pause[0]` to `pause[1]` milliseconds on picture 0, its times multiplied by a
+number drawn from `tempo[0]` to `tempo[1]`. `loops` false (`done`) plays the first once. `name` is
+for a person. The whole player is in `docs/reference/face.md`, "Alive, with no port".
 
 Every expression has its sheet, and `expression` is the one drawn. `offline` is quite still, as in
 the window: one picture, which its one scene shows, once, so that a program plays it as any other.

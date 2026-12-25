@@ -83,8 +83,8 @@ program goes from one resting face to the other as it likes.
 
 **A face asleep costs little**, for bots that sleep most of the time: it breathes as often as in the
 window, a picture of a breath stays a seventh of a second, and only the start of a snore, one scene
-in twelve, is quicker than ten a second. One draws ASLEEP1 pictures a second on average, six side by
-side ASLEEP6.
+in twelve, is quicker than ten a second. One draws two pictures a second on average, six side by
+side thirteen.
 
 **A program written for the first answer**, which had one `play` for the whole expression, changes
 this:
