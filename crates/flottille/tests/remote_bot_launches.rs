@@ -48,6 +48,13 @@ fn launched(server: &Machine, mcp: &Mcp) -> (String, u64) {
     (session, task)
 }
 
+/// Waits until `pc` sees the server offer Claude, signed in.
+fn signed_in_there(pc: &Machine) {
+    eventually("server's agents", || {
+        pc.seen("server")["offers"]["agents"] == json!(["claude"])
+    });
+}
+
 /// The open task of the bot `bot` of `pc`.
 fn open_task(pc: &Machine, bot: &str) -> Value {
     pc.user.call("bot.tasks", json!({"bot": bot})).unwrap()["open"][0].clone()
@@ -126,6 +133,41 @@ fn the_machine_a_launch_names_is_the_one_that_has_the_project() {
 
     passed(&mcp.call("agent_launch", led(task, json!({"machine": "server"}))));
     prompted(&server, BRIEF);
+}
+
+#[test]
+fn a_bot_starts_a_session_on_a_machine_that_lacks_its_project() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    signed_in_there(&pc);
+    let (ada, mcp) = bot(&pc, "full", json!(["app"]));
+    let task = task_for(&mcp, "Publish the docs");
+
+    let answer = mcp.call(
+        "agent_launch",
+        led(task, json!({"project": "app", "machine": "server"})),
+    );
+
+    let session = id_in(passed(&answer));
+    prompted(&server, BRIEF);
+    // The project was made there, from pc's.
+    let made = server
+        .user
+        .call("project.show", json!({"name": "app"}))
+        .unwrap();
+    assert_eq!(made["from_machine"], pc.this()["key"], "{made:#}");
+    let there = server.agent(&session);
+    assert_eq!(there["project"], "app", "{there:#}");
+    // The user's session, led by the bot and serving its task.
+    assert!(there["parent"].is_null(), "{there:#}");
+    assert_eq!(there["bot"], ada.as_str(), "{there:#}");
+    assert!(there["led_by"].is_string(), "{there:#}");
+    assert_eq!(
+        open_task(&pc, &ada)["sessions"][0]["id"],
+        session.as_str(),
+        "{there:#}"
+    );
+    assert!(no_request(&pc), "{:#?}", pc.requests());
+    assert!(no_request(&server), "{:#?}", server.requests());
 }
 
 #[test]

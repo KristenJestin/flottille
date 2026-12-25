@@ -1377,14 +1377,14 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind (required): led, a session of the user's that you pilot, which asks you its \
-        questions and wakes you when it reports, asks, ends or fails, or goes idle without \
+    description: "kind (required): led, a session of the user's that you pilot, which \
+        wakes you when it reports, asks, ends, fails or goes idle without \
         reporting, never at each end of its turns; child, an agent of yours for a short read, \
         which reads and reports to you. task (required for led): the \
         id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
         it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-        \"workspace\": \"login\"} machine: one of project machines. project: a project of your \
-        scope.",
+        \"workspace\": \"login\"} machine: one of project machines, project brought there. \
+        project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1394,6 +1394,9 @@ pub const BOT_LAUNCH: Definition = Definition {
             .schema)();
         schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. child: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
+        schema["properties"]["machine"]["description"] = json!(
+            "Another of the user's machines, by name (project machines lists them), to start it on, judged there, in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
+        );
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
@@ -1470,7 +1473,8 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
     \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
-    machines, judged there, in a copy of your place; in a project only another machine has, the \
+    machines, judged there, in a copy of the project's main checkout, which the launch brings \
+    there when that machine lacks it; in a project only another machine has, the \
     launch goes there by itself, in that project. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
     the repository's convention; steps chooses its setup steps, as workspace create does. \

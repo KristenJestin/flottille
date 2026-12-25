@@ -3341,7 +3341,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   signed refusal between this version and v0.4.1-beta.23 or 24 does not check on either side: each
   falls back to "unreachable", with no false verdict. Accepted for pre-releases.
 
-- The project must be registered by hand on the other machine, under the same name.
+- A launch brings its project to a machine that lacks it ("Which project"). Registered there by
+  hand, the project has its own remote, and its sessions push and open their pull requests there.
 - A launch on another machine is judged by the receiving machine's gate, `child` as `led`; a child
   launch on the same machine stays unjudged.
 - A session on another machine takes the launcher's tree mode, Full included, with no switch
