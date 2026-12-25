@@ -103,7 +103,7 @@ Sent only on a connection that subscribed with `events.watch`. The event's field
 
 A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
 `bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
-`subscription.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+`subscription.list`, `document.list`, `agent.messages`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
 counted whole (one at least), and says `more` when it left some out (`agent.trees`, `agent.messages` and
 `agent.show` page on from there; the others give a `cursor`, below): the same for every client, so that an answer read from another
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
@@ -121,8 +121,8 @@ alone: one that fails leaves the rest of that machine as it is, and a toast says
 read.
 
 **The rest of a list** (#2481). `agent.list`, `approval.list` (without `tree`), `bot.list`,
-`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`)
-and `subscription.list` that left some out say where: `cursor`, a string that means something to the
+`notifications.list` (without `after`), `workspace.list`, `vault.asks`, `run.list` (without `ended`),
+`document.list` and `subscription.list` that left some out say where: `cursor`, a string that means something to the
 daemon alone. The same request with that `cursor` answers what follows, until an answer says
 `more: false` and has none. A place in a list never moves while its item is listed, whatever comes,
 ends or goes on between two pages: none is given twice, none is missed. The window, the phone and the
@@ -4462,7 +4462,8 @@ document or a version that is not there.
 
 #### `document.list`
 
-`{"agent"?, "project"?}`: `{"documents": [...]}`, the last changed first.
+`{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?}`, the last changed
+first; by creation, page by page, when one answer does not hold them all ("What one answer holds").
 
 #### `document.show`
 

@@ -142,6 +142,9 @@ struct List {
     agent: Option<String>,
     #[serde(default)]
     project: Option<String>,
+    /// The page after this place, as the answer before gave it.
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,10 +199,17 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 Value::Null => serde_json::from_value(json!({}))?,
                 params => serde_json::from_value(params)?,
             };
+            crate::fits::made_place(asked.cursor.as_deref())?;
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
-            let documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
-            Ok(json!({"documents": documents}))
+            // Its pages are by creation: the last change moves, and would skip one.
+            let page = crate::fits::page(
+                documents,
+                asked.cursor.as_deref(),
+                |document| crate::fits::made_at(document.created_at, &document.id),
+                Document::to_json,
+            );
+            Ok(crate::fits::answer("documents", page))
         }
         "document.show" => show(daemon, serde_json::from_value(params)?),
         "document.history" => {
