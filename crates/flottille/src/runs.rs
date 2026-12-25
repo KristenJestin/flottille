@@ -344,8 +344,11 @@ impl Output {
     /// What is kept, masked of the secrets of `env` and of `values`: once its start was cut, of
     /// the end of one the cut split too.
     pub(crate) fn masked(&self, env: &BTreeMap<OsString, OsString>, values: &[String]) -> String {
-        let secrets = secrets::Secrets::new(env, values);
         let kept = String::from_utf8_lossy(&self.kept);
+        // A diff shows what a file of secrets held before, which its place holds no more.
+        let mut values = values.to_vec();
+        values.extend(secrets::diff_values(&kept));
+        let secrets = secrets::Secrets::new(env, &values);
         match self.cut {
             0 => secrets.mask(&kept),
             _ => secrets.mask(&secrets.mask_cut_start(&kept)),
@@ -3433,6 +3436,12 @@ fn ran_said(going: &Going, end: End) -> String {
 
 fn masked_output(going: &Going) -> String {
     let output = going.output.lock().unwrap();
+    // A file of secrets as git has it in a revision: every value of it is one.
+    if split_line(&going.run.line).is_ok_and(|words| gate::prints_a_secret_revision(&words)) {
+        let mut values = secrets::file_values(&String::from_utf8_lossy(&output.kept));
+        values.extend_from_slice(&going.secrets);
+        return output.masked(&going.env, &values);
+    }
     output.masked(&going.env, &going.secrets)
 }
 

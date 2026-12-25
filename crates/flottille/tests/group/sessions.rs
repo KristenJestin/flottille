@@ -59,6 +59,8 @@ mod pinned_sessions;
 mod questions;
 #[path = "../quotes.rs"]
 mod quotes;
+#[path = "../replaced_secrets.rs"]
+mod replaced_secrets;
 #[path = "../restart.rs"]
 mod restart;
 #[path = "../review.rs"]
