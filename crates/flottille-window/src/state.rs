@@ -2,16 +2,15 @@
 //!
 //! An agent's or a session's state is held once, in a [`Status`] entity, and every component that
 //! shows it ([`StateIcon`], [`Pill`]) reads that entity: one change redraws all of them, and
-//! nothing else. Each is its own small view, so the spinner turning or the waiting ring pulsing
-//! redraws only that mark. The shape carries the state as well as the colour.
+//! nothing else. Each is its own small view, so the waiting ring pulsing redraws only that mark;
+//! the spinner turns with nothing drawn again. The shape carries the state as well as the colour.
 
-use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, TestSupportExt, Window,
-    canvas, div, point, px, relative,
+    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Svg, TestSupportExt,
+    TimedTransformation, Transformation, Window, canvas, div, point, px, relative, svg,
 };
 
 use crate::a11y::Told as _;
@@ -224,23 +223,21 @@ impl Shown {
         } else {
             self.swap.settle(now);
         }
+        // The spinner turns by itself (`spinner`): only the pulse is drawn again.
         if ticks {
             self.tick(now, window, cx);
         }
         self.swap.value(now)
     }
 
-    /// Asks to be drawn again on the window's clock while the mark moves (and motion is allowed):
-    /// the spinner at each tick, the pulse at every other one until it rests.
+    /// Asks to be drawn again on the window's clock while the dot of a wait for the user pulses
+    /// (and motion is allowed), at every other tick until it rests.
     fn tick<V: 'static>(&self, now: Instant, window: &mut Window, cx: &mut Context<V>) {
-        let pulses = now.saturating_duration_since(self.since) < PULSE_SPAN;
-        let pace = match self.state {
-            AgentState::Running => clock::EACH,
-            AgentState::NeedsYou if pulses => clock::EVERY_OTHER,
-            _ => return,
-        };
-        if !cx.reduce_motion() {
-            clock::draw_at(cx.weak_entity(), cx.entity_id(), now, pace, window, cx);
+        let pulses = self.state == AgentState::NeedsYou
+            && now.saturating_duration_since(self.since) < PULSE_SPAN;
+        if pulses && !cx.reduce_motion() {
+            let (by, view) = (cx.weak_entity(), cx.entity_id());
+            clock::draw_at("pulse", by, view, now, clock::EVERY_OTHER, window, cx);
         }
     }
 
@@ -251,15 +248,6 @@ impl Shown {
             .now()
             .saturating_duration_since(self.since);
         pulse_at(elapsed)
-    }
-
-    /// How far into its cycle a moving mark is, 0 to 1.
-    fn phase(&self, period: Duration, cx: &App) -> f32 {
-        let elapsed = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(self.since);
-        (elapsed.as_secs_f32() / period.as_secs_f32()).fract()
     }
 }
 
@@ -351,16 +339,11 @@ impl Render for StateIcon {
         let opacity = ((scale - SWAP_FROM) / (1.0 - SWAP_FROM)).clamp(0.0, 1.0);
         let still = cx.reduce_motion();
         let mark = match state.mark() {
-            Mark::Spinner => {
-                let turn = if still {
-                    0.0
-                } else {
-                    self.shown.phase(SPIN_TURN, cx)
-                };
-                spinner(p.run, turn)
-                    .size(size(glyph(Mark::Spinner)))
-                    .into_any_element()
-            }
+            Mark::Spinner => div()
+                .size(size(glyph(Mark::Spinner)))
+                .relative()
+                .child(spinner(p.run, scale, window))
+                .into_any_element(),
             Mark::Pulse => {
                 let t = if still { 0.0 } else { self.shown.pulse(cx) };
                 let ease = 1.0 - (1.0 - t).powi(2);
@@ -435,30 +418,28 @@ fn round(bg: Hsla) -> gpui_kit::Div {
         .justify_center()
 }
 
-/// A ring open on one quarter, `turn` (0 to 1) of the way round.
-fn spinner(color: Hsla, turn: f32) -> gpui_kit::Canvas<()> {
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let stroke = 1.6;
-            let r = f32::from(bounds.size.width) / 2.0 - stroke / 2.0;
-            let c = bounds.center();
-            let at = |a: f32| point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
-            let start = turn * TAU;
-            let mut path = PathBuilder::stroke(px(stroke));
-            path.move_to(at(start));
-            path.arc_to(
-                point(px(r), px(r)),
-                px(0.),
-                true,
-                true,
-                at(start + TAU * 0.75),
-            );
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
+/// A ring open on one quarter, turning. The window turns it in the frame it already has: a session
+/// at work draws no view again for it, where a frame of the window costs the same whatever moved
+/// (#2479). As often as the clock's ticks, half as often without the focus.
+fn spinner(color: Hsla, scale: f32, window: &Window) -> Svg {
+    let a_second = match window.is_window_active() {
+        true => clock::A_SECOND,
+        false => clock::A_SECOND / 2.,
+    };
+    // The room of the drawing around its ring.
+    let room = px(-scale);
+    svg()
+        .path(crate::glyphs::SPINNER)
+        .absolute()
+        .top(room)
+        .left(room)
+        .right(room)
+        .bottom(room)
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::rotation(SPIN_TURN, Transformation::default())
+                .with_max_fps(a_second),
+        )
 }
 
 /// Draws `points` (in a 12-unit box) as one stroked line, scaled to the bounds.

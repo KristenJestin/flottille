@@ -802,7 +802,7 @@ impl RunBlock {
             // Ten times a second, on the window's clock, for its time alone.
             let now = cx.background_executor().now();
             let (weak, view) = (cx.weak_entity(), cx.entity_id());
-            clock::draw_at(weak, view, now, clock::EVERY_THIRD, window, cx);
+            clock::draw_at("run", weak, view, now, clock::EVERY_THIRD, window, cx);
         }
         let lines = (self.row.as_ref())
             .filter(|_| !self.starting && self.not_run.is_none())

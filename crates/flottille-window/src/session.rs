@@ -670,6 +670,10 @@ pub struct SessionPage {
     /// What the live view of a browser tells the page comes with this token, which no new link
     /// changes (#1734).
     live_token: u64,
+    /// The pieces of what the agent writes that wait for the window's next tick, with the token of
+    /// their link, and what takes them then.
+    pieces: Vec<(u64, SessionUpdate)>,
+    written: Option<Task<()>>,
     /// The launches of other machines of its tree, by their row's key, whose requests it holds.
     watches: HashMap<String, Watch>,
     /// The browsers of the page's own machine its agents drive (#1691).
@@ -993,6 +997,8 @@ impl SessionPage {
             decisions: HashMap::new(),
             shared: HashMap::new(),
             live_token: session_link::new_token(),
+            pieces: Vec::new(),
+            written: None,
             watches: HashMap::new(),
             own_browsers: Vec::new(),
             opening_watches: HashSet::new(),
@@ -3199,8 +3205,42 @@ impl SessionPage {
         }
     }
 
-    /// What the page's link read or saw; what an older link sends is not for it.
+    /// What the page's link read or saw; what an older link sends is not for it. The pieces of a
+    /// reply or a thought, which come many times a second, wait for the window's next tick and are
+    /// shown in its one frame; anything else is taken at once, after the pieces before it.
     pub fn apply(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
+        if let SessionUpdate::Live(event) = &update
+            && matches!(event.name.as_str(), "agent.message" | "agent.thought")
+        {
+            self.pieces.push((token, update));
+            if self.written.is_none() {
+                let tick = clock::until_tick(cx);
+                self.written = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(tick).await;
+                    this.update(cx, |this, cx| this.take_pieces(cx)).ok();
+                }));
+            }
+            return;
+        }
+        self.take_pieces(cx);
+        self.take(token, update, cx);
+    }
+
+    /// The pieces that waited for the tick are taken, in their order.
+    pub fn take_pieces(&mut self, cx: &mut Context<Self>) {
+        // This may be that very task: detached, not dropped, which would cancel it as it runs.
+        if let Some(written) = self.written.take() {
+            written.detach();
+        }
+        if !self.pieces.is_empty() {
+            crate::timings::ticked([WRITING], cx);
+        }
+        for (token, piece) in std::mem::take(&mut self.pieces) {
+            self.take(token, piece, cx);
+        }
+    }
+
+    fn take(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
         if let SessionUpdate::BrowserLive(news) = update {
             if self.live_token == token {
                 let list = self.browsers(cx);
@@ -12542,6 +12582,9 @@ impl SessionPage {
 
 pub use flottille_protocol::words::{BASE_SAYS, EXCEPTION_SAYS, LEAVE_SAYS};
 
+/// What an agent writes, as the timings name what asked for a frame of the clock.
+const WRITING: &str = "writing";
+
 /// The time a thought took, or has taken so far: it ticks only while the thought runs.
 pub struct ThinkingTimer {
     since: u64,
@@ -12583,6 +12626,7 @@ impl Render for ThinkingTimer {
             // Ten times a second, on the window's clock.
             let now = cx.background_executor().now();
             clock::draw_at(
+                "thought",
                 cx.weak_entity(),
                 cx.entity_id(),
                 now,

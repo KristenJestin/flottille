@@ -3525,7 +3525,9 @@ fn a_streamed_piece_costs_one_row_however_long_the_conversation(cx: &mut TestApp
                         json!({"text": " more"}),
                     )),
                     cx,
-                )
+                );
+                // At the next tick, which nothing turns here.
+                p.take_pieces(cx);
             });
             let frame = Instant::now();
             cx.update(|window, cx| window.simulate_next_frame(cx));

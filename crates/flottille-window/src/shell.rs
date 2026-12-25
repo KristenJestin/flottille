@@ -2853,6 +2853,10 @@ impl Shell {
         while let Some(Ok(update)) = self.updates.as_mut().map(|u| u.try_recv()) {
             self.apply(update, window, cx);
         }
+        // Nothing turns the clock between two polls: what an agent wrote does not wait for a tick.
+        for page in self.session_page.iter().chain(self.kept_pages.values()) {
+            page.update(cx, |page, cx| page.take_pieces(cx));
+        }
     }
 
     /// The composer of a project whose page was opened.

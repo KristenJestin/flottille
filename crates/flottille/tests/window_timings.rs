@@ -215,6 +215,8 @@ fn the_frames_say_which_views_were_built_by_type_and_nothing_while_off() {
         timings.built::<Often>();
     }
     timings.built::<Quiet>();
+    timings.ticked(["face", "thought"]);
+    timings.ticked(["face"]);
     timings.frames();
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -238,6 +240,10 @@ fn the_frames_say_which_views_were_built_by_type_and_nothing_while_off() {
     let text = flottille_core::timings::said(&summary).join("\n");
     assert!(
         text.contains("The window last drew 0.0 frames a second"),
+        "{text}"
+    );
+    assert!(
+        text.contains("its clock drew for face × 2, thought × 1"),
         "{text}"
     );
 }

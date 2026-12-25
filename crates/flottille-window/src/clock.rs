@@ -9,7 +9,7 @@
 //! this clock's: it ends, and goes at the screen's own rate.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ use gpui_kit::{AnyWeakEntity, App, EntityId, Global, Task, Window, WindowId};
 const TICK: u64 = 33_333_334;
 /// A tick this close is the one being drawn: a timer may fire a little early.
 const SLACK: Duration = Duration::from_millis(1);
+
+/// What turns by itself, without a view drawn again (`state.rs`' spinner), is shown as often.
+pub(crate) const A_SECOND: f32 = 30.;
 
 /// How often what moves is drawn: at each tick, at every other one, at every third.
 pub(crate) const EACH: u64 = 1;
@@ -46,6 +49,8 @@ struct Clock {
 }
 
 struct Ask {
+    /// What asks, in a word: the timings say who the frames are drawn for.
+    who: &'static str,
     by: AnyWeakEntity,
     /// The view drawn again at the tick.
     view: EntityId,
@@ -67,9 +72,23 @@ fn tick_at(epoch: Instant, now: Instant, due: Instant, pace: u64) -> u64 {
         .next_multiple_of(pace)
 }
 
+/// How long until the next tick: what comes many times a second (the pieces of a reply) waits for
+/// it, to be drawn in its one frame.
+pub(crate) fn until_tick(cx: &App) -> Duration {
+    let epoch = cx.global::<Clocks>().0.borrow().epoch;
+    let now = cx.background_executor().now();
+    let pace = match cx.active_window() {
+        Some(_) => EACH,
+        None => EVERY_OTHER,
+    };
+    (epoch + Duration::from_nanos(tick_at(epoch, now, now, pace) * TICK))
+        .saturating_duration_since(now)
+}
+
 /// Draws `view` again at the first tick at or after `due`, in place of what `by` asked before.
-/// `pace` is one of [`EACH`], [`EVERY_OTHER`] and [`EVERY_THIRD`].
+/// `who` is what asks, in a word (`face`), for the timings; `pace` is one of [`EACH`], [`EVERY_OTHER`] and [`EVERY_THIRD`].
 pub(crate) fn draw_at(
+    who: &'static str,
     by: impl Into<AnyWeakEntity>,
     view: EntityId,
     due: Instant,
@@ -92,7 +111,15 @@ pub(crate) fn draw_at(
             .windows
             .entry(window.window_handle().window_id())
             .or_default();
-        clock.asks.insert(by.entity_id(), Ask { by, view, tick });
+        clock.asks.insert(
+            by.entity_id(),
+            Ask {
+                who,
+                by,
+                view,
+                tick,
+            },
+        );
     }
     arm(&clocks, window, cx);
 }
@@ -132,7 +159,7 @@ fn arm(clocks: &RefCell<Kept>, window: &Window, cx: &App) {
 fn strike(window: &mut Window, cx: &mut App) {
     let now = cx.background_executor().now();
     let clocks = cx.global::<Clocks>().0.clone();
-    let mut views = Vec::new();
+    let (mut views, mut askers) = (Vec::new(), HashSet::new());
     {
         let mut kept = clocks.borrow_mut();
         let since = (now + SLACK).saturating_duration_since(kept.epoch);
@@ -148,11 +175,13 @@ fn strike(window: &mut Window, cx: &mut App) {
             let due = ask.tick <= tick;
             if due && ask.by.is_upgradable() {
                 views.push(ask.view);
+                askers.insert(ask.who);
             }
             !due
         });
     }
     arm(&clocks, window, cx);
+    crate::timings::ticked(askers, cx);
     for view in views {
         cx.notify(view);
     }
