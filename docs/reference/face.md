@@ -33,33 +33,57 @@ of its own (`crates/flottille-face/src/worn.txt`, written by `docs/research/face
 
 ## Alive, with no port
 
-A program asks for a sheet (`docs/cli.md`, `flottille bot face`), cuts its pictures and plays them:
+A program asks for a sheet (`docs/cli.md`, `flottille bot face`), cuts its pictures and plays its
+**scenes**: a few short things the face does in that expression, each from picture 0, the face at
+rest, back to it, so that any may follow any other. The answer says how to draw them by chance, as
+the window does, so that the face is never twice the same. This is the whole player:
 
-- show `play[0]`'s picture for its `ms`, then the next one, and at the end start again when `loops`
-  is true, or stay on the last one. Nothing is drawn during a pause: it is a picture that stays.
+```
+show picture 0
+scene = scenes[0]                                  # what the expression comes with
+repeat:
+    speed = a random number from tempo[0] to tempo[1]
+    for each {image, ms} of scene.play:
+        show picture image, for ms * speed milliseconds
+    if not loops: stop                             # picture 0 stays
+    wait a random time from pause[0] to pause[1]   # picture 0 stays: nothing to draw
+    others = the scenes but this one               # never the same twice in a row
+    scene = one of others, by chance, each as likely as its weight
+```
+
+- **Each face draws its own chances**, so that two of them never move together.
 - **the expression to ask for** is the bot's own (`expression` of `bot list --json`, each change of
   it said by `bot.state`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a sheet; for
   any other the command ends with exit code 4: show the still (`--png`). An expression is played for
-  as long as it is the bot's: at the next `bot.state` that says another, that one takes its place.
+  as long as it is the bot's: at the next `bot.state` that says another, that one takes its place,
+  from its first scene.
 - **a reaction plays over it, once**: `bot.reaction` says `done` or `error`, a moment and not a
-  state.
-  - `done`: its sheet from the start to its end (7.2 s; it does not loop).
-  - `error`: its sheet from the start, which loops for a bot whose state is `error`; for a reaction,
-    stop when it first comes back to picture 0: it has sighed once, in 3 to 4 s.
-  - After it, go to the bot's `expression` **then**: the last `bot.state` said, which may have come
-    while the reaction played, not the one it interrupted. `asking` and `offline` do not wait for its
-    end, and no reaction plays over them.
+  state. Play the first scene of its sheet and no more, then go to the bot's `expression` **then**:
+  the last `bot.state` said, which may have come while the reaction played, not the one it
+  interrupted. `asking` and `offline` do not wait for its end, and no reaction plays over them.
 - **keep the sheets**: on one machine, one version of Flottille gives the same bytes for the same
-  look, expression, size and scale. Ask again when the program starts, at `bot.updated` (which says every change of a look; that
-  of a bot of another machine says its `machine`), and when Flottille's version changes.
+  look, expression, size and scale. Ask again when the program starts, at `bot.updated` (which says
+  every change of a look; that of a bot of another machine says its `machine`), and when Flottille's
+  version changes.
 
-What a face does there, and when, is written once for each expression (`told.rs`, "score"), out of
-the acts of its life, and calmer than in the window, for a face that may stay shown for long: a loop
-of `asking` is 4 to 8 s and one of `unread` 20 to 30 s. The face is still at least two thirds of the
-time, moves at 30 pictures a second at most, and has 150 pictures at most (about 3.5 MB in memory at
-76 px). A face that would leave its picture hops lower, sinks less or sways less, so that no edge
-cuts it. A change from one expression to another is not in them: the program goes from one resting
-face to the other as it likes.
+What a face does there is written once for each expression (`told.rs`, "score"), out of the acts of
+its life, and calmer than in the window, for a face that may stay shown for long. Played so, it is
+still at least two thirds of the time over a while, moves at 30 pictures a second at most, and has
+150 pictures at most (about 3.5 MB in memory at 76 px). A face that would leave its picture hops
+lower, sinks less or sways less, so that no edge cuts it. A change from one expression to another is
+not in them: the program goes from one resting face to the other as it likes.
+
+**A program written for the first answer**, which had one `play` for the whole expression, changes
+this:
+
+1. `play` is no longer at the top: it is in each of `scenes`, its entries (`image`, `ms`) as before.
+2. Play `scenes[0].play` first, its times multiplied by a number drawn in `tempo`.
+3. At its end, instead of starting again, wait a time drawn in `pause` (milliseconds) and draw
+   another scene by its `weight`, never the one just played.
+4. `loops` false (`done`) still means once: `scenes[0]`, then stop. `error` as a reaction is its
+   `scenes[0]` too, no longer "until picture 0 comes back".
+5. Nothing else changes: `width`, `height`, `columns`, `frames`, `expression`, `loops`, the PNG, the
+   exit codes and when to ask again. A sheet kept from before is asked for again.
 
 ## The file
 

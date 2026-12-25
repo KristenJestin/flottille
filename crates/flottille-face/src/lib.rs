@@ -25,7 +25,7 @@ use std::time::Duration;
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
 pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
-pub use told::{TOLD, Told, stays, told};
+pub use told::{Scene, TEMPO, TOLD, Told, stays, told};
 pub use worn::Fill;
 
 /// How long a new head or a new colour eases in: the kit's `COVER`, the cross-fade of the window's
