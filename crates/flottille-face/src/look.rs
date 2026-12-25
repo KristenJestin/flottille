@@ -10,16 +10,20 @@ use std::collections::HashSet;
 use super::model::Rng;
 use super::{Head, PALETTE};
 
-/// A family: its values, each with its name and what the user reads for it.
+/// A family: its values, each with its name and what the user reads for it. Those of `own` belong
+/// to a whole look ([`Sailor`]): the family does not list them, and their names are none of its own,
+/// so that no bot's look has one.
 macro_rules! family {
     ($(#[$doc:meta])* $family:ident {
         $($(#[$about:meta])* $value:ident $name:literal $label:literal,)*
-    }) => {
+    }
+        $(own { $($mine:ident $said:literal,)* })?) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
         pub enum $family {
             #[default]
             $($(#[$about])* $value,)*
+            $($($mine,)*)?
         }
 
         impl $family {
@@ -29,6 +33,7 @@ macro_rules! family {
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$value => $name,)*
+                    $($(Self::$mine => $said,)*)?
                 }
             }
 
@@ -36,6 +41,8 @@ macro_rules! family {
             pub fn label(self) -> &'static str {
                 match self {
                     $(Self::$value => $label,)*
+                    // None of these is offered: none is read.
+                    $($(Self::$mine => $said,)*)?
                 }
             }
 
@@ -73,6 +80,8 @@ family! {
         Iris "iris" "Coloured iris",
         /// A small one and a large one.
         Mismatched "mismatched" "A dot and a round",
+        /// Narrowed, as one who looks at the horizon: they open to ask.
+        FarSighted "far-sighted" "Far-sighted",
     }
 }
 
@@ -117,7 +126,14 @@ family! {
         Jester "jester" "Jester",
         Pirate "pirate" "Pirate",
         Crown "crown" "King or queen",
+        /// A white cap with a red pompom.
+        Sailor "sailor" "Sailor's cap",
+        /// Round, worn tilted.
+        WhiteCap "white-cap" "White cap",
+        /// The yellow hat of one who fishes.
+        Oilskin "oilskin" "Oilskin hat",
     }
+    own { Deckhand "deckhand", SeaDog "sea-dog", Dandy "dandy", }
 }
 
 family! {
@@ -144,7 +160,17 @@ family! {
         Brows "brows" "Brows",
         Moustache "moustache" "Moustache",
         Whiskers "whiskers" "Whiskers",
+        /// Round the jaw, the mouth left free.
+        SeaBeard "sea-beard" "Sea dog's beard",
+        Stubble "stubble" "Stubble",
+        /// The cheeks and the nose.
+        Sunburn "sunburn" "Sunburn",
+        /// Striped, pulled up to the chin.
+        Jersey "jersey" "Striped jersey",
+        /// Knotted on the side.
+        Neckerchief "neckerchief" "Neckerchief",
     }
+    own { SeaDogBeard "sea-dog", Silk "dandy", }
 }
 
 family! {
@@ -157,6 +183,7 @@ family! {
         Proud "proud" "Proud",
         Grumpy "grumpy" "Grumpy",
     }
+    own { Deckhand "deckhand", SeaDog "sea-dog", Dandy "dandy", }
 }
 
 /// What a face has beside its head, its colour and its mouth. The default has none of it: round
@@ -189,7 +216,92 @@ impl Style {
     }
 }
 
+// ── The three sailors ──────────────────────────────────────────────────────────────────────────
+
+/// A whole look, with a head, a hat, a mark and habits of its own: drawn as it is, never one of a
+/// bot's choices nor of a surprise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sailor {
+    Deckhand,
+    /// The old one.
+    SeaDog,
+    /// The elegant one.
+    Dandy,
+}
+
+impl Sailor {
+    pub const ALL: [Self; 3] = [Self::Deckhand, Self::SeaDog, Self::Dandy];
+
+    /// Its name, in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Deckhand => "deckhand",
+            Self::SeaDog => "sea-dog",
+            Self::Dandy => "dandy",
+        }
+    }
+
+    /// The one of this name.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sailor| sailor.name() == name)
+    }
+
+    pub fn look(self) -> Look {
+        let (head, colour, eyes, top, mark, temper) = match self {
+            Self::Deckhand => (
+                Head::Deckhand,
+                "orange",
+                Eyes::Round,
+                Top::Deckhand,
+                Mark::Jersey,
+                Temper::Deckhand,
+            ),
+            Self::SeaDog => (
+                Head::SeaDog,
+                "red",
+                Eyes::FarSighted,
+                Top::SeaDog,
+                Mark::SeaDogBeard,
+                Temper::SeaDog,
+            ),
+            Self::Dandy => (
+                Head::Dandy,
+                "teal",
+                Eyes::FarSighted,
+                Top::Dandy,
+                Mark::Silk,
+                Temper::Dandy,
+            ),
+        };
+        let shade = PALETTE.iter().find(|(name, _)| *name == colour);
+        Look {
+            head,
+            colour: shade.expect("a colour of the palette").1,
+            mouth: true,
+            style: Style {
+                eyes,
+                top,
+                mark,
+                temper: Some(temper),
+            },
+        }
+    }
+}
+
 impl Top {
+    /// Whether it is one of a sailor's hats, drawn in `worn/sailor.rs`.
+    pub(crate) fn is_sailors(self) -> bool {
+        matches!(
+            self,
+            Self::Sailor
+                | Self::WhiteCap
+                | Self::Oilskin
+                | Self::Deckhand
+                | Self::SeaDog
+                | Self::Dandy
+        )
+    }
+
     /// Whether it is a hat, which a role may suggest.
     pub fn is_hat(self) -> bool {
         !words(self).is_empty()
@@ -208,14 +320,36 @@ impl Top {
 }
 
 impl Mark {
+    /// Whether it is one of a sailor's marks, drawn in `worn/sailor.rs`.
+    pub(crate) fn is_sailors(self) -> bool {
+        matches!(
+            self,
+            Self::SeaBeard
+                | Self::Stubble
+                | Self::Sunburn
+                | Self::Jersey
+                | Self::Neckerchief
+                | Self::SeaDogBeard
+                | Self::Silk
+        )
+    }
+
+    /// Whether it follows the mouth as it is drawn, so that it needs one even on a face that shows
+    /// none.
+    pub(crate) fn follows_the_mouth(self) -> bool {
+        self == Self::Moustache || (self.is_sailors() && self != Self::Sunburn)
+    }
+
     /// Two marks of one family look alike from afar.
     fn family(self) -> u8 {
         match self {
             Self::Patch | Self::Mask => 0,
             Self::Chin | Self::Muzzle => 1,
             Self::RoundGlasses | Self::SquareGlasses => 2,
-            Self::Cheeks | Self::Freckles => 3,
-            other => 4 + other as u8,
+            Self::Cheeks | Self::Freckles | Self::Sunburn => 3,
+            Self::SeaBeard | Self::Stubble => 4,
+            Self::Jersey | Self::Neckerchief => 5,
+            other => 6 + other as u8,
         }
     }
 }
@@ -346,14 +480,12 @@ fn words(top: Top) -> &'static [&'static str] {
             "deployment",
             "boat",
             "fleet",
-            "harbour",
             "infrastructure",
             "cluster",
             "serveur",
             "deploiement",
             "flotte",
             "bateau",
-            "mer",
         ],
         Top::Pilot => &[
             "travel",
@@ -503,6 +635,13 @@ fn words(top: Top) -> &'static [&'static str] {
             "dirige",
             "superviseur",
         ],
+        Top::Sailor => &[
+            "sailor", "navy", "sail", "sailing", "coast", "sea", "marin", "voile", "mer",
+        ],
+        Top::WhiteCap => &["crew", "harbour", "regatta", "equipage"],
+        Top::Oilskin => &[
+            "fish", "fishing", "tide", "rain", "storm", "peche", "maree", "pluie",
+        ],
         _ => &[],
     }
 }
@@ -608,7 +747,7 @@ const PAIRS: [(Top, Mark); 21] = [
 ];
 
 /// The marks that stay readable under a hat.
-const SMALL_MARKS: [Mark; 8] = [
+const SMALL_MARKS: [Mark; 13] = [
     Mark::RoundGlasses,
     Mark::SquareGlasses,
     Mark::Cheeks,
@@ -617,15 +756,21 @@ const SMALL_MARKS: [Mark; 8] = [
     Mark::Brows,
     Mark::Moustache,
     Mark::Chin,
+    Mark::SeaBeard,
+    Mark::Stubble,
+    Mark::Sunburn,
+    Mark::Jersey,
+    Mark::Neckerchief,
 ];
 
 /// Eyes that look alike from afar.
-const NEAR_EYES: [&[Eyes]; 5] = [
+const NEAR_EYES: [&[Eyes]; 6] = [
     &[Eyes::Round, Eyes::Lashes, Eyes::Almond, Eyes::Glossy],
     &[Eyes::Dots, Eyes::WideSet],
     &[Eyes::Tall, Eyes::CloseSet],
     &[Eyes::Glossy, Eyes::Iris],
     &[Eyes::Round, Eyes::Square],
+    &[Eyes::Sleepy, Eyes::FarSighted],
 ];
 
 /// Too much on one face at 22 px: never drawn together while something else is left. By hand,
@@ -934,11 +1079,11 @@ mod tests {
             assert_eq!(names.iter().collect::<HashSet<_>>().len(), count);
             count
         }
-        assert_eq!(once(Eyes::ALL.iter().map(|v| v.name()).collect()), 12);
-        assert_eq!(once(Top::ALL.iter().map(|v| v.name()).collect()), 1 + 34);
-        assert_eq!(once(Mark::ALL.iter().map(|v| v.name()).collect()), 1 + 15);
+        assert_eq!(once(Eyes::ALL.iter().map(|v| v.name()).collect()), 13);
+        assert_eq!(once(Top::ALL.iter().map(|v| v.name()).collect()), 1 + 37);
+        assert_eq!(once(Mark::ALL.iter().map(|v| v.name()).collect()), 1 + 20);
         assert_eq!(once(Temper::ALL.iter().map(|v| v.name()).collect()), 6);
-        assert_eq!(Top::ALL.iter().filter(|top| top.is_hat()).count(), 21);
+        assert_eq!(Top::ALL.iter().filter(|top| top.is_hat()).count(), 24);
         assert_eq!(Top::named("cat"), Some(Top::Cat));
         assert_eq!(Top::named("a hat of later"), None);
         assert_eq!(Style::default().top, Top::None);
@@ -964,6 +1109,48 @@ mod tests {
             }
         );
         assert_eq!(Style::named(None, None, None, None), Style::default());
+    }
+
+    #[test]
+    fn a_sailors_own_are_no_choice_of_a_bot() {
+        for sailor in Sailor::ALL {
+            let (name, look) = (sailor.name(), sailor.look());
+            assert_eq!(Sailor::named(name), Some(sailor));
+            assert!(!Head::ALL.contains(&look.head), "{name}");
+            assert!(!Top::ALL.contains(&look.style.top), "{name}");
+            assert!(!Temper::ALL.contains(&look.style.temper.unwrap()), "{name}");
+            let named = Style::named(Some(name), Some(name), Some(name), Some(name));
+            assert_eq!(named, Style::default(), "{name} is a name of a family");
+        }
+    }
+
+    #[test]
+    fn surprise_me_gives_a_sailors_pieces_and_never_the_three() {
+        let (mut tops, mut marks, mut eyes) = (HashSet::new(), HashSet::new(), false);
+        for seed in 0..40 {
+            let (mut surprise, mut look) = (Surprise::new(seed), PLAIN);
+            for _ in 0..30 {
+                look = surprise.next(&look, Locked::default(), &[], "").unwrap();
+                let Style {
+                    eyes: seen,
+                    top,
+                    mark,
+                    temper,
+                } = look.style;
+                assert!(Head::ALL.contains(&look.head), "{look:?}");
+                assert!(Top::ALL.contains(&top), "{look:?}");
+                assert!(Mark::ALL.contains(&mark), "{look:?}");
+                assert!(Temper::ALL.contains(&temper.unwrap()), "{look:?}");
+                eyes |= seen == Eyes::FarSighted;
+                if top.is_sailors() {
+                    tops.insert(top);
+                }
+                if mark.is_sailors() {
+                    marks.insert(mark);
+                }
+            }
+        }
+        assert_eq!((tops.len(), marks.len(), eyes), (3, 5, true));
     }
 
     #[test]
@@ -1105,6 +1292,13 @@ mod tests {
             ("Watches over the household budget", Some(Top::Banker)),
             ("Checks that backups are done", Some(Top::Knight)),
             ("Fixes bugs", Some(Top::Detective)),
+            // A few of the sea find a sailor's.
+            ("Follows the tide and the storms", Some(Top::Oilskin)),
+            ("Plans the crew of the regatta", Some(Top::WhiteCap)),
+            ("Keeps the sailing club\u{2019}s page", Some(Top::Sailor)),
+            ("Surveille la mer", Some(Top::Sailor)),
+            ("Compte les prises de la p\u{ea}che", Some(Top::Oilskin)),
+            ("Watches the fleet of servers", Some(Top::Captain)),
             // French, with its accents, whole or as characters of their own.
             ("Tient mon carnet de recettes", Some(Top::Cook)),
             (

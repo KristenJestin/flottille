@@ -321,6 +321,11 @@ fn pinned_for(read_only: &[(PathBuf, (u64, u64))]) -> Vec<PathBuf> {
 /// the commands started from now on. Only for what the user asked of the daemon, with the folders
 /// they named: never for a file that changed by itself, which a run may have written.
 pub fn work_changed(added: &[PathBuf], removed: &[PathBuf]) {
+    // Followed once before the lock is taken: a folder that never answers holds this change alone.
+    for folder in added.iter().chain(removed) {
+        crate::test_time::may_hang(folder);
+        let _ = folder.canonicalize();
+    }
     work_changed_in(&finding(), added, removed);
 }
 
@@ -1540,7 +1545,7 @@ fn alias(path: &Path, mountinfo: &str) -> Option<PathBuf> {
 }
 
 /// A path of `mountinfo`, its octal escapes (`\040` for a space) undone.
-fn unescape(field: &str) -> PathBuf {
+pub(crate) fn unescape(field: &str) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

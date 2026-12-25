@@ -1031,6 +1031,58 @@ fn a_value_of_a_later_version_is_kept_and_draws_nothing() {
         set["bot"]["look"],
         face("egg", "tall", "halo", "none", "jealous")
     );
+
+    // One a later version says with a name this one keeps for itself draws nothing either.
+    let sailor = face("dome", "round", "sea-dog", "dandy", "deckhand");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        let mut ada = store.bot(&id).unwrap().unwrap();
+        ada.look = serde_json::from_value(sailor.clone()).unwrap();
+        store.update_bot(&ada, None).unwrap();
+    }
+    assert_eq!(listed(&user)[0]["look"], sailor);
+    let still = user.run(&["bot", "face", "Ada"]);
+    assert_eq!(String::from_utf8(still.stdout).unwrap(), plain.svg());
+}
+
+#[test]
+fn a_sailors_pieces_are_kept_and_drawn() {
+    let user = user();
+    bot(&user, "Ada");
+    let plain = flottille_window::face::Still::named("dome", "teal", "awake", 128, false).unwrap();
+    for (eyes, top, mark) in [
+        ("far-sighted", "sailor", "sea-beard"),
+        ("round", "white-cap", "neckerchief"),
+        ("round", "oilskin", "stubble"),
+        ("round", "none", "jersey"),
+        ("round", "none", "sunburn"),
+    ] {
+        let set = ran(
+            &user,
+            &[
+                "bot",
+                "set",
+                "Ada",
+                "--look",
+                "face:dome:teal",
+                "--eyes",
+                eyes,
+                "--top",
+                top,
+                "--mark",
+                mark,
+            ],
+        );
+        assert_eq!(
+            set["bot"]["look"],
+            face("dome", eyes, top, mark, "calm"),
+            "{mark}"
+        );
+        let still = user.run(&["bot", "face", "Ada"]);
+        assert!(still.status.success());
+        assert_ne!(still.stdout, plain.svg().as_bytes(), "{mark}");
+    }
 }
 
 #[test]
@@ -1060,6 +1112,15 @@ fn a_name_that_does_not_exist_is_refused_with_those_that_do() {
             let why = refused(&user, args);
             assert!(why.contains(one) && why.contains("nope"), "{args:?}: {why}");
         }
+    }
+    // The three sailors are no choice of a bot: nothing of theirs is taken.
+    for sailor in ["deckhand", "sea-dog", "dandy"] {
+        for flag in ["--top", "--mark", "--temper"] {
+            let why = refused(&user, &["bot", "set", "Ada", flag, sailor]);
+            assert!(why.contains(sailor), "{flag} {sailor}: {why}");
+        }
+        let head = format!("face:{sailor}:red");
+        refused(&user, &["bot", "set", "Ada", "--look", &head]);
     }
     let bots = listed(&user);
     assert_eq!(bots.len(), 1, "{bots:?}");

@@ -1838,7 +1838,7 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 
 Removes the bot, its conversation and its settings.
 
-### `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
+### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png]`
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
@@ -1851,7 +1851,9 @@ glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a no
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
 not a face is refused, and so is an expression it does not know, with the list. `<bot>` is any
 bot of `flottille bot list`, another machine's too, on or off (`offline` then); of several of one
-name, this machine's own is drawn, else its id is asked for. For scripts: the window draws the face
+name, this machine's own is drawn, else its id is asked for. `--look` draws one of the three sailors
+(`docs/bots.md`, "Its face") in place of a bot, `awake` unless `--expression` says another: no
+daemon is asked, and no bot can have that look. For scripts: the window draws the face
 live where the bot is.
 
 ## Routines
@@ -2235,11 +2237,12 @@ Stop one with `flottille runs stop <run>`.
 Stops the command and everything it started, and tells the agent that started it, if one did,
 that you did (`run.stop`).
 
-### `flottille runs restart <run>`
+### `flottille runs restart <run> [--read <digest>]`
 
 Stops the command if it runs and starts the same line again in the same place, as a new run that
 stays the agent's, if an agent started it; the agent is told (`run.restart`). A command of an agent
-that ended restarts as yours, which the command says.
+that ended restarts as yours, which the command says. A task that changed since is not run: the
+command says what it runs now, and the `--read` that runs it so.
 
 ### `flottille service list`
 

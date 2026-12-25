@@ -46,6 +46,10 @@ pub(crate) enum Key {
     /// How far a temper keeps each upper lid down, as a share of what the expression leaves open.
     CutL,
     CutR,
+    /// A sailor's hat pushed back (1) or slid down (-1).
+    Cap,
+    /// The right eye closed alone.
+    Wink,
     // The mouth's.
     MOpen,
     MWide,
@@ -59,7 +63,7 @@ pub(crate) enum Key {
 
 /// How many keys move on the pose's curve, how many a pose has, and how many there are.
 pub(crate) const BACK_KEYS: usize = Key::Drop as usize + 1;
-pub(crate) const POSE_KEYS: usize = Key::CutR as usize + 1;
+pub(crate) const POSE_KEYS: usize = Key::Wink as usize + 1;
 pub(crate) const KEYS: usize = Key::MPhase as usize + 1;
 
 /// A value that goes up, holds and comes back: key, start, rise, hold, fall, amount.
@@ -245,10 +249,16 @@ pub(crate) enum Act {
     Puffs,
     SaysNo,
     Mumble,
+    // The three sailors' own.
+    OnDeck,
+    Horizon,
+    PushCap,
+    Chews,
+    Winks,
 }
 
 /// How many acts there are.
-pub(crate) const ACTS: usize = Act::Mumble as usize + 1;
+pub(crate) const ACTS: usize = Act::Winks as usize + 1;
 
 impl Act {
     /// Drawn about one time in twelve, and never one of the last eight.
@@ -272,6 +282,9 @@ impl Act {
                 | Self::Fidget
                 | Self::Puffs
                 | Self::SaysNo
+                | Self::PushCap
+                | Self::Chews
+                | Self::Winks
         )
     }
 
@@ -316,7 +329,12 @@ impl Act {
             | Self::Approves
             | Self::SideEye
             | Self::Puffs
-            | Self::SaysNo => 1,
+            | Self::SaysNo
+            | Self::OnDeck
+            | Self::Horizon
+            | Self::PushCap
+            | Self::Chews
+            | Self::Winks => 1,
             Self::LookUp
             | Self::Yawn
             | Self::Sneeze
@@ -1299,6 +1317,37 @@ fn score(act: Act, way: usize, r: &mut Rng) -> Score {
             |i| vec![(Yaw, i * b, b * 0.7, 0.0, b * 0.8, turns(i, -0.5))]),
             vec![(MOpen, 0.05, 0.07, 0.05, 0.1, 0.45), (MOpen, 0.38, 0.07, 0.05, 0.1, 0.55),
             (Bob, 0.1, 0.2, 0.5, 0.4, 0.8)]].concat(), ..Score::default() } },
+        // The sailors. The deck: the head goes from side to side, the eyes stay on the horizon.
+        (Act::OnDeck, 0) => { let n = count(r, 2.0, 4.0); let b = r.within([0.95, 1.2]);
+            let s = either(r); Score { env: times(n, |i| { let d = turns(i, s); vec![
+            (Roll, i * b, b * 0.9, 0.04, b, 8.0 * d), (Hx, i * b, b * 0.9, 0.04, b, 1.1 * d),
+            (Gx, i * b, b * 0.9, 0.04, b, -0.3 * d),
+            (Bob, i * b + b * 0.5, b * 0.45, 0.0, b * 0.5, 0.7)] }), ..Score::default() } },
+        // Far to one side, the eyes narrow, and he stays there.
+        (Act::Horizon, 0) => { let s = either(r); let h = r.within([1.6, 2.6]); Score {
+            env: vec![(Gx, 0.0, 0.12, h, 0.12, 0.95 * s), (Gy, 0.0, 0.12, h, 0.12, -0.2),
+            (Yaw, 0.1, 0.6, h - 0.5, 0.7, 0.55 * s), (Pitch, 0.1, 0.6, h - 0.5, 0.7, -0.3),
+            (CutL, 0.35, 0.4, h - 0.7, 0.25, 0.1), (CutR, 0.35, 0.4, h - 0.7, 0.25, 0.1),
+            (Squint, 0.35, 0.4, h - 0.7, 0.25, 0.3), (MWide, 0.3, 0.4, h - 0.6, 0.4, 0.18)],
+            ..Score::default() } },
+        // The cap slides down, a toss of the head, and it sits further back than before.
+        (Act::PushCap, 0) => Score { env: vec![(Cap, 0.0, 0.9, 0.15, 0.1, -0.75),
+            (Gy, 0.45, 0.12, 0.55, 0.1, -0.9), (Pitch, 0.85, 0.16, 0.0, 0.12, 0.45),
+            (Bob, 0.85, 0.16, 0.0, 0.12, 0.9), (Pitch, 1.1, 0.12, 0.1, 0.4, -0.6),
+            (Bob, 1.1, 0.12, 0.06, 0.3, -1.6), (Cap, 1.12, 0.14, 1.2, 1.5, 1.0),
+            (MCurve, 1.3, 0.2, 0.7, 0.5, -0.16), (MWide, 1.3, 0.2, 0.7, 0.5, 0.2)],
+            ..Score::default() },
+        // On nothing, in his beard.
+        (Act::Chews, 0) => { let n = count(r, 4.0, 7.0); let b = 0.3; Score { env: [times(n,
+            |i| vec![(MDx, i * b, b * 0.45, 0.0, b * 0.5, turns(i, -0.7)),
+            (MOpen, i * b, b * 0.4, 0.0, b * 0.45, 0.16),
+            (Bob, i * b, b * 0.4, 0.0, b * 0.45, 0.25)]),
+            vec![(MWide, 0.0, 0.2, n * b - 0.3, 0.3, -0.25)]].concat(), ..Score::default() } },
+        // One lid, a corner of the mouth: over in half a second.
+        (Act::Winks, 0) => Score { env: vec![(Wink, 0.12, 0.08, 0.16, 0.16, 1.0),
+            (Roll, 0.0, 0.22, 0.5, 0.5, 6.0), (MCurve, 0.05, 0.2, 0.6, 0.4, -0.2),
+            (MWide, 0.05, 0.2, 0.6, 0.4, 0.3), (Pitch, 0.0, 0.22, 0.4, 0.5, -0.2)],
+            ..Score::default() },
         _ => unreachable!("{act:?} has no way {way}"),
     }
 }

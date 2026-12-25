@@ -14,13 +14,16 @@
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const source = fs.readFileSync(path.join(__dirname, "face-worn.js"), "utf8");
-const { Face, TOP_ORDER, MARK_ORDER, EYE_ORDER, HEAD_DEFS, TEMPERS, WAYS } = vm.runInNewContext(
-  `${source}\n({ Face, TOP_ORDER, MARK_ORDER, EYE_ORDER, HEAD_DEFS, TEMPERS, WAYS })`, { Math });
+const { Face, TOPS, MARKS, EYE_KINDS, HEAD_DEFS, TEMPERS, MASCOTS } = vm.runInNewContext(
+  `${source}\n({ Face, TOPS, MARKS, EYE_KINDS, HEAD_DEFS, TEMPERS, MASCOTS })`, { Math });
 
 const PALETTE = { grey: "#8b8f98", red: "#e5534b", orange: "#f0883e", yellow: "#e3b341", green: "#57ab5a", teal: "#39c5bb", blue: "#4f8cf7", purple: "#a371f7" };
 const STATES = { awake: "n.rest", asleep: "n.doze", busy: "n.busyB", waiting: "n.waitB", unread: "n.newsD2", asking: "asking", error: "n.error", blocked: "n.blocked", loading: "n.loading", offline: "n.offline", done: "n.done" };
 /** What a look calls the few things the prototype named otherwise. */
-const NAMES = { eyes: { close: "close-set", apart: "wide-set", odd: "mismatched" }, top: { cap: "beanie", royal: "crown" }, mark: { glasses: "round-glasses", square: "square-glasses" } }, named = (family, v) => NAMES[family][v] || v;
+const NAMES = { eyes: { close: "close-set", apart: "wide-set", odd: "mismatched", horizon: "far-sighted" }, top: { cap: "beanie", royal: "crown", bachi: "sailor", whitecap: "white-cap", seadog: "sea-dog" }, mark: { glasses: "round-glasses", square: "square-glasses", beard: "sea-beard", kerchief: "neckerchief", seabeard: "sea-dog", silk: "dandy" }, head: { hand: "deckhand", dog: "sea-dog", fine: "dandy" }, temper: { seadog: "sea-dog" } }, named = (family, v) => NAMES[family][v] || v;
+/** What the sailor's prototype added (v13) comes after all the rest, which stays as it was. */
+const SAILOR = { eyes: ["horizon"], top: ["bachi", "whitecap", "oilskin"], mark: ["beard", "stubble", "sunburn", "jersey", "kerchief"] };
+const before = (part, all) => Object.keys(all).filter((v) => !all[v].own && !SAILOR[part].includes(v));
 const out = [], n = (v, d = 3) => String(+v.toFixed(d) || 0);
 const seedOf = (name) => { let s = 0x811c9dc5; for (const c of name) s = Math.imul(s ^ c.charCodeAt(0), 0x01000193) >>> 0; return s; };
 const range = (a) => [Math.min(...a), Math.max(...a)];
@@ -53,27 +56,52 @@ function note(b) {
 }
 function face(look, px, expression, seed) {
   const l = { head: "squircle", colour: "teal", eyes: "round", top: "none", mark: "none", temper: "none", mouth: true, ...look }, bot = { ...l, colour: PALETTE[l.colour] };
-  return [new Face({ px, seed: seedOf(seed), state: STATES[expression], bot: () => bot }), `head=${l.head} colour=${l.colour} eyes=${named("eyes", l.eyes)} top=${named("top", l.top)} mark=${named("mark", l.mark)} temper=${l.temper} size=${px} expression=${expression} seed=${seed}`];
+  return [new Face({ px, seed: seedOf(seed), state: STATES[expression], bot: () => bot }), `head=${named("head", l.head)} colour=${l.colour} eyes=${named("eyes", l.eyes)} top=${named("top", l.top)} mark=${named("mark", l.mark)} temper=${named("temper", l.temper)} size=${px} expression=${expression} seed=${seed}${l.mouth ? "" : " mouth=none"}`];
 }
 function still(look, px, expression) { const [f, line] = face(look, px, expression, "still"); out.push(`w ${line} still`); note(f.build(0, true)); }
 
-out.push("# What tells one bot from another, as the prototype draws it: written by", "# `node docs/research/face-worn-fixture.js`, which says what each line holds.");
+out.push("# What tells one bot from another, as the prototype draws it: written by", "# `node docs/research/face-worn-fixture.js`, which says what each line holds. A jersey and a neckerchief", "# are cut at the head's outline, where the validated page let them pass under the chin of a low head.");
 // Each value on two heads: at rest at 128 px, then small, on another head, in another colour and another expression.
-const heads = Object.keys(HEAD_DEFS).slice(1), colours = Object.keys(PALETTE), said = ["asleep", "asking", "unread", "error", "busy", "done", "blocked", "waiting", "offline", "loading"];
+const heads = Object.keys(HEAD_DEFS).filter((v) => !HEAD_DEFS[v].own).slice(1), colours = Object.keys(PALETTE), said = ["asleep", "asking", "unread", "error", "busy", "done", "blocked", "waiting", "offline", "loading"];
 let k = 0;
-for (const [part, all] of [["eyes", EYE_ORDER], ["top", TOP_ORDER], ["mark", MARK_ORDER]]) for (const v of all) {
+const each = (part, v) => {
   still({ [part]: v }, 128, "awake");
   still({ [part]: v, head: heads[k % heads.length], colour: colours[k % colours.length] }, k % 2 ? 36 : 22, said[k % said.length]); k++;
-}
+};
+for (const [part, all] of [["eyes", EYE_KINDS], ["top", TOPS], ["mark", MARKS]]) for (const v of before(part, all)) each(part, v);
 // Each temper at rest and at work, something on its head that trails: within the moves of its first acts.
 const trails = ["rabbit", "floppy", "wizard", "athlete", "antenna", "jester"], eyes = ["square", "almond", "sleepy", "odd", "iris", "lashes"];
-Object.keys(TEMPERS).forEach((temper, i) => ["awake", "busy"].forEach((expression, j) => {
-  const seed = `${temper}-${expression}`, look = { temper, top: trails[(i + j) % 6], eyes: eyes[(i + 2 * j) % 6], mark: j ? "brows" : "none", head: heads[(i + 4 * j) % 9] };
+/** Within the moves of the first `count` acts of a face. */
+function film(look, expression, seed, count, shut = false) {
   const [f, line] = face(look, 36, expression, seed); let acts = 0, last = null, wanted = [];
-  for (let frame = 0; frame < 2400 && acts < 3; frame++) {
+  for (let frame = 0; frame < 2400 && acts <= count; frame++) {
     const b = f.build(frame / 20);
-    if (f.act && f.act !== last) { last = f.act; acts++; const len = f.act.def.len / f.act.speed; wanted = acts < 3 ? [0.2, 0.6].map((q) => frame + Math.round(q * len * 20)) : []; }
-    if (wanted.includes(frame)) { out.push(`w ${line} frame=${frame}`); note(b); }
+    if (f.act && f.act !== last) { last = f.act; acts++; const len = f.act.def.len / f.act.speed; wanted = acts <= count ? [0.2, 0.6].map((q) => frame + Math.round(q * len * 20)) : []; }
+    // Not while a blink has an eye quite shut (but for the first ones written): flat, it has no outline to compare.
+    if (!shut && wanted.includes(frame) && b.list.some((s) => /^eye/.test(s.slot) && range(s.pts.map((p) => p[1])).reduce((a, z) => z - a) < 0.05)) wanted.push(frame + 1);
+    else if (wanted.includes(frame)) { out.push(`w ${line} frame=${frame}`); note(b); }
   }
+}
+Object.keys(TEMPERS).filter((v) => !TEMPERS[v].own).forEach((temper, i) => ["awake", "busy"].forEach((expression, j) => {
+  film({ temper, top: trails[(i + j) % 6], eyes: eyes[(i + 2 * j) % 6], mark: j ? "brows" : "none", head: heads[(i + 4 * j) % 9] }, expression, `${temper}-${expression}`, 2, true);
 }));
+// The sailor's pieces, as the others; then what follows the mouth and the lids of the far-sighted, in every expression, and in a turn.
+const all = ["awake", ...said];
+for (const [part, list] of Object.entries(SAILOR)) for (const v of list) each(part, v);
+all.forEach((expression, i) => {
+  still({ mark: "moustache", head: heads[i % 9], colour: colours[(i + 3) % 8] }, i % 2 ? 36 : 128, expression);
+  still({ eyes: "horizon", mark: ["beard", "stubble", "kerchief", "jersey"][i % 4], top: SAILOR.top[i % 3] }, i % 3 ? 36 : 22, expression);
+});
+// What was validated before (v12), alive in every expression: the sailor changes none of it.
+said.concat("awake").forEach((expression, i) => film({ top: ["cat", "wizard", "bun", "floppy", "royal"][i % 5], mark: ["glasses", "freckles", "muzzle", "whiskers"][i % 4], eyes: ["sleepy", "iris", "round"][i % 3], head: heads[i % 9] }, expression, `before-${expression}`, 2));
+// A face without a mouth: what follows it still knows where it would be.
+still({ mark: "moustache", mouth: false }, 36, "awake");
+for (const mark of ["moustache", "beard", "stubble", "sunburn", "jersey", "kerchief"]) {
+  const temper = mark.includes("t") ? "proud" : "grumpy"; film({ mark, temper }, "awake", `${mark}-${temper}`, 2);
+}
+// The three whole looks: in every expression, then their habits.
+for (const { bot } of Object.values(MASCOTS)) {
+  for (const expression of all) still({ ...bot, colour: colours.find((v) => PALETTE[v] === bot.colour) }, expression === "awake" ? 128 : 36, expression);
+  for (const expression of ["awake", "busy"]) film({ ...bot, colour: colours.find((v) => PALETTE[v] === bot.colour) }, expression, `${bot.top}-${expression}`, expression === "awake" ? 8 : 4);
+}
 process.stdout.write(out.join("\n") + "\n");

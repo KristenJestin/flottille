@@ -1554,6 +1554,8 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            // All that is left of one removed while it was off.
+            .chain(self.heard_there.keys())
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
@@ -1871,12 +1873,17 @@ impl Shell {
                     .machines()
                     .and_then(|read| read.members.iter().find(|m| m.name == machine))
                     .map(crate::machines::Member::look_words);
+                let missing = read.not_read.first().cloned();
                 self.ended_there
                     .insert(machine.clone(), read.ended_of(&machine, look));
-                self.unlisted.remove(&machine);
+                match missing {
+                    Some(why) => self
+                        .unlisted
+                        .insert(machine.clone(), format!("{machine}: {why}")),
+                    None => self.unlisted.remove(&machine),
+                };
             }
             Err(why) => {
-                self.ended_there.remove(&machine);
                 let off = self
                     .machines
                     .read(cx)
@@ -1884,6 +1891,10 @@ impl Shell {
                     .and_then(|read| read.machine(&machine))
                     .filter(|found| !found.online())
                     .map(|found| found.state_words());
+                // Off, it shows none; refused a page, it keeps those known.
+                if off.is_some() {
+                    self.ended_there.remove(&machine);
+                }
                 let said = match off {
                     Some(state) => off_words(&machine, &state),
                     None => format!("{machine}'s ended sessions are not listed: {why}"),
@@ -1955,6 +1966,11 @@ impl Shell {
             .get(machine)
             .is_some_and(|bell| bell.read.is_some())
             && (self.ended_there.contains_key(machine) || self.unlisted.contains_key(machine))
+    }
+
+    /// Whether the window keeps what it heard of `machine` (its last event's number).
+    pub fn has_heard_of(&self, machine: &str) -> bool {
+        self.heard_there.contains_key(machine)
     }
 
     /// How many connections the bell links of `machine` made.
@@ -4752,7 +4768,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
             Outcome::LineStarted { ask, started, .. } => {
-                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                page.update(cx, |page, cx| page.line_started(ask, started, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5637,7 +5653,7 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.
@@ -10887,6 +10903,10 @@ fn label_of(item: &BellItem) -> String {
             None => "Incident resolved".to_owned(),
         },
         "limit" => "GitHub's limit is over".to_owned(),
+        "usage_limit" => match item.label.split_once(" is reached") {
+            Some((limit, _)) => format!("{limit} is over"),
+            None => "The usage limit is over".to_owned(),
+        },
         _ => item.label.clone(),
     }
 }
@@ -10898,7 +10918,9 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" | "usage_limit" => {
+            Icon::Warning
+        }
         _ => Icon::Text,
     }
 }

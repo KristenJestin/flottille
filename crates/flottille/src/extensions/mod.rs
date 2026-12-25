@@ -1266,27 +1266,25 @@ pub fn start_session(
     before: impl FnOnce(&Agent) -> Result<(), Failure>,
 ) -> Result<Agent, Failure> {
     let role = crate::roles::role(crate::roles::LEAD).expect("the lead role");
-    let agent = crate::agents::made(
-        daemon,
-        project,
-        crate::agents::New {
-            id: None,
-            workspace: workspace.map(str::to_owned),
-            preparing: workspace.is_some(),
-            role,
-            parent: None,
-            title: Some(title.to_owned()),
-            brief: message.to_owned(),
-            provider: None,
-            model: None,
-            effort: None,
-            gate_mode: None,
-            launched_by: None,
-            led: false,
-            launched: None,
-            account: None,
-        },
-    )?;
+    let new = crate::agents::New {
+        id: None,
+        workspace: workspace.map(str::to_owned),
+        preparing: workspace.is_some(),
+        role,
+        parent: None,
+        title: Some(title.to_owned()),
+        brief: message.to_owned(),
+        provider: None,
+        model: None,
+        effort: None,
+        gate_mode: None,
+        launched_by: None,
+        led: false,
+        launched: None,
+        account: None,
+    };
+    let files = crate::agents::files_here(daemon, project, &new)?;
+    let agent = crate::agents::made(daemon, project, new, files)?;
     before(&agent)?;
     crate::agents::write_new(daemon, &agent)?;
     match workspace {

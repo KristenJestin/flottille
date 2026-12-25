@@ -1315,6 +1315,17 @@ local child's work; nothing moves your branch.*
   Its words name each line and key that changes (`It adds the task deploy: `make deploy``, `It
   turns off asking before the task deploy runs`, `It empties the never list, which was `rm -rf``),
   and the request the reasons of each.
+- **Its setup is judged as a new workspace's there is** (#2407), by the code that judges `workspace
+  create` (`docs/tools.md`): each step the launch plays, changed by it or not, with the services its
+  task starts first. A service marked `ask_before_running`, or one an agent wrote, gives its reasons;
+  a line only the user allows holds the launch for them in Auto too; a line the gate refuses refuses
+  the launch. One that is up is not started, and is not judged. The user is asked as often as for
+  the same launch on one machine, once, and on the receiving machine alone. Its card says each step
+  it plays, and the user's answer holds to them as to a creation's (#2414, `docs/tools.md`, "What a
+  call names"): one edited while the launch was held, or a service it starts, asks again with the
+  card of now, its caller told nothing; an edit of anything else asks nothing again. One edited at
+  the very moment of the Allow, while files of the vault are laid, refuses the launch, and so does
+  one edited between the judge's word in Auto and the code's arrival: the caller launches it again.
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
@@ -2100,7 +2111,12 @@ recreated.
   be quoted before sending, numbered in their order. The message is sent as the window sends it
   (#2122): the words, then each chip as its marker (`[Quote 1]`) with what was typed after it, and
   the passages with where each was written (`{agent, seq}`); the agent reads each passage where
-  its chip was. Pictures
+  its chip was. The message sent, a session's or a bot's, shows each quote as its chip where it was
+  put, and so does a bot's while it is being sent (#2428): the core cuts what the user wrote at its
+  quotes (`parts` of an entry, from `typed` of `agent.prompted`), and its words are drawn as they
+  were written, as the window draws them. A tap on a chip takes the list to the message it was written in and lights it briefly, the
+  messages before read until it is there; one that is gone is said. An older window's, with an
+  answer and no marker, stays the block quotes the agent read. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
