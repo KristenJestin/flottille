@@ -63,6 +63,11 @@ const BLANK_SVG: &[u8] = include_bytes!("../assets/icons/blank.svg");
 const STOP_PATH: &str = "icons/flottille-stop.svg";
 const STOP_SVG: &[u8] = include_bytes!("../assets/icons/stop.svg");
 
+/// The mark of what runs, still: a ring open on one quarter, with a unit of room around it, so that
+/// no edge is cut as it turns. `state.rs` turns it.
+pub(crate) const SPINNER: &str = "icons/flottille-spinner.svg";
+const SPINNER_SVG: &[u8] = include_bytes!("../assets/icons/spinner.svg");
+
 gpui_kit::assets::icon_assets!(
     Lucide,
     [
@@ -108,6 +113,9 @@ impl AssetSource for Assets {
         if path == STOP_PATH {
             return Ok(Some(Cow::Borrowed(STOP_SVG)));
         }
+        if path == SPINNER {
+            return Ok(Some(Cow::Borrowed(SPINNER_SVG)));
+        }
         if path == BLANK_PATH {
             return Ok(Some(Cow::Borrowed(BLANK_SVG)));
         }
@@ -120,7 +128,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = Icons.list(path)?;
         paths.extend(Lucide.list(path)?);
-        for own in [STOP_PATH, BLANK_PATH] {
+        for own in [STOP_PATH, BLANK_PATH, SPINNER] {
             if own.starts_with(path) {
                 paths.push(own.into());
             }

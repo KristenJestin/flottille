@@ -75,6 +75,8 @@ mod window_face_maker;
 mod window_first_frame;
 #[path = "../window_folds.rs"]
 mod window_folds;
+#[path = "../window_frames.rs"]
+mod window_frames;
 #[path = "../window_health_check.rs"]
 mod window_health_check;
 #[path = "../window_hidden_bots.rs"]

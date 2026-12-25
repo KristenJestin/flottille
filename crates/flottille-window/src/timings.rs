@@ -53,6 +53,8 @@ struct Drawn {
     frames: FrameTimingCollector,
     /// How many times the views of each type were built.
     built: HashMap<&'static str, u64>,
+    /// How many frames of the window's clock each of its askers was drawn in.
+    ticks: HashMap<&'static str, u64>,
 }
 
 impl Drawn {
@@ -61,6 +63,7 @@ impl Drawn {
             since: Instant::now(),
             frames: FrameTimingCollector::new(),
             built: HashMap::new(),
+            ticks: HashMap::new(),
         }
     }
 }
@@ -149,6 +152,17 @@ impl Timings {
         }
     }
 
+    /// A tick of the window's clock is drawn for `askers`, each once.
+    pub fn ticked(&self, askers: impl IntoIterator<Item = &'static str>) {
+        if self.on()
+            && let Some(drawn) = self.drawn().as_mut()
+        {
+            for who in askers {
+                *drawn.ticks.entry(who).or_default() += 1;
+            }
+        }
+    }
+
     /// Writes what was drawn since the last time: the frames, what each cost, the views built.
     pub fn frames(&self) {
         if !self.on() {
@@ -175,9 +189,17 @@ impl Timings {
         }
         let [draw, layout, prepaint, paint, present] =
             spent.map(|spent| ms(spent / u32::try_from(frames.max(1)).unwrap_or(u32::MAX)));
-        let mut built: Vec<_> = drawn.built.into_iter().collect();
-        built.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let most = |counted: HashMap<&'static str, u64>| {
+            let mut counted: Vec<_> = counted.into_iter().collect();
+            counted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            counted
+        };
+        let mut built = most(drawn.built);
         built.truncate(NAMED);
+        let ticks: Vec<_> = most(drawn.ticks)
+            .iter()
+            .map(|(who, count)| json!({"who": who, "count": count}))
+            .collect();
         let built: Vec<_> = built
             .iter()
             .map(|(view, count)| json!({"view": view, "count": count}))
@@ -187,7 +209,7 @@ impl Timings {
             "frames",
             json!({"over_ms": ms(drawn.since.elapsed()), "frames": frames, "asked": asked,
                 "draw_ms": draw, "layout_ms": layout, "prepaint_ms": prepaint,
-                "paint_ms": paint, "present_ms": present, "built": built}),
+                "paint_ms": paint, "present_ms": present, "built": built, "ticks": ticks}),
         );
     }
 
@@ -305,6 +327,13 @@ pub fn frame(view: &'static str, cx: &App) -> Frame {
 pub fn built<V>(cx: &App) {
     if let Some(window) = cx.try_global::<Window>() {
         window.0.built::<V>();
+    }
+}
+
+/// [`Timings::ticked`] of this app's window.
+pub fn ticked(askers: impl IntoIterator<Item = &'static str>, cx: &App) {
+    if let Some(window) = cx.try_global::<Window>() {
+        window.0.ticked(askers);
     }
 }
 

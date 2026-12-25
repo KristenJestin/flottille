@@ -144,7 +144,15 @@ impl Element for Sections {
                     let mut area = (section.area)(space, height);
                     natural(&mut area, width, window, cx);
                     let at = Bounds::new(point(bounds.left(), top), size(width, height));
+                    let measured = |scroll: &ScrollHandle| {
+                        (scroll.bounds().size.height, scroll.max_offset().y)
+                    };
+                    let before = measured(&section.scroll);
                     area.prepaint_at(at.origin, window, cx);
+                    // Its bar and its fades were drawn for what it hid before: one more frame, once.
+                    if measured(&section.scroll) != before {
+                        window.request_animation_frame();
+                    }
                     // The area has set how far it is scrolled, within what it now hides.
                     let from = at.origin + section.scroll.offset();
                     window.with_content_mask(Some(ContentMask { bounds: at }), |window| {

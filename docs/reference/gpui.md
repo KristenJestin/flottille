@@ -93,6 +93,14 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   of a core (#2426). The clock draws all that wait for a tick in one frame, thirty a second at
   most, fifteen without the focus; what is no longer drawn asks for no more. A motion that ends
   within `COVER` keeps the screen's rate.
+- **What turns or fades for ever on its own is a timed transformation**
+  (`svg().with_timed_transformation`, `state.rs`' spinner): GPUI Fast moves it in the frame it
+  already has, with no view drawn again. One spinner on the clock drew the whole window thirty
+  times a second for as long as an agent worked (#2479). It stands still in the picture GPUI Fast
+  keeps of a page that scrolls (`fast/layers`): what holds one says `note_native_view_placement` in
+  its prepaint, and the page is drawn as it is (`state.rs`, `kept_live`).
+- **What comes many times a second waits for the tick too** (`clock::until_tick`): the pieces of a
+  reply are taken together, in its one frame, never one frame each.
 - An animation requested in the same view as a list makes the list lose its scroll layer: split
   them.
 - A **text input** (`gpui_kit::component::input`) notifies its state on every caret blink: render

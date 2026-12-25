@@ -239,6 +239,7 @@ pub fn summary(lines: &[Value], since: Option<u64>) -> Value {
             map.insert(part.into(), line[part].clone());
         }
         map.insert("built".into(), line["built"].clone());
+        map.insert("ticks".into(), line["ticks"].clone());
         map
     });
     let waits: Vec<f64> = of("event_wait").map(|line| f(line, "ms")).collect();
@@ -428,6 +429,15 @@ pub fn said(summary: &Value) -> Vec<String> {
             drawn["paint_ms"],
             drawn["present_ms"]
         ));
+        let ticks: Vec<String> = (drawn["ticks"].as_array().into_iter().flatten())
+            .map(|row| {
+                let who = row["who"].as_str().unwrap_or_default();
+                format!("{who} × {}", row["count"])
+            })
+            .collect();
+        if !ticks.is_empty() {
+            lines.push(format!("  its clock drew for {}", ticks.join(", ")));
+        }
         for row in drawn["built"].as_array().into_iter().flatten() {
             lines.push(format!(
                 "  built {} × {}",

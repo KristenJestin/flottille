@@ -545,7 +545,15 @@ impl RenderOnce for Face {
                         match due.filter(|_| seen) {
                             Some(due) => {
                                 let view = window.current_view();
-                                clock::draw_at(state.downgrade(), view, due, pace, window, cx);
+                                clock::draw_at(
+                                    "face",
+                                    state.downgrade(),
+                                    view,
+                                    due,
+                                    pace,
+                                    window,
+                                    cx,
+                                );
                             }
                             None => clock::forget(state.entity_id(), window, cx),
                         }
