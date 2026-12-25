@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
+use crate::opening::{For, Opened, Unread};
 use crate::shell::Shell;
 
 /// A command as the daemon shows it (`docs/protocol.md`, "The command methods").
@@ -279,10 +280,9 @@ pub const EXPLAINED: &str = "A command is instructions you send to a session by 
                              its composer. Start from one of these, or from nothing; you can edit \
                              it before saving.";
 
-/// What the dialog is doing.
+/// What the dialog is open on.
 #[derive(Clone, Debug, PartialEq)]
 enum Form {
-    Closed,
     /// Which template, or a blank one.
     Choosing,
     /// A command written out: a new one, or the one named.
@@ -297,10 +297,21 @@ struct Fields {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
     Saved(String),
     Removed(String),
+}
+
+impl Writing {
+    /// What says it was refused, in a toast: no form is there to say it.
+    pub fn refused(&self) -> String {
+        match self {
+            Writing::Added(name) => format!("The command {name} was not added"),
+            Writing::Saved(name) => format!("The command {name} was not saved"),
+            Writing::Removed(name) => format!("The command {name} was not removed"),
+        }
+    }
 }
 
 pub struct CommandsSection {
@@ -312,14 +323,14 @@ pub struct CommandsSection {
     menus: HashMap<String, Entity<Menu>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
-    form: Form,
+    form: Opened<Form>,
     /// Made when the dialog first opens, which is when a window is at hand.
     fields: Option<Fields>,
-    saving: bool,
-    writing: Option<Writing>,
     form_error: Option<SharedString>,
     /// The command being read to be edited.
-    reading: Option<String>,
+    reading: Opened<String>,
+    /// The commands saved and not answered, on which Edit waits.
+    unread: Unread,
     confirming: Option<String>,
     /// The command the confirmation names, kept while it fades away.
     asked: String,
@@ -339,12 +350,11 @@ impl CommandsSection {
             rows: Listing::default(),
             menus: HashMap::new(),
             problem: None,
-            form: Form::Closed,
+            form: Opened::default(),
             fields: None,
-            saving: false,
-            writing: None,
             form_error: None,
-            reading: None,
+            reading: Opened::default(),
+            unread: Unread::default(),
             confirming: None,
             asked: String::new(),
             found: None,
@@ -365,7 +375,7 @@ impl CommandsSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.form != Form::Closed
+        self.form.is_open()
     }
 
     pub fn is_confirming(&self) -> bool {
@@ -486,10 +496,16 @@ impl CommandsSection {
 
     /// "New command": what a command is, the templates, and a blank one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
-        self.form = Form::Choosing;
+        self.form.open(Form::Choosing);
+        self.close_reading();
         self.form_error = None;
-        self.saving = false;
         cx.notify();
+    }
+
+    /// Another form is opened: the command being read to be edited no longer opens over it.
+    fn close_reading(&mut self) {
+        self.reading.close();
+        self.unread.forget();
     }
 
     fn blank(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -514,9 +530,10 @@ impl CommandsSection {
         instructions.update(cx, |f, cx| {
             f.set_value(text(|i| &i.instructions), window, cx);
         });
-        self.form = Form::Editing(info.map(|info| info.name.clone()));
+        self.form
+            .open(Form::Editing(info.map(|info| info.name.clone())));
+        self.close_reading();
         self.form_error = None;
-        self.saving = false;
         let focus = if info.is_some() { description } else { name }
             .read(cx)
             .focus_handle(cx);
@@ -525,29 +542,34 @@ impl CommandsSection {
     }
 
     /// Reads the command whole, then opens it for editing.
+    /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.reading = Some(name.to_owned());
+        if self.unread.waits(name) {
+            return;
+        }
+        self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::CommandRead {
             project: self.project.clone(),
             name: name.to_owned(),
+            asked: self.reading.ask(()),
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
-    /// The daemon's reading of the command to edit.
+    /// The daemon's reading of the command to edit. Another form opened since it was asked stays.
     pub fn read_whole(
         &mut self,
+        asked: &For,
         name: &str,
         read: Result<CommandInfo, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.reading.as_deref() != Some(name) {
+        if !self.reading.answered(asked, true) {
             return;
         }
-        self.reading = None;
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
@@ -561,37 +583,37 @@ impl CommandsSection {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.form = Form::Closed;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
 
-    fn write(&mut self, write: CommandWrite, writing: Writing, cx: &mut Context<Self>) {
-        self.saving = true;
-        self.writing = Some(writing);
+    fn write(&mut self, write: CommandWrite, asked: For<Writing>, cx: &mut Context<Self>) {
         self.form_error = None;
         self.problem = None;
         let command = Command::CommandWrite {
             project: self.project.clone(),
             write,
+            asked,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
     fn template(&mut self, template: &str, cx: &mut Context<Self>) {
+        let asked = self.form.ask(Writing::Added(template.to_owned()));
         self.write(
             CommandWrite::Template {
                 template: template.to_owned(),
             },
-            Writing::Added(template.to_owned()),
+            asked,
             cx,
         );
     }
 
     /// Saves the form: a new command, or the one being edited.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let Form::Editing(original) = self.form.clone() else {
+        let Some(Form::Editing(original)) = self.form.on().cloned() else {
             return;
         };
         let Some(fields) = &self.fields else {
@@ -623,7 +645,11 @@ impl CommandsSection {
                 Writing::Added(name),
             ),
         };
-        self.write(write, writing, cx);
+        if let Writing::Saved(name) = &writing {
+            self.unread.saving(name, name);
+        }
+        let asked = self.form.ask(writing);
+        self.write(write, asked, cx);
     }
 
     /// Asks to remove, in a confirmation; called again from it, removes.
@@ -639,36 +665,39 @@ impl CommandsSection {
             CommandWrite::Remove {
                 name: name.to_owned(),
             },
-            Writing::Removed(name.to_owned()),
+            For::no_form(Writing::Removed(name.to_owned())),
             cx,
         );
     }
 
     /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
-    /// the dialog's stays in it.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.saving = false;
-        let writing = self.writing.take();
+    /// the dialog it was asked from stays in it, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, 0);
+            // Read from here on, it is as saved.
+            if let Some([name, _]) = self.unread.read(1) {
+                self.edit(&name, cx);
+            }
+        }
         match refused {
             None => {
-                self.form = Form::Closed;
-                self.form_error = None;
-                let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Command {name} added"))
+                let said = match asked.what {
+                    Writing::Added(name) => Toast::success(format!("Command {name} added"))
                         .detail(format!("Type /{name} in a session's composer to send it.")),
-                    Some(Writing::Saved(name)) => Toast::success(format!("Command {name} saved")),
-                    Some(Writing::Removed(name)) => {
-                        Toast::success(format!("Command {name} removed"))
-                    }
-                    None => Toast::success("Commands saved"),
+                    Writing::Saved(name) => Toast::success(format!("Command {name} saved")),
+                    Writing::Removed(name) => Toast::success(format!("Command {name} removed")),
                 };
                 toast(said, cx);
                 self.read(cx);
             }
-            Some(why) if self.form == Form::Closed => toast(
-                Toast::failure("The command was not removed").detail(why),
-                cx,
-            ),
+            Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }
         cx.notify();
@@ -712,7 +741,7 @@ impl CommandsSection {
         .line(SharedString::from(info.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if this.reading.is_none() {
+            if !this.reading.is_open() {
                 this.edit(&name, cx)
             }
         }))
@@ -749,9 +778,9 @@ impl CommandsSection {
     fn modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let open = self.form != Form::Closed;
-        let title = match &self.form {
-            Form::Editing(Some(name)) => format!("Command /{name}"),
+        let open = self.form.is_open();
+        let title = match self.form.on() {
+            Some(Form::Editing(Some(name))) => format!("Command /{name}"),
             _ => "New command".to_owned(),
         };
         let modal =
@@ -760,9 +789,9 @@ impl CommandsSection {
             });
         let error = problem_line("command-error", self.form_error.clone(), space::LG, cx)
             .into_any_element();
-        match self.form.clone() {
-            Form::Closed => modal,
-            Form::Choosing => {
+        match self.form.on().cloned() {
+            None => modal,
+            Some(Form::Choosing) => {
                 let templates = TEMPLATES.into_iter().map(|template| {
                     let shown = flottille_core::commands::template(template);
                     let description = shown
@@ -777,7 +806,7 @@ impl CommandsSection {
                     .leading(icon(Icon::Branch).size(px(14.)).text_color(p.faint))
                     .line(description)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.saving {
+                        if !this.form.is_waiting() {
                             this.template(template, cx)
                         }
                     }))
@@ -805,7 +834,7 @@ impl CommandsSection {
                         .child(error),
                 )
             }
-            Form::Editing(original) => {
+            Some(Form::Editing(original)) => {
                 let fields = self.fields.as_ref().expect("made when the form opens");
                 let name = match &original {
                     Some(name) => div()
@@ -873,7 +902,7 @@ impl CommandsSection {
                             "save-command",
                             if original.is_some() { "Save" } else { "Add" },
                         )
-                        .disabled(self.saving)
+                        .disabled(self.form.is_waiting())
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
             }

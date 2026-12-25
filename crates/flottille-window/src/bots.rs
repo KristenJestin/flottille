@@ -34,6 +34,7 @@ use crate::face_maker::{self, Act, Being, Family, Free, Maker};
 use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus, Launched};
+use crate::opening::{For, Opened};
 use crate::shell::Shell;
 use crate::state::StateIcon;
 
@@ -339,19 +340,19 @@ pub fn bots_machine_id(machine: &str) -> ElementId {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     /// `bot.create`, with the face sent (null for another look), of which its machine may keep a
-    /// part, and the opening of New bot it was asked from ([`NewBot::answered`]).
+    /// part, for the New bot it was asked from ([`NewBot::answered`]).
     Created {
         sent: Value,
         machine: Option<String>,
-        opening: u64,
+        asked: For,
     },
-    /// `bot.set` of this bot, with the face sent, and the opening of the settings it was asked from
-    /// ([`BotSettings::answered`]); `None` from a menu.
-    Set(String, Value, Option<u64>),
+    /// `bot.set` of this bot, with the face sent, for the settings it was asked from
+    /// ([`BotSettings::answered`]), or no form from a menu.
+    Set(String, Value, For),
     /// `bot.set` of this bot's "Show its work": only a failure is said, the switch says the rest.
     ShowWork(String),
-    /// `bot.remove` of this bot, with the opening of the confirmation it was asked from, if any.
-    Removed(String, Option<u64>),
+    /// `bot.remove` of this bot, for the confirmation it was asked from.
+    Removed(String, For),
     /// `bot.show` of this bot, read for its picture.
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
@@ -2204,7 +2205,7 @@ fn kept_scope(projects: Vec<String>, cx: &mut App) -> Option<Vec<String>> {
 /// settings.
 pub struct NewBot {
     shell: WeakEntity<Shell>,
-    open: bool,
+    form: Opened,
     name: Entity<InputState>,
     role: Entity<TextareaState>,
     look: LookChoice,
@@ -2223,9 +2224,6 @@ pub struct NewBot {
     /// The machine chosen, by its name; `None` for this one.
     machine: Option<String>,
     error: Option<SharedString>,
-    asking: bool,
-    /// How many times it was opened, as [`BotSettings::opening`].
-    opening: u64,
     _subscriptions: [Subscription; 2],
 }
 
@@ -2267,7 +2265,7 @@ impl NewBot {
         ];
         Self {
             shell,
-            open: false,
+            form: Opened::default(),
             name,
             role,
             look: LookChoice::new(),
@@ -2280,14 +2278,12 @@ impl NewBot {
             sessions_model: (None, None),
             machine: None,
             error: None,
-            asking: false,
-            opening: 0,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn name_field(&self) -> &Entity<InputState> {
@@ -2385,10 +2381,8 @@ impl NewBot {
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
+        self.form.open(());
         self.error = None;
-        self.asking = false;
-        self.opening += 1;
         self.look = LookChoice::new();
         self.machine = None;
         self.scope_all = true;
@@ -2407,7 +2401,7 @@ impl NewBot {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         self.closes(Self::is_open, cx);
         cx.notify();
     }
@@ -2452,7 +2446,7 @@ impl NewBot {
     }
 
     pub fn create(&mut self, cx: &mut Context<Self>) {
-        if !self.open || self.asking {
+        if !self.form.is_open() || self.form.is_waiting() {
             return;
         }
         // No project to pick (none is registered): said before anything is asked.
@@ -2465,14 +2459,13 @@ impl NewBot {
                 cx.notify();
             }
             Ok(params) => {
-                self.asking = true;
                 let sent = params["look"]["face"].clone();
                 let shell = self.shell.clone();
                 let machine = self.machine.clone();
                 let then = Then::Created {
                     sent,
                     machine: machine.clone(),
-                    opening: self.opening,
+                    asked: self.form.ask(()),
                 };
                 cx.defer(move |cx| {
                     shell
@@ -2486,21 +2479,20 @@ impl NewBot {
         }
     }
 
-    /// The daemon answered the `bot.create` asked from the opening `asked`. Whether it is still
+    /// The daemon answered the `bot.create` that `asked` came from. Whether that opening is still
     /// open: the answer is for no other, whose fields are not lost for it.
     pub fn answered(
         &mut self,
-        asked: u64,
+        asked: &For,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.open || asked != self.opening {
+        if !self.form.answered(asked, refused.is_none()) {
             return false;
         }
-        self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
-            None => self.close(cx),
+            None => self.closes(Self::is_open, cx),
         }
         cx.notify();
         true
@@ -2638,7 +2630,7 @@ impl Render for NewBot {
                 cx,
             ),
         ];
-        crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.open, cx)
+        crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.form.is_open(), cx)
             .sentence(
                 "Someone you talk to: it launches sessions in its scope, follows them and reports \
                  to you.",
@@ -2659,7 +2651,7 @@ impl Render for NewBot {
             )
             .action(
                 Button::primary("new-bot-create", "Create")
-                    .disabled(self.asking)
+                    .disabled(self.form.is_waiting())
                     .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
             )
     }
@@ -2700,10 +2692,9 @@ pub struct BotSettings {
     maker: Maker,
     _suggests: Subscription,
     error: Option<SharedString>,
-    asking: bool,
-    /// How many times it was opened: what an answer is told from another's by, which comes once
-    /// they closed and another bot's opened, or the same one's again.
-    opening: u64,
+    /// Which opening of its two dialogs is open: what an answer is told from another's by, which
+    /// comes once they closed and another bot's opened, or the same one's again.
+    form: Opened,
     /// The removal's confirmation is open.
     removing: bool,
     /// The routines it owns, read from its machine once the dialog opened.
@@ -2795,8 +2786,7 @@ impl BotSettings {
             scope_search: line_field("Add a project…", window, cx),
             look: LookChoice::new(),
             error: None,
-            asking: false,
-            opening: 0,
+            form: Opened::default(),
             removing: false,
             routines: Vec::new(),
             routine_rows: Listing::default(),
@@ -2977,8 +2967,7 @@ impl BotSettings {
         self.routine_rows = Listing::default();
         self.bot = Some(bot);
         self.error = None;
-        self.asking = false;
-        self.opening += 1;
+        self.form.open(());
         self.removing = false;
         self.opens(cx);
         cx.notify();
@@ -2988,13 +2977,18 @@ impl BotSettings {
     pub fn open_removal(&mut self, bot: Bot, cx: &mut Context<Self>) {
         self.bot = Some(bot);
         self.error = None;
-        self.asking = false;
-        self.opening += 1;
+        self.form.open(());
         self.removing = true;
         cx.notify();
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.form.close();
+        self.closed(cx);
+    }
+
+    /// What a dialog closed lets go of.
+    fn closed(&mut self, cx: &mut Context<Self>) {
         self.bot = None;
         self.removing = false;
         self.closes(Self::is_open, cx);
@@ -3103,7 +3097,7 @@ impl BotSettings {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(bot) = self.bot.clone() else { return };
-        if self.asking {
+        if self.form.is_waiting() {
             return;
         }
         if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
@@ -3117,8 +3111,7 @@ impl BotSettings {
         let mut params = Value::Object(changes);
         params["bot"] = bot.id.clone().into();
         let sent = params["look"]["face"].clone();
-        self.asking = true;
-        let (shell, opening) = (self.shell.clone(), self.opening);
+        let (shell, asked) = (self.shell.clone(), self.form.ask(()));
         let machine = bot.machine.clone();
         cx.defer(move |cx| {
             shell
@@ -3126,7 +3119,7 @@ impl BotSettings {
                     shell.ask_bot(
                         "bot.set",
                         params,
-                        Then::Set(bot.id.clone(), sent, Some(opening)),
+                        Then::Set(bot.id.clone(), sent, asked),
                         machine,
                         cx,
                     )
@@ -3138,31 +3131,29 @@ impl BotSettings {
 
     fn remove(&mut self, cx: &mut Context<Self>) {
         let Some(bot) = self.bot.clone() else { return };
-        self.asking = true;
-        let (shell, opening) = (self.shell.clone(), self.opening);
+        let (shell, asked) = (self.shell.clone(), self.form.ask(()));
         cx.defer(move |cx| {
             shell
-                .update(cx, |shell, cx| shell.remove_bot(&bot, Some(opening), cx))
+                .update(cx, |shell, cx| shell.remove_bot(&bot, asked, cx))
                 .ok();
         });
         cx.notify();
     }
 
-    /// The daemon answered a set or a removal asked from the opening `asked`. Whether it is still
-    /// open: the answer is for no other, whose changes are not lost for it.
+    /// The daemon answered the set or the removal that `asked` came from. Whether that opening is
+    /// still open: the answer is for no other, whose changes are not lost for it.
     pub fn answered(
         &mut self,
-        asked: Option<u64>,
+        asked: &For,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.bot.is_none() || asked != Some(self.opening) {
+        if !self.form.answered(asked, refused.is_none()) {
             return false;
         }
-        self.asking = false;
         match refused {
             Some(why) => self.error = Some(why.into()),
-            None => self.close(cx),
+            None => self.closed(cx),
         }
         cx.notify();
         true
@@ -3541,7 +3532,7 @@ impl Render for BotSettings {
         )))
         .action(
             Button::primary("bot-settings-save", "Save")
-                .disabled(self.asking)
+                .disabled(self.form.is_waiting())
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         );
         let confirms = cx.entity().downgrade();
