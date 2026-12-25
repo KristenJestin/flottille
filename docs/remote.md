@@ -1613,7 +1613,9 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   it never came even when it started it, so its caller is told to check. A launch nobody can say
   anything of keeps its row for a late report, and counts in no cap. One that never came is
   forgotten there as it says so, and one whose code never comes an hour after its last sign,
-  whether that machine sends another or not.
+  whether that machine sends another or not. One whose code could not be sent, or whose workspace
+  could not be made, is said to have failed where it was asked, and is taken back there at once, or
+  as the two link again: its record, and the project made for it, whose name is free (#2519).
 - **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
   a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
   kept with the agent, as if the call had been played here.

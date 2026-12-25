@@ -5546,6 +5546,10 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
     if !matches!(daemon.read(|store| store.asked_call(&call.id)), Ok(true)) {
         return;
     }
+    if let_go(daemon, call) {
+        forget_asked(daemon, &call.id);
+        return;
+    }
     // A bot removed meanwhile is told nothing.
     let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.agent)) else {
         if let (LAUNCHES, Became::Answered(answer)) = (call.tool.as_str(), &became) {
@@ -5573,6 +5577,15 @@ async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Beca
         false => text,
     };
     hand(daemon, &caller, call, &body, pictures);
+}
+
+/// Whether `call` is a launch whose code did not go, which its caller was told
+/// (`Launching::dropped`): this machine keeps no launch of it.
+fn let_go(daemon: &Daemon, call: &AskedCall) -> bool {
+    call.coded
+        && daemon
+            .read(|store| store.launches("out", Some(&call.machine), LaunchFilter::Named(&call.id)))
+            .is_ok_and(|launches| launches.is_empty())
 }
 
 /// What `call`, sent to the machine `name`, aims at, for what is said of its answer.
@@ -5620,6 +5633,10 @@ pub(crate) fn drop_asked(daemon: &Arc<Daemon>) {
             .as_ref()
             .is_some_and(|trusted| !trusted.contains(&call.machine));
         if !(late || left) || MINE.lock().unwrap().contains_key(&call.id) {
+            continue;
+        }
+        if let_go(daemon, &call) {
+            forget_asked(daemon, &call.id);
             continue;
         }
         match daemon.read(|store| store.agent(&call.agent)) {
@@ -6530,11 +6547,23 @@ pub(crate) fn launch_kept(
 }
 
 impl Launching {
-    /// Its code did not go: nothing is started of it.
-    pub(crate) fn dropped(self) {
-        let (daemon, asked) = (&self.sending.daemon, &self.asked);
-        launch_answered(daemon, &asked.name, &asked.machine, &asked.id, &Value::Null);
-        self.sending.settled();
+    /// Its code did not go: nothing is started of it. That machine is asked what became of it, at
+    /// once or when it links again, which has it take back all it made for it, the project with
+    /// it (`states_here`); this machine's caller is told now, and nothing more
+    /// ([`let_go`]).
+    pub(crate) async fn dropped(self) {
+        let Launching { asked, sending } = self;
+        let daemon = sending.daemon.clone();
+        launch_answered(
+            &daemon,
+            &asked.name,
+            &asked.machine,
+            &asked.id,
+            &Value::Null,
+        );
+        sending.left();
+        // Waited for a moment: launched again at once, it finds its project's name free.
+        let _ = tokio::time::timeout(STATE_WAIT, asked_about(&daemon, &asked.machine)).await;
     }
 
     /// `caller` is told what it started, as its machine said it: `placed`, or what it says once it

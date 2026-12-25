@@ -298,7 +298,7 @@ pub async fn launch(
         Ok(placed) => Some(placed),
         Err(crate::travel::Unplaced::Cut(_)) => None,
         Err(crate::travel::Unplaced::Refused(why)) => {
-            sending.dropped();
+            sending.dropped().await;
             snapshots.remove().await;
             return Err(refused(format!(
                 "refused: the code of your place could not be sent to {machine}: {why}"
@@ -2238,6 +2238,26 @@ pub(crate) fn launched_from_of(launch: Option<&Launch>) -> Value {
 /// machine. Its own launches come to the user (`gate::LAUNCHED_LAUNCH`).
 pub(crate) fn launched(daemon: &Daemon, agent: &Agent) -> bool {
     agent.launched_by.is_some() || launched_from(daemon, &agent.id).is_some()
+}
+
+/// The project the agent `caller` named when it launched the session `agent`, which the machine it
+/// runs on may call otherwise (`travelled::recognise`): of a caller of this machine, what it
+/// launched on another; of the stand-in of one of another, what it launched here. `None` for a
+/// session it did not launch across machines.
+pub(crate) fn named_from(daemon: &Daemon, caller: &str, agent: &str) -> Option<String> {
+    let (way, caller, machine) = match caller.split_once('@') {
+        Some((caller, machine)) => ("in", caller, Some(machine)),
+        None => ("out", caller, None),
+    };
+    daemon
+        .read(|store| store.launches(way, machine, LaunchFilter::Agent(agent)))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|launch| launch.caller == caller && launch.state != "refused")
+        .map(|launch| match launch.asked["asked"]["project"].as_str() {
+            Some(named) if way == "in" => named.to_owned(),
+            _ => launch.project,
+        })
 }
 
 /// Whether `agent` of the machine `machine` (its key in hex) is a session an agent of this

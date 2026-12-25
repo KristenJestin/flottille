@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::remote_launch::{
     Machine, allowing, done, eventually, folder_of, launched, pair, pc_and_server, prompted,
-    runner_user, server_user, sign_in, titled,
+    refused, runner_user, server_user, sign_in, titled,
 };
 
 /// Waits until `pc` sees the server offer Claude, signed in.
@@ -324,6 +324,90 @@ fn nothing_is_cloned_from_a_remote_and_no_file_is_copied() {
         "the remote was reached: {}",
         server.log()
     );
+}
+
+/// The launches `machine` keeps, those it sent (`out`) or was sent (`in`).
+fn launches(machine: &Machine, way: &str) -> usize {
+    crate::remote_bot_writes::store(machine)
+        .launches(way, None, flottille_core::store::LaunchFilter::All)
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_launch_whose_code_never_comes_leaves_nothing_and_says_so() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    signed_in_there(&pc);
+    // What a partial clone lacks is on its remote: its code cannot be sent.
+    let partial = ["config", "remote.origin.promisor", "true"];
+    pc.git(&pc.folder(), &partial);
+    let (_root, mcp) = pc.root("auto");
+    let ask = json!({"kind": "led", "machine": "server", "title": "No code",
+        "brief": "No code, whole."});
+
+    let answer = launched(&mcp, ask.clone());
+
+    let why = refused(&answer);
+    assert!(why.contains("could not be sent to server"), "{why}");
+    assert!(why.contains("is a partial clone"), "{why}");
+    eventually("the project made for it is gone", || {
+        names(&server).is_empty()
+    });
+    assert!(!there_folder(&server, "app").exists());
+    assert_eq!((launches(&pc, "out"), launches(&server, "in")), (0, 0));
+
+    // Its name is free: the next one takes it.
+    pc.git(
+        &pc.folder(),
+        &["config", "--unset", "remote.origin.promisor"],
+    );
+    done(&launched(&mcp, ask));
+    assert_eq!(titled(&server, "No code")["project"], "app");
+    assert_eq!(names(&server), ["app"]);
+    // It was told once, by the answer of its call.
+    assert!(
+        !pc.prompts()
+            .iter()
+            .any(|prompt| prompt.contains("call-answered")),
+        "{:#?}",
+        pc.prompts()
+    );
+}
+
+#[test]
+fn a_launch_left_without_its_code_by_a_version_before_is_swept_with_its_project() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let key = pc.stand_in();
+    let mut left = crate::remote_launch::launch_ask("left", "root1");
+    left.identities = vec![flottille_link::RepositoryIdentity {
+        path: ".".into(),
+        roots: vec!["1".repeat(40)],
+        url: None,
+    }];
+    let ask = flottille_link::MachineMessage::Launch(Box::new(left));
+    let answers = crate::remote_launch::sent_with(&key, &server, vec![ask]);
+    assert!(answers[0].is_ok(), "{answers:?}");
+    assert_eq!(names(&server), ["app"]);
+    assert!(!there_folder(&server, "app").exists());
+
+    crate::remote_launch::changed_while_stopped(&server, "UPDATE launches SET at = 0;");
+
+    eventually("the launch and its project swept", || {
+        names(&server).is_empty() && launches(&server, "in") == 0
+    });
+}
+
+#[test]
+fn a_second_launch_takes_the_project_the_first_one_made() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    signed_in_there(&pc);
+
+    let first = led_there(&pc, &server, "The first");
+    let second = led_there(&pc, &server, "The second");
+
+    assert_eq!(first["project"], "app", "{first:#}");
+    assert_eq!(second["project"], "app", "{second:#}");
+    assert_eq!(names(&server), ["app"]);
 }
 
 /// The launch `pc`'s root in `mode` sends to the server, held there for the user: the request.
