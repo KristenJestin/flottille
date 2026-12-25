@@ -918,11 +918,23 @@ fn the_sheet_wears_what_the_bot_wears() {
     let still = image::load_from_memory(&still).unwrap().to_rgba8();
     let first = image::imageops::crop_imm(&sheet, 0, 0, 76, 76).to_image();
     assert!(first == still, "the first picture is the resting face");
-    let play = said["play"].as_array().unwrap();
-    assert_eq!(play[0]["image"], 0, "{said}");
-    assert_eq!(play[play.len() - 1]["image"], 0, "{said}");
-    let mut images = play.iter().map(|shown| shown["image"].as_u64().unwrap());
-    assert!(images.all(|image| image < frames), "{said}");
+    // How it is played: its scenes, the one it comes with first, and what is drawn by chance.
+    let scenes = said["scenes"].as_array().unwrap();
+    assert_eq!(scenes[0]["name"], "asks", "{said}");
+    for scene in scenes {
+        assert!(scene["weight"].as_u64().unwrap() > 0, "{scene}");
+        let play = scene["play"].as_array().unwrap();
+        let shown = play.iter().map(|shown| shown["image"].as_u64().unwrap());
+        let shown: Vec<u64> = shown.collect();
+        assert_eq!((shown[0], shown[shown.len() - 1]), (0, 0), "{scene}");
+        assert!(shown.iter().all(|image| *image < frames), "{scene}");
+    }
+    for bounds in ["pause", "tempo"] {
+        let [from, to] = &said[bounds].as_array().unwrap()[..] else {
+            panic!("{said}")
+        };
+        assert!(from.as_f64() < to.as_f64(), "{said}");
+    }
 
     // Its size and its scale: more pixels, the same face.
     let (twice, _) = sheet_of(&user, &[&["Bo"], &asks[..], &["--scale", "2"]].concat());
@@ -1028,5 +1040,6 @@ fn a_sailor_has_a_sheet_with_no_bot_and_no_daemon() {
     assert!(said["frames"].as_u64().unwrap() > 1, "{said}");
     let (done, _) = sheet_of(&user, &["--look", "dandy", "--expression", "done"]);
     assert_eq!(done["loops"], false, "{done}");
+    assert_eq!(done["scenes"].as_array().unwrap().len(), 1, "{done}");
     assert!(!user.path("state/flottille/flottille.db").exists());
 }

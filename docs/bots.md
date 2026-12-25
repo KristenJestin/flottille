@@ -179,7 +179,11 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   alone is the bot's own machine's project when it has one. When it has none and several others
   do, they are one project when their repositories have the same remotes (`docs/remote.md`, "The
   same project"); otherwise the call is refused, naming the machines, until the bot says which
-  with `machine`, which every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
+  with `machine`, which every one of these tools takes beside `project`. A call that names a
+  runner without the project, when the bot's machine has it, is refused saying the way (#2516): an
+  `agent_launch` with that `machine` takes the project there, code and settings, nothing added by
+  hand; its commits come back here to be pushed, and for sessions that open their pull requests
+  there the user adds the project on that machine. While its machine is off the call is refused, saying so
   (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
   now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
   covers a project of another machine: whether that project declares a forge or a tracker, its
@@ -317,7 +321,8 @@ launch names a model or a provider.
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
   other"). Only the bot that launched a session is woken by it.
 - **Machines are one**: with `machine`, it launches on another machine as any root does, in a
-  copy of the main checkout of the project it names (it has no place of its own to copy), or, in a
+  copy of the main checkout of the project it names (it has no place of its own to copy), the
+  project made there when that machine lacks it (`docs/remote.md`, "Which project"), or, in a
   project only another machine has, in that project itself ("Its scope"); the
   launch says its caller is a bot, so that the machine the session runs on wakes it through the
   link by the same rules, its reminder included.

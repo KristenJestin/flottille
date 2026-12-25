@@ -1334,7 +1334,10 @@ impl Life {
             Move::Beat => {
                 (self.prev, self.t0) = (self.state, t);
                 self.len = change_length(self.state, self.state);
-                START
+                match self.state {
+                    Expression::Asking => ALERT,
+                    _ => START,
+                }
             }
         }
     }
