@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_link::DeviceKey;
 use flottille_window::link::{self, Connect};
+use flottille_window::state::AgentState;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -129,7 +130,7 @@ pub(crate) type Read = Arc<Mutex<Vec<(String, usize)>>>;
 
 /// Connections to `user`'s daemon that note what is read; `there`, each request is signed for the
 /// machine `server`; `released`, that daemon is one of a version before the pages, which knows no
-/// `cursor`.
+/// `cursor`, and before #2485, which knows no `needs_user`.
 pub(crate) fn connect(
     user: &User,
     there: Option<DeviceKey>,
@@ -165,6 +166,12 @@ fn carry(
         if released && !request["params"]["cursor"].is_null() {
             let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
                 "message": "unknown field `cursor`, expected one of `project`, `live`, `ended`"}});
+            writeln!(to, "{refused}").unwrap();
+            continue;
+        }
+        if released && !request["params"]["needs_user"].is_null() {
+            let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
+                "message": "unknown field `needs_user`, expected one of `project`, `ended`, `before`"}});
             writeln!(to, "{refused}").unwrap();
             continue;
         }
@@ -398,30 +405,37 @@ fn the_command_line_lists_every_session_too() {
     );
 }
 
+/// A user with `sessions` live sessions as they come: three children that ended each, a ticket and
+/// its pull request in hand. The ids of the sessions.
+fn as_they_come(sessions: usize) -> (User, Vec<String>) {
+    let user = User::with_fake_agent();
+    let first = with_a_session(&user);
+    let ids = add(&user, &first, "s", sessions, 3, |n| {
+        format!("Move the export of the invoices to the new store, part {n}")
+    });
+    let db = store(&user);
+    for id in &ids {
+        let subject = json!({"kind": "ticket", "key": "#512", "from": "the workspace's linked ticket",
+            "title": "The export of the invoices fails on a long month", "last": null,
+            "url": "https://github.com/acme/atlas/issues/512",
+            "pull_request": {"key": "#530", "repository": "acme/atlas", "state": "open",
+                "title": "fix(export): read the invoices by pages", "checks": "passing",
+                "url": "https://github.com/acme/atlas/pull/530"}});
+        db.execute(
+            "INSERT INTO agent_subjects (agent, held, shown) VALUES (?1, '{}', ?2)",
+            params![id, subject.to_string()],
+        )
+        .unwrap();
+    }
+    (user, ids)
+}
+
 /// The bytes a read of a machine takes, for 50, 200 and 500 live sessions as they come: three
 /// children that ended each, a ticket and its pull request in hand. Printed (`--nocapture`).
 #[test]
 fn a_refresh_of_200_live_sessions_reads_the_list_in_one_answer() {
     for sessions in [50usize, 200, 500] {
-        let user = User::with_fake_agent();
-        let first = with_a_session(&user);
-        let ids = add(&user, &first, "s", sessions, 3, |n| {
-            format!("Move the export of the invoices to the new store, part {n}")
-        });
-        let db = store(&user);
-        for id in &ids {
-            let subject = json!({"kind": "ticket", "key": "#512", "from": "the workspace's linked ticket",
-                "title": "The export of the invoices fails on a long month", "last": null,
-                "url": "https://github.com/acme/atlas/issues/512",
-                "pull_request": {"key": "#530", "repository": "acme/atlas", "state": "open",
-                    "title": "fix(export): read the invoices by pages", "checks": "passing",
-                    "url": "https://github.com/acme/atlas/pull/530"}});
-            db.execute(
-                "INSERT INTO agent_subjects (agent, held, shown) VALUES (?1, '{}', ?2)",
-                params![id, subject.to_string()],
-            )
-            .unwrap();
-        }
+        let (user, ids) = as_they_come(sessions);
         let row = |id: &str, params: Value| {
             let listed = user.call("agent.list", params).unwrap();
             let rows = listed["agents"].as_array().unwrap();
@@ -673,4 +687,231 @@ fn a_long_history_is_listed_whole_by_the_command_line() {
         2 * ids.len() + 1
     );
     assert_eq!(once.len(), 2 * ids.len() + 1);
+}
+
+/// The session `id` asked the user a question that waits for its answer.
+fn asks_the_user(user: &User, id: &str) {
+    let store = store(user);
+    let asked = json!({"agent": id, "to": "user", "question": "Which port does it take?"});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.asked', ?2)",
+            params![now(), asked.to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO agent_events (seq, agent, name) VALUES (?1, ?2, 'agent.asked')",
+            params![store.last_insert_rowid(), id],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE agents SET waiting_on_answer = 1 WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+}
+
+/// The sessions the window marks as needing the user, in the order of their ids.
+fn needing(shown: &flottille_window::model::Snapshot) -> Vec<String> {
+    let mut ids: Vec<String> = shown
+        .sessions
+        .iter()
+        .filter(|session| session.mark == Some(AgentState::NeedsYou))
+        .map(|session| session.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The answers to `agent.trees` among what was read, and their bytes.
+fn trees_read(read: &Read) -> (usize, usize) {
+    let read = read.lock().unwrap();
+    let trees = read.iter().filter(|(method, _)| method == "agent.trees");
+    trees.fold((0, 0), |(count, bytes), (_, one)| (count + 1, bytes + one))
+}
+
+/// What the daemon spent on the `agent.trees` it answered, once its timings hold `count` of them
+/// (a line is written after its answer): their store accesses, and in ms the lock held and the
+/// whole of it.
+fn spent(user: &User, count: usize) -> (u64, f64, f64) {
+    let file = user.path("state/flottille/timings.jsonl");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let lines: Vec<Value> = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|line: &Value| line["method"] == "agent.trees")
+            .collect();
+        if lines.len() >= count {
+            let sum = |key: &str| -> f64 { lines.iter().filter_map(|l| l[key].as_f64()).sum() };
+            return (
+                sum("store_accesses") as u64,
+                sum("lock_held_ms"),
+                sum("total_ms"),
+            );
+        }
+        assert!(Instant::now() < deadline, "{count} lines never came");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #2485: what a refresh reads to know who needs the user, for 50, 200 and 500 live sessions, one
+/// in ten asking: as a released window or daemon reads it, then as it is read now. The bytes and
+/// what the daemon spends are printed (`--nocapture`).
+#[test]
+fn a_refresh_of_200_live_sessions_reads_what_needs_the_user_in_one_answer() {
+    for sessions in [50usize, 200, 500] {
+        let (user, ids) = as_they_come(sessions);
+        let mut asking: Vec<String> = ids.iter().step_by(10).cloned().collect();
+        asking.sort();
+        for id in &asking {
+            asks_the_user(&user, id);
+        }
+        user.call("developer.set", json!({"timings": true}))
+            .unwrap();
+
+        let (before, after) = (Read::default(), Read::default());
+        let shown = read_with(&connect(&user, None, true, &before));
+        // Such a daemon's list is cut at one answer, before the 500 (#2481).
+        let mut listed = asking.clone();
+        listed.retain(|id| shown.session(id).is_some());
+        assert_eq!(needing(&shown), listed);
+        let (pages, bytes) = trees_read(&before);
+        let was = spent(&user, pages);
+        println!(
+            "{sessions} sessions, before: {pages} answers, {bytes} bytes; the daemon: {} store \
+             accesses, lock held {:.1} ms, {:.1} ms in all",
+            was.0, was.1, was.2
+        );
+
+        let shown = read_with(&connect(&user, None, false, &after));
+        assert_eq!(needing(&shown), asking, "the marks do not change");
+        let (count, bytes) = trees_read(&after);
+        let now = spent(&user, pages + count);
+        println!(
+            "{sessions} sessions, after: {count} answers, {bytes} bytes; the daemon: {} store \
+             accesses, lock held {:.1} ms, {:.1} ms in all",
+            now.0 - was.0,
+            now.1 - was.1,
+            now.2 - was.2
+        );
+        assert_eq!(count, 1);
+        assert!(bytes < 100 + 20 * asking.len(), "{bytes} bytes");
+    }
+}
+
+/// A session whose child, which ended, leads another that asks the user (`l0000`); one led by a
+/// session that ended, which asks too (`n0000`); one whose live child's request waits for the user
+/// (`q0000`); and others that need nothing. Those that need the user.
+fn with_led_sessions(user: &User) -> [&'static str; 4] {
+    let first = with_a_session(user);
+    for (prefix, children) in [("e", 0), ("l", 0), ("m", 0), ("n", 0), ("q", 1), ("s", 1)] {
+        add(user, &first, prefix, 1, children, |_| {
+            format!("Session {prefix}")
+        });
+    }
+    let store = store(user);
+    let leads = |launcher: &str, led: &str| {
+        store
+            .execute(
+                "UPDATE agents SET led = 1, launched_by = ?1 WHERE id = ?2",
+                [launcher, led],
+            )
+            .unwrap();
+    };
+    leads("s0000c1", "l0000");
+    leads("s0000", "m0000");
+    leads("e0000", "n0000");
+    store
+        .execute(
+            "UPDATE agents SET state = 'ended', ended_at = ?1 WHERE id = 'e0000'",
+            [now()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE agents SET state = 'idle', ended_at = NULL WHERE id = 'q0000c1'",
+            [],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO approval_requests (agent, tool, arguments, shown, reasons, sensitive, \
+             identity, held_by, forwards, state, created_at) \
+             VALUES ('q0000c1', 'run', '{}', '{}', '[]', 0, 'run 1', 'user', '[]', 'pending', ?1)",
+            [now()],
+        )
+        .unwrap();
+    asks_the_user(user, "l0000");
+    asks_the_user(user, "n0000");
+    ["l0000", "n0000", "q0000", "s0000"]
+}
+
+/// The rows the window marks for [`with_led_sessions`]: those, and the row of the session that
+/// ended, which carries the mark of the one it launched.
+const MARKED: [&str; 5] = ["e0000", "l0000", "n0000", "q0000", "s0000"];
+
+#[test]
+fn a_led_session_that_asks_the_user_is_still_said() {
+    let user = User::with_fake_agent();
+    with_led_sessions(&user);
+
+    let shown = read_with(&connect(&user, None, false, &Read::default()));
+    let before = read_with(&connect(&user, None, true, &Read::default()));
+
+    // The session, and the one whose agents lead it.
+    assert_eq!(needing(&shown), MARKED);
+    assert_eq!(needing(&before), MARKED, "as the whole trees say it");
+    assert_eq!(shown.not_read, Vec::<String>::new());
+}
+
+#[test]
+fn what_needs_the_user_is_read_the_same_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::new(), User::with_fake_agent());
+    with_led_sessions(&server.user);
+    let read = Read::default();
+
+    let shown = read_with(&connect(&pc.user, Some(pc.device()), false, &read));
+
+    assert_eq!(needing(&shown), MARKED);
+    assert_eq!(trees_read(&read).0, 1);
+}
+
+#[test]
+fn a_released_daemon_is_asked_for_its_trees_as_before() {
+    let user = User::with_fake_agent();
+    let first = with_a_session(&user);
+    let ids = add(&user, &first, "s", 45, 0, |n| format!("Notes, part {n}"));
+    // One of the first page of trees and one of the last.
+    let asking = [ids[0].clone(), ids[44].clone()];
+    for id in &asking {
+        asks_the_user(&user, id);
+    }
+    let read = Read::default();
+
+    let shown = read_with(&connect(&user, None, true, &read));
+
+    assert_eq!(needing(&shown), asking);
+    assert_eq!(trees_read(&read).0, 3, "46 roots, 20 a page");
+    assert_eq!(shown.not_read, Vec::<String>::new());
+}
+
+#[test]
+fn what_needs_the_user_is_asked_of_the_live_sessions_of_a_project_alone() {
+    let user = User::with_fake_agent();
+    let asking = with_led_sessions(&user);
+    let ask = |params: Value| user.call("agent.trees", params);
+
+    let atlas = ask(json!({"needs_user": true, "project": "atlas"})).unwrap();
+    assert_eq!(atlas, json!({"sessions": asking}));
+    let other = ask(json!({"needs_user": true, "project": "other"})).unwrap();
+    assert_eq!(other, json!({"sessions": []}));
+    for more in [json!({"ended": true}), json!({"before": "s0000"})] {
+        let mut params = more;
+        params["needs_user"] = true.into();
+        assert_eq!(ask(params).unwrap_err().0, "invalid-params");
+    }
 }
