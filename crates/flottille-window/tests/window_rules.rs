@@ -1003,7 +1003,7 @@ const VAULT_FORM_OPENERS: [(&str, &str); 4] = [
     ),
     ("edit_proposed", "an agent's proposed edit, Edit"),
     (
-        "replace",
+        "edit",
         "a row of Settings → Vault or of a project's Vault tab; a connection review's Edit entry",
     ),
 ];
@@ -1183,121 +1183,360 @@ fn a_label_of_the_window_has_a_role() {
     );
 }
 
-// ── 16. An answer closes the form it was asked from, and no other ──────────────────────────────
+// ── 17. An answer closes the form it was asked from, and no other ──────────────────────────────
 
-/// The functions of `source` that take an answer of the daemon (a refusal, a `Result`) and close a
-/// form by hand: with the line, the name of the function.
-fn closed_by_an_answer(source: &str) -> Vec<(usize, String)> {
+/// The writes of `source` that close a form or a dialog by hand: with the line, the function and
+/// the code. Those in a `close`, a `cancel` or an `.on_close(..)` are left out: the user's own
+/// gesture. An answer closes a form by [`Opened::answered`], which none of these is.
+fn closed_by_hand(source: &str) -> Vec<(usize, String)> {
+    const HELD: [&str; 7] = [
+        "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
+    ];
     let closes = |line: &str| {
-        line.contains(".close(")
-            || line.contains("= Form::Closed;")
-            || line.contains("open = false;")
-            || line.contains("editing = false;")
-            || [
-                "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
-            ]
-            .iter()
-            .any(|field| {
-                line.trim_end_matches([',', ';'])
-                    .ends_with(&format!(".{field} = None"))
-            })
+        let line = line.trim_end_matches([',', ';']);
+        let called = |at: usize| {
+            let args = &line[at..];
+            args.starts_with("(cx)") || args.starts_with("(window, cx)")
+        };
+        let gesture = line.match_indices("self.close").any(|(at, close)| {
+            let rest = &line[at + close.len()..];
+            let name = rest.find('(').unwrap_or(rest.len());
+            (name == 0 || rest.starts_with('_')) && called(at + close.len() + name)
+        });
+        gesture
+            || line.ends_with(".close()")
+            || line.ends_with("= Form::Closed")
+            || (line.ends_with("open = false") && !line.starts_with("let "))
+            || line.ends_with("editing = false")
+            || HELD
+                .iter()
+                .any(|field| line.ends_with(&format!(".{field} = None")))
     };
     let mut found = Vec::new();
-    // The function read: its name, and whether its parameters are still being read, then whether
-    // one of them is an answer.
-    let (mut name, mut signature, mut answered) = (String::new(), false, false);
-    for (at, line) in code(source) {
+    let (mut name, mut on_close) = (String::new(), None);
+    for (at, whole) in source.lines().enumerate() {
+        let line = whole.trim();
+        let depth = whole.len() - whole.trim_start().len();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
         let bare = line
             .trim_start_matches("pub(crate) ")
             .trim_start_matches("pub ");
         if let Some(rest) = bare.strip_prefix("fn ") {
             name = rest.split(['(', '<']).next().unwrap_or_default().to_owned();
-            (signature, answered) = (true, false);
+            on_close = None;
         }
-        if signature {
-            let given = line.split("->").next().unwrap_or_default();
-            answered |= given.contains("refused: ") || given.contains(": Result<");
-            signature = !line.ends_with('{') && !line.ends_with(';');
-        } else if answered && closes(line) {
-            found.push((at, name.clone()));
+        if on_close.is_some_and(|opened| depth <= opened) {
+            on_close = None;
+        }
+        if line.contains(".on_close(") {
+            on_close = Some(depth);
+        }
+        let gesture = name == "close" || name.starts_with("close_") || name == "cancel";
+        if !gesture && on_close.is_none() && closes(line) {
+            found.push((at + 1, format!("{name}: {line}")));
         }
     }
     found
 }
 
 #[test]
-fn a_form_closed_by_an_answer_that_does_not_say_its_opening_is_found() {
-    let written = "    pub fn written(\n        &mut self,\n        refused: Option<String>,\n    ) {\n\
-                   \x20       match refused {\n            None => {\n                self.CLOSE\n";
-    for close in [
-        "form = Form::Closed;",
-        "open = false;",
-        "keep_open = false;",
-        "editing = None;",
-        "editing = false;",
-        "dialog.close(cx);",
+fn a_form_closed_by_hand_is_found() {
+    let sample = |signature: &str, close: &str| format!("    {signature} {{\n        self.{close}");
+    // Whatever the answer is given as: a refusal, a number, a word for whether it was kept.
+    for signature in [
+        "pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>)",
+        "pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>)",
+        "fn answered(&mut self, kept: bool)",
     ] {
-        let sample = written.replace("CLOSE", close);
-        assert_eq!(
-            closed_by_an_answer(&sample),
-            [(7, "written".to_owned())],
-            "{close}"
-        );
+        for close in [
+            "form = Form::Closed;",
+            "open = false;",
+            "keep_open = false;",
+            "editing = None;",
+            "editing = false;",
+            "form.close();",
+            "close(cx);",
+            "close_share(cx);",
+        ] {
+            let found = closed_by_hand(&sample(signature, close));
+            assert_eq!(found.len(), 1, "{signature}: {close}");
+        }
     }
-    let answered =
-        "fn done(asked: Asked, done: Result<(), String>) {\n    self.connect_open = false;";
-    assert_eq!(closed_by_an_answer(answered).len(), 1);
     // Closed by the user, or by the opening the answer names.
-    let user = "pub fn close(&mut self, cx: &mut Context<Self>) {\n    self.open = false;";
-    assert!(closed_by_an_answer(user).is_empty());
+    let close = "pub fn close(&mut self, cx: &mut Context<Self>)";
+    assert!(closed_by_hand(&sample(close, "open = false;")).is_empty());
+    let dialog = "fn dialog() {\n    modal\n        .on_close(move |_, cx| {\n            \
+                  this.form.close();\n        })\n        .child(body);\n    this.form.close();";
+    assert_eq!(closed_by_hand(dialog).len(), 1, "after the closure");
     let named = "fn written(&mut self, asked: For, refused: Option<String>) {\n    \
                  let its = self.form.answered(&asked, refused.is_none());";
-    assert!(closed_by_an_answer(named).is_empty());
+    assert!(closed_by_hand(named).is_empty());
 }
 
-/// Not an [`Opened`] yet: its late answer closes the form opened since (found by this scan).
+/// Not an `Opened` yet: its late answer closes the form opened since.
 const NOT_YET: &str = "its answer does not say its opening yet";
+/// The user clicks what closes it, and asks what it was open for.
+const CLICKED: &str = "the user's own click";
 
-/// The answers that close by hand: the file, the function, and why. Only ever shorter: a new form
-/// is an `Opened`.
-const CLOSED_BY_HAND: [(&str, &str, &str); 14] = [
-    ("about.rs", "answered", NOT_YET),
-    ("commit_checks.rs", "answered", NOT_YET),
-    ("conventions.rs", "settled", NOT_YET),
-    ("extensions/specs.rs", "answered", NOT_YET),
-    ("memory/project.rs", "answered", NOT_YET),
-    ("message_checks.rs", "answered", NOT_YET),
-    ("setup.rs", "written", NOT_YET),
-    ("travelled_folder.rs", "answered", NOT_YET),
-    ("workspaces_folder.rs", "answered", NOT_YET),
+/// The functions that close by hand and may: the file, the function, the code, and why. Another
+/// line of the same function is refused.
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 51] = [
+    ("about.rs", "answered", "self.editing = false;", NOT_YET),
+    (
+        "commit_checks.rs",
+        "answered",
+        "self.editing = None;",
+        NOT_YET,
+    ),
+    (
+        "conventions.rs",
+        "settled",
+        "self.editing = false;",
+        NOT_YET,
+    ),
+    (
+        "extensions/specs.rs",
+        "answered",
+        "self.editing = None;",
+        NOT_YET,
+    ),
+    (
+        "memory/project.rs",
+        "answered",
+        "self.editing = false;",
+        NOT_YET,
+    ),
+    (
+        "message_checks.rs",
+        "answered",
+        "self.editing = false;",
+        NOT_YET,
+    ),
+    ("setup.rs", "written", "self.form = None;", NOT_YET),
+    (
+        "travelled_folder.rs",
+        "answered",
+        "self.editing = false;",
+        NOT_YET,
+    ),
+    (
+        "workspaces_folder.rs",
+        "answered",
+        "self.editing = false;",
+        NOT_YET,
+    ),
     (
         "extensions/connection_request.rs",
         "answered",
+        "self.open = false;",
         "compares the number of the request",
     ),
     (
         "extensions/connections.rs",
         "answered",
+        "self.review_open = false;",
         "compares the name of the connection reviewed",
     ),
-    ("findings.rs", "answered", "compares the finding"),
+    (
+        "findings.rs",
+        "answered",
+        "self.open = false;",
+        "compares the finding",
+    ),
     (
         "project_removal.rs",
         "answered",
+        "self.open = false;",
         "compares the number of the read",
     ),
-    ("run_block.rs", "started", "a block that folds, not a form"),
+    (
+        "extensions/connection_request.rs",
+        "forget",
+        "self.close(cx);",
+        "the request itself is gone",
+    ),
+    (
+        "run_block.rs",
+        "started",
+        "self.open = false;",
+        "a block that folds, not a form",
+    ),
+    (
+        "run_block.rs",
+        "press_run",
+        "run.open = false;",
+        "a block that folds, not a form",
+    ),
+    (
+        "conversation.rs",
+        "fold",
+        "review.open = false;",
+        "a block that folds, not a form",
+    ),
+    (
+        "session.rs",
+        "sync_watches",
+        "self.close_command(cx);",
+        "the output of a run that is gone, not a form",
+    ),
+    (
+        "session.rs",
+        "follow_removal",
+        "removal.open = false;",
+        "the workspace it asks to remove is gone",
+    ),
+    ("shell.rs", "logo", "builder.close();", "a drawing's path"),
+    (
+        "whats_new.rs",
+        "open",
+        "self.all_open = false;",
+        "a fold, as the page opens",
+    ),
+    (
+        "project_settings.rs",
+        "open_tracker",
+        "self.lend_open = false;",
+        "a fold, as it opens",
+    ),
+    (
+        "vault.rs",
+        "fill",
+        "self.groups_open = false;",
+        "a menu, as the form opens",
+    ),
+    (
+        "vault.rs",
+        "fill",
+        "self.uses_open = false;",
+        "a menu, as the form opens",
+    ),
+    (
+        "vault.rs",
+        "groups_offered",
+        "this.groups_open = false;",
+        CLICKED,
+    ),
+    ("vault.rs", "binding", "this.uses_open = false;", CLICKED),
+    (
+        "group_name.rs",
+        "open",
+        "self.renaming = None;",
+        "a new group, as the form opens",
+    ),
+    (
+        "memory/forms.rs",
+        "open_new",
+        "self.editing = None;",
+        "a new entry, as the form opens",
+    ),
+    (
+        "routines/form.rs",
+        "open_new",
+        "self.editing = None;",
+        "a new routine, as the form opens",
+    ),
+    ("bots.rs", "save", "self.close(cx);", CLICKED),
+    (
+        "browsers.rs",
+        "set",
+        "self.close_view(cx);",
+        "the page watched, not a form",
+    ),
+    (
+        "extensions/connection_request.rs",
+        "review",
+        "self.open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/connection_request.rs",
+        "edit",
+        "self.open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/connections.rs",
+        "edit_entry",
+        "self.review_open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/connections.rs",
+        "review_left",
+        "self.review_open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/specs.rs",
+        "start_new",
+        "self.new_open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/specs.rs",
+        "start",
+        "self.open = false;",
+        CLICKED,
+    ),
+    (
+        "extensions/specs.rs",
+        "link",
+        "self.link_open = false;",
+        CLICKED,
+    ),
+    (
+        "machines_page.rs",
+        "rename",
+        "self.renaming = None;",
+        CLICKED,
+    ),
+    ("rename.rs", "save", "self.close(cx);", CLICKED),
+    ("group_name.rs", "save", "self.close(cx);", CLICKED),
+    (
+        "project_removal.rs",
+        "remove",
+        "self.open = false;",
+        CLICKED,
+    ),
+    ("run_params.rs", "run", "self.close(cx);", CLICKED),
+    (
+        "session.rs",
+        "confirm_removal",
+        "removal.open = false;",
+        CLICKED,
+    ),
+    (
+        "session.rs",
+        "removal_dialog",
+        "removal.open = false;",
+        CLICKED,
+    ),
+    (
+        "shell.rs",
+        "go",
+        "self.close_modal(window, cx);",
+        "the user goes to another page",
+    ),
+    ("shell/switcher.rs", "toggle", "self.close(cx);", CLICKED),
+    ("shell/switcher.rs", "choose", "self.close(cx);", CLICKED),
+    ("tasks.rs", "keep_param", "self.close_param(cx);", CLICKED),
+    ("tasks.rs", "remove_param", "self.close_param(cx);", CLICKED),
+    ("browsers.rs", "answer", "watching.dialog = None;", CLICKED),
 ];
 
 #[test]
 fn no_answer_closes_a_form_without_saying_its_opening() {
     let mut listed = Vec::new();
-    let found = offenders(closed_by_an_answer);
-    let found: Vec<_> = found
+    let found: Vec<_> = offenders(closed_by_hand)
         .into_iter()
+        // The form's own state, which `answered` closes.
+        .filter(|line| !line.contains("/src/opening.rs:"))
         .filter(|line| {
-            let known = CLOSED_BY_HAND.iter().find(|(file, name, _)| {
-                line.contains(&format!("/src/{file}:")) && line.ends_with(&format!(": {name}"))
+            let known = CLOSED_BY_HAND.iter().find(|(file, name, code, _)| {
+                line.contains(&format!("/src/{file}:"))
+                    && line.ends_with(&format!(": {name}: {code}"))
             });
             listed.extend(known);
             known.is_none()
@@ -1306,7 +1545,8 @@ fn no_answer_closes_a_form_without_saying_its_opening() {
     assert!(
         found.is_empty(),
         "an answer that comes late closes the form opened since: the form is an `Opened`, the \
-         request carries the `For` it gives and the answer brings it back (`opening.rs`):\n{}",
+         request carries the `For` it gives and the answer brings it back (`opening.rs`). Closed \
+         by the user, it is by `close` or listed:\n{}",
         found.join("\n")
     );
     for known in &CLOSED_BY_HAND {

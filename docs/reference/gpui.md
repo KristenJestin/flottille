@@ -398,8 +398,10 @@ the wrong code first).
     the `For` the request carries in its `Command` (or its `Then`) and its `Outcome` brings back,
     and `answered(&asked, done)` closes that opening alone and says whether it was still open. If
     not, what is being typed stays, and a refusal is a toast. What was asked travels in the `For`,
-    never a secret. **[test]** a scan refusing an answer that closes a form by hand, with the few
-    that still do, listed; one `a_late_<answer>_does_not_close_<form>_opened_since` per form.
+    never a secret. A thing saved and not read again since is an `Unread`: Edit on it waits for
+    what it is now, never filled with what it was, which its Save would write back. **[test]** a
+    scan refusing any line that closes a form by hand outside `close` and `.on_close(..)`, with
+    those that may, listed; one `a_late_<answer>_does_not_close_<form>_opened_since` per form.
 
 The components that hold them:
 
