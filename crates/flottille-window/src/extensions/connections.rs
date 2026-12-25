@@ -34,7 +34,7 @@ use crate::commands::{
     spaced, stack,
 };
 use crate::modals::Modals;
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -1368,7 +1368,7 @@ impl ConnectionsSection {
                         if self.listed.as_ref() != Some(&list) {
                             self.listed = Some(list);
                         }
-                        if let Some([name, _]) = self.unread.read(asked) {
+                        if let Some([name, _]) = self.unread.read(asked, cx) {
                             self.edit(&name, window, cx);
                         }
                     }
@@ -1753,7 +1753,7 @@ impl ConnectionsSection {
     /// One whose save is not read again yet opens once it is: filled with what it was, it would be
     /// saved back so.
     pub fn edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unread.waits(name) {
+        if self.unread.waits(name, cx) {
             self.read(cx);
             return;
         }
@@ -1831,7 +1831,7 @@ impl ConnectionsSection {
         self.secret_rows = RefCell::new(Listing::default().at_rest());
         self.limit_rows = RefCell::new(Listing::default().at_rest());
         self.form.open(server.map(|s| s.name.clone()));
-        self.unread.forget();
+        self.unread.forget(cx);
         self.form_error = None;
         self.url_fault = server
             .and_then(|s| s.url_fault.clone())
@@ -2508,7 +2508,8 @@ impl ConnectionsSection {
                 }
             },
         );
-        row.line(SharedString::from(line))
+        let row = row
+            .line(SharedString::from(line))
             .below(
                 div()
                     .flex()
@@ -2518,7 +2519,8 @@ impl ConnectionsSection {
                     .child(browser),
             )
             .more(menu)
-            .on_click(cx.listener(move |this, _, window, cx| this.edit(&name, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&name, window, cx)));
+        said_opening(row, self.unread.is_awaited(&server.name, cx))
     }
 
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {

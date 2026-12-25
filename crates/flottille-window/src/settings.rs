@@ -699,6 +699,7 @@ impl SettingsPage {
         let entry = entry.min(SECTIONS.len() - 1);
         if self.tab != entry {
             self.tab = entry;
+            crate::opening::forget_edit(cx);
             cx.notify();
         }
     }
@@ -712,6 +713,7 @@ impl SettingsPage {
     pub fn set_feature(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.feature != key {
             self.feature = key;
+            crate::opening::forget_edit(cx);
             cx.notify();
         }
     }

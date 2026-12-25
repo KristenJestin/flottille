@@ -683,6 +683,55 @@ fn of_a_page(outcome: &Outcome) -> bool {
     )
 }
 
+/// A save of a project's settings that was refused: the project, what says so when its page is
+/// gone, and why.
+fn refused_save(outcome: &Outcome) -> Option<(&str, String, String)> {
+    let (project, said, why) = match outcome {
+        Outcome::ProjectSettings {
+            project,
+            read: Err(why),
+            saved: Some(asked),
+        } => (project, asked.what.refused(project), why),
+        Outcome::Convention {
+            project,
+            saved: Err(why),
+            asked,
+            ..
+        } => (project, asked.what.refused(project), why),
+        Outcome::CommitChecks {
+            project,
+            read: Err(why),
+            saved: Some((repository, _)),
+        } => (
+            project,
+            crate::commit_checks::refused(project, repository),
+            why,
+        ),
+        Outcome::MessageChecks {
+            project,
+            saved: Err(why),
+            ..
+        } => (project, crate::message_checks::refused(project), why),
+        Outcome::WorkspacesFolder {
+            project: Some(project),
+            written: Some(_),
+            shown: Err(why),
+        } => (
+            project,
+            crate::workspaces_folder::refused(Some(project.as_str())),
+            why,
+        ),
+        Outcome::SetupWritten {
+            project,
+            asked,
+            refused: Some(why),
+            ..
+        } => (project, asked.what.refused().to_owned(), why),
+        _ => return None,
+    };
+    Some((project, said, why.clone()))
+}
+
 /// How long after a bot's picture or role could not be read it is asked again.
 const BOT_READ_AGAIN: Duration = Duration::from_secs(30);
 
@@ -4886,7 +4935,11 @@ impl Shell {
     fn take(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             // What a page of a machine no longer in front asked: its page is gone.
-            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {}
+            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {
+                if let Some((_, said, why)) = refused_save(&outcome) {
+                    toast(Toast::failure(said).detail(why), cx);
+                }
+            }
             // Another machine's alone, said of it ([`Shell::apply_of`]).
             Update::Machine { .. }
             | Update::Bell(_)
@@ -5172,6 +5225,13 @@ impl Shell {
 
     /// What came of something asked of the daemon.
     fn done(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        // Its page gave way to another project's.
+        if let Some((project, said, why)) = refused_save(&outcome)
+            && self.settings_of_project(project, cx).is_none()
+        {
+            toast(Toast::failure(said).detail(why), cx);
+            return;
+        }
         match outcome {
             Outcome::Details(details) => {
                 // Read by the project page in front (taken aside, they were dropped): its
@@ -5766,12 +5826,14 @@ impl Shell {
                 let section = self.settings.read(cx).accounts().clone();
                 section.update(cx, |section, cx| section.written(asked, refused, cx));
             }
-            Outcome::TitleRule(saved) => {
+            Outcome::TitleRule { saved, asked } => {
                 if saved.is_ok() {
                     self.actions.send(Command::ReadProviders);
                 }
                 let section = self.settings.read(cx).title_rule().clone();
-                section.update(cx, |section, cx| section.answered_global(saved, window, cx));
+                section.update(cx, |section, cx| {
+                    section.answered_global(&asked, saved, window, cx)
+                });
             }
             Outcome::NewSessionModeSet { refused } => {
                 if refused.is_none() {
@@ -5805,15 +5867,13 @@ impl Shell {
                     && page.read(cx).name() == project
                 {
                     page.update(cx, |page, cx| page.answered(read, saved, window, cx));
-                } else if let (Some(asked), Err(why)) = (saved, read) {
-                    let said = asked.what.refused(&project);
-                    toast(Toast::failure(said).detail(why), cx);
                 }
             }
             Outcome::Convention {
                 project,
                 key,
                 saved,
+                asked,
             } => {
                 let section = self
                     .project_settings
@@ -5821,7 +5881,9 @@ impl Shell {
                     .filter(|page| page.read(cx).name() == project)
                     .map(|page| page.read(cx).convention(key).clone());
                 if let Some(section) = section {
-                    section.update(cx, |section, cx| section.answered(saved, window, cx));
+                    section.update(cx, |section, cx| {
+                        section.answered(&asked, saved, window, cx)
+                    });
                 }
             }
             Outcome::CommitChecks {
@@ -5838,14 +5900,20 @@ impl Shell {
                     section.update(cx, |section, cx| section.answered(read, saved, window, cx));
                 }
             }
-            Outcome::MessageChecks { project, saved } => {
+            Outcome::MessageChecks {
+                project,
+                saved,
+                asked,
+            } => {
                 let section = self
                     .project_settings
                     .clone()
                     .filter(|page| page.read(cx).name() == project)
                     .map(|page| page.read(cx).message_checks().clone());
                 if let Some(section) = section {
-                    section.update(cx, |section, cx| section.answered(saved, window, cx));
+                    section.update(cx, |section, cx| {
+                        section.answered(&asked, saved, window, cx)
+                    });
                 }
             }
             Outcome::Repositories {
@@ -6719,7 +6787,11 @@ impl Shell {
                 self.services
                     .update(cx, |page, cx| page.output(output.map(|o| *o), cx));
             }
-            Outcome::Setup { project, listed } => {
+            Outcome::Setup {
+                project,
+                read,
+                listed,
+            } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let section = page.read(cx).setup().clone();
                     let teardown = page.read(cx).teardown().clone();
@@ -6727,15 +6799,16 @@ impl Shell {
                         Ok((steps, teardown)) => (Ok(steps), Ok(teardown)),
                         Err(why) => (Err(why.clone()), Err(why)),
                     };
-                    section.update(cx, |section, cx| section.listed(steps, cx));
+                    section.update(cx, |section, cx| section.listed(read, steps, window, cx));
                     teardown.update(cx, |section, cx| {
-                        section.listed_teardown(steps_of_teardown, cx)
+                        section.listed_teardown(read, steps_of_teardown, window, cx)
                     });
                 }
             }
             Outcome::SetupWritten {
                 project,
                 teardown,
+                asked,
                 refused,
             } => {
                 if let Some(page) = self.settings_of_project(&project, cx) {
@@ -6743,7 +6816,7 @@ impl Shell {
                         true => page.read(cx).teardown().clone(),
                         false => page.read(cx).setup().clone(),
                     };
-                    section.update(cx, |section, cx| section.written(refused, cx));
+                    section.update(cx, |section, cx| section.written(asked, refused, cx));
                 }
             }
             Outcome::WorkspaceCreated {
@@ -6833,6 +6906,10 @@ impl Shell {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let memory = page.read(cx).memory().clone();
                     memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
+                } else if let (crate::memory::project::Then::Set(asked), Err(why)) = (then, answer)
+                {
+                    let said = asked.what.refused(&project);
+                    toast(Toast::failure(said).detail(why), cx);
                 }
             }
             crate::memory::Then::Bot(bot, then) => {
@@ -9343,6 +9420,7 @@ impl Shell {
         if !self.selected.as_ref().is_some_and(is_modal) {
             return;
         }
+        crate::opening::forget_edit(cx);
         let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
         self.bring(machine, window, cx);
         // A copy read for the modal (another machine's project's settings) ends with it, as when
@@ -9562,6 +9640,9 @@ impl Shell {
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
         let moved = self.selected_on.as_ref().map(|(front, _)| front) != Some(&self.front);
+        if moved || self.selected.as_ref() != Some(&selection) {
+            crate::opening::forget_edit(cx);
+        }
         if selection == Selection::Settings && (self.selected != Some(Selection::Settings) || moved)
         {
             // A page opened afresh starts on its first tab; a link then chooses its own. Another
@@ -10231,7 +10312,16 @@ impl Render for Shell {
                 this.modals
                     .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
-            .capture_key_down(cx.listener(|this, _, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // An Edit that waits is forgotten before Settings, which holds it, closes; a
+                // dialog open over them closes all the same.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && crate::opening::forget_edit(cx)
+                    && !crate::dialogs::any_open(cx)
+                {
+                    cx.stop_propagation();
+                }
                 this.tell_presence(window.is_window_active(), true);
                 let page = this.place();
                 this.modals

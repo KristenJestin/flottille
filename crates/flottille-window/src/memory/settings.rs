@@ -30,7 +30,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
 use crate::modals::Modals;
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::Providers;
 
 /// The ids of its dialogs in the window's host.
@@ -351,7 +351,7 @@ impl MemorySettings {
                     self.kinds = Some(kinds_of(&answer));
                     // A row's menu holds the type as it was: made again from what is read now.
                     self.menus.clear();
-                    if let Some([name, _]) = self.unread_types.read(asked) {
+                    if let Some([name, _]) = self.unread_types.read(asked, cx) {
                         let mut kinds = self.kinds.iter().flatten();
                         if let Some(kind) = kinds.find(|kind| kind.name == name).cloned() {
                             self.open_type(Some(kind), window, cx);
@@ -585,7 +585,7 @@ impl MemorySettings {
     fn settings_known(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self
             .unread
-            .read(self.asked)
+            .read(self.asked, cx)
             .as_ref()
             .map(|[what, _]| what.as_str())
         {
@@ -595,18 +595,25 @@ impl MemorySettings {
         }
     }
 
+    /// Edit on `what` of the settings, which says that it waits.
+    fn edit_button(&self, id: &'static str, what: &str, cx: &App) -> Button {
+        let waits = self.unread.is_awaited(what, cx);
+        Button::secondary(id, if waits { OPENING } else { "Edit" })
+            .disabled(self.settings.is_none() || waits)
+    }
+
     /// Nothing asked before opens over the dialog asked now.
-    fn forget_asked(&mut self) {
-        self.unread.forget();
-        self.unread_types.forget();
+    fn forget_asked(&mut self, cx: &mut Context<Self>) {
+        self.unread.forget(cx);
+        self.unread_types.forget(cx);
     }
 
     /// Opens how long the memory keeps what it holds, its fields made as it opens.
     /// Saved and not read again yet, it opens once it is: filled with what it was, it would be
     /// saved back so. So do the two others.
     pub fn open_keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_asked();
-        if self.unread.waits("keep") {
+        self.forget_asked(cx);
+        if self.unread.waits("keep", cx) {
             self.read_settings(cx);
             return;
         }
@@ -674,8 +681,8 @@ impl MemorySettings {
 
     /// Opens what a session is given, its field made as it opens.
     pub fn open_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_asked();
-        if self.unread.waits("digest") {
+        self.forget_asked(cx);
+        if self.unread.waits("digest", cx) {
             self.read_settings(cx);
             return;
         }
@@ -720,10 +727,10 @@ impl MemorySettings {
 
     /// Opens a type's form, `kind` to edit or a new one, its fields made as it opens.
     pub fn open_type(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_asked();
+        self.forget_asked(cx);
         if kind
             .as_ref()
-            .is_some_and(|kind| self.unread_types.waits(&kind.name))
+            .is_some_and(|kind| self.unread_types.waits(&kind.name, cx))
         {
             self.read_types(cx);
             return;
@@ -1170,8 +1177,7 @@ impl MemorySettings {
                  It recalls the rest when it needs it.",
             )
             .action(
-                Button::secondary("memory-given-edit", "Edit")
-                    .disabled(self.settings.is_none())
+                self.edit_button("memory-given-edit", "digest", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.open_given(window, cx))),
             )
             .child(
@@ -1214,8 +1220,7 @@ impl MemorySettings {
         Section::new("memory-keep", "How long it is kept")
             .sentence("What this machine drops on its own: never a pinned entry.")
             .action(
-                Button::secondary("memory-keep-edit", "Edit")
-                    .disabled(self.settings.is_none())
+                self.edit_button("memory-keep-edit", "keep", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.open_keep(window, cx))),
             )
             .child(
@@ -1412,6 +1417,7 @@ impl MemorySettings {
             )
         };
         let edited = kind.clone();
+        let waits = self.unread_types.is_awaited(&kind.name, cx);
         let row =
             ListRow::new(
                 ElementId::Name(format!("memory-type-{}", kind.name).into()),
@@ -1428,10 +1434,11 @@ impl MemorySettings {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_type(Some(edited.clone()), window, cx)
             }));
-        match kind.retired {
+        let row = match kind.retired {
             true => row.tag("retired"),
             false => row,
-        }
+        };
+        said_opening(row, waits)
     }
 
     fn types(&mut self, cx: &mut Context<Self>) -> AnyElement {

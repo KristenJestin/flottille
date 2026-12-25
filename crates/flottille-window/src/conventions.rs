@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::opening::{For, Opened};
 use crate::project_settings::{field_frame, styled_input, value_row};
 
 /// Which convention a section edits.
@@ -121,6 +122,19 @@ impl Kind {
         }
     }
 
+    /// What says that its save was refused, in a toast: no form is there to say it. `project` is
+    /// the one it is of, empty for the global rule.
+    pub fn refused(self, project: &str) -> String {
+        match self {
+            Kind::BranchFormat => format!("The branch format of {project} was not saved"),
+            Kind::PullRequestTemplate => {
+                format!("The pull request template of {project} was not saved")
+            }
+            Kind::TitleRule => format!("The title rule of {project} was not saved"),
+            Kind::GlobalTitleRule => "The title rule was not saved".to_owned(),
+        }
+    }
+
     fn saved(self, value: &str) -> Toast {
         match (self, value.is_empty()) {
             (Kind::BranchFormat, true) => Toast::success("Branch format saved")
@@ -183,12 +197,12 @@ pub struct Convention {
     field: Option<Text>,
     /// The convention as the daemon last said it, empty when off; none until it answered.
     saved: Option<String>,
-    /// A save waits for the daemon.
-    waiting: bool,
+    /// The save that waits for the daemon.
+    waiting: Option<For<Kind>>,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
-    /// Its dialog is open.
-    editing: bool,
+    /// Its dialog.
+    form: Opened,
     /// What all machines have to do with the global title rule's section, given by the Settings
     /// page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
@@ -203,9 +217,9 @@ impl Convention {
             kind,
             field: None,
             saved: None,
-            waiting: false,
+            waiting: None,
             problem: None,
-            editing: false,
+            form: Opened::default(),
             scope: Default::default(),
             _subscriptions: Vec::new(),
         }
@@ -263,15 +277,15 @@ impl Convention {
         // Its field takes the focus, as every form's dialog gives it.
         field.focus(window, cx);
         self.problem = None;
-        self.editing = true;
+        self.form.open(());
         cx.notify();
     }
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
     /// again.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.editing {
-            self.editing = false;
+        if self.form.is_open() {
+            self.form.close();
             self.problem = None;
             cx.notify();
         }
@@ -279,22 +293,26 @@ impl Convention {
 
     /// Whether its dialog is open.
     pub fn is_open(&self) -> bool {
-        self.editing
+        self.form.is_open()
     }
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
     pub fn savable(&self, cx: &App) -> bool {
-        !self.waiting
-            && match (&self.saved, self.typed(cx)) {
-                (Some(saved), Some(typed)) => *saved != self.kind.kept(&typed),
-                _ => false,
-            }
+        self.waiting.is_none() && self.is_edited(cx)
+    }
+
+    /// Whether the field differs from what the daemon last said.
+    fn is_edited(&self, cx: &App) -> bool {
+        match (&self.saved, self.typed(cx)) {
+            (Some(saved), Some(typed)) => *saved != self.kind.kept(&typed),
+            _ => false,
+        }
     }
 
     /// What the settings say the file holds, read or saved: the field follows it unless something
     /// is being typed.
     pub fn read(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = self.savable(cx) || self.waiting;
+        let typing = self.savable(cx) || self.waiting.is_some();
         if !typing && let Some(field) = self.field.clone() {
             field.set(&value, window, cx);
         }
@@ -309,14 +327,19 @@ impl Convention {
         if !self.savable(cx) {
             return;
         }
-        self.waiting = true;
+        let asked = self.form.ask(self.kind);
+        self.waiting = Some(asked.clone());
         self.problem = None;
         let command = match self.kind {
-            Kind::GlobalTitleRule => Command::SaveTitleRule(self.kind.kept(&typed)),
+            Kind::GlobalTitleRule => Command::SaveTitleRule {
+                value: self.kind.kept(&typed),
+                asked,
+            },
             _ => Command::SaveConvention {
                 project: self.project.clone(),
                 key: self.kind.key(),
                 value: self.kind.kept(&typed),
+                asked,
             },
         };
         perform_later(&self.shell, command, cx);
@@ -327,6 +350,7 @@ impl Convention {
     /// and whether it is all machines' (this machine's emptied under it), which the toast says.
     pub fn answered_global(
         &mut self,
+        asked: &For<Kind>,
         saved: Result<(String, bool), String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -338,40 +362,47 @@ impl Convention {
             ),
             _ => None,
         };
-        self.settled(saved.map(|(rule, _)| rule), said, window, cx);
+        self.settled(asked, saved.map(|(rule, _)| rule), said, window, cx);
     }
 
     /// The daemon's answer to a save: the convention it wrote, or why it wrote nothing, said
-    /// under the field.
+    /// under the field it was asked from.
     pub fn answered(
         &mut self,
+        asked: &For<Kind>,
         saved: Result<String, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settled(saved, None, window, cx);
+        self.settled(asked, saved, None, window, cx);
     }
 
-    /// A save answered, its toast `said` when it is not the kind's own.
+    /// A save answered, its toast `said` when it is not the kind's own: the dialog it was asked
+    /// from closes, and what is typed in one opened since stays.
     fn settled(
         &mut self,
+        asked: &For<Kind>,
         saved: Result<String, String>,
         said: Option<Toast>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.waiting = false;
+        self.waiting.take_if(|waiting| waiting == asked);
+        let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(value) => {
                 toast(said.unwrap_or_else(|| self.kind.saved(&value)), cx);
-                // Saved: its dialog closes.
-                self.editing = false;
-                if let Some(field) = self.field.clone() {
+                let typing = self.form.is_open() && self.is_edited(cx);
+                if !typing && let Some(field) = self.field.clone() {
                     field.set(&value, window, cx);
                 }
                 self.saved = Some(value);
             }
-            Err(why) => self.problem = Some(why.into()),
+            Err(why) if its => self.problem = Some(why.into()),
+            Err(why) => toast(
+                Toast::failure(asked.what.refused(&self.project)).detail(why),
+                cx,
+            ),
         }
         cx.notify();
     }
@@ -425,7 +456,7 @@ impl Convention {
     /// refusal is said under its field, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let s = this.read(cx);
-        let (project, kind, open) = (s.project.clone(), s.kind, s.editing);
+        let (project, kind, open) = (s.project.clone(), s.kind, s.form.is_open());
         let id = |part: &str| element(kind, &project, part);
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(id("dialog"), kind.title(), open, this, cx).on_close(
@@ -478,7 +509,7 @@ impl Render for Convention {
         let (project, kind) = (self.project.clone(), self.kind);
         let id = |part: &str| element(kind, &project, part);
         let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.saved.is_none() || self.waiting)
+            .disabled(self.saved.is_none() || self.waiting.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let saved = self.saved.clone().unwrap_or_default();
         let field = Field::new(

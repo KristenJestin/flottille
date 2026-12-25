@@ -29,7 +29,7 @@ use crate::commands::{
 };
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 
 /// What the section says the vault is for.
 pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, without seeing them \
@@ -712,7 +712,7 @@ impl VaultSection {
             }
             Err(why) => self.problem = Some(why.into()),
         }
-        if known && let Some(names) = self.unread.read(read) {
+        if known && let Some(names) = self.unread.read(read, cx) {
             let entry = names.iter().find(|name| {
                 let mut listed = self.listed.iter().flatten();
                 listed.any(|entry| entry.name == **name)
@@ -871,11 +871,16 @@ impl VaultSection {
         self.edit(name, false, window, cx);
     }
 
+    /// Whether Edit on the entry `name` waits, which its row says.
+    pub fn is_opening(&self, name: &str, cx: &App) -> bool {
+        self.unread.is_awaited(name, cx)
+    }
+
     /// "Edit" from Settings, or from a project's tab (`of_project`). An entry whose save is not
     /// read again yet opens once it is: filled with what it was, it would be saved back so, a use
     /// just removed given back.
     fn edit(&mut self, name: &str, of_project: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unread.waits(name) {
+        if self.unread.waits(name, cx) {
             self.next_of_project = of_project;
             self.read(cx);
             return;
@@ -997,7 +1002,7 @@ impl VaultSection {
             .filter(|entry| !entry.every_project_only)
             .and_then(|entry| entry.project.clone());
         self.form.open(editing);
-        self.unread.forget();
+        self.unread.forget(cx);
         self.form_error = None;
         let focus = if entry.is_some_and(|entry| !entry.name.is_empty()) {
             secret
@@ -1359,7 +1364,8 @@ impl VaultSection {
         let name = entry.name.clone();
         let menu = self.menu(&name, cx);
         let id = ElementId::Name(format!("vault-{name}").into());
-        entry_row(id, entry, false, cx)
+        let waits = self.unread.is_awaited(&name, cx);
+        said_opening(entry_row(id, entry, false, cx), waits)
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| this.replace(&name, window, cx)))
     }
