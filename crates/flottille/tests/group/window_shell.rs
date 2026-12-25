@@ -133,6 +133,8 @@ mod window_project_settings_machines;
 mod window_project_vault;
 #[path = "../window_raise.rs"]
 mod window_raise;
+#[path = "../window_refresh.rs"]
+mod window_refresh;
 #[path = "../window_remote_blocked.rs"]
 mod window_remote_blocked;
 #[path = "../window_remote_model.rs"]

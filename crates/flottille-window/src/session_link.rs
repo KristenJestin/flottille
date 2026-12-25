@@ -823,8 +823,13 @@ const TREE_EVENTS: &[&str] = &[
     // A connection waits for the user's review after an accepted request, and is reviewed.
     "connection.review_waits",
     "connection.review_done",
-    // The rail's gauge of each agent's context.
+    // The rail's gauge of each agent's context, when the tree known does not take it
+    // ([`Link::gauge`]).
     "agent.usage",
+    // What the agent does now: a command, or a wait for its provider.
+    "run.started",
+    "run.ended",
+    "agent.provider_wait",
     // The line that says the session runs an older list of tools.
     "agent.tools_outdated",
     // The line that says the tools reload after this turn.
@@ -854,6 +859,11 @@ const LAST_RETRY: Duration = Duration::from_secs(5);
 /// How often the commands of the session, and the output of the one watched, are read while a
 /// command runs or an output is open: a command's output is no event.
 const COMMANDS_EVERY: Duration = Duration::from_secs(1);
+/// How long the reports of its agents' context move the tree a page read last, before one has it
+/// read again.
+const TREE_KEPT: Duration = Duration::from_secs(10);
+/// What the daemon says an agent does while it is in a turn, nothing held and no command running.
+const IN_A_TURN: &str = "in a turn";
 /// How long a page's link may stay behind the events the window heard of its machine, without
 /// one more coming to it, before it takes its connection as one whose events stopped and makes
 /// it again, resuming after its last event (#2143).
@@ -1000,6 +1010,7 @@ pub fn spawn(
         bot: Arc::new(AtomicBool::new(false)),
         again: Arc::default(),
         unread: Mutex::default(),
+        tree: Mutex::default(),
         asking: Mutex::default(),
         given: Mutex::default(),
     };
@@ -1043,6 +1054,7 @@ pub fn spawn_conversation(
         bot: Arc::new(AtomicBool::new(false)),
         again: Arc::default(),
         unread: Mutex::default(),
+        tree: Mutex::default(),
         asking: Mutex::default(),
         given: Mutex::default(),
     };
@@ -1088,6 +1100,7 @@ pub fn spawn_requests(
         bot: Arc::new(AtomicBool::new(false)),
         again: Arc::default(),
         unread: Mutex::default(),
+        tree: Mutex::default(),
         asking: Mutex::default(),
         given: Mutex::default(),
     };
@@ -1154,6 +1167,8 @@ struct Link {
     again: Arc<AtomicBool>,
     /// What its machine could not answer when it was last read ([`SessionUpdate::Unread`]).
     unread: Mutex<Unread>,
+    /// The tree as last read, and when.
+    tree: Mutex<Option<(Instant, Vec<TreeAgent>)>>,
     /// The agents its tree says a request of theirs waits for the user, as last read.
     asking: Mutex<HashSet<String>>,
     /// The agents whose waiting requests the page was given, when the list was last read.
@@ -1575,7 +1590,8 @@ impl Link {
             // attached is about.
             if tasks_read
                 && ((name == "bot_task.changed" && data["bot"] == root)
-                    || ((TREE_EVENTS.contains(&name) || name == "agent.updated")
+                    || (((TREE_EVENTS.contains(&name) && name != "agent.usage")
+                        || name == "agent.updated")
                         && attached.contains(agent))
                     || name == "workspace.forge"
                     || name == "remote.sessions")
@@ -1615,8 +1631,9 @@ impl Link {
             // A subscription opened or ended changes the list, and whether the agent waits.
             let subscription = name.starts_with("subscription.") || following;
             stale.subscriptions |= subscription;
+            let gauged = name == "agent.usage" && self.gauge(&event);
             stale.mark(
-                TREE_EVENTS.contains(&name) || approval || subscription,
+                (TREE_EVENTS.contains(&name) && !gauged) || approval || subscription,
                 approval,
                 name == "agent.turn_ended",
                 name.starts_with("run."),
@@ -1784,7 +1801,8 @@ impl Link {
             }
             let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
             browsers |= browser;
-            if TREE_EVENTS.contains(&name) || approval || browser {
+            let gauged = name == "agent.usage" && self.gauge(&event);
+            if (TREE_EVENTS.contains(&name) && !gauged) || approval || browser {
                 stale.get_or_insert_with(Instant::now);
             }
             if agent == self.shown
@@ -1977,8 +1995,37 @@ impl Link {
             .collect();
         let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
+        *self.tree.lock().unwrap() = Some((Instant::now(), agents.clone()));
         self.send(SessionUpdate::Tree(agents));
         Ok(Some(ids))
+    }
+
+    /// Whether the context `event` reports (`agent.usage`, once a second for each agent that
+    /// works) was moved on the tree as last read, which has nothing else to say of it (#2512). It
+    /// is read again for an agent that was not merely in a turn, which that report may end, and
+    /// once the tree is [`TREE_KEPT`] old.
+    fn gauge(&self, event: &Event) -> bool {
+        let mut tree = self.tree.lock().unwrap();
+        let Some((read, agents)) = tree.as_mut() else {
+            return false;
+        };
+        let agent = event.data["agent"].as_str().unwrap_or_default();
+        let agent = agents.iter_mut().find(|known| known.id == agent);
+        let used = event.data["used"].as_u64();
+        let (Some(agent), Some(used)) = (agent, used) else {
+            return false;
+        };
+        if read.elapsed() >= TREE_KEPT || agent.doing != IN_A_TURN {
+            return false;
+        }
+        let size = event.data["size"].as_u64().filter(|size| *size > 0);
+        // As the daemon counts it.
+        let context = size.map(|size| used * 100 / size);
+        if (agent.context, agent.context_tokens) != (context, Some(used)) {
+            (agent.context, agent.context_tokens) = (context, Some(used));
+            self.send(SessionUpdate::Tree(agents.clone()));
+        }
+        true
     }
 
     fn read_requests(&self, conn: &mut Conn, tree: &HashSet<String>) -> Result<(), String> {

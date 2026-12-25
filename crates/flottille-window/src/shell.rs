@@ -645,7 +645,7 @@ fn off_words(machine: &str, state: &str) -> String {
 
 /// What was read of another machine for its projects' pages, by a link of its own.
 struct Copied {
-    _seen: Arc<Seen>,
+    seen: Arc<Seen>,
     /// Dropped, its link sees nobody takes its updates any more, and ends.
     _end: link::End,
     read: Option<Snapshot>,
@@ -1325,6 +1325,15 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
+        })
+        .detach();
+        // Hidden, it reads what an event says alone, and the rest once it is shown again.
+        cx.observe_window_visibility(window, |this, visibility, _, _| {
+            let hidden = !visibility.is_visible();
+            this.seen.set_hidden(hidden);
+            for copy in this.copies.values() {
+                copy.seen.set_hidden(hidden);
+            }
         })
         .detach();
         presence.tell(crate::presence::State {
@@ -2832,7 +2841,7 @@ impl Shell {
         self.copies.insert(
             machine.to_owned(),
             Copied {
-                _seen: seen,
+                seen,
                 _end: end,
                 read: None,
             },

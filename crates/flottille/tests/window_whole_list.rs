@@ -27,21 +27,21 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(60);
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
 }
 
-fn store(user: &User) -> Connection {
+pub(crate) fn store(user: &User) -> Connection {
     let store = Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
     store
 }
 
 /// A user whose one session in `atlas`, which the fake agent ran, is at rest: its id.
-fn with_a_session(user: &User) -> String {
+pub(crate) fn with_a_session(user: &User) -> String {
     let folder = user.path("work/atlas");
     user.git_init(&folder);
     user.call("project.add", json!({"folder": folder, "name": "atlas"}))
@@ -65,7 +65,7 @@ fn with_a_session(user: &User) -> String {
 
 /// `count` live sessions more, copies of `of`, each titled by `title` and with `children` of its
 /// own that ended: their ids.
-fn add(
+pub(crate) fn add(
     user: &User,
     of: &str,
     prefix: &str,
@@ -451,7 +451,7 @@ fn the_command_line_lists_every_session_too() {
 
 /// A user with `sessions` live sessions as they come: three children that ended each, a ticket and
 /// its pull request in hand. The ids of the sessions.
-fn as_they_come(sessions: usize) -> (User, Vec<String>) {
+pub(crate) fn as_they_come(sessions: usize) -> (User, Vec<String>) {
     let user = User::with_fake_agent();
     let first = with_a_session(&user);
     let ids = add(&user, &first, "s", sessions, 3, |n| {
@@ -994,7 +994,10 @@ fn unnamed(user: &User, id: &str, brief: &str) {
 
 /// What the daemon spent on each method since its timings were `from` lines long: how many
 /// requests, the bytes of their answers, and in ms the lock held and the whole of them.
-fn spent_by_method(user: &User, from: usize) -> BTreeMap<String, (usize, u64, f64, f64)> {
+pub(crate) fn spent_by_method(
+    user: &User,
+    from: usize,
+) -> BTreeMap<String, (usize, u64, f64, f64)> {
     let mut spent: BTreeMap<String, (usize, u64, f64, f64)> = BTreeMap::new();
     let lines = std::fs::read_to_string(user.path("state/flottille/timings.jsonl"));
     for line in lines.unwrap_or_default().lines().skip(from) {
