@@ -80,9 +80,10 @@ fn holding(user: &User, method: &'static str) -> (Connect, Arc<AtomicBool>) {
     (connect, held)
 }
 
-/// Takes what the links sent, then draws what changed.
+/// Takes what the links sent, then draws what changed, a frame later: a row that comes unfolds.
 fn poll(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
     cx.run_until_parked();
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
@@ -227,6 +228,8 @@ impl Form {
                 || !known
                     && self.tabs.iter().any(|tab| {
                         if visible(tab, cx) {
+                            // One still unfolding is not where it will be.
+                            settle(cx);
                             click(tab, cx);
                             chosen = true;
                         }
