@@ -722,28 +722,20 @@ const WALKS: usize = 8;
 mod tests {
     use super::*;
 
-    /// A shell with `env` alone in its environment, which starts `sleep` with none of it.
-    fn shell_with(env: &[(&str, &str)]) -> (std::process::Child, u32) {
-        let mut shell = std::process::Command::new("sh");
-        shell
-            .args(["-c", "env -i sleep 30 & wait"])
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .envs(env.iter().copied());
-        let shell = shell.spawn().unwrap();
+    /// The `sleep` below `shell`, once it is one: before, `env` still has the shell's environment.
+    fn sleep_below(shell: u32) -> Option<u32> {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            // Once it is `sleep`: `env` still has the shell's environment.
-            let child = descendants(shell.id()).into_iter().find(|(pid, _)| {
+        while std::time::Instant::now() < deadline {
+            let sleep = descendants(shell).into_iter().find(|(pid, _)| {
                 std::fs::read_to_string(format!("/proc/{pid}/comm"))
                     .is_ok_and(|name| name.trim() == "sleep")
             });
-            if let Some((child, _)) = child {
-                return (shell, child);
+            if let Some((pid, _)) = sleep {
+                return Some(pid);
             }
-            assert!(std::time::Instant::now() < deadline, "no sleep started");
             std::thread::sleep(Duration::from_millis(10));
         }
+        None
     }
 
     #[test]
@@ -757,12 +749,23 @@ mod tests {
             (&[(MARKER, "r1")], false),
             (&[], false),
         ] {
-            let (mut shell, child) = shell_with(env);
-            let of = [shell.id(), child].map(|pid| left_by_a_run(pid, state));
-            // SAFETY: kill has no memory precondition; the shell still waits for its child.
-            unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+            // What it starts has nothing of its environment.
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", "env -i sleep 30 & wait"])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .envs(env.iter().copied())
+                .spawn()
+                .unwrap();
+            let child = sleep_below(shell.id());
+            let of = child.map(|child| [shell.id(), child].map(|pid| left_by_a_run(pid, state)));
+            if let Some(child) = child {
+                // SAFETY: kill has no memory precondition; the shell still waits for its child.
+                unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+            }
+            let _ = shell.kill();
             let _ = shell.wait();
-            assert_eq!(of, [left; 2], "{env:?}");
+            assert_eq!(of, Some([left; 2]), "{env:?}");
         }
         assert!(left_by_a_run(u32::MAX, state), "one that is gone");
     }
