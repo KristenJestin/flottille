@@ -1035,8 +1035,8 @@ the outlines to fill as one block of bytes, or its times alone when nothing move
 (`apps/android/app/src/main/java/org/flottille/app/face`) asks and paints them with Compose, on a
 canvas in a layer of its own. A face scrolled away, on a page behind another or on a screen not
 shown asks for nothing. A name this version of the phone does not know draws nothing in its place.
-Another program shows the face too, by its look and expression as data, a still the window's code
-draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
+Another program shows the face too, by a sheet it only plays (`flottille bot face --sheet`), its look
+and expression as data, a still the window's code draws (`flottille bot face`), or a port of its own held to the fixture of its version, which each
 release carries (`docs/reference/face.md`). The phone's is in the Bots section's rows (22 dp), on the
 bot's page (its header, 30 dp) and, still, in its notifications; a screen reader hears the state
 once, in its row's description. A frame of a face draws its own layer again and recomposes nothing

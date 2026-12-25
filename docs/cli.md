@@ -1838,7 +1838,7 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 
 Removes the bot, its conversation and its settings.
 
-### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png]`
+### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png | --sheet <file.png> [--scale <n>] [--json]]`
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
@@ -1855,6 +1855,25 @@ name, this machine's own is drawn, else its id is asked for. `--look` draws one 
 (`docs/bots.md`, "Its face") in place of a bot, `awake` unless `--expression` says another: no
 daemon is asked, and no bot can have that look. For scripts: the window draws the face
 live where the bot is.
+
+`--sheet <file.png>` writes the face **alive** instead, for a program that only plays it: one PNG,
+its pictures in a grid, transparent around the face, everything the bot wears included. `--json`
+says what to play:
+
+```
+$ flottille bot face Ada --expression asking --size 76 --sheet ada-asking.png --json
+{"columns": 7, "frames": 48, "height": 76, "loops": true, "play": [{"image": 0, "ms": 2200},
+ {"image": 1, "ms": 33}, …], "width": 76}
+```
+
+`width` and `height` are a picture's, in pixels of the PNG: `--size` times `--scale` (1 to 4, 1
+unless given; a picture is 512 px at most). `columns` pictures a row, `frames` in all, `image`
+counting from 0 at the top left, along the row then down. `play` is what to show, in order, and for
+how many milliseconds: a picture may come back, and a long one is a pause, in which there is nothing
+to draw. It begins and ends on picture 0, the face at rest. `loops` says whether to start again at
+its end, or to stay there (`done`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a
+sheet; any other is refused by its name: show the still. The same look, expression, size, scale and
+version of Flottille write the same file (`docs/reference/face.md`, "Alive, with no port").
 
 ## Routines
 

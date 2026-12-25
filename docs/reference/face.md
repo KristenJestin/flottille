@@ -1,9 +1,13 @@
-# The face's fixture
+# A bot's face in another program
 
 A bot's face (`docs/bots.md`, "Its face") is one model (`crates/flottille-face`), painted by the
-window (`crates/flottille-window/src/face`) and by the phone, which has no model of its own. Another program shows it in one of three ways, from the
-cheapest:
+window (`crates/flottille-window/src/face`) and by the phone, which has no model of its own. Another
+program shows it in one of four ways. **The first needs no port and nothing to compute**, and is the
+one to take:
 
+- **Alive, played**: `flottille bot face <bot> --sheet <file.png> [--expression <e>] [--size <px>]
+  [--scale <n>] --json` writes the face's pictures in one PNG and says which to show, for how long
+  ("Alive, with no port", below).
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
   kind, head, colour, mouth, eyes, top, mark and temper) and its `expression` now, the daemon's one answer, which the
   window and the phone show too and no client computes;
@@ -15,7 +19,7 @@ cheapest:
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
   writes the face's resting frame, drawn by the window's geometry (`docs/cli.md`). A tile, a
   launcher's icon or a notification needs no port.
-- **Alive** (blinks, its acts, changes of expression, reactions): the program ports the face once and
+- **Alive, ported** (all of its acts, changes of expression, reactions): the program ports the face once and
   checks its port against **the fixture** of the version it talks to; the prototype
   (`docs/research/face.html`, one page with no dependency) is the drawing itself, its acts (`WAYS`,
   `WRITTEN`) the ones to port. The fixture is
@@ -23,9 +27,30 @@ cheapest:
   `face-fixture-<version>.txt` (`docs/releases.md`). The crate makes it and is held to it
   (`phone.rs`), and an outside client does what "Checking a port" says.
 
-What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its look") are not in it yet: a port
+What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its look") are not in the fixture yet: a port
 draws the face without them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
 of its own (`crates/flottille-face/src/worn.txt`, written by `docs/research/face-worn-fixture.js`).
+
+## Alive, with no port
+
+A program asks for a sheet (`docs/cli.md`, `flottille bot face`), cuts its pictures and plays them:
+
+- show `play[0]`'s picture for its `ms`, then the next one, and at the end start again when `loops`
+  is true, or stay on the last one. Nothing is drawn during a pause: it is a picture that stays.
+- **the expression to ask for** is the bot's own (`expression` of `bot list --json`, each change of
+  it said by `bot.state`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a sheet; for
+  any other show the still (`--png`). `done` is played once, over the state, when `bot.reaction`
+  says it.
+- **keep the sheets**: the same look, expression, size, scale and version of Flottille give the same
+  one. Ask again when the program starts, at `bot.updated` (which says every change of a look; that
+  of a bot of another machine says its `machine`), and when Flottille's version changes.
+
+What a face does there, and when, is written once for each expression (`told.rs`, "score"), out of
+the acts of its life, and calmer than in the window, for a face that may stay shown for long: a loop
+of `asking` is 4 to 8 s and one of `unread` 20 to 30 s. The face is still at least two thirds of the
+time, moves at 30 pictures a second at most, and has 150 pictures at most (about 3.5 MB in memory at
+76 px). A change from one expression to another is not in them: the program goes from one resting
+face to the other as it likes.
 
 ## The file
 
