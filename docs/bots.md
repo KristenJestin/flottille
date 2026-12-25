@@ -165,6 +165,9 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
   sessions other machines list, `on <machine>`, and a project only another machine has may be in
   the scope.
+  **A session it launched is of the project it named**, whatever the machine it runs on calls it
+  (a project is recognised there by its repositories, `docs/remote.md`, "Which project"): it is
+  listed, read, written to and ended there while that project is of the scope (#2519).
   **A call that names such a project** (#2171: every tool above that takes `project`, or
   `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
   to the machine that lists it and is played there as it is here, in that project's main
@@ -1197,13 +1200,18 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **No line of its work stands between its messages** (#2325), with Show its work off: they follow
   each other as in any chat, whatever woke it.
-- **Time separates its messages**, as people do: where at least 30 minutes passed since the message
-  before (its or the user's), or the day changed, a small quiet time stands between the two,
-  centred, alone: `09:12` today, `Yesterday 18:40`, `Monday 14:05` within the week,
-  `12 December 14:05` before, in the machine's own hour format (its locale's, `9:12 AM`). Two
-  messages close in time have the usual gap alone. The times stay with Show its work on.
-- **Its work is one gesture away**: a message it told has, beside its time and Copy (under the
-  pointer, or once the Tab key reaches it), **See its work**, which unfolds above it all it did
+- **Each message it told has its time above it** (#2526), small, quiet, at the left, always shown:
+  `16:12` today, `Yesterday 18:40`, `Monday 14:05` within the week, `12 December 14:05` before, in
+  the machine's own hour format (its locale's, `4:12 PM`). It is nearer to its message than to what
+  is above. The whole date is its tooltip, and the line under the message does not say it again. As
+  the days pass, an open page says them (`Yesterday` becomes `Monday`), its messages not drawn
+  again.
+- **A message of the user's has a centred time before it** where at least 30 minutes passed since the
+  message before (the bot's or the user's), or the day changed, in the same words; its own time is in
+  the line under it. The times stay with Show its work on, and what the bot wrote without telling it
+  has none above it.
+- **Its work is one gesture away**: a message it told has, beside Copy (under the pointer, or once
+  the Tab key reaches it), **See its work**, which unfolds above it all it did
   since the message before (its or the user's), what woke it read as with Show its work on, and
   **Hide its work**, which folds it again. A message that nothing but its own `tell` led to offers
   none. Work that led to no message is seen with Show its work only.

@@ -47,6 +47,8 @@ mod window_cards;
 mod window_catch_up;
 #[path = "../window_charts.rs"]
 mod window_charts;
+#[path = "../window_choices_kept.rs"]
+mod window_choices_kept;
 #[path = "../window_code_colours.rs"]
 mod window_code_colours;
 #[path = "../window_commit_checks.rs"]

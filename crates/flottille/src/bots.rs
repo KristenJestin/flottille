@@ -950,6 +950,20 @@ pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
     scope_of(daemon, caller).is_some_and(|scope| scope.covers(project))
 }
 
+/// Whether the agent `caller` is a bot whose scope covers the session `id` of `project`: that
+/// project is of its scope, or it launched the session from one that is, which the machine it runs
+/// on calls otherwise (`docs/bots.md`, "Its scope").
+pub fn covers_session(daemon: &Daemon, caller: &str, id: &str, project: &str) -> bool {
+    scope_of(daemon, caller).is_some_and(|scope| reaches(daemon, &scope, caller, id, project))
+}
+
+/// [`covers_session`], of the scope `scope` of the bot `caller`.
+fn reaches(daemon: &Daemon, scope: &Scope, caller: &str, id: &str, project: &str) -> bool {
+    scope.covers(project)
+        || crate::launches::named_from(daemon, caller, id)
+            .is_some_and(|project| scope.covers(&project))
+}
+
 /// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
 pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
     let bot = of_record(daemon, caller)?;
@@ -1137,7 +1151,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     };
     let id = args[field].as_str()?.trim();
     let project = project_of_session(daemon, id)?;
-    (!scope.covers(&project)).then(|| outside(&scope, &project))
+    (!reaches(daemon, &scope, caller, id, &project)).then(|| outside(&scope, &project))
 }
 
 /// Why a call that acts in the project it names cannot be played there, here or on the machine that
@@ -1749,9 +1763,15 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     // Those other machines list, as theirs: a session is the same wherever it runs.
     let mut away = crate::across::sessions_elsewhere(daemon, None);
     away.retain(|away| {
+        let session = &away.session;
+        // One it launched is of the project it named, whatever that machine calls it.
+        let of = |project: &str| {
+            bot.scope.covers(project) && wanted.is_none_or(|wanted| project == wanted)
+        };
         away.users
-            && bot.scope.covers(&away.session.project)
-            && wanted.is_none_or(|wanted| away.session.project == wanted)
+            && (of(&session.project)
+                || crate::launches::named_from(daemon, &bot.id, &session.id)
+                    .is_some_and(|project| of(&project)))
     });
     away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));
     if roots.is_empty() && away.is_empty() {

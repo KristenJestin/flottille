@@ -625,11 +625,14 @@ interface Phone {
     fun closeTunnel(tunnel: String)
 
     /**
-     * The time that stands over a message of a bot's page said at [at], the one before it said at
-     * [before], read at [now] on the clock of [zone], of [twelve] hours or of twenty-four: null
-     * when they are close. The window's rule and its words.
+     * The time that stands over a message of the user's on a bot's page, said at [at], the one
+     * before it said at [before], read at [now] on the clock of [zone], of [twelve] hours or of
+     * twenty-four: null when they are close. The window's rule and its words.
      */
     fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String?
+
+    /** The time over a message a bot told, said at [at], read as [timeBetween] reads. The window's words. */
+    fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String
 
     /** Whether [url] names the machine it is read on: it opens through a tunnel, any other as it is. */
     fun isLocal(url: String): Boolean

@@ -432,13 +432,13 @@ fn is_zero(depth: &u32) -> bool {
 }
 
 /// What a repository is, whatever its folder: its root commits, and its remote's URL when it has
-/// one.
+/// one. A shallow clone gives no root: it does not have them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryIdentity {
     /// Its path in the project.
     pub path: String,
-    /// The commits of its branch with no parent.
+    /// The commits of its branch with no parent; none for a shallow clone.
     pub roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
