@@ -1134,7 +1134,7 @@ impl View {
                 (machine.to_owned(), id.to_owned()),
                 Session {
                     project: text(&agent["project"]),
-                    title: text(&agent["title"]),
+                    title: shown_title(agent),
                     state: text(&agent["state"]),
                     last,
                     created: agent["created_at"].as_u64().unwrap_or(last),
@@ -1610,6 +1610,12 @@ impl View {
             "agent.detached" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
                     session.led_by = None;
+                }
+            }
+            // The title its first messages give a session none named: its machine says it.
+            "agent.prompted" if data["shown_title"].is_string() => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.title = text(&data["shown_title"]);
                 }
             }
             "agent.titled" => {
@@ -2115,7 +2121,7 @@ impl View {
                     .map(|session| session.title.clone())
                     .or_else(|| self.bots.get(&key).map(|bot| bot.name.clone()))
                     .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| text(&followed.info["title"]));
+                    .unwrap_or_else(|| shown_title(&followed.info));
                 ConversationView {
                     machine: followed.machine.clone(),
                     agent: followed.agent.clone(),
@@ -3017,6 +3023,15 @@ fn launch_said(launch: &Value) -> Option<&'static str> {
     }
 }
 
+/// The title of a session as its machine says every client shows it, empty while it has none; its
+/// own `title` for a child, and for a session of a machine of before.
+fn shown_title(agent: &Value) -> String {
+    match agent["shown_title"].as_str() {
+        Some(shown) => shown.to_owned(),
+        None => text(&agent["title"]),
+    }
+}
+
 /// Whether an agent of `agent.list` or `agent.created` is a session, the root of a tree: never a
 /// child, here or one an agent of another machine launched, which has no parent there and is at
 /// depth 1 all the same. A machine of before says no depth.
@@ -3047,6 +3062,50 @@ mod tests {
         );
         let listed: Vec<&str> = view.sessions.keys().map(|(_, id)| id.as_str()).collect();
         assert_eq!(listed, vec!["a1"]);
+    }
+
+    /// #2502: the phone shows the title the machine decided, as the window and the command line do
+    /// (`window_whole_list`, the test of this name), from the list then from the events.
+    #[test]
+    fn a_session_has_the_same_title_in_the_window_on_the_phone_and_on_the_command_line() {
+        let mut view = View::default();
+        let agents = serde_json::json!({"agents": [
+            {"id": "led", "parent": null, "title": "The launch's title", "project": "app",
+                "shown_title": "Write the guide"},
+            {"id": "unnamed", "parent": null, "title": null, "project": "app",
+                "shown_title": "Fix the export"},
+            {"id": "silent", "parent": null, "title": null, "project": "app", "shown_title": ""},
+            {"id": "before", "parent": null, "title": "Of a machine of before", "project": "app"},
+        ]});
+        view.load("server", &agents, &serde_json::json!({"requests": []}));
+        let title = |view: &View, id: &str| {
+            let state = view.state();
+            let mut sessions = state.projects.into_iter().flat_map(|p| p.sessions);
+            sessions.find(|session| session.agent == id).unwrap().title
+        };
+        assert_eq!(title(&view, "led"), "Write the guide");
+        assert_eq!(title(&view, "unnamed"), "Fix the export");
+        assert_eq!(title(&view, "silent"), "");
+        assert_eq!(title(&view, "before"), "Of a machine of before");
+
+        let mut say = |name: &str, data: Value| {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 1, "data": data}),
+            );
+        };
+        say(
+            "agent.prompted",
+            serde_json::json!({"agent": "silent", "shown_title": "Read the logs"}),
+        );
+        say(
+            "agent.titled",
+            serde_json::json!({"agent": "led", "title": "The guide", "by": "user"}),
+        );
+        // A turn of a session that was named, or of a machine of before, says no title.
+        say("agent.prompted", serde_json::json!({"agent": "led"}));
+        assert_eq!(title(&view, "silent"), "Read the logs");
+        assert_eq!(title(&view, "led"), "The guide");
     }
 
     /// The phone's projects as the Sessions tab draws them: each one's sessions and its group.

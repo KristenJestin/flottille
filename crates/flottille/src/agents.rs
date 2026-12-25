@@ -133,6 +133,8 @@ pub struct Live {
     /// The agents whose tools the user reloads: their process goes between turns, and the next
     /// one says what changed (`mcp::mint`).
     reloads: crate::locks::Lock<HashSet<String>>,
+    /// The titles that later messages gave the sessions started with a greeting (`titles::shown`).
+    pub(crate) later_titles: crate::titles::Later,
 }
 
 /// The user's answers to an ask of the root (`agent.answer`): one message to the root that quotes
@@ -868,6 +870,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
+            if let Some(title) = crate::titles::shown(daemon, [&agent])?.remove(&agent.id) {
+                shown["shown_title"] = title.into();
+            }
             // An agent whose brief alone is past half an answer leaves room for its events.
             if shown.to_string().len() > crate::fits::PAGE_BYTES / 2 {
                 crate::fits::cut(&mut shown, crate::fits::PAGE_BYTES / 2);
@@ -3693,6 +3698,9 @@ impl acp::Events for Recorder {
         }
         if !typed.is_null() {
             data["typed"] = typed.clone();
+        }
+        if let Some(title) = crate::titles::as_prompted(&self.daemon, &self.agent, text) {
+            data["shown_title"] = title.into();
         }
         change(
             &self.daemon,

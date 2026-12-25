@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use flottille_client::Connection;
 use flottille_protocol::Event;
 use flottille_protocol::pages::{self, Pages};
+use flottille_protocol::titles::title_of;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 
@@ -1121,7 +1122,7 @@ impl ProviderReads {
 #[derive(Clone, Default)]
 struct ShellReads {
     one_at_a_time: ProviderReads,
-    /// The message each root is titled by, kept from a read to the next.
+    /// The message each root of a daemon of before is titled by, kept from a read to the next.
     briefs: Arc<Mutex<Briefs>>,
     /// The connection the reads are made on, with the generation of the machine it reaches: kept
     /// from a read to the next (to another machine, each is a tunnel), made again once broken.
@@ -1287,7 +1288,8 @@ pub fn read_once(stream: UnixStream) -> Result<Snapshot> {
     read(&mut conn, &mut Briefs::default(), &Seen::default(), 0)
 }
 
-/// The message each root is titled by, and how far the search for it has gone.
+/// The message each root is titled by, and how far the search for it has gone: read of a daemon
+/// of before #2502 alone, whose list does not say its sessions' titles (`shown_title`).
 #[derive(Default)]
 struct Briefs {
     texts: HashMap<String, String>,
@@ -1357,7 +1359,7 @@ impl Briefs {
                 let said = sections(text)
                     .into_iter()
                     .filter(|(kind, _)| matches!(kind.as_str(), "" | "user"))
-                    .find(|(_, body)| !model::title_of(body).is_empty());
+                    .find(|(_, body)| !title_of(body).is_empty());
                 if let Some((_, body)) = said {
                     self.texts.insert(id.to_owned(), body);
                     return Ok(Ok(()));
@@ -1408,6 +1410,11 @@ pub(crate) fn whole(
 /// Whether a daemon of a version before an argument refused it.
 fn unknown_argument(why: &str) -> bool {
     why.contains("unknown field")
+}
+
+/// Whether the daemon said the title of the session of `root`, be it that it has none yet.
+fn says_its_title(root: &Value) -> bool {
+    root["shown_title"].is_string()
 }
 
 /// `aimed`, the generation of the machine `conn` reaches.
@@ -1464,11 +1471,12 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
         json!({"limit": 1000}),
     )?;
     let needs_user = needing_the_user(conn, &briefs.known, &mut unread)?;
+    // Those whose title the list says need nothing more.
     let roots: Vec<&str> = agents["agents"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|agent| agent["parent"].is_null())
+        .filter(|agent| agent["parent"].is_null() && !says_its_title(agent))
         .filter_map(|agent| agent["id"].as_str())
         .collect();
     // A root's first message is its brief and never changes: read once.
@@ -1485,7 +1493,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
             let brief = shown["agent"]["brief"].as_str().unwrap_or_default();
             briefs.texts.insert(id.to_owned(), brief.to_owned());
         }
-        if model::title_of(&briefs.texts[id]).is_empty()
+        if title_of(&briefs.texts[id]).is_empty()
             && let Err(why) = briefs.follow(conn, id)?
         {
             unread.push(why);
@@ -1804,7 +1812,7 @@ pub fn read_there(connect: Connect, params: Value, ids: Vec<u64>, updates: Updat
 }
 
 /// How many of a machine's ended sessions its "Ended" group lists here: each is a round trip
-/// over the link, for its brief.
+/// over the link, for its brief, when that machine's daemon is of before #2502.
 pub const ENDED_THERE: usize = 50;
 
 /// The sessions that ended on the machine `connect` reaches, the latest [`ENDED_THERE`], each
@@ -1840,7 +1848,7 @@ pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
     ended.sort_by_key(|agent| std::cmp::Reverse(agent["ended_at"].as_u64().unwrap_or(0)));
     ended.truncate(ENDED_THERE);
     let mut briefs = HashMap::new();
-    for root in &ended {
+    for root in ended.iter().filter(|root| !says_its_title(root)) {
         let Some(id) = root["id"].as_str() else {
             continue;
         };
@@ -1854,9 +1862,10 @@ pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
         briefs.insert(id.to_owned(), brief.to_owned());
     }
     ended.retain(|root| {
-        root["id"]
-            .as_str()
-            .is_some_and(|id| briefs.contains_key(id))
+        says_its_title(root)
+            || root["id"]
+                .as_str()
+                .is_some_and(|id| briefs.contains_key(id))
     });
     let nothing = json!({});
     let mut snapshot = Snapshot::build(Answers {

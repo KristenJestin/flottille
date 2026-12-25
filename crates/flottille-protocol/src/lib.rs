@@ -15,6 +15,7 @@ pub mod prompt;
 pub mod quote;
 pub mod routines;
 pub mod talk;
+pub mod titles;
 pub mod words;
 pub mod work;
 

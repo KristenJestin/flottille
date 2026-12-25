@@ -7,7 +7,7 @@
 use crate::common;
 use crate::remote::{Machine, pc_and_server_on, signed};
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -15,8 +15,13 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_link::DeviceKey;
+use flottille_window::Shell;
 use flottille_window::link::{self, Connect};
 use flottille_window::state::AgentState;
+use flottille_window::tree::session_id;
+use gpui_design_system::omarchy::Environment;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{TestAppContext, px, size};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -130,7 +135,8 @@ pub(crate) type Read = Arc<Mutex<Vec<(String, usize)>>>;
 
 /// Connections to `user`'s daemon that note what is read; `there`, each request is signed for the
 /// machine `server`; `released`, that daemon is one of a version before the pages, which knows no
-/// `cursor`, and before #2485, which knows no `needs_user`.
+/// `cursor`, before #2485, which knows no `needs_user`, and before #2502, whose list says no
+/// `shown_title`.
 pub(crate) fn connect(
     user: &User,
     there: Option<DeviceKey>,
@@ -157,8 +163,17 @@ fn carry(
     released: bool,
     read: &Read,
 ) {
-    let mut answers = BufReader::new(daemon.try_clone().unwrap());
-    let mut to = &ours;
+    let to = Arc::new(Mutex::new(ours.try_clone().unwrap()));
+    // The method of each request not answered yet, by its id.
+    let asked: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+    {
+        let (to, asked, read) = (to.clone(), asked.clone(), read.clone());
+        let daemon = daemon.try_clone().unwrap();
+        std::thread::spawn(move || {
+            bring_back(&daemon, &to, &asked, released, &read);
+            let _ = to.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        });
+    }
     for line in BufReader::new(ours.try_clone().unwrap()).lines() {
         let Ok(line) = line else { return };
         let request: Value = serde_json::from_str(&line).unwrap();
@@ -166,13 +181,13 @@ fn carry(
         if released && !request["params"]["cursor"].is_null() {
             let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
                 "message": "unknown field `cursor`, expected one of `project`, `live`, `ended`"}});
-            writeln!(to, "{refused}").unwrap();
+            writeln!(to.lock().unwrap(), "{refused}").unwrap();
             continue;
         }
         if released && !request["params"]["needs_user"].is_null() {
             let refused = json!({"id": request["id"], "error": {"code": "invalid-params",
                 "message": "unknown field `needs_user`, expected one of `project`, `ended`, `before`"}});
-            writeln!(to, "{refused}").unwrap();
+            writeln!(to.lock().unwrap(), "{refused}").unwrap();
             continue;
         }
         let line = match there {
@@ -185,18 +200,47 @@ fn carry(
                 request["params"].clone(),
             ),
         };
-        writeln!(&daemon, "{line}").unwrap();
-        let mut answer = String::new();
-        answers.read_line(&mut answer).unwrap();
-        read.lock().unwrap().push((method, answer.len()));
-        if released {
-            let mut given: Value = serde_json::from_str(&answer).unwrap();
-            if let Some(result) = given["result"].as_object_mut() {
-                result.remove("cursor");
-            }
-            answer = format!("{given}\n");
+        let id = request["id"].as_str().unwrap().to_owned();
+        asked.lock().unwrap().insert(id, method);
+        if writeln!(&daemon, "{line}").is_err() {
+            return;
         }
-        if to.write_all(answer.as_bytes()).is_err() {
+    }
+    let _ = daemon.shutdown(std::net::Shutdown::Both);
+}
+
+/// Brings back to the window what `daemon` says, its answers and its events, each answer noted.
+fn bring_back(
+    daemon: &UnixStream,
+    to: &Mutex<UnixStream>,
+    asked: &Mutex<HashMap<String, String>>,
+    released: bool,
+    read: &Read,
+) {
+    for line in BufReader::new(daemon).lines() {
+        let Ok(mut line) = line else { return };
+        let mut given: Value = serde_json::from_str(&line).unwrap();
+        let method = given["id"]
+            .as_str()
+            .and_then(|id| asked.lock().unwrap().remove(id));
+        if let Some(method) = method {
+            read.lock().unwrap().push((method, line.len() + 1));
+        }
+        if released && let Some(result) = given["result"].as_object_mut() {
+            result.remove("cursor");
+            for agent in result
+                .get_mut("agents")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(agent) = agent.as_object_mut() {
+                    agent.remove("shown_title");
+                }
+            }
+            line = given.to_string();
+        }
+        if writeln!(to.lock().unwrap(), "{line}").is_err() {
             return;
         }
     }
@@ -445,7 +489,8 @@ fn a_refresh_of_200_live_sessions_reads_the_list_in_one_answer() {
         };
         // A row says what it shows, no more: the fields that are null are left out of the pages.
         let short = |id: &str| row(id, json!({"live": true, "cursor": ""}));
-        assert!(short("s0000") < 1_000, "{} bytes", short("s0000"));
+        // Its title as it was given and as it is shown are both there (#2502).
+        assert!(short("s0000") < 1_100, "{} bytes", short("s0000"));
         assert!(short("s0000c1") < 650, "{} bytes", short("s0000c1"));
         println!(
             "{sessions} sessions: a session's row {} bytes, a child's {} bytes",
@@ -914,4 +959,269 @@ fn what_needs_the_user_is_asked_of_the_live_sessions_of_a_project_alone() {
         params["needs_user"] = true.into();
         assert_eq!(ask(params).unwrap_err().0, "invalid-params");
     }
+}
+
+/// The first message of the sessions none named.
+const BRIEF: &str = "Move the export of the invoices to the new store\nIt reads them by pages.";
+
+/// The session `id` was prompted with `text`, a message of the user.
+fn prompted(user: &User, id: &str, text: &str) {
+    let store = store(user);
+    let data = json!({"agent": id, "text": format!("[flottille:user]\n{text}")});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.prompted', ?2)",
+            params![now(), data.to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO agent_events (seq, agent, name) VALUES (?1, ?2, 'agent.prompted')",
+            params![store.last_insert_rowid(), id],
+        )
+        .unwrap();
+}
+
+/// The session `id` was named by nobody, and its first message is `brief`.
+fn unnamed(user: &User, id: &str, brief: &str) {
+    store(user)
+        .execute(
+            "UPDATE agents SET title = NULL, titled_by = NULL, brief = ?2 WHERE id = ?1",
+            [id, brief],
+        )
+        .unwrap();
+}
+
+/// What the daemon spent on each method since its timings were `from` lines long: how many
+/// requests, the bytes of their answers, and in ms the lock held and the whole of them.
+fn spent_by_method(user: &User, from: usize) -> BTreeMap<String, (usize, u64, f64, f64)> {
+    let mut spent: BTreeMap<String, (usize, u64, f64, f64)> = BTreeMap::new();
+    let lines = std::fs::read_to_string(user.path("state/flottille/timings.jsonl"));
+    for line in lines.unwrap_or_default().lines().skip(from) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(method) = line["method"].as_str() else {
+            continue;
+        };
+        let of = spent.entry(method.to_owned()).or_default();
+        of.0 += 1;
+        of.1 += line["bytes"].as_u64().unwrap_or(0);
+        of.2 += line["lock_held_ms"].as_f64().unwrap_or(0.);
+        of.3 += line["total_ms"].as_f64().unwrap_or(0.);
+    }
+    spent
+}
+
+/// Opens a window on 200 live sessions, one in two named and one in twenty started with a
+/// greeting, and waits for their rows: how many requests it made of each method until then. What
+/// they cost the daemon and the time to open are printed (`--nocapture`).
+fn requests_of_an_opening(released: bool, cx: &mut TestAppContext) -> BTreeMap<String, usize> {
+    let (user, ids) = as_they_come(200);
+    for id in ids.iter().step_by(2) {
+        unnamed(&user, id, BRIEF);
+    }
+    for id in ids.iter().step_by(20) {
+        unnamed(&user, id, "Hello");
+        prompted(&user, id, "Hello");
+        prompted(&user, id, "Fix the export of the invoices");
+    }
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let read = Read::default();
+    let connect = connect(&user, None, released, &read);
+    let began = Instant::now();
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    // The session of the latest exchange, the first row.
+    let row = ids.last().unwrap();
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if cx.update(|window, _| window.try_find(session_id(row)).is_some()) {
+            break;
+        }
+        assert!(began.elapsed() < WAIT, "the rows never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let took = began.elapsed();
+    let mut made = BTreeMap::new();
+    for (method, _) in read.lock().unwrap().iter() {
+        *made.entry(method.clone()).or_default() += 1;
+    }
+    let said = if released { "a released daemon" } else { "now" };
+    println!("{said}: 200 sessions drawn in {} ms", took.as_millis());
+    for (method, (count, bytes, lock, total)) in spent_by_method(&user, 0) {
+        println!(
+            "{said}: {method}: {count} answers, {bytes} bytes, lock held {lock:.1} ms, \
+             {total:.1} ms in all"
+        );
+    }
+    made
+}
+
+/// #2502
+#[gpui_kit::test]
+fn a_window_opens_on_200_sessions_with_a_handful_of_requests(cx: &mut TestAppContext) {
+    let made = requests_of_an_opening(false, cx);
+
+    assert_eq!(made.get("agent.show"), None, "{made:?}");
+    assert!(made.values().all(|count| *count < 10), "{made:?}");
+    assert!(made.values().sum::<usize>() < 60, "{made:?}");
+}
+
+/// #2502: a daemon of before says no title: each is read of its session, as it was.
+#[gpui_kit::test]
+fn a_released_daemon_is_asked_for_each_title_as_before(cx: &mut TestAppContext) {
+    let made = requests_of_an_opening(true, cx);
+
+    assert!(made["agent.show"] > 200, "{made:?}");
+}
+
+/// Sessions of every kind a title is decided for, each with the one its window showed it with
+/// before #2502, none for one that has none.
+fn of_every_kind(user: &User) -> Vec<(&'static str, Option<&'static str>)> {
+    let first = with_a_session(user);
+    let kinds = [
+        "named", "yours", "unnamed", "greeted", "silent", "led", "handed", "detached", "afar",
+    ];
+    for kind in kinds {
+        add(user, &first, kind, 1, 0, |_| "The launch's title".into());
+    }
+    // The agent of another machine that launched one, as it is stood in for here.
+    let afar = add(user, &first, "0123abcd4567@a1b2c3d4", 1, 0, |_| {
+        "Afar".into()
+    })
+    .remove(0);
+    let store = store(user);
+    let set = |id: &str, what: &str| {
+        store
+            .execute(&format!("UPDATE agents SET {what} WHERE id = ?1"), [id])
+            .unwrap();
+    };
+    set("named0000", "title = 'Named by its agent'");
+    set("yours0000", "title = 'Named by you', titled_by = 'user'");
+    unnamed(user, "unnamed0000", &format!("Hello,\n\n  {BRIEF}"));
+    for id in ["greeted0000", "silent0000"] {
+        unnamed(user, id, "Hello");
+        prompted(user, id, "Hello");
+    }
+    prompted(user, "greeted0000", "Good morning");
+    prompted(user, "greeted0000", "Fix the export\nIt fails.");
+    prompted(user, "greeted0000", "Then write its tests");
+    for id in ["led0000", "handed0000", "detached0000", "afar0000"] {
+        set(id, "titled_by = NULL, brief = 'Write the guide'");
+    }
+    set("led0000", "launched_by = 'named0000', led = 1");
+    set("handed0000", "launched_by = 'named0000'");
+    set("detached0000", "detached_from = 'named0000'");
+    set("afar0000", &format!("launched_by = '{afar}', led = 1"));
+    vec![
+        ("named0000", Some("Named by its agent")),
+        ("yours0000", Some("Named by you")),
+        (
+            "unnamed0000",
+            Some("Move the export of the invoices to the new store"),
+        ),
+        ("greeted0000", Some("Fix the export")),
+        ("silent0000", None),
+        ("led0000", Some("Write the guide")),
+        ("handed0000", Some("Write the guide")),
+        ("detached0000", Some("Write the guide")),
+        ("afar0000", Some("The launch's title")),
+    ]
+}
+
+/// #2502: the window and the command line each say the title the daemon decided, which is the one
+/// the window worked out before; the phone reads the same field of the same list
+/// (`flottille-mobile`, `view`, the test of this name).
+#[test]
+fn a_session_has_the_same_title_in_the_window_on_the_phone_and_on_the_command_line() {
+    let user = User::with_fake_agent();
+    let titles = of_every_kind(&user);
+
+    let read = Read::default();
+    let window = read_with(&connect(&user, None, false, &read));
+    let before = read_with(&connect(&user, None, true, &Read::default()));
+    let listed = user.call("agent.list", json!({})).unwrap();
+    let line = String::from_utf8(user.run(&["agent", "list"]).stdout).unwrap();
+
+    for (id, title) in &titles {
+        let row = title.map_or_else(|| format!("agent {id}"), str::to_owned);
+        assert_eq!(window.session(id).unwrap().title, row, "{id}");
+        assert_eq!(before.session(id).unwrap().title, row, "{id}, before");
+        let of = |agent: &&Value| agent["id"] == *id;
+        let agent = listed["agents"].as_array().unwrap().iter().find(of);
+        assert_eq!(agent.unwrap()["shown_title"], title.unwrap_or(""), "{id}");
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        assert_eq!(shown["agent"]["shown_title"], title.unwrap_or(""), "{id}");
+        let said = match title {
+            Some(title) => format!("\"{title}\" (agent {id})"),
+            None => format!("agent {id}"),
+        };
+        let line = line
+            .lines()
+            .find(|line| line.contains(&format!("agent {id}")))
+            .unwrap();
+        assert!(line.starts_with(&said), "{line}");
+    }
+    let read = read.lock().unwrap();
+    assert!(read.iter().all(|(method, _)| method != "agent.show"));
+}
+
+/// #2502
+#[test]
+fn a_session_has_the_same_title_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::new(), User::with_fake_agent());
+    let titles = of_every_kind(&server.user);
+
+    // Its machine in front of the window, and its list of the ended ones.
+    let shown = read_with(&connect(
+        &pc.user,
+        Some(pc.device()),
+        false,
+        &Read::default(),
+    ));
+    for (id, title) in &titles {
+        let row = title.map_or_else(|| format!("agent {id}"), str::to_owned);
+        assert_eq!(shown.session(id).unwrap().title, row, "{id}");
+    }
+    let own = server.user.call("remote.sessions", json!({})).unwrap();
+    for (id, title) in &titles {
+        let of = |row: &&Value| row["id"] == *id;
+        let row = own["this"].as_array().unwrap().iter().find(of).unwrap();
+        let said = row["shown_title"].as_str().or(row["title"].as_str());
+        assert_eq!(said, Some(title.unwrap_or("")), "{id}");
+    }
+}
+
+/// #2502
+#[test]
+fn an_ended_session_is_titled_by_the_list_alone() {
+    let user = User::with_fake_agent();
+    let titles = of_every_kind(&user);
+    for (id, _) in &titles {
+        store(&user)
+            .execute(
+                "UPDATE agents SET state = 'ended', ended_at = ?2 WHERE id = ?1",
+                params![id, now()],
+            )
+            .unwrap();
+    }
+    let read = Read::default();
+
+    let ended = link::read_ended(&connect(&user, None, false, &read), WAIT).unwrap();
+
+    let greeted = ended.session("greeted0000").unwrap();
+    assert_eq!(greeted.title, "Fix the export");
+    let read = read.lock().unwrap();
+    assert!(read.iter().all(|(method, _)| method != "agent.show"));
 }

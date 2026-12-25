@@ -1768,16 +1768,16 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
 pub(crate) fn try_sessions_of(
     daemon: &Daemon,
 ) -> flottille_core::Result<flottille_link::SessionList> {
-    sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())
+    Ok(sessions_among(daemon, crate::projects::usable_names(daemon).as_ref())?.0)
 }
 
 /// [`try_sessions_of`], of the projects `projects` (all of them when the files could not be read).
 /// The live agents are read, the whole history only when a live agent's parent or pilot ended,
-/// and the launches of the sessions in one query.
+/// and the launches of the sessions in one query. With the title each is shown with here.
 fn sessions_among(
     daemon: &Daemon,
     projects: Option<&HashSet<String>>,
-) -> flottille_core::Result<flottille_link::SessionList> {
+) -> flottille_core::Result<(flottille_link::SessionList, HashMap<String, String>)> {
     use flottille_core::agent::AgentState;
     let mut live = daemon.read(|store| store.live_agents())?;
     // A bot's helpers are no session: no machine lists them.
@@ -1848,21 +1848,16 @@ fn sessions_among(
         .collect();
     // A child an agent of another machine launched here is that agent's, no session to list.
     let children = remote_children(daemon, &roots)?;
+    let titles = crate::titles::shown(daemon, roots.iter().copied())?;
     let mut sessions: Vec<flottille_link::LightSession> = roots
         .into_iter()
         .filter(|agent| !children.contains(&agent.id))
         .map(|agent| {
             let title = agent
                 .title
-                .clone()
-                .or_else(|| {
-                    agent
-                        .brief
-                        .as_deref()
-                        .and_then(|brief| brief.lines().find(|line| !line.trim().is_empty()))
-                        .map(|line| line.trim().to_owned())
-                })
-                .unwrap_or_default();
+                .as_ref()
+                .or_else(|| titles.get(&agent.id))
+                .map_or("", String::as_str);
             let busy = busy.contains(&agent.id);
             // A question to its pilot is the pilot's to answer, not the user's.
             let state = if crate::tree::asks_the_user(daemon, agent) || held.contains(&agent.id) {
@@ -1874,7 +1869,9 @@ fn sessions_among(
             };
             flottille_link::LightSession {
                 id: agent.id.clone(),
-                title: shown_text(&title, flottille_link::TITLE_LIMIT),
+                // The title it was launched with too, by which the agents of another machine name
+                // it: how it is shown there, its ghost says (`with_ghosts`).
+                title: shown_text(title, flottille_link::TITLE_LIMIT),
                 project: agent.project.clone(),
                 state: state.to_owned(),
                 exchanged_at: agent.exchanged_at.unwrap_or(agent.created_at),
@@ -1892,7 +1889,7 @@ fn sessions_among(
         .collect();
     sessions.sort_by(|a, b| b.exchanged_at.cmp(&a.exchanged_at).then(a.id.cmp(&b.id)));
     sessions.truncate(flottille_link::MOST_SESSIONS);
-    Ok(flottille_link::SessionList { sessions })
+    Ok((flottille_link::SessionList { sessions }, titles))
 }
 
 /// Those of `roots` an agent of another machine launched here as its child, as
@@ -1946,8 +1943,8 @@ const MOST_FOLLOWED: usize = 100;
 /// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
-/// between them and it, so that the window finds whose each subscription is. One with no ghost
-/// yet has none of the three.
+/// between them and it, so that the window finds whose each subscription is. `shown_title` is the
+/// title its machine shows it with, when it is not the one listed. One with no ghost yet has none.
 fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
     for session in sessions {
         let Some(id) = session["id"].as_str().map(str::to_owned) else {
@@ -2008,11 +2005,27 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "pinned",
             ],
         );
+        // How its machine titles it, unless it was named since the ghost was read.
+        if line["title"] == session["title"] {
+            shown_as(session, line["shown_title"].as_str());
+        }
         session["sub_agents"] = sub_agents
             .into_iter()
             .map(|(id, parent)| json!({"id": id, "parent": parent}))
             .collect();
         session["subscriptions"] = subscriptions.into();
+    }
+}
+
+/// Says beside the title a session is listed with the one its machine shows it with, when it is
+/// another: a session an agent there launched is listed with its launch's.
+fn shown_as(session: &mut Value, shown: Option<&str>) {
+    let Some(shown) = shown.filter(|shown| !shown.is_empty()) else {
+        return;
+    };
+    let shown = shown_text(shown, flottille_link::TITLE_LIMIT);
+    if session["title"] != shown.as_str() {
+        session["shown_title"] = shown.into();
     }
 }
 
@@ -3722,7 +3735,7 @@ impl Remote {
                 .map(|project| project.name.clone())
                 .collect()
         });
-        let listed = sessions_among(daemon, names.as_ref()).unwrap_or_default();
+        let (listed, titles) = sessions_among(daemon, names.as_ref()).unwrap_or_default();
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
         let routines = routines_of(daemon, &listed);
         if let Some(sessions) = this.as_array_mut() {
@@ -3730,6 +3743,13 @@ impl Remote {
                 with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
             }
             with_runs(sessions, &routines.sessions);
+            for session in sessions {
+                let shown = session["id"]
+                    .as_str()
+                    .and_then(|id| titles.get(id))
+                    .cloned();
+                shown_as(session, shown.as_deref());
+            }
         }
         let projects =
             serde_json::to_value(projects_of(usable.unwrap_or_default(), &self.addresses).projects)
@@ -5123,6 +5143,25 @@ mod tests {
                 "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
                 "paused": false})
         );
+    }
+
+    #[test]
+    fn a_listed_session_says_the_title_its_machine_shows_it_with() {
+        let said = |listed: &str, line: Value| {
+            let view = json!({"tree": [{"agent": line}], "subscriptions": []});
+            let mut sessions = vec![json!({"id": "a1", "title": listed})];
+            with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+            sessions[0]["shown_title"].clone()
+        };
+        let line = json!({"id": "a1", "title": "Docs", "shown_title": "Write the guide"});
+        assert_eq!(said("Docs", line.clone()), "Write the guide");
+        // Named since its ghost was read: the list is the newer.
+        assert_eq!(said("The guide", line), Value::Null);
+        // The same one, or a machine of before: nothing beside the title listed.
+        let same = json!({"id": "a1", "title": "Docs", "shown_title": "Docs"});
+        assert_eq!(said("Docs", same), Value::Null);
+        let before = json!({"id": "a1", "title": "Docs"});
+        assert_eq!(said("Docs", before), Value::Null);
     }
 
     #[test]

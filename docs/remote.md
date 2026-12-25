@@ -3031,8 +3031,9 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   shown, where it was read only then. A locked keyring holds those links until it is unlocked; the
   rest of the window does not wait. A key that cannot be read is said once (a toast) and read again
   at the next news of the machines.
-- **"Ended" lists another machine's latest 50 ended sessions** (#1280): each title is a round trip
-  over the link (the session's brief), and the group is asked again each time it opens. A machine
+- **"Ended" lists another machine's latest 50 ended sessions** (#1280): each title came by a
+  round trip over the link (the session's brief), and still does from a machine of before #2502,
+  whose list does not say it; the group is asked again each time it opens. A machine
   that is off has its rows taken out rather than shown as last read, so the group never lists what
   it cannot open.
 - **A machine whose role is not known yet has no bell link** (#1280): the bell follows runners only,

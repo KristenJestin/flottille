@@ -328,7 +328,11 @@ impl Listed {
     fn of(value: &Value) -> Listed {
         Listed {
             id: text(&value["id"]),
-            title: text(&value["title"]),
+            // As its machine titles it (`shown_title`, once this one holds its ghost).
+            title: match value["shown_title"].as_str() {
+                Some(shown) => shown.to_owned(),
+                None => text(&value["title"]),
+            },
             project: text(&value["project"]),
             state: text(&value["state"]),
             exchanged_at: value["exchanged_at"].as_u64().unwrap_or_default(),

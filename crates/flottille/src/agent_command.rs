@@ -1036,7 +1036,10 @@ fn tree_text(tree: &Value) -> String {
 }
 
 fn agent_line(agent: &Value, entry: Option<&Value>) -> String {
-    let named = match agent["title"].as_str() {
+    // A session's as the daemon says every client shows it; a child's, or one of a daemon of
+    // before, is its own.
+    let title = agent["shown_title"].as_str().or(agent["title"].as_str());
+    let named = match title.filter(|title| !title.is_empty()) {
         Some(title) => format!("\"{title}\" (agent {})", text(agent, "id")),
         None => format!("agent {}", text(agent, "id")),
     };

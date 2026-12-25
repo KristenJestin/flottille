@@ -3511,6 +3511,31 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// What `pick` finds in the first of the agent's events of that name numbered after `after` it
+    /// finds something in, read one by one, oldest first; and the number of the last one read.
+    pub fn first_in_agent_events<T>(
+        &self,
+        agent: &str,
+        name: &str,
+        after: u64,
+        pick: impl Fn(&Value) -> Option<T>,
+    ) -> Result<(Option<T>, u64)> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = ?2 AND a.seq > ?3 ORDER BY a.seq",
+        )?;
+        let mut last = after;
+        for row in statement.query_map(params![agent, name, after], numbered_event_row)? {
+            let (seq, event) = row?;
+            last = seq;
+            // One that cannot be read is passed, as a page passes it.
+            if let Some(found) = event.ok().and_then(|event| pick(&event.data)) {
+                return Ok((Some(found), last));
+            }
+        }
+        Ok((None, last))
+    }
+
     /// The agent's last events of that name whose `with` is `with`, the newest first: a bot's
     /// messages with another.
     pub fn last_agent_events_with(
