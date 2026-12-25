@@ -1088,7 +1088,7 @@ fn every_form_of_the_window_that_writes_a_vault_entry_is_listed() {
     );
     // Whether the form is an edit is decided in one place, never by an opener.
     assert_eq!(
-        functions_holding(vault, "self.form = Form::Editing("),
+        functions_holding(vault, "self.form.open("),
         ["fill"],
         "`fill` alone decides if the form edits an entry that exists"
     );
@@ -1189,24 +1189,18 @@ fn a_label_of_the_window_has_a_role() {
 /// form by hand: with the line, the name of the function.
 fn closed_by_an_answer(source: &str) -> Vec<(usize, String)> {
     let closes = |line: &str| {
-        let ends = |field: &str, to: &str| line.contains(&format!("{field} = {to}"));
         line.contains(".close(")
             || line.contains("= Form::Closed;")
-            || ends("open", "false;")
-            || ends("editing", "false;")
+            || line.contains("open = false;")
+            || line.contains("editing = false;")
             || [
                 "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
             ]
             .iter()
             .any(|field| {
-                line.trim_end_matches(',')
+                line.trim_end_matches([',', ';'])
                     .ends_with(&format!(".{field} = None"))
             })
-            || [
-                "form", "editing", "dialog", "sharing", "copying", "looking", "renaming",
-            ]
-            .iter()
-            .any(|field| line.ends_with(&format!(".{field} = None;")))
     };
     let mut found = Vec::new();
     // The function read: its name, and whether its parameters are still being read, then whether
@@ -1298,7 +1292,7 @@ const CLOSED_BY_HAND: [(&str, &str, &str); 14] = [
 #[test]
 fn no_answer_closes_a_form_without_saying_its_opening() {
     let mut listed = Vec::new();
-    let found = offenders_in(window(), |source| closed_by_an_answer(source));
+    let found = offenders(closed_by_an_answer);
     let found: Vec<_> = found
         .into_iter()
         .filter(|line| {
