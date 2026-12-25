@@ -501,6 +501,11 @@ fn what_is_read_in_parts_is_what_is_read_whole() {
         turn("SORT THEM", "bot_task", json!({"action": "add", "title": "Sort the notes"})),
     ]}));
     let id = with_a_session(&user);
+    // A first commit, for a workspace to start from.
+    let folder = user.path("work/atlas");
+    std::fs::write(folder.join("README.md"), "atlas\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     let file = user.project_file("atlas");
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str("\n[tasks.wait]\nline = \"sleep 300\"\nserve = true\n");
