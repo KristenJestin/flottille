@@ -2090,6 +2090,7 @@ impl Snapshot {
             homes: Vec::new(),
             this_machine: None,
             bots: Vec::new(),
+            bots_read_at: None,
             routines: Vec::new(),
         };
         snapshot.carry_launched();
