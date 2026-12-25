@@ -67,10 +67,30 @@ step "the instrumentation tests"
 "$adb" install -r "$android/core/build/outputs/apk/androidTest/debug/core-debug-androidTest.apk" >/dev/null
 "$adb" install -r "$android/app/build/outputs/apk/debug/app-debug.apk" >/dev/null
 "$adb" install -r "$android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" >/dev/null
+# Two more APKs of the app, for the update's checks: one of another key, one of a key the app's own
+# (the debug one) handed over to. In the shell's folder, which an app reads.
+apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+debug=(--ks "$ANDROID_USER_HOME/debug.keystore" --ks-pass pass:android)
+other=(--ks "$out/other.jks" --ks-pass pass:other-key)
+keytool -genkeypair -keystore "$out/other.jks" -storepass other-key -alias other -keyalg RSA -keysize 2048 \
+  -validity 10000 -dname "CN=Another key" 2>/dev/null
+app=$android/app/build/outputs/apk/debug/app-debug.apk
+"$apksigner" sign --v4-signing-enabled false "${other[@]}" --out "$out/foreign.apk" "$app"
+"$apksigner" rotate --out "$out/lineage" --old-signer "${debug[@]}" --new-signer "${other[@]}"
+"$apksigner" sign --v4-signing-enabled false --lineage "$out/lineage" --rotation-min-sdk-version 31 \
+  "${debug[@]}" --next-signer "${other[@]}" --out "$out/rotated.apk" "$app"
+# What a release of a new key is to be checked with (docs/releases.md, "The version"): its history.
+[ "$("$apksigner" lineage --in "$out/rotated.apk" --print-certs | grep -c "certificate SHA-256 digest")" = 2 ] ||
+  { echo "the APK of a key handed over to does not say its history"; exit 1; }
+for signed in foreign rotated; do
+  "$adb" push "$out/$signed.apk" "/data/local/tmp/$signed.apk" >/dev/null
+  "$adb" shell chmod 644 "/data/local/tmp/$signed.apk"
+done
 failed=false
 for runner in org.flottille.core.test org.flottille.app.test; do
   set +e
-  timeout 600 "$adb" shell am instrument -w -r "$runner/androidx.test.runner.AndroidJUnitRunner" \
+  timeout 600 "$adb" shell am instrument -w -r -e ci true \
+    -e foreign /data/local/tmp/foreign.apk -e rotated /data/local/tmp/rotated.apk "$runner/androidx.test.runner.AndroidJUnitRunner" \
     >"$out/instrument-$runner.txt" 2>&1
   set -e
   echo "== $runner"
@@ -78,5 +98,62 @@ for runner in org.flottille.core.test org.flottille.app.test; do
     "$out/instrument-$runner.txt" | head -60
   grep -q '^OK (' "$out/instrument-$runner.txt" || failed=true
 done
+
+# What an update keeps, on a real one: the app of version code 1, paired with a hub that runs here,
+# replaces itself by the same app of version code 2 with nobody to answer a page of Android's, says so,
+# keeps its connection again, and must be the same phone to the hub.
+step "an update from within keeps the pairing and what waits"
+cargo build --locked -p flottille-hub
+hub=(target/debug/flottille-hub --state "$out/hub" --public-url http://127.0.0.1:7448)
+"${hub[@]}" --listen 127.0.0.1:7448 >"$out/hub.log" 2>&1 &
+hub_pid=$!
+trap 'kill "$hub_pid" 2>/dev/null || true' EXIT
+"$adb" reverse tcp:7448 tcp:7448 >/dev/null
+# Fails the job, and says what Android shows, unless <a command's output> holds <words> within a minute.
+shows() { # <what> <words> <command…>
+  local what=$1 words=$2
+  shift 2
+  for _ in $(seq 1 30); do
+    if "$@" 2>/dev/null | grep -F -- "$words" >/dev/null; then echo "$what: yes"; return; fi
+    sleep 2
+  done
+  echo "$what: no"
+  "$@" | tail -40
+  failed=true
+}
+survives() { # <before | after> [<argument> <value>]
+  local log=$out/instrument-update-$1.txt
+  timeout 300 "$adb" shell am instrument -w -r -e update "$@" \
+    -e class org.flottille.app.UpdateOnThePhoneTest#the_pairing_and_what_waits_survive_an_update \
+    org.flottille.app.test/androidx.test.runner.AndroidJUnitRunner >"$log" 2>&1 || true
+  grep -E 'INSTRUMENTATION_STATUS: (test|stack)=|OK \(|FAILURES|Exception|Error' "$log" | head -30
+  grep -q '^OK (' "$log" || { tail -20 "$out/hub.log"; failed=true; }
+}
+for _ in $(seq 1 50); do [ -S "$out/hub/hub.sock" ] && break; sleep 0.2; done
+"${hub[@]}" pair >"$out/pair.txt" 2>&1 &
+for _ in $(seq 1 50); do [ "$(wc -l <"$out/pair.txt")" -ge 3 ] && break; sleep 0.2; done
+"$adb" shell pm clear org.flottille.app >/dev/null
+# What the user allowed once: to notify, and to install apps.
+"$adb" shell pm grant org.flottille.app android.permission.POST_NOTIFICATIONS
+"$adb" shell appops set org.flottille.app REQUEST_INSTALL_PACKAGES allow
+survives before -e code "$(sed -n 3p "$out/pair.txt")"
+"$android/gradle.sh" :app:assembleDebug -Pflottille.versionCode=2 -Pflottille.version=0.7.5 >"$out/gradle-update.log" 2>&1 ||
+  { tail -40 "$out/gradle-update.log"; exit 1; }
+"$adb" push "$android/app/build/outputs/apk/debug/app-debug.apk" /data/local/tmp/next.apk >/dev/null
+"$adb" shell chmod 644 /data/local/tmp/next.apk
+"$adb" logcat -c
+# The app ends as it is replaced, and the test with it: what follows says whether it was.
+timeout 120 "$adb" shell am instrument -w -r -e update itself -e next /data/local/tmp/next.apk \
+  -e class org.flottille.app.UpdateOnThePhoneTest#the_pairing_and_what_waits_survive_an_update \
+  org.flottille.app.test/androidx.test.runner.AndroidJUnitRunner >"$out/instrument-update-itself.txt" 2>&1 || true
+grep -E 'INSTRUMENTATION_STATUS: stack=|INSTRUMENTATION_RESULT' "$out/instrument-update-itself.txt" | head -20
+shows "the app replaced itself" "versionCode=2 " "$adb" shell dumpsys package org.flottille.app
+if "$adb" logcat -d | grep -E 'START u0 .*(CONFIRM_INSTALL|packageinstaller)'; then echo "Android opened a page"; failed=true; fi
+shows "it says that it is up to date" "Flottille is up to date" "$adb" shell dumpsys notification --noredact
+shows "its connection is kept again" "isForeground=true" "$adb" shell dumpsys activity services org.flottille.app/.HubService
+# It did not open by itself.
+if "$adb" shell dumpsys activity activities | grep -E 'ResumedActivity.*org.flottille.app/'; then echo "the app opened by itself"; failed=true; fi
+"${hub[@]}" role pixel viewer
+survives after
 step "done"
 [ "$failed" = false ]

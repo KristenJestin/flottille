@@ -1,8 +1,8 @@
 //! The window's timings (`docs/developer.md`, "Timings"): while this machine's Developer mode
 //! records them, each action that opens something (a session, a page, a panel, Settings, a
 //! dialog) with the requests it sent and the time to its first frame with content, the frames
-//! whose view took longer than 50 ms to build, and how long each event waited before it was
-//! handled. Appended to a file of the window's own beside the daemon's, which this machine's daemon
+//! whose view took longer than 50 ms to build, what the frames drawn since the last line cost and
+//! which views were built for them, and how long each event waited before it was handled. Appended to a file of the window's own beside the daemon's, which this machine's daemon
 //! names. Off, each place costs one atomic read.
 //!
 //! The recording is the window's own (`Timings`, a global of its app): its views read it from
@@ -11,12 +11,14 @@
 //! connection serves; a `Conn` keeps it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_core::timings::{Writer, ms};
+use gpui_kit::profiler::{FrameEvent, FrameTimingCollector, set_trace_enabled};
 use gpui_kit::{App, Global};
 use serde_json::json;
 
@@ -31,6 +33,7 @@ pub struct Timings {
     on: AtomicBool,
     next_action: AtomicU64,
     recording: Mutex<Recording>,
+    drawn: Mutex<Option<Drawn>>,
     writer: Writer,
 }
 
@@ -43,6 +46,30 @@ struct Recording {
     /// The action opening now: its id, its kind, when it began, the requests it sent.
     action: Option<(u64, &'static str, Instant, u32)>,
 }
+
+/// What was drawn since the last line said it.
+struct Drawn {
+    since: Instant,
+    frames: FrameTimingCollector,
+    /// How many times the views of each type were built.
+    built: HashMap<&'static str, u64>,
+    /// How many frames of the window's clock each of its askers was drawn in.
+    ticks: HashMap<&'static str, u64>,
+}
+
+impl Drawn {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            frames: FrameTimingCollector::new(),
+            built: HashMap::new(),
+            ticks: HashMap::new(),
+        }
+    }
+}
+
+/// The most types of views a line names, those built most often.
+const NAMED: usize = 10;
 
 /// The window's recording, as its app holds it.
 pub struct Window(pub Arc<Timings>);
@@ -104,7 +131,86 @@ impl Timings {
         if !on {
             recording.action = None;
         }
-        self.on.store(on, Ordering::Relaxed);
+        if self.on.swap(on, Ordering::Relaxed) != on {
+            // GPUI keeps the time of each frame only while it is asked to.
+            set_trace_enabled(on);
+            *self.drawn() = on.then(Drawn::new);
+        }
+    }
+
+    fn drawn(&self) -> std::sync::MutexGuard<'_, Option<Drawn>> {
+        self.drawn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A view of type `V` is built for a frame.
+    pub fn built<V>(&self) {
+        if self.on()
+            && let Some(drawn) = self.drawn().as_mut()
+        {
+            let name = std::any::type_name::<V>();
+            *drawn.built.entry(name).or_default() += 1;
+        }
+    }
+
+    /// A tick of the window's clock is drawn for `askers`, each once.
+    pub fn ticked(&self, askers: impl IntoIterator<Item = &'static str>) {
+        if self.on()
+            && let Some(drawn) = self.drawn().as_mut()
+        {
+            for who in askers {
+                *drawn.ticks.entry(who).or_default() += 1;
+            }
+        }
+    }
+
+    /// Writes what was drawn since the last time: the frames, what each cost, the views built.
+    pub fn frames(&self) {
+        if !self.on() {
+            return;
+        }
+        let Some(mut drawn) = self.drawn().replace(Drawn::new()) else {
+            return;
+        };
+        let (mut frames, mut asked) = (0u64, 0u64);
+        // In a draw whole, then in its layout, its prepaint and its paint; and presenting it.
+        let mut spent = [Duration::ZERO; 5];
+        for event in drawn.frames.collect_unseen() {
+            match event {
+                FrameEvent::Draw(frame) => {
+                    frames += 1;
+                    asked += frame.invalidations;
+                    spent[0] += frame.draw_duration();
+                    spent[1] += frame.phases.request_layout;
+                    spent[2] += frame.phases.prepaint;
+                    spent[3] += frame.phases.paint;
+                }
+                FrameEvent::Present(present) => spent[4] += present.present_duration(),
+            }
+        }
+        let [draw, layout, prepaint, paint, present] =
+            spent.map(|spent| ms(spent / u32::try_from(frames.max(1)).unwrap_or(u32::MAX)));
+        let most = |counted: HashMap<&'static str, u64>| {
+            let mut counted: Vec<_> = counted.into_iter().collect();
+            counted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            counted
+        };
+        let mut built = most(drawn.built);
+        built.truncate(NAMED);
+        let ticks: Vec<_> = most(drawn.ticks)
+            .iter()
+            .map(|(who, count)| json!({"who": who, "count": count}))
+            .collect();
+        let built: Vec<_> = built
+            .iter()
+            .map(|(view, count)| json!({"view": view, "count": count}))
+            .collect();
+        self.write(
+            &self.recording(),
+            "frames",
+            json!({"over_ms": ms(drawn.since.elapsed()), "frames": frames, "asked": asked,
+                "draw_ms": draw, "layout_ms": layout, "prepaint_ms": prepaint,
+                "paint_ms": paint, "present_ms": present, "built": built, "ticks": ticks}),
+        );
     }
 
     /// The daemon's file the window follows, once it said it.
@@ -214,6 +320,20 @@ pub fn frame(view: &'static str, cx: &App) -> Frame {
     match cx.try_global::<Window>() {
         Some(window) => window.0.frame(view),
         None => Frame(None),
+    }
+}
+
+/// [`Timings::built`] of this app's window.
+pub fn built<V>(cx: &App) {
+    if let Some(window) = cx.try_global::<Window>() {
+        window.0.built::<V>();
+    }
+}
+
+/// [`Timings::ticked`] of this app's window.
+pub fn ticked(askers: impl IntoIterator<Item = &'static str>, cx: &App) {
+    if let Some(window) = cx.try_global::<Window>() {
+        window.0.ticked(askers);
     }
 }
 

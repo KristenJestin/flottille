@@ -11,6 +11,8 @@ mod remote;
 
 #[path = "../about_all_machines.rs"]
 mod about_all_machines;
+#[path = "../brief_masked.rs"]
+mod brief_masked;
 #[path = "../connection_requests.rs"]
 mod connection_requests;
 #[path = "../connection_secrets.rs"]
@@ -123,6 +125,8 @@ mod remote_tree_mode;
 mod remote_tunnels;
 #[path = "../remote_uploads.rs"]
 mod remote_uploads;
+#[path = "../remote_user_lines.rs"]
+mod remote_user_lines;
 #[path = "../shared_settings.rs"]
 mod shared_settings;
 #[path = "../shared_settings_often.rs"]

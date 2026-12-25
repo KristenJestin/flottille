@@ -13,6 +13,8 @@ base64 = "0.22.1"
 # Already built for the window (and GPUI): PNG and JPEG, to scale a picture down before it is kept;
 # GIF and WebP, to read the size of a picture and make its thumbnail.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# The names a face takes; it depends on nothing.
+flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 # Already built for the daemon: a routine's schedule is read in its time zone, by the daemon and
 # by the window that says its next run.

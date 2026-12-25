@@ -950,6 +950,28 @@ fn a_bots_digest_holds_all_of_its_own_memory_what_it_noted_itself_included() {
     assert!(digest.contains(WIKI), "{digest}");
 }
 
+/// #2442: the checkpoint no longer repeats what the bot noted, and its digest holds only what was
+/// filed.
+#[test]
+fn a_new_session_starts_with_the_notes_the_memory_writer_has_not_filed_yet() {
+    let user = user(json!([
+        {"when": BATCH, "do": [], "error": "the model is overloaded"},
+        {"when": "NOTE-WIKI", "do": [
+            memory(json!({"action": "note", "text": WIKI})),
+            {"say": "Noted the wiki."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-WIKI", "Noted the wiki.");
+
+    let first = after_compaction(&user, &ada);
+    let state = first
+        .split_once("<flottille_state>")
+        .and_then(|(_, rest)| rest.split_once("</flottille_state>"))
+        .map(|(state, _)| state)
+        .unwrap_or_else(|| panic!("no state in {first}"));
+    assert!(state.contains(WIKI), "{first}");
+}
+
 #[test]
 fn a_bots_note_is_judged_against_its_own_memory_only() {
     let project = "The wiki repository lives in work/wiki of app";

@@ -441,6 +441,30 @@ impl Runner {
                         .get(&accepted.method)
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    // A list of several pages, each asked for by its number, or one of a runner of
+                    // a version before the pages, which knows no `cursor`.
+                    let cursor = accepted.params["cursor"].as_str();
+                    if result["released"] == true && cursor.is_some() {
+                        let refused = json!({"id": accepted.id, "error": {"code": "invalid-params",
+                            "message": "unknown field `cursor`, expected `project`"}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
+                    let page = cursor
+                        .and_then(|cursor| cursor.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let result = match result["pages"].as_array() {
+                        Some(pages) => pages[page].clone(),
+                        None => result,
+                    };
+                    if let Some(why) = result["refused"].as_str() {
+                        let refused = json!({"id": accepted.id,
+                            "error": {"code": "unavailable", "message": why}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
                     let paged = runner.paged.lock().unwrap().clone();
                     let result = match paged.filter(|_| accepted.method == "agent.show") {
                         Some((agent, size)) => {
@@ -2043,6 +2067,51 @@ async fn a_message_says_the_ask_in_sight() {
     place.served.stop().await;
 }
 
+/// #2428: a bot takes the phone's quotes as a session does, and a machine of before, whose
+/// `bot.send` knows none, gets the passage in the words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let send = || {
+        phone.send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            "I agree with [Quote 1] but not yet".to_owned(),
+            vec![],
+            vec![],
+            vec![Quote {
+                text: "Merged this morning.".to_owned(),
+                answer: String::new(),
+                agent: "b1".to_owned(),
+                seq: 4,
+            }],
+        )
+    };
+    send().await.unwrap();
+    let sent = params_of(&place.runner.taken("bot.send")[0]);
+    assert_eq!(sent["message"], "I agree with [Quote 1] but not yet");
+    assert_eq!(
+        sent["quotes"],
+        json!([{"text": "Merged this morning.", "from": {"agent": "b1", "seq": 4}}])
+    );
+
+    place.runner.refuse_as(
+        "bot.send",
+        "invalid-params",
+        "unknown field `quotes`, expected one of `agent`, `message`",
+    );
+    // Refused both times by this one; the second has the passage in its words.
+    send().await.unwrap_err();
+    let sent = place.runner.taken("bot.send");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        params_of(&sent[2]),
+        json!({"bot": "b1", "message": "I agree with\n> Merged this morning.\n\nbut not yet"})
+    );
+    place.served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_with_a_picture_is_sent() {
     let place = Place::new().await;
@@ -2518,6 +2587,38 @@ async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed()
     assert_eq!(
         params_of(taken.last().unwrap()),
         json!({"number": 4, "discard": true, "words": "0ld0"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_of_a_launch_is_read_again_with_the_brief_its_event_leaves_out() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let card = |brief: &str, cut: Value| {
+        json!({"number": 4, "agent": "a1", "tool": "agent_launch",
+            "call": {"kind": "led", "new_workspace": "export", "title": "Export", "brief": brief},
+            "reasons": [], "class": "base", "kind": "action", "judgement": null,
+            "held_by": "user", "created_at": 1, "words": "0ld0", "cut": cut,
+            "says": ["Create the workspace export", format!("Its first message: {brief}")]})
+    };
+    place.runner.answer(
+        "approval.list",
+        json!({"requests": [card("Sign the export.", Value::Null)]}),
+    );
+    place.runner.emit(
+        "approval.requested",
+        card("‹+16 chars›", json!({"chars": 16, "items": 0})),
+    );
+
+    let shown = until(&phone, "its brief", |view| {
+        view.requests.iter().any(|request| !request.cut)
+    })
+    .await;
+    let said = format!("{:?}", shown.requests[0]);
+    assert!(
+        said.contains("Its first message: Sign the export."),
+        "{said}"
     );
     place.served.stop().await;
 }
@@ -4567,6 +4668,108 @@ async fn the_phone_starts_a_session_in_a_project_with_no_session_yet_on_this_mac
             shop.sessions[0].agent.as_str()
         ),
         ("laptop", "l1")
+    );
+    place.served.stop().await;
+}
+
+/// #2481: a runner with more sessions than one answer holds shows them all on the phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_several_answers_is_read_whole_on_the_phone() {
+    let place = Place::new().await;
+    let session = |id: &str| {
+        json!({"id": id, "depth": 0, "title": id, "project": "atlas", "state": "idle",
+            "created_at": 100})
+    };
+    place.runner.answer(
+        "agent.list",
+        json!({"pages": [
+            {"agents": [session("a1"), session("a2")], "more": true, "cursor": "1"},
+            {"agents": [session("a3")], "more": false},
+        ]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "every session", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 3)
+    })
+    .await;
+    assert!(view.said.is_empty(), "{:?}", view.said);
+    place.served.stop().await;
+}
+
+/// #2481: a list whose second page is refused adds to the cards known and drops none, and says so
+/// once, however many times it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_refused_half_way_drops_no_card_and_is_said_once() {
+    let place = Place::new().await;
+    let card = |number: u64| {
+        json!({"number": number, "agent": "a1", "tool": "run", "call": {"line": "make"},
+            "reasons": [], "class": "base", "kind": "call", "says": [], "judgement": null,
+            "held_by": "user", "created_at": number})
+    };
+    place
+        .runner
+        .answer("approval.list", json!({"requests": [card(1), card(2)]}));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "both cards", |view| view.requests.len() == 2).await;
+
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(1), card(3)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the card it gave", |view| view.requests.len() == 3).await;
+    let said = [
+        "server: The requests that wait for you could not be read: the store is busy".to_owned(),
+    ];
+    assert_eq!(view.said, said);
+
+    // Read again, with another card: nothing more is said.
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(4)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the next card", |view| view.requests.len() == 4).await;
+    assert_eq!(view.said, said);
+    place.served.stop().await;
+}
+
+/// #2481: a runner of a released version, which cannot give the rest, is read as before, and the
+/// phone says what is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_runner_that_cannot_give_the_rest_is_said_on_the_phone() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "agent.list",
+        json!({"released": true, "more": true, "agents": [{"id": "a1", "parent": null,
+            "depth": 0, "title": "Notes", "project": "atlas", "state": "idle",
+            "created_at": 100}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "the session it gave", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 1)
+    })
+    .await;
+    assert_eq!(
+        view.said,
+        [
+            "server: Some sessions are not shown: the Flottille of that machine is too old to give \
+             them all. Update it there to see them."
+        ]
     );
     place.served.stop().await;
 }

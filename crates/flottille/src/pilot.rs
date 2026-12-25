@@ -372,7 +372,7 @@ fn refused(text: impl Into<String>) -> Outcome {
 /// not do it.
 fn failure(error: Box<dyn std::error::Error>) -> Outcome {
     match error.downcast_ref::<DaemonError>() {
-        Some(DaemonError { code, message })
+        Some(DaemonError { code, message, .. })
             if matches!(
                 code.as_str(),
                 "refused"
@@ -425,6 +425,12 @@ fn ask(
         serde_json::to_value(params).map_err(|error| Outcome::Failed(error.to_string()))?;
     let mut client = Client::connect_or_start(paths).map_err(failure)?;
     client.request(method, params).map_err(failure)
+}
+
+/// [`ask`], for a list: read whole.
+fn ask_whole(paths: &Paths, method: &str, params: Value) -> std::result::Result<Value, Outcome> {
+    let mut client = Client::connect_or_start(paths).map_err(failure)?;
+    client.whole(method, params).map_err(failure)
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -480,7 +486,7 @@ struct Project {
 
 fn workspaces_list(paths: &Paths, args: Value) -> Done {
     let asked: Project = arguments("workspaces_list", args)?;
-    let listed = ask(paths, "workspace.list", json!({"project": asked.project}))?;
+    let listed = ask_whole(paths, "workspace.list", json!({"project": asked.project}))?;
     let mut out = String::new();
     for workspace in listed["workspaces"].as_array().into_iter().flatten() {
         out.push_str(&format!(
@@ -877,6 +883,7 @@ fn trees(
             project: listing.project.clone(),
             ended: listing.ended,
             before: before.clone(),
+            needs_user: false,
         },
     )
     .map_err(|outcome| match &before {
@@ -929,7 +936,7 @@ fn agents_list(paths: &Paths, args: Value) -> Done {
 }
 
 fn approvals_list(paths: &Paths) -> Done {
-    let listed = ask(paths, "approval.list", Value::Null)?;
+    let listed = ask_whole(paths, "approval.list", json!({}))?;
     let requests = listed["requests"].as_array().map_or(&[][..], Vec::as_slice);
     if requests.is_empty() {
         return Ok("No request waits for the user.".into());
@@ -1183,6 +1190,7 @@ mod tests {
             Box::new(DaemonError {
                 code: code.into(),
                 message: "a sentence".into(),
+                data: None,
             })
         };
         for code in [

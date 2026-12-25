@@ -26,6 +26,7 @@ use flottille_core::notification_settings::{
 };
 use flottille_core::question::{Choice, Question};
 use flottille_core::secrets;
+use flottille_core::store::now_ms;
 use flottille_link::{PublicKey, RingAct, RingAction, RingSays};
 use flottille_protocol::Event;
 use flottille_protocol::offers::Offers;
@@ -711,9 +712,13 @@ pub(crate) async fn ring_here(
 /// The title of a notification here: one of another machine names it, as the bell does (two machines
 /// may have a request #3), but a bot's message, titled by the bot wherever it runs.
 fn title_here(says: &RingSays, machine: Option<&str>) -> String {
-    match machine.filter(|_| says.kind != "told") {
-        Some(machine) => format!("{} · {machine}", says.title),
+    let title = match says.resets_at {
+        Some(at) => flottille_core::provider::reset_retold(&says.title, at, now_ms()),
         None => says.title.clone(),
+    };
+    match machine.filter(|_| says.kind != "told") {
+        Some(machine) => format!("{title} · {machine}"),
+        None => title,
     }
 }
 
@@ -782,6 +787,10 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         question: notification.question,
         event: notification.event,
         link: notification.link.clone(),
+        resets_at: match notification.kind == "usage_limit" {
+            true => crate::quota::reset_told(daemon, notification.id),
+            false => None,
+        },
         image: (bot.as_ref())
             .zip(expression)
             .and_then(|(bot, expression)| face_of(daemon, bot, expression)),
@@ -1047,10 +1056,21 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot, expression: &str) ->
             head,
             colour,
             mouth,
-        } => flottille_window::face::Still::named(head, colour, expression, FACE_SIDE, *mouth)
+            style,
+        } => {
+            let style = flottille_face::Style::named(
+                style.eyes.as_deref(),
+                style.top.as_deref(),
+                style.mark.as_deref(),
+                style.temper.as_deref(),
+            );
+            flottille_window::face::Still::named_dressed(
+                head, colour, expression, FACE_SIDE, *mouth, style,
+            )
             .ok()?
             .png()
-            .ok()?,
+            .ok()?
+        }
         Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
         _ => return None,
     };

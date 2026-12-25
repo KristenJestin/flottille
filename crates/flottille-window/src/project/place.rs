@@ -197,6 +197,8 @@ pub struct PlaceBlock {
     _highlight: Option<Task<()>>,
     /// Where it was last drawn, which the page scrolls to.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// One of its dialogs is open, as it was last drawn.
+    asks: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
     shown_times: Vec<String>,
     renders: usize,
@@ -252,6 +254,7 @@ impl PlaceBlock {
             highlighted: false,
             _highlight: None,
             bounds: Rc::new(Cell::new(None)),
+            asks: Rc::new(Cell::new(false)),
             _subscriptions: Vec::new(),
             shown_times: Vec::new(),
             renders: 0,
@@ -295,6 +298,9 @@ impl PlaceBlock {
         self.teardown_checked = self.data.teardown.iter().map(|s| s.checked).collect();
         self.confirming = true;
         cx.notify();
+        // Out of sight, it is the page that builds it.
+        self.asks.set(true);
+        self.page.update(cx, |_, cx| cx.notify()).ok();
     }
 
     /// A box of the removal's teardown clicked.
@@ -312,6 +318,23 @@ impl PlaceBlock {
     /// Where it was last drawn.
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
+    }
+
+    /// Set while one of its dialogs is open: it is built wherever it is.
+    pub(super) fn asks(&self) -> Rc<Cell<bool>> {
+        self.asks.clone()
+    }
+
+    /// It is built again after it was out of sight: its rows are there at once, as they were.
+    pub(super) fn returns(&mut self) {
+        self.step_rows = Listing::default().at_rest();
+        self.session_rows = Listing::default().at_rest();
+        self.run_rows = Listing::default().at_rest();
+    }
+
+    /// Where that is kept, which the page fills in for a block it does not build.
+    pub(super) fn placed(&self) -> crate::sight::Placed {
+        self.bounds.clone()
     }
 
     /// Drawn in the accent for a moment, which fades: a link scrolled to it.
@@ -546,12 +569,12 @@ impl PlaceBlock {
     pub fn answered(
         &mut self,
         refused: Option<&str>,
-        warned: Option<&str>,
+        done: crate::session::Removed<'_>,
         cx: &mut Context<Self>,
     ) {
         let name = place_name(&self.data.place).to_owned();
         let said = match (self.busy.take(), refused) {
-            (Some(Busy::Removing), refused) => removal_toast(&name, refused, warned),
+            (Some(Busy::Removing), refused) => removal_toast(&name, refused, done),
             (_, None) => Toast::success(format!("Preparing {name} again"))
                 .detail("Its place on the project page lists the steps."),
             (_, Some(why)) => {
@@ -1409,6 +1432,7 @@ impl PlaceBlock {
 impl Render for PlaceBlock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let p = palette(cx);
         let now = now_ms();
         self.shown_times = self.times(now);
@@ -1511,31 +1535,36 @@ impl Render for PlaceBlock {
         let sessions = self.sessions(now, cx);
         let runs = self.run_rows(now, window, cx);
 
-        let confirm =
-            {
-                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-                crate::dialogs::confirm(
+        let confirm = {
+            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+            crate::dialogs::confirm(
                 id("workspace-removal"),
-                format!("Remove the workspace {name}?"), self.confirming, cx)
-            .sentence(
-                "Its folder goes, and each repository's branch that holds no commit of its own. \
-                 Flottille removes it only once all its work is committed and pushed.",
+                format!("Remove the workspace {name}?"),
+                self.confirming,
+                cx,
             )
+            .sentence(crate::project::removal_sentence(
+                self.data.waits_for_disk.then_some(&*self.data.folder),
+            ))
             .action("Remove workspace")
             .refused(self.removal_refused())
-            .when(!self.data.teardown.is_empty(), |confirm| {
-                let this = cx.entity().downgrade();
-                confirm.child(crate::teardown::boxes(
-                    &format!("place-{name}"),
-                    &self.data.teardown,
-                    &self.teardown_checked,
-                    0,
-                    move |index, _, cx| {
-                        this.update(cx, |this, cx| this.toggle_teardown(index, cx)).ok();
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                !self.data.teardown.is_empty() && !self.data.waits_for_disk,
+                |confirm| {
+                    let this = cx.entity().downgrade();
+                    confirm.child(crate::teardown::boxes(
+                        &format!("place-{name}"),
+                        &self.data.teardown,
+                        &self.teardown_checked,
+                        0,
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| this.toggle_teardown(index, cx))
+                                .ok();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.perform(Busy::Removing, cx))
                     .ok();
@@ -1548,8 +1577,9 @@ impl Render for PlaceBlock {
                     })
                     .ok();
             })
-            };
+        };
         let link = place.is_some().then(|| self.link_modal(&name, window, cx));
+        self.asks.set(self.confirming || self.linking);
         let bounds = self.bounds.clone();
         div()
             .id(super::place::block_id(&name))

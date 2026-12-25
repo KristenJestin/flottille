@@ -1174,7 +1174,9 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `in_front` | The receiver's sessions and bots whose page is in front of the user on the sender (a focused window, and an input there in the last two minutes), by their ids there (#2128, "Machines are one"); 64 at most, every id 1 to 64 letters, digits, dashes or underscores. Sent when it changes (a page opened or left, the focus gained or lost, two minutes with no input and the first input after them, a window closed or silent for 75 seconds), only what is the receiver's, and nothing before one of its pages was in front. Kept by the receiver in memory while the link lasts, and counted there as a page in front in a window of its own: what such a session notifies rings nothing, what such a bot tells is read as it arrives, and what a page said before it came in front is read then (`design.md` §10 and §11). A viewer's is taken and changes nothing, that of a machine that became a viewer since included: a viewer marks nothing read. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link: what that page tells rings there, as before. |
 | `ring` | A notification of a runner's that rings where the user is (#2332, `design.md` §11). `{"show": {...}}`: it rings on the receiver by the code that rings there for its own; it says the notification's number on the sender, its kind, its session or bot, its project, its title, its text (masked by the sender), the request's or the question's number, the call when it is said whole, a bot's face and its expression, and what it offers (`offers`, `docs/protocol.md`, `notifications.list`), which the receiver draws as it is; a text is 4000 characters at most, a link an `http(s)` page, and a field the receiver does not know is left aside. Answered `{"taken"}`: `false` when nothing there could show it, and it then rings on every other machine. `{"over": [numbers]}`: these were answered or read, and leave the receiver's screen. Each time a link is made, the sender says again, as `show` with `again`, what it had told the receiver and still waits, which shows it with no sound if it was on its screen, and `over` for the rest; what never came to it, cut on its way or its machine off then, is a plain `show` when it needs the user, the first heard and the others `silent`, and is otherwise counted by the next `show` there (`missed`). One not taken is said again 8 times on a link, spaced from 1 to 60 seconds. It keeps across a restart whom it told, and whether each took it. `{"here": {"age_ms", "focused"}}`: how long ago the user last gave a window of the sender an input, told when the link is made, once one is known, and at each input, an age since no two clocks agree. `{"act": {"notification", "action", "words"}}`: what the user did with it on the sender's desktop, done on the receiver as from its own: `"allow"`, `"deny"`, `{"choose": "<label>"}` (a question's choice) or `{"write": "<words>"}` (a question's answer, or a message to the bot, 100,000 characters at most, its `delivery` beside it so that it is taken once when it is said again). Only on a notification the sender was told of, and only what it offers, Allow only to the words it said whole, refused with why when it is decided or answered already. Never sent to a viewer, nor taken from one. A machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what would have rung there rings on the others; what that machine has to ring rings on its own desktop, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
-| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `thinking`, `awake`…); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (in a turn, a thought or an act); kept by the receiver beside the bots, which shows that face for the bot. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
+| `looks` | What the face of each of a runner's bots has beside its head, its colour and its mouth (`bots.md`, "Its look"): each such bot's id and `wears`, its eyes, its top, its mark and its temper as a string of JSON (512 characters at most); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the bots and again when one changes, kept by the receiver beside the bots, a name of a later version included, which draws nothing. A message of its own: a machine of before takes a look of 64 characters at most in `bots`, which says the head, the colour and the mouth alone; it refuses this one as a kind it does not know and still takes the bots. |
+| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen; 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
+| `reaction` | What a bot's face plays once, now (`bots.md`, "Its face"): the bot's id, `done` or `error`, and `yours` when the bot is the receiver's and what it reacts to is on the sender (its session there failed, a pull request followed there is merged): its machine then says it as it says its own. Sent once, never kept nor sent again: a machine that is off, or one of before, which refuses it, plays nothing. Answered `{}`, or refused. |
 | `cards` | What each of a runner's bots is to the user's other bots (`bots.md`, "Bots between them"): its id, its role in one sentence (one line, 160 characters at most), whether it covers every project, else those it covers (256 at most), whether it is set apart; 64 at most. Sent after the bots and again when one changes, kept by the receiver beside them and given to its bots alone (`bots`). A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
@@ -1313,6 +1315,17 @@ local child's work; nothing moves your branch.*
   Its words name each line and key that changes (`It adds the task deploy: `make deploy``, `It
   turns off asking before the task deploy runs`, `It empties the never list, which was `rm -rf``),
   and the request the reasons of each.
+- **Its setup is judged as a new workspace's there is** (#2407), by the code that judges `workspace
+  create` (`docs/tools.md`): each step the launch plays, changed by it or not, with the services its
+  task starts first. A service marked `ask_before_running`, or one an agent wrote, gives its reasons;
+  a line only the user allows holds the launch for them in Auto too; a line the gate refuses refuses
+  the launch. One that is up is not started, and is not judged. The user is asked as often as for
+  the same launch on one machine, once, and on the receiving machine alone. Its card says each step
+  it plays, and the user's answer holds to them as to a creation's (#2414, `docs/tools.md`, "What a
+  call names"): one edited while the launch was held, or a service it starts, asks again with the
+  card of now, its caller told nothing; an edit of anything else asks nothing again. One edited at
+  the very moment of the Allow, while files of the vault are laid, refuses the launch, and so does
+  one edited between the judge's word in Auto and the code's arrival: the caller launches it again.
 - **A project made for a launch that does not start goes with it**: refused by the user, its agent
   ended while held, or swept for its code that never came, the project made for it is removed,
   its file and its folder, once its workspace is gone, unless another launch of the same machine
@@ -1326,8 +1339,12 @@ local child's work; nothing moves your branch.*
   restart too, wherever projects are made by then: the store keeps the very folders renamed, each
   before it is, and no other is taken by its name. A stop right after the rename is gone on with at
   the next start: the folder takes its name back, and the removal is done again. Before each try it
-  is looked at: with something put in it since it was renamed (a terminal still open there), it stays
-  under that name and the user is told the same way. So does one left by 0.7.3 or before, which
+  is looked at: with something put in it since it was renamed (a terminal still open there), by its date or
+  by a name that did not come with it, it stays
+  under that name and the user is told the same way. While its disk is not mounted (neither it nor its
+  parent folder is there, or that one is on another disk than it was), it waits, a launch refused meanwhile too, and goes on once the disk is back. A look that
+  fails (git cannot run, the disk stalls) finds nothing: it is done again after 10 s, then each time later,
+  up to 10 min. The user is told once of what waits. So does one left by 0.7.3 or before, which
   kept no more than its path. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
@@ -1732,7 +1749,9 @@ its question cards say `· on server` after their time.
   `[cut: N more characters; …]` marker, and the end of a body of 64,000 characters, where the
   answer to a request is cut without a marker). So is every other text of another machine an
   agent here is shown: a message of its parent or pilot (`agent_send`, `session_send`), the reason
-  of a denial, the brief of a session started for it. A place that cannot be read any more (its
+  of a denial, the brief of a session started for it, what is kept of it here included, once its
+  workspace is ready (`tools.md`, "The gate"). The machine that sent the launch is told nothing of
+  what was masked. A place that cannot be read any more (its
   workspace or project was removed) holds nothing back: the text is masked of the daemon's, the
   vault's and what is left of the place's secrets, and delivered; a delivery for an agent that is
   not here is refused for good. Only a store that cannot be read is refused for now and sent again.
@@ -1901,8 +1920,10 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
   machine that is offline is greyed and not opened) and **Machines**
   (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
-  update`); **Settings**, from the top bar's gear icon: this device's name and role, the
-  members, **Remove this device** (it asks once). There is no Add a device. The hub's card says
+  update`); **Settings**, from the top bar's gear icon, quiet groups of rows with their value at the
+  end (`ui/Rows.kt`, #2460): Flottille (its update and its channel, below), Notifications (and their sound, on
+  a page of its own), Your hub (this phone first, then the other devices, each with its role) and
+  **Remove this phone** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
 - **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
   starts nothing) opens a sheet. First the project: every project of every machine the phone sees
@@ -1966,6 +1987,85 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   #1443 (below); the foreground service and the notifications are #828's ("Notifications",
   "Built (#828)").
 
+### The app's update
+
+**The app updates itself, from within (#2384).** `Update.kt` finds the next version, checks its file and
+hands it to Android's installer; `UpdatePage.kt` says it. Kotlin and Android's own HTTPS client, no
+library, and nothing of the core.
+
+- **When it looks**: as the app comes in front (a start, or a return to it), at most once in six hours,
+  or a quarter of an hour after a look that failed, and with **Check** on its page. It reads one
+  page of this repository's public releases, with no account.
+- **Which versions**: a row of Settings, **Channel**, and its sheet: **Stable** (the releases) and **Beta** (the betas
+  and the releases). The phone keeps its own, as a desktop does: the first version that ran with this
+  decides (a beta: Beta; a release, a stable line's `rc` or a `next`: Stable), and the user after it. A
+  phone on the betas that takes a release goes on with the betas. A phone on a beta that chooses
+  Stable keeps it until a release is above it. An alpha, a debug build and one by hand look for
+  nothing, and say nothing of updates.
+- **What the requests say**: an address, `User-Agent: Flottille` and the type wanted. Nothing of the
+  hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone
+  (`api.github.com`, `github.com` and whatever is under `githubusercontent.com`, whose names change),
+  each redirect followed by hand and refused elsewhere.
+- **What the user sees (#2460)**: the update has a page of its own, which a row of Settings and one of
+  Needs you (while there is a version to say something of) lead to. Each row says where it is in a few
+  words, over a line that fills while it downloads and breathes while it waits. The page holds the
+  version, its size, what is new by area, as the window says it, and what goes together; at its bottom, the
+  **one** button of the state (**Update**, **Allow**, **Stop**, **Continue**, **Try again**, **Check**, or none), and
+  **Skip this version** under it, which hides that version until the one after, or until Check. "The newest
+  version" is said only when a look has just taught it: otherwise the page says when it last looked. **Stop** ends
+  the download and offers the version again (not in its first 600 ms: it comes under the finger that tapped
+  Update). **Open on GitHub** shows only where nothing else is left: a
+  refused file, an address not known as GitHub's, a version no longer there, one with no APK yet.
+  GitHub's limit (sixty looks an hour for a network) is said with when to look again: Check goes until then.
+  `UpdateState` is the one value that says where the update is; how it is drawn, and in which words, is
+  `UpdatePage.kt` alone.
+- **What goes together**: a machine the phone says **needs an update** ("The version", above) is on the page
+  before Update, with the version it runs. The phone does not know which protocol
+  the next version speaks: a machine that speaks with it today, and would not after, is not foreseen.
+- **The checks**, before anything is installed: the size the release says, then the package, the
+  certificates and a higher version code. The certificates are exactly the installed app's, or the
+  file's signing history, which Android verifies, holds the installed one: the release key can be
+  handed over to another (`apksigner rotate`), and to none otherwise. A file that fails one is
+  deleted, the page says so, and that version is not offered again unless it is asked.
+- **`REQUEST_INSTALL_PACKAGES`** is asked by the manifest for this alone. Android wants the user to allow
+  it once, on a page of its own: the update's says why before it opens, and the update goes on by itself
+  as the app comes back.
+- **One tap on Update is all (#2455)**: the session asks Android for no page (`setRequireUserAction`, and
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION`), which Android 12 and later, the only ones the app installs on,
+  grant to an app that updates itself, whoever installed it before (a browser, a file). Android may ask
+  all the same (another update less than half a minute before, a store that owns the app's updates
+  since Android 14, a policy of the phone): its page opens once, from the activity in front and in the
+  app's own task, or as the app comes back; **Continue** opens it again.
+- **What an update never cuts** (`Uncut.kt`), since Android ends the app to install: a message that goes with its
+  files, a session that starts, an answer (a notification's too), what is written and not kept (pictures,
+  quotes, a note, the fields of a workspace or a bot), pictures shared and not placed yet, the camera or a
+  picker while it is open, and words being typed or
+  dictated, until five seconds after the last one. The page says what it waits for, and it goes on by
+  itself a second after the last of them (a screen that is made again lets go and holds again). **Not now** ends
+  the wait and offers the version again, its file kept; so does a wait that ends more than a minute after the
+  tap, for the app not to close under the thumb. What the user sends while Android installs waits for its
+  end, half a minute at most: ended first, its words are a draft in the next version, a notification's reply too.
+- **After**: the version is noted on the disk before Android is told to install. The new one, told by Android
+  that it replaced the app, reads the note once and says **Flottille is up to date** in a notification,
+  with its version; a tap opens the app, which never opens by itself. The connection to the hub is kept
+  again by the same word of Android's. An installation that failed takes its note away.
+- **Nothing is left half done**: a download cut leaves no file; the session has its number before Android is
+  told to install it, so that an answer, however soon, is matched to it and an older session's stops nothing; a
+  start gives up the sessions and the file of the one before; a beta that was cleaned from GitHub
+  is said, and the next one offered.
+- **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
+  settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
+  an answer to a question; not the pictures, nor the quotes. A message's go as Send is tapped, and
+  come back only if the machine refuses it or does not answer, the page left meanwhile too; what was left for a month goes, and all of it when the
+  phone leaves its hub. A message to a machine that is off is still refused, never queued.
+- **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
+  (`flottille-<version>.apk`), GitHub's hosts and the key (or one it handed over to), all in `Published`. Changing one leaves every phone
+  behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
+- **Tested** against a played GitHub (the tests never reach the real one): `UpdateTest`,
+  `UpdatePageTest`. On the emulator (`UpdateOnThePhoneTest`): what Android reads of a file, of one signed
+  with another key and of one whose key was handed over (`ci.sh` signs them), its installer asking, and an update for real: the app paired with a hub
+  replaces itself by one of a higher version code with no page, says so and is connected again (`ci.sh`).
+
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is
 a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
 `org.flottille.app.MACHINE` and `AGENT`), so that a notification opens a session by those two ids.
@@ -2013,7 +2113,12 @@ recreated.
   be quoted before sending, numbered in their order. The message is sent as the window sends it
   (#2122): the words, then each chip as its marker (`[Quote 1]`) with what was typed after it, and
   the passages with where each was written (`{agent, seq}`); the agent reads each passage where
-  its chip was. Pictures
+  its chip was. The message sent, a session's or a bot's, shows each quote as its chip where it was
+  put, and so does a bot's while it is being sent (#2428): the core cuts what the user wrote at its
+  quotes (`parts` of an entry, from `typed` of `agent.prompted`), and its words are drawn as they
+  were written, as the window draws them. A tap on a chip takes the list to the message it was written in and lights it briefly, the
+  messages before read until it is there; one that is gone is said. An older window's, with an
+  answer and no marker, stays the block quotes the agent read. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
@@ -2170,9 +2275,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   colours moving over `PANEL`; the phone runs nothing, so every bot is another machine's to it.
   The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
-  "Its face"), still in its row and alive in its page's header, its expression following its
-  state as its machine says it (`expression`: awake, busy, thinking, asking, offline, loading). The phone's face and the window's are held
-  to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
+  "Its face"), in its row and in its page's header, its expression the one its machine says
+  (`expression`), and plays what its machine says of it (`bot.reaction`), none older than five
+  seconds. Both draw one model, with all the face wears (`crates/flottille-face`, #2471); a bot's
+  notification has its face as a still.
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name and
@@ -2183,7 +2289,9 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   unfolds its sessions, each opening its page on its machine; its agents that run, by the name the
   bot gave each), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
-  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send` and says
+  `Tidying its memory…` while the bot does, as the window's (`tidying` of the view state, and `waits`,
+  what a message that waits for it says).
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
@@ -2333,12 +2441,14 @@ core reads what each notice is about and the app draws it.
   machine not reached, it says why (`Not answered: …`, or `It may not have been answered: …` when no
   answer came), with what the user had written, and opens the session. A reply to a bot names its
   delivery and is sent once more over the next link when no answer came: it is taken once.
-- **Settings, Notifications**: what keeps the phone reachable, said once: **This phone stays
-  connected to your hub…** when Android lets the app notify and exempted it from battery
-  optimisation; otherwise what is missing, each with its way: **Allow notifications** (the system's
-  page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
+- **Settings, Notifications**: what keeps the phone reachable, a row each: **When an agent needs you**, `On`
+  when Android lets the app notify, else why not and **Allow** (the system's page of the app's
+  notifications); and, only while Android has not exempted the app from battery optimisation, **Android may
+  put Flottille to sleep** and **Keep awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
-- **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
+- **Its mark**: every notification of the app is made by `noticeBuilder`: the boat, on the app's own dark, never
+  an icon of Android's (`AppIconTest`). A bot's face is its large picture.
+- **Settings, Sound** (#2139), a page of its own: this phone's own choice, whatever its computers': **The
   phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
   or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
   one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
@@ -2921,8 +3031,9 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   shown, where it was read only then. A locked keyring holds those links until it is unlocked; the
   rest of the window does not wait. A key that cannot be read is said once (a toast) and read again
   at the next news of the machines.
-- **"Ended" lists another machine's latest 50 ended sessions** (#1280): each title is a round trip
-  over the link (the session's brief), and the group is asked again each time it opens. A machine
+- **"Ended" lists another machine's latest 50 ended sessions** (#1280): each title came by a
+  round trip over the link (the session's brief), and still does from a machine of before #2502,
+  whose list does not say it; the group is asked again each time it opens. A machine
   that is off has its rows taken out rather than shown as last read, so the group never lists what
   it cannot open.
 - **A machine whose role is not known yet has no bell link** (#1280): the bell follows runners only,

@@ -604,7 +604,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
         }
         AgentAction::List { project, json } => {
             let listed = Client::connect_or_start(paths)?
-                .request("agent.list", serde_json::json!({"project": project}))?;
+                .whole("agent.list", serde_json::json!({"project": project}))?;
             if json {
                 println!("{listed}");
             } else {
@@ -693,7 +693,7 @@ fn run_agent(paths: &Paths, asked: AgentRun, json: bool) -> Result<ExitCode> {
 /// root's), whichever machine it runs on, or starts there when none is open.
 pub fn open(paths: &Paths, asked: &str) -> Result<ExitCode> {
     let mut client = Client::connect_or_start(paths)?;
-    let bots = client.request("bot.list", serde_json::json!({}))?;
+    let bots = client.whole("bot.list", serde_json::json!({}))?;
     let mut bot = crate::bot_command::named(&bots, asked, &[])?;
     let mut session = String::new();
     let mut shown = format!("the session of {asked}");
@@ -1036,7 +1036,10 @@ fn tree_text(tree: &Value) -> String {
 }
 
 fn agent_line(agent: &Value, entry: Option<&Value>) -> String {
-    let named = match agent["title"].as_str() {
+    // A session's as the daemon says every client shows it; a child's, or one of a daemon of
+    // before, is its own.
+    let title = agent["shown_title"].as_str().or(agent["title"].as_str());
+    let named = match title.filter(|title| !title.is_empty()) {
         Some(title) => format!("\"{title}\" (agent {})", text(agent, "id")),
         None => format!("agent {}", text(agent, "id")),
     };

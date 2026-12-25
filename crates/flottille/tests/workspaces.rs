@@ -4393,3 +4393,82 @@ fn a_failed_setup_step_s_output_never_holds_part_of_a_secret() {
         &workspace.to_string()[..600]
     );
 }
+
+/// A file staged in the copy at `copy`, which only its record in the repository holds.
+fn staged(user: &User, copy: &Path) {
+    std::fs::write(copy.join("staged.txt"), "staged\n").unwrap();
+    user.git(copy, &["add", "staged.txt"]);
+}
+
+fn is_staged(user: &User, copy: &Path) {
+    let status = user.git_output(copy, &["status", "--porcelain"]);
+    assert!(status.contains("A  staged.txt"), "{copy:?}: {status}");
+}
+
+#[test]
+fn a_workspace_made_or_removed_while_a_disk_is_away_leaves_the_others_whole() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    let (user, disk) = (&fixture.user, fixture.user.path("disk"));
+    // Another workspace of the project on that disk, and a worktree of the user's own.
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let on_disk = text.replace(
+        fixture.root().to_str().unwrap(),
+        disk.join("work").to_str().unwrap(),
+    );
+    assert_ne!(on_disk, text);
+    std::fs::write(&file, on_disk).unwrap();
+    fixture.create(json!({"name": "other"})).unwrap();
+    assert_eq!(fixture.settled("other")["state"], "ready");
+    let other = disk.join("work/other/api");
+    let mine = disk.join("mine");
+    user.git(
+        &fixture.folder.join("api"),
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "mine",
+            mine.to_str().unwrap(),
+        ],
+    );
+    staged(user, &other);
+    staged(user, &mine);
+    std::fs::write(&file, text).unwrap();
+    std::fs::rename(&disk, user.path("unmounted")).unwrap();
+
+    fixture.create(json!({})).unwrap();
+    assert_eq!(fixture.settled("login")["state"], "ready");
+    fixture.remove("login").unwrap();
+
+    std::fs::rename(user.path("unmounted"), &disk).unwrap();
+    is_staged(user, &other);
+    is_staged(user, &mine);
+}
+
+#[test]
+fn a_branch_of_a_workspace_that_is_gone_can_be_taken_again() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    let made = fixture.create(json!({})).unwrap();
+    assert_eq!(fixture.settled("login")["state"], "ready");
+    let copy = fixture.workspace("login").join("api");
+    std::fs::write(copy.join("work.txt"), "work\n").unwrap();
+    fixture.user.git(&copy, &["add", "."]);
+    fixture
+        .user
+        .git(&copy, &["commit", "--quiet", "-m", "my work"]);
+    // Removed by hand: git still says the branch is checked out there.
+    std::fs::remove_dir_all(fixture.workspace("login")).unwrap();
+    fixture.remove("login").unwrap();
+
+    fixture
+        .create(json!({"name": "again", "branch": made["branch"]}))
+        .unwrap();
+
+    assert_eq!(fixture.settled("again")["state"], "ready");
+    let copy = fixture.workspace("again").join("api");
+    assert_eq!(fixture.git(&copy, &["log", "-1", "--format=%s"]), "my work");
+}

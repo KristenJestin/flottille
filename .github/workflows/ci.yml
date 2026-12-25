@@ -110,7 +110,9 @@ jobs:
       # once `verify` passed (`build`, `publish`): it has no push run to do it. Only when asked:
       # those are four jobs more per push, for a build few install. Only a branch of this
       # repository, named `feat/...` or `fix/...` as the pushes that published were: a fork's token
-      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. The labels are
+      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. After it, ASCII
+      # letters, digits and dashes only: the alpha is named after the branch with dashes, so
+      # `feat/a_b` and `feat/a-b` would share theirs. The labels are
       # those of now, not the event's: running all the jobs again picks up a label added after the
       # push. Labels that cannot be read publish nothing.
       - name: Does this pull request publish an alpha
@@ -124,7 +126,10 @@ jobs:
         run: |
           alpha=false
           if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && [[ $HEAD_REF == feat/* || $HEAD_REF == fix/* ]]; then
-            if ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
+            LC_ALL=C name='^(feat|fix)/[A-Za-z0-9-]+$'
+            if ! [[ $HEAD_REF =~ $name ]]; then
+              echo "::notice::$HEAD_REF holds more than letters, digits and dashes after its prefix: no alpha is published for it, whatever its labels (docs/releases.md)."
+            elif ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
               echo "::warning::The labels could not be read: no alpha is published. Run all the jobs again for one."
             elif grep -qxF alpha <<< "$labels"; then
               alpha=true
@@ -157,13 +162,6 @@ jobs:
               # The client metadata document is read by a test of the daemon (it must agree
               # with the client): a change of it runs the suite.
               site/oauth/*) rust=true; break ;;
-              # The phone's face is held to the window's by the window's unit tests
-              # (`face::phone`, #2027): a change of it runs them.
-              apps/android/app/src/main/java/org/flottille/app/face/*)
-                echo "::notice::$path: the Rust suite runs (the window's face holds it)."
-                rust=true
-                break
-                ;;
               apps/android/* | site/*) ;;
               *)
                 echo "::notice::${path:-no file}: the Rust suite runs."
@@ -177,8 +175,7 @@ jobs:
           if [ "$rust" = false ]; then echo "::notice::Only apps/android/ and site/ changed: the Rust suite does not run."; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
       # The Android job (`android`) runs for a pull request that changes the phone's own code: the
-      # app, the mobile core, or the window's face, which the phone's face is held to
-      # (`FaceFixtureTest`, #2027). What the core is built from (`flottille-link`, `Cargo.lock`)
+      # app, the mobile core, or the bots' faces, which the phone draws from it (#2471). What the core is built from (`flottille-link`, `Cargo.lock`)
       # is judged by the push of dev: every push runs the job, and a red one publishes nothing. A
       # failure here says nothing (`android` stays empty): it then runs.
       - name: Does the Android job have to run
@@ -192,7 +189,7 @@ jobs:
           android=false
           while IFS= read -r path; do
             case "$path" in
-              apps/android/* | crates/flottille-mobile/* | crates/flottille-window/src/face/* | .github/workflows/ci.yml)
+              apps/android/* | crates/flottille-mobile/* | crates/flottille-face/* | .github/workflows/ci.yml)
                 android=true
                 break
                 ;;
@@ -808,6 +805,8 @@ jobs:
     environment: android-release
     permissions:
       contents: read
+    outputs:
+      foreign: ${{ steps.sign.outputs.foreign }}
     steps:
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -815,11 +814,15 @@ jobs:
           name: android-unsigned
           path: unsigned
       - name: Sign the APK
+        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The print of the release key's certificate, which every published APK carries: a phone
+          # installs no update signed with another key.
+          CERTIFICATE_SHA256: 2865af5eab8042d123b199beb257a0f857017c8835a61c136812155a38cb22ed
         run: |
           shopt -s nullglob
           apks=(unsigned/flottille-*-unsigned.apk)
@@ -839,15 +842,35 @@ jobs:
             signed=signed/${name%-unsigned.apk}.apk
             "$apksigner" sign --v4-signing-enabled false --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$signed" "$unsigned"
-            "$apksigner" verify "$signed"
+            certificates=$("$apksigner" verify --print-certs "$signed")
+            if ! grep -q "certificate SHA-256 digest: $CERTIFICATE_SHA256$" <<< "$certificates"; then
+              # The release goes on without its APK, which no phone could install; `android-key`
+              # fails the run for it.
+              rm "$signed"
+              echo "foreign=true" >> "$GITHUB_OUTPUT"
+              continue
+            fi
+            echo "::notice::$name is signed with the release key."
           done
-          echo "::notice::signed with the release key."
       - uses: actions/upload-artifact@v4
         with:
           name: android-signed
           path: signed
           if-no-files-found: ignore
           retention-days: 1
+
+  # An APK signed with another key than the installed apps' stops the phone's app alone: the release
+  # is published without it (`android-sign` keeps none), and the run fails here, for it to be seen.
+  android-key:
+    needs: [android-sign]
+    if: ${{ !cancelled() && needs.android-sign.outputs.foreign == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Say that the key is another
+        run: |
+          echo "::error::the APK was signed with another key than the installed apps': no phone could install it, and the release has none (docs/releases.md, \"The version\")."
+          exit 1
 
   # The required check: one job that always ends, success or failure, whatever happened to the
   # partitions (failed, cancelled, never started), so that it never waits on a job skipped.
@@ -1215,6 +1238,51 @@ jobs:
     # files come from the branch's code (a repository's layout there would hand its config to
     # git). Only `gh` runs, naming the files it uploads.
     steps:
+      # The channel, the version and the tag come from `build`, which ran the branch's code: a
+      # broken `tools/version.sh` there could name a stable tag, which every later version would
+      # count from and nobody may delete. The event alone says the one shape they may have.
+      - name: The tag is one this event may publish
+        id: shape
+        env:
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          refuse() { echo "::error::$1: nothing was published."; exit 1; }
+          # A letter is an ASCII one.
+          LC_ALL=C
+          n='(0|[1-9][0-9]*)'
+          line="^refs/heads/(stable|next)/$n\\.$n\$"
+          alpha='^(feat|fix)/[A-Za-z0-9-]+$'
+          from=$GITHUB_REF channel= shape= pattern=
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              from="a pull request from $HEAD_REF"
+              if [[ $HEAD_REF =~ $alpha ]]; then
+                slug=${HEAD_REF/\//-}
+                channel=alpha shape="vX.Y.Z-alpha.$slug.N" pattern="v$n\\.$n\\.$n-alpha\\.$slug\\.$n"
+              fi ;;
+            push | workflow_dispatch)
+              if [ "$GITHUB_REF" = refs/heads/main ]; then
+                channel=stable shape=vX.Y.Z pattern="v$n\\.$n\\.$n"
+              elif [ "$GITHUB_REF" = refs/heads/dev ]; then
+                channel=beta shape=vX.Y.Z-beta.N pattern="v$n\\.$n\\.$n-beta\\.$n"
+              elif [[ $GITHUB_REF =~ ^refs/tags/v$n\.$n\.$n$ ]]; then
+                # A stable line's release: the tag is there already, and is the one published.
+                channel=stable shape=${GITHUB_REF#refs/tags/} pattern=${shape//./\\.}
+              elif [[ $GITHUB_REF =~ $line ]]; then
+                major=${BASH_REMATCH[2]} minor=${BASH_REMATCH[3]}
+                if [ "${BASH_REMATCH[1]}" = stable ]; then
+                  channel=rc shape="v$major.$minor.Z-rc.N" pattern="v$major\\.$minor\\.$n-rc\\.$n"
+                else
+                  channel=next shape="v$major.$minor.0-next.N" pattern="v$major\\.$minor\\.0-next\\.$n"
+                fi
+              fi ;;
+          esac
+          [ -n "$channel" ] || refuse "$from publishes no release on $GITHUB_EVENT_NAME"
+          [[ $TAG =~ ^$pattern$ ]] || refuse "The build says the tag ${TAG@Q}, and $from publishes $shape only"
+          [ "$CHANNEL" = "$channel" ] || refuse "The build says the channel ${CHANNEL@Q}, and $from publishes on $channel only"
+          [ "v$VERSION" = "$TAG" ] || refuse "The build says the version ${VERSION@Q}, which is not the one of its tag $TAG"
       - uses: actions/download-artifact@v4
         with:
           name: release

@@ -235,7 +235,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn key_of(machine: &str) -> Option<PublicKey> {
+pub(crate) fn key_of(machine: &str) -> Option<PublicKey> {
     serde_json::from_value(json!(machine)).ok()
 }
 
@@ -1331,9 +1331,18 @@ pub(crate) fn keep_write(
     name: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
+    // Named by its nonce, which no other request has: each command numbers its own from 1, and one
+    // kept under another's number would take its place.
+    let nonce: String = request
+        .signed
+        .nonce
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let outgoing = Outgoing {
         seq: 0,
-        id: format!("write-{}-{}", &machine[..machine.len().min(16)], request.id),
+        id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -5145,7 +5154,7 @@ fn hold_file(name: &str) -> Option<std::path::PathBuf> {
 
 /// In a test build, waits while the file the variable `name` names exists, `<file>.reached` saying
 /// it does.
-async fn held_while(name: &str) {
+pub(crate) async fn held_while(name: &str) {
     if let Some(file) = hold_file(name)
         && file.exists()
     {
@@ -7461,6 +7470,22 @@ fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
 /// (`cuts_masked`).
 pub(crate) fn masked_for(daemon: &Daemon, agent: &Agent, text: &str, cut_end: bool) -> String {
     cuts_masked(text, &known_for(daemon, agent), cut_end)
+}
+
+/// Masks what is kept of the brief of `agent`, whose workspace is ready, of the secrets of its
+/// place, which its setup may have written: `agent` as it is then. One code for a launch of this
+/// machine and of another. Read off the runtime's thread: why it cannot be, when the place does
+/// not answer.
+pub(crate) async fn brief_masked(daemon: &Daemon, agent: &Agent) -> Result<Agent, String> {
+    let values = place_known(daemon, agent).secrets().await?;
+    let known = Secrets::new(&std::env::vars_os().collect(), &values);
+    daemon
+        .write(|store| {
+            store.mask_brief(&agent.id, &|text| cuts_masked(text, &known, false))?;
+            Ok((store.agent(&agent.id)?, None))
+        })
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {}", agent.id))
 }
 
 /// The agent of this machine named `id`; `None` when there is none. Refused for now only when

@@ -49,6 +49,9 @@ pub struct Workspace {
     /// `ABC-123` (`docs/tickets.md`).
     #[serde(default)]
     pub ticket: Option<String>,
+    /// Its removal waits for its disk, which is not mounted: the daemon's to say, never kept here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_disk: bool,
 }
 
 /// One step of a workspace's teardown, snapshotted from the project's when it was made.
@@ -194,6 +197,10 @@ pub enum Action {
         refused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// The services its task starts first, as they were read when the step was allowed: a
+        /// name and a digest each (`services::held`). Any other is not started.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        services: Vec<String>,
         time_limit: u64,
     },
 }

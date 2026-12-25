@@ -59,8 +59,12 @@ val fetchRobolectricJars by tasks.registering(Sync::class) {
     }
     into(robolectricJarsDir)
 }
+// The screens' faces are drawn from the core (`FaceLife`), the one built for this machine.
+val cargoTarget: File = System.getenv("CARGO_TARGET_DIR")?.let(::File) ?: rootProject.projectDir.resolve("../../target").canonicalFile
 tasks.withType<Test>().configureEach {
     dependsOn(fetchRobolectricJars)
+    dependsOn(":core:rustHost")
+    systemProperty("jna.library.path", cargoTarget.resolve("debug").path)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
 }
@@ -88,6 +92,8 @@ dependencies {
 
     testImplementation(compose)
     testImplementation("androidx.compose.ui:ui-test-junit4")
+    // JNA's own jar, with its native part for this machine's JVM: the phone's is `core`'s.
+    testImplementation("net.java.dev.jna:jna:5.17.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

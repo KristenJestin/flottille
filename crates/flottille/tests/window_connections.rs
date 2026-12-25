@@ -1247,6 +1247,62 @@ fn second_lines(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Option
     })
 }
 
+/// Saves a new server named `name`, then opens the form again before the answer comes and writes
+/// "ledger" in it; waits for the toast `said`.
+fn new_server_over_a_save(
+    shell: &Entity<Shell>,
+    user: &User,
+    name: &str,
+    said: &str,
+    cx: &mut VisualTestContext,
+) {
+    let section = section(shell, cx);
+    section.update_in(cx, |s, window, cx| s.add(window, cx));
+    settle(cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    type_in(&fields.name, name, cx);
+    type_in(&fields.about, "The user's notes.", cx);
+    let line = command_of(user, "almanac")
+        .iter()
+        .map(|word| format!("'{word}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    type_in(&fields.command, &line, cx);
+    // The window reads an answer only as it is polled.
+    click(cx, "save-connection");
+    section.update_in(cx, |s, window, cx| {
+        assert!(s.form_is_open(), "the answer waits");
+        s.close(cx);
+        s.add(window, cx);
+    });
+    type_in(&fields.name, "ledger", cx);
+    until(shell, cx, said, |cx| {
+        toasts(shell, cx).iter().any(|toast| toast == said)
+    });
+    assert!(section.read_with(cx, |s, _| s.form_is_open()));
+    let kept = fields.name.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(kept, "ledger");
+    assert!(!visible(cx, "connection-error"));
+}
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_server_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    write_script(&user, "almanac", &almanac());
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    new_server_over_a_save(
+        &shell,
+        &user,
+        "almanac",
+        "Server almanac is given to agents",
+        cx,
+    );
+    // Its name is taken now: refused.
+    new_server_over_a_save(&shell, &user, "almanac", "Server almanac was not saved", cx);
+}
+
 #[gpui_kit::test]
 fn an_edit_that_announces_a_change_says_a_review_is_needed(cx: &mut TestAppContext) {
     let user = user();

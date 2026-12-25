@@ -62,6 +62,11 @@ fn cut_text(text: &str, chars: usize, cut: &mut Cut) -> String {
     }
 }
 
+/// `text` left out whole: how many characters it has, which `cut` counts.
+pub fn left_out(text: &str, cut: &mut Cut) -> String {
+    cut_text(text, 0, cut)
+}
+
 fn walk(value: &Value, chars: usize, items: usize, cut: &mut Cut) -> Value {
     match value {
         Value::String(text) => cut_text(text, chars, cut).into(),

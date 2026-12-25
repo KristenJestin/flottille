@@ -1,7 +1,5 @@
 //! Outlines as polygons: the smooth curve through an outline, a stroke with round joins as the
-//! outline grown by half its width, a glint fitted to what the lids leave of its eye, and
-//! clipping. GPUI clips a path to no shape but a rectangle: the loading's shimmer is cut to the
-//! head here.
+//! outline grown by half its width, and a glint fitted to what the lids leave of its eye.
 
 use std::f64::consts::{PI, TAU};
 
@@ -69,7 +67,8 @@ fn clockwise(points: &[P]) -> Vec<P> {
 
 /// A filled outline stroked `width` wide with round joins: the outline grown by half the width,
 /// each corner an arc. Meant for convex outlines (an eye); at a corner that turns the other way,
-/// the two offset points are joined straight.
+/// the two offset points are joined straight. An eye's sloped lid may leave a hair at its end, there
+/// and back: its tip is round, whichever way the rounding of its numbers says it turns.
 pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
     let points = clockwise(points);
     let n = points.len();
@@ -77,6 +76,10 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
     if n < 3 || r <= 0.0 {
         return points;
     }
+    // Past this turn, a corner is the tip of a hair: there and back, whose tip is on the outside
+    // whichever way the last bit of its numbers says it turns. An eye quite shut is flat, one hair
+    // whole, and so are both its ends.
+    const HAIR: f64 = 3.1;
     let normal = |a: P, b: P| {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let l = dx.hypot(dy);
@@ -93,6 +96,9 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
         } else if turn <= -PI {
             turn += TAU;
         }
+        if turn < -HAIR {
+            turn += TAU;
+        }
         if turn <= 0.0 {
             out.push([c[0] + r * n0[0], c[1] + r * n0[1]]);
             out.push([c[0] + r * n1[0], c[1] + r * n1[1]]);
@@ -105,32 +111,6 @@ pub(crate) fn grow(points: &[P], width: f64) -> Vec<P> {
         }
     }
     out
-}
-
-/// What of `subject` lies where `a·x + b·y ≥ d`.
-fn keep(subject: &[P], a: f64, b: f64, d: f64) -> Vec<P> {
-    let n = subject.len();
-    let side = |p: P| a * p[0] + b * p[1] - d;
-    let mut out = Vec::with_capacity(n + 4);
-    for i in 0..n {
-        let (p, q) = (subject[i], subject[(i + 1) % n]);
-        let (sp, sq) = (side(p), side(q));
-        if sp >= 0.0 {
-            out.push(p);
-        }
-        if (sp >= 0.0) != (sq >= 0.0) {
-            let k = sp / (sp - sq);
-            out.push([p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k]);
-        }
-    }
-    out
-}
-
-/// What of `subject` lies where `lo ≤ (x + y) / 2 ≤ hi`: a band along the diagonal.
-pub(crate) fn band(subject: &[P], lo: f64, hi: f64) -> Vec<P> {
-    let out = keep(subject, 1.0, 1.0, 2.0 * lo);
-    let out = keep(&out, -1.0, -1.0, -2.0 * hi);
-    if out.len() < 3 { Vec::new() } else { out }
 }
 
 /// A circle as a polygon.
@@ -233,13 +213,35 @@ mod tests {
     }
 
     #[test]
-    fn a_band_keeps_what_is_inside() {
-        let strip = band(&SQUARE, 1.0, 2.0);
-        assert!(
-            strip
-                .iter()
-                .all(|p| (2.0 - 1e-9..=4.0 + 1e-9).contains(&(p[0] + p[1])))
-        );
+    fn a_hair_at_the_end_of_an_outline_has_a_round_tip() {
+        // There and back along a slope, a little apart one way, then the other.
+        for apart in [1e-9, -1e-9] {
+            let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+            let mut points = square.to_vec();
+            points.extend([[0.0, 2.0 + apart], [-3.0, 1.5], [0.0, 2.0 - apart]]);
+            let grown = grow(&points, 2.0);
+            let left = grown.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+            assert!((left + 4.0).abs() < 0.03, "{left}");
+        }
+    }
+
+    #[test]
+    fn a_flat_outline_has_two_round_ends() {
+        // There and back on a line, an end a hair over or under it, whichever way it is run.
+        for apart in [0.0, 1e-9, -1e-9] {
+            for back in [false, true] {
+                let mut points = vec![[0.0, 1.0], [2.0, 1.0], [4.0, 1.0 + apart]];
+                points.extend([[2.0, 1.0 - apart], [1.0, 1.0]]);
+                if back {
+                    points.reverse();
+                }
+                let grown = grow(&points, 2.0);
+                let xs = || grown.iter().map(|p| p[0]);
+                let (left, right) = (xs().fold(f64::MAX, f64::min), xs().fold(f64::MIN, f64::max));
+                assert!((left + 1.0).abs() < 0.03, "{apart}, {back}: {left}");
+                assert!((right - 5.0).abs() < 0.03, "{apart}, {back}: {right}");
+            }
+        }
     }
 
     #[test]

@@ -85,6 +85,9 @@ pub struct RingSays {
     /// An incident's page, which a click opens.
     #[serde(default)]
     pub link: Option<String>,
+    /// When the usage limit its title tells resets, ms: said in the zone of where it rings.
+    #[serde(default)]
+    pub resets_at: Option<u64>,
     /// The expression of the bot's face then, for a bot's.
     #[serde(default)]
     pub expression: Option<String>,

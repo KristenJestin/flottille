@@ -1167,6 +1167,421 @@ fn a_held_launch_runs_no_setup_step_until_the_user_allows() {
 }
 
 #[test]
+fn a_service_edited_while_a_launch_is_held_is_not_started_by_its_setup() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let services = |seconds: u64| {
+        std::fs::write(
+            server.user.path("config/flottille/services.toml"),
+            format!("[services.db]\nline = \"sleep {seconds}\"\n"),
+        )
+        .unwrap();
+    };
+    services(301);
+    server.register(
+        "[tasks.api]\nline = \"git status --short\"\nneeds = [\"db\"]\n\n\
+         [[setup]]\ntask = \"api\"\n",
+    );
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    for edited in [false, true] {
+        let number = held_launch(&pc, &server, &mcp, "Held service");
+        // Its card says the services of the machine it would run on.
+        let card = server
+            .requests()
+            .into_iter()
+            .find(|request| request["number"] == number)
+            .unwrap();
+        assert!(card["says"].to_string().contains("sleep 301"), "{card}");
+        if edited {
+            let _ = server.user.call("service.stop", json!({"name": "db"}));
+            services(302);
+        }
+        server
+            .user
+            .call("approval.approve", json!({"number": number}))
+            .unwrap();
+        if edited {
+            // Asked again with its line of now, and started by no Allow of the other.
+            let again = server.user.asked_again(number);
+            assert!(again["says"].to_string().contains("sleep 302"), "{again}");
+            a_while();
+            let shown = server
+                .user
+                .call("service.show", json!({"name": "db"}))
+                .unwrap();
+            assert_ne!(shown["state"], "running", "{shown}");
+            continue;
+        }
+
+        eventually("the setup, once allowed", || {
+            let listed = server.user.call("workspace.list", json!({})).unwrap();
+            let listed = listed["workspaces"].as_array().unwrap().clone();
+            listed.iter().any(|workspace| workspace["state"] == "ready")
+        });
+        let stopped = server
+            .user
+            .call("service.stop", json!({"name": "db"}))
+            .unwrap();
+        assert_eq!(stopped["service"]["state"], "stopped", "{stopped}");
+    }
+}
+
+/// The project's more lines: a task that needs the service `name`, which its setup runs.
+fn a_setup_that_needs(name: &str) -> String {
+    format!(
+        "[tasks.api]\nline = \"git status --short\"\nneeds = [\"{name}\"]\n\n\
+         [[setup]]\ntask = \"api\"\n"
+    )
+}
+
+/// The service `db` of `machine`, the user's, marked to ask before it runs.
+fn a_service_marked_to_ask(machine: &Machine) {
+    std::fs::write(
+        machine.user.path("config/flottille/services.toml"),
+        "[services.db]\nline = \"sleep 301\"\nask_before_running = true\n",
+    )
+    .unwrap();
+}
+
+/// The MCP session of a session of `machine` working in its workspace `workspace`, in `mode`.
+fn root_in(machine: &Machine, workspace: &str, mode: &str) -> Mcp {
+    let opened = machine.user.received_requests("session/new").len();
+    let started = machine
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": workspace, "message": "hello"}),
+        )
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap();
+    let (url, authorization) = server_of(&machine.user, opened);
+    eventually("the root's first turn", || {
+        machine.agent(id)["state"] == "idle"
+    });
+    machine
+        .user
+        .call("agent.mode", json!({"agent": id, "mode": mode}))
+        .unwrap();
+    Mcp::initialize(&url, &authorization)
+}
+
+/// The reasons of `request` that are of its setup's steps.
+fn setup_reasons(request: &Value) -> Vec<String> {
+    request["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|reason| reason.contains("of the setup"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A script of `machine` that makes the file it gives, and the setup step that runs it.
+fn a_step_that_marks(machine: &Machine, name: &str) -> (PathBuf, String) {
+    let mark = machine.user.path(name);
+    let script = machine.user.path("mark.sh");
+    std::fs::write(&script, "touch \"$1\"\n").unwrap();
+    let step = format!("run = \"sh {} {}\"", script.display(), mark.display());
+    (mark, step)
+}
+
+#[test]
+fn a_setup_edited_while_a_launch_from_another_machine_is_held_asks_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (first, first_step) = a_step_that_marks(&server, "first-ran");
+    let (second, second_step) = a_step_that_marks(&server, "second-ran");
+    server.register(&format!("[[setup]]\n{first_step}\n"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Edited setup");
+    let card = server.requests()[0]["says"].to_string();
+
+    server.register(&format!("[[setup]]\n{second_step}\n"));
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    a_while();
+    assert!(!second.exists(), "a step ran that no card said");
+    assert!(card.contains("first-ran"), "{card}");
+    let again = server.user.asked_again(number);
+    let says = again["says"].to_string();
+    assert!(says.contains("second-ran"), "{again}");
+    assert!(!says.contains("first-ran"), "{again}");
+    assert!(
+        again["reasons"]
+            .to_string()
+            .contains("what its setup runs changed since the user allowed it"),
+        "{again}"
+    );
+    assert!(!first.exists(), "the step the card said ran, edited since");
+    assert_eq!(server.requests().len(), 1);
+
+    // Allowed as it is now, it runs.
+    server
+        .user
+        .call(
+            "approval.approve",
+            json!({"number": number, "words": again["words"]}),
+        )
+        .unwrap();
+    eventually("the step of now", || second.exists());
+    prompted(&server, "Do the work.");
+    assert!(!first.exists());
+}
+
+#[test]
+fn an_edit_of_the_project_that_changes_no_step_asks_nothing_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (mark, step) = a_step_that_marks(&server, "setup-ran");
+    server.register(&format!("[[setup]]\n{step}\n"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+    let number = held_launch(&pc, &server, &mcp, "Edited project");
+
+    // Its rules, a task no step runs, and a step left out by default.
+    server.register(&format!(
+        "rules = \"Write the tests first.\"\n\n[tasks.lint]\nline = \"git status\"\n\n\
+         [[setup]]\n{step}\n\n[[setup]]\nlabel = \"Left out\"\nchecked = false\n\
+         run = \"sleep 1\"\n"
+    ));
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    eventually("the setup, once allowed", || mark.exists());
+    prompted(&server, "Do the work.");
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
+}
+
+#[test]
+fn a_setup_edited_between_the_judge_and_the_code_of_a_launch_is_refused() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let (first, first_step) = a_step_that_marks(&server, "first-ran");
+    let (second, second_step) = a_step_that_marks(&server, "second-ran");
+    server.register(&format!("[[setup]]\n{first_step}\n"));
+    pc.wait_for_offer("server", 12);
+    // The server holds the code it read before taking it.
+    let held = server.user.path("held-receive");
+    std::fs::write(&held, "").unwrap();
+    let (_root, mcp) = pc.root("auto");
+
+    let answer = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| {
+            launched(
+                &mcp,
+                json!({"kind": "led", "machine": "server", "title": "Judged",
+                    "brief": "Do the work."}),
+            )
+        });
+        eventually("the code held there", || {
+            server.log().contains("holds the code of launch")
+        });
+        assert!(!server.user.judge_received().is_empty());
+        server.register(&format!("[[setup]]\n{second_step}\n"));
+        std::fs::remove_file(&held).unwrap();
+        launching.join().unwrap()
+    });
+
+    a_while();
+    assert!(!second.exists(), "a step ran that the judge did not read");
+    assert!(!first.exists(), "the step the judge read ran, edited since");
+    assert!(answer.error, "it started: {}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("what its setup runs changed since the launch was judged: launch it again"),
+        "{}",
+        answer.text
+    );
+    eventually("its workspace gone", || workspaces(&server).is_empty());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_secret_of_the_setup_a_launch_brings_is_masked_on_its_card() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    pc.register("[[setup]]\nrun = \"touch ghp_fakefakefakefakefakefakefakefake0001\"\n");
+    eventually("server offering its agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "A secret in a line");
+
+    let card = server.requests()[0].to_string();
+    assert!(card.contains("touch [masked]"), "{card}");
+    assert!(!card.contains("ghp_"), "{card}");
+}
+
+#[test]
+fn the_card_of_a_launch_says_each_reason_once() {
+    // The server has no such project: the launch brings its settings, and plays its setup.
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    pc.register("[[setup]]\nrun = \"git push --force origin main\"\n");
+    eventually("server offering its agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "Its own setup");
+
+    let card = server.requests()[0].clone();
+    assert_eq!(card["class"], "base", "{card}");
+    assert!(!setup_reasons(&card).is_empty(), "{card}");
+    // What each says of its subject, `setup step 1` or `step 1 of the setup`.
+    let mut why: Vec<&str> = card["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|reason| reason.as_str().unwrap().rsplit(": ").next())
+        .collect();
+    let all = why.len();
+    why.sort_unstable();
+    why.dedup();
+    assert_eq!(why.len(), all, "{card}");
+}
+
+#[test]
+fn a_launch_from_another_machine_whose_setup_starts_an_agent_s_service_is_judged_on_its_line() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    // The same repository on both: the launch is of the project the server has.
+    let (from, to) = (pc.folder(), server.folder());
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+    // Only the user's word lets this line run there, never the judge's.
+    let (_writer, services) = server.root("full");
+    done(&services.call(
+        "services",
+        json!({"action": "add", "name": "mongo", "folder": server.folder(),
+            "line": "git push --force origin main"}),
+    ));
+    server.register(&a_setup_that_needs("mongo"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("auto");
+
+    held_launch(&pc, &server, &mcp, "Agent's service");
+
+    let card = server.requests()[0].clone();
+    assert_eq!(card["class"], "base", "{card}");
+    let reasons = setup_reasons(&card);
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("the service mongo")),
+        "{card}"
+    );
+    assert!(
+        server.user.judge_received().is_empty(),
+        "the judge was asked of what only the user allows"
+    );
+
+    // One the gate refuses to run, whoever asks, refuses the launch.
+    let ssh = server.user.path("home/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let file = server.user.path("config/flottille/services.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let folder = server.folder().display().to_string();
+    assert!(text.contains(&folder), "{text}");
+    std::fs::write(&file, text.replace(&folder, &ssh.display().to_string())).unwrap();
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Refused", "brief": "Do it."}),
+    );
+    assert!(answer.error, "not refused: {}", answer.text);
+    assert!(answer.text.contains("the service mongo"), "{}", answer.text);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_launch_from_another_machine_whose_setup_starts_a_service_marked_to_ask_is_held() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    a_service_marked_to_ask(&server);
+    server.register(&a_setup_that_needs("db"));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+
+    held_launch(&pc, &server, &mcp, "Marked service");
+
+    let card = server.requests()[0].clone();
+    let marked = "the service db is marked to ask before it runs";
+    assert!(
+        setup_reasons(&card)
+            .iter()
+            .any(|reason| reason.contains(marked)),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_launch_asks_the_user_as_often_and_for_the_same_setup_here_and_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_with(
+        "runner",
+        server_user(allowing()),
+        server_user(allowing()),
+        None,
+    );
+    for machine in [&pc, &server] {
+        a_service_marked_to_ask(machine);
+        machine.register(&a_setup_that_needs("db"));
+    }
+    pc.wait_for_offer("server", 12);
+
+    for (mode, cards) in [("ask", 1), ("auto", 0), ("full", 0)] {
+        // A caller in a workspace, as the copy of its place is there: one in `main` also reads here
+        // that the setup's lines run in the user's own checkout. Its own setup is left out.
+        let place = format!("place-{mode}");
+        pc.user
+            .call(
+                "workspace.create",
+                json!({"project": "app", "name": place, "steps": []}),
+            )
+            .unwrap();
+        let mcp = root_in(&pc, &place, mode);
+        let asked = |machine: &Machine, args: Value| {
+            let count = || [pc.requests().len(), server.requests().len()];
+            let before = count();
+            done(&launched(&mcp, args));
+            let after = count();
+            let new = after[0] + after[1] - before[0] - before[1];
+            let last = machine
+                .requests()
+                .into_iter()
+                .max_by_key(|request| request["number"].as_u64());
+            (new, last.as_ref().map(setup_reasons))
+        };
+        let here = asked(
+            &pc,
+            json!({"kind": "led", "title": format!("Here in {mode}"), "brief": "Do the work.",
+                "new_workspace": format!("here-{mode}")}),
+        );
+        let there = asked(
+            &server,
+            json!({"kind": "led", "title": format!("There in {mode}"), "brief": "Do the work.",
+                "machine": "server"}),
+        );
+        assert_eq!(here.0, cards, "here in {mode}: {:#?}", pc.requests());
+        assert_eq!(there.0, cards, "there in {mode}: {:#?}", server.requests());
+        assert_eq!(here.1, there.1, "for the same reasons in {mode}");
+        assert!(here.1.is_some_and(|reasons| !reasons.is_empty()), "{mode}");
+    }
+}
+
+#[test]
 fn a_setup_step_unchecked_by_default_never_runs_in_a_workspace_launched_from_another_machine() {
     // Machines are one: a launch from another machine chooses no step, so the defaults run, as
     // a creation on this machine that names none.

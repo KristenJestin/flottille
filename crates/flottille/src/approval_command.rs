@@ -9,7 +9,7 @@ use crate::client::Client;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
-    let listed = Client::connect_or_start(paths)?.request("approval.list", Value::Null)?;
+    let listed = Client::connect_or_start(paths)?.whole("approval.list", json!({}))?;
     if json {
         println!("{listed}");
     } else {
@@ -121,7 +121,7 @@ fn whole_of(client: &mut Client, number: u64) -> Result<(String, String)> {
 
 /// The request `number`, as the list of those that wait gives it; `null` for one that is not there.
 fn request_of(client: &mut Client, number: u64) -> Result<Value> {
-    let listed = client.request("approval.list", Value::Null)?;
+    let listed = client.whole("approval.list", json!({}))?;
     let mut requests = listed["requests"].as_array().into_iter().flatten();
     Ok(requests
         .find(|request| request["number"] == number)
@@ -196,10 +196,13 @@ pub fn request_lines(requests: &[Value]) -> String {
         for reason in request["reasons"].as_array().into_iter().flatten() {
             text.push_str(&format!("    {}\n", reason.as_str().unwrap_or("?")));
         }
-        // A removal's teardown steps, with their values: what `approve --step` chooses among.
+        // A removal's teardown steps, with their values: what `approve --step` chooses among; and
+        // the line of what a call names, a task or a service.
+        let names = matches!(request["tool"].as_str(), Some("run" | "services"));
         for said in request["says"].as_array().into_iter().flatten() {
             let said = said.as_str().unwrap_or_default();
-            if said.starts_with(crate::actions::TEARDOWN_CHECKED)
+            if names
+                || said.starts_with(crate::actions::TEARDOWN_CHECKED)
                 || said.starts_with(crate::actions::TEARDOWN_UNCHECKED)
             {
                 text.push_str(&format!("    {said}\n"));
