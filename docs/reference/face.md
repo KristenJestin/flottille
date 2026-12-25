@@ -23,6 +23,10 @@ cheapest:
   (`phone.rs`); the phone's port is held to the same file (`FaceFixtureTest`), and an outside
   client does what that test does.
 
+What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its face") are not in it yet: no look
+names them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
+of its own (`crates/flottille-face/src/worn.txt`, written by `docs/research/face-worn-fixture.js`).
+
 ## The file
 
 Plain text, UTF-8, one record a line, its words separated by one space. The first word of a line

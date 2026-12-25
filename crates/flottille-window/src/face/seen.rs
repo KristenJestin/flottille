@@ -27,6 +27,7 @@ pub(crate) struct Notes {
     pub head: f64,
     pub colour: Hsla,
     pub builds: u32,
+    pub outlines: usize,
     pub shape: usize,
     pub shows: usize,
 }
@@ -40,6 +41,7 @@ pub(crate) fn note_face(id: &ElementId, notes: &Notes) {
     note(&part(id, "head"), notes.head as f32);
     note_colour(&part(id, "head"), notes.colour);
     note(&part(id, "builds"), notes.builds as f32);
+    note(&part(id, "outlines"), notes.outlines as f32);
     note(&part(id, "shape"), notes.shape as f32);
     note(&part(id, "shows"), notes.shows as f32);
 }
